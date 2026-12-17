@@ -44,6 +44,17 @@ write_if_changed() {
   if [ -f "$1" ] && [ "$(cat "$1")" = "$2" ]; then return 1; fi
   (umask 077 && printf '%s\n' "$2" >"$1.new") && chmod "$3" "$1.new" && mv "$1.new" "$1"
 }
+# <unit> <its data folder> <why, as comment lines>: the unit starts only once the disk that holds the folder is
+# mounted. systemd takes it at the unit's next start: nothing restarts here.
+wait_for_data() {
+  install -d -m 0755 "/etc/systemd/system/$1.service.d"
+  if write_if_changed "/etc/systemd/system/$1.service.d/wait-for-data.conf" "$3
+[Unit]
+RequiresMountsFor=$2" 0644; then
+    systemctl daemon-reload
+    echo "  $1 now waits for the disk of $2"
+  fi
+}
 
 [ "$(id -u)" = 0 ] || fail "run it as root: install.sh runs it with sudo"
 [ -n "$k3s_version" ] && [ -n "$gvisor_release" ] || fail "no k3s or gVisor version in $src/hack: is the checkout whole?"
@@ -97,6 +108,9 @@ chown 1000:deploy "$secrets/s3.json"
 chmod 0440 "$secrets/s3.json"
 
 step "PostgreSQL, S3, mail, and customers' database, cache and mail servers beside the cluster, on $host_address ($home)"
+wait_for_data docker /data/docker "# Docker keeps its data on the /data volume (data-root in /etc/docker/daemon.json). fstab mounts /data with
+# nofail, so without this Docker can start first and come up on an empty folder: on the 2026-12-14 boot it saw
+# no containers, volumes or networks."
 install -o deploy -g deploy -m 0644 "$src/deploy/dev-server/docker-compose.yml" "$home/docker-compose.yml"
 env_file="FF_HOST_ADDRESS=$host_address
 FF_DOMAIN=$domain
@@ -159,6 +173,8 @@ python3 -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1]))["postfi
 echo "  running: $("${compose[@]}" ps --format '{{.Service}}' | sort | paste -sd' '); S3 with FF's identities; both agents"
 
 step "k3s $k3s_version, without its ingress and load balancer, and gVisor $gvisor_release"
+wait_for_data k3s "$k3s_data" "# k3s keeps its data on the /data volume (data-dir in /etc/rancher/k3s/config.yaml). fstab mounts /data with
+# nofail, so without this k3s can start first and make a new, empty cluster in an empty folder of the root disk."
 changed=false
 install -d -m 0755 /etc/rancher/k3s
 write_if_changed /etc/rancher/k3s/config.yaml "# FF's development server (deploy/dev-server/server.sh). The server's proxy owns ports 80 and 443: no ingress,
