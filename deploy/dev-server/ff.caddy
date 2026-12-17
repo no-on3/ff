@@ -38,6 +38,19 @@ get.@DOMAIN@ {
 	import ff-edge
 }
 
+# FF's website, the eleventh and the twelfth, at the domain above the server's (www/README.md): www, the site of a
+# bucket of the downloads account, its domain proved by its CNAME to the site's host and served by the edge as the
+# downloads site is; the bare name, an A record to the server, sent on to www here. Their certificates from Let's
+# Encrypt, as get's.
+www.@PARENT_DOMAIN@ {
+	import ff-edge
+}
+
+@PARENT_DOMAIN@ {
+	header -Server
+	redir https://www.@PARENT_DOMAIN@{uri} permanent
+}
+
 # Function URLs, buckets and sites, a host each: one certificate for each wildcard, from this proxy's own authority,
 # whose root a browser must trust (README.md). Let's Encrypt's would take a DNS-01 challenge, through a key that can
 # change every record of the domain, or a certificate per host on demand, through the proxy's main file.
