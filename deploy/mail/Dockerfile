@@ -4,9 +4,11 @@
 # bounces over HTTPS. Development runs it from docker-compose.yml's mail (its profile "mail"); production runs it on a
 # server and an address of its own (README.md).
 #   docker build -t ff-mail deploy/mail
-FROM alpine:3.24.3
-# Node.js for the agent, OpenSSL for a development certificate; the user whose Maildir takes the bounces.
-RUN apk add --no-cache postfix nodejs openssl && adduser -D -H -s /sbin/nologin -u 10025 ff-bounces && postconf -h mail_version
+FROM alpine:3.24.4
+# Alpine's fixes published since its release: every package upgraded from Alpine's repository at each build, which
+# the image scan (hack/ci.sh) checks. Node.js for the agent, OpenSSL for a development certificate; the user whose
+# Maildir takes the bounces.
+RUN apk upgrade --no-cache && apk add --no-cache postfix nodejs openssl && adduser -D -H -s /sbin/nologin -u 10025 ff-bounces && postconf -h mail_version
 COPY agent.mjs entrypoint.sh /opt/ff-mail/
 ENV FF_MAIL_DIR=/var/lib/ff-mail
 VOLUME /var/lib/ff-mail

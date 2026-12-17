@@ -2,7 +2,7 @@
 #   docker build -t ff-console --build-arg VITE_API_URL=https://api.example --build-arg VITE_OIDC_AUTHORITY=https://login.example/realms/ff FE
 # Vite bakes these into the bundle: each environment builds its own image. The build refuses to go without them:
 # a production console always logs in. Caddy serves it on :8080 as a numeric non-root user, on a read-only root.
-FROM node:24.21.0-alpine3.24 AS build
+FROM node:24.23.0-alpine3.24 AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -14,18 +14,22 @@ RUN test -n "$VITE_API_URL" && test -n "$VITE_OIDC_AUTHORITY" \
       || { echo "VITE_API_URL and VITE_OIDC_AUTHORITY are required: the production console logs in and calls the API" >&2; exit 1; }
 RUN npm run build
 
-# Caddy 2.11.7, built here with Go 1.26.10, golang.org/x/net v0.62.0 and go-jose v4.1.6, which fix advisories in its
-# release's binary (Go 1.26.8, x/net v0.59.0, go-jose v4.1.5); the admin app's image builds it the same way. Without
-# the capability to bind ports below 1024 (XCADDY_SETCAP), which a container without any capability may not
-# execute. It listens on 8080.
+# Caddy 2.11.7, built here with Go 1.26.10, golang.org/x/net v0.62.0, go-jose v4.1.6 and klauspost/compress v1.20.2,
+# which fix advisories in its release's binary (Go 1.26.8, x/net v0.59.0, go-jose v4.1.5, compress v1.20.1); the
+# admin app's image builds it the same way. Without the capability to bind ports below 1024 (XCADDY_SETCAP), which a
+# container without any capability may not execute. It listens on 8080.
 FROM golang:1.26.10-alpine3.24 AS caddy
 RUN go install github.com/caddyserver/xcaddy/cmd/xcaddy@v0.4.7 \
  && XCADDY_SETCAP=0 xcaddy build v2.11.7 --replace golang.org/x/net=golang.org/x/net@v0.62.0 \
-      --replace github.com/go-jose/go-jose/v4=github.com/go-jose/go-jose/v4@v4.1.6 --output /tmp/caddy
+      --replace github.com/go-jose/go-jose/v4=github.com/go-jose/go-jose/v4@v4.1.6 \
+      --replace github.com/klauspost/compress=github.com/klauspost/compress@v1.20.2 --output /tmp/caddy
 
-FROM alpine:3.24.3
+FROM alpine:3.24.4
 LABEL org.opencontainers.image.title="ff-console" \
       org.opencontainers.image.description="FF's console, a static build served by Caddy"
+# Alpine's fixes published since its release: every package upgraded from Alpine's repository at each build, which
+# the image scan (hack/ci.sh) checks.
+RUN apk upgrade --no-cache
 COPY --from=caddy /tmp/caddy /usr/bin/caddy
 COPY Caddyfile /etc/caddy/Caddyfile
 COPY --from=build /app/dist /srv

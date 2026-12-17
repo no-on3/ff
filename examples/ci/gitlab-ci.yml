@@ -16,7 +16,7 @@ stages: [deploy]
 
 deploy-to-ff:
   stage: deploy
-  image: alpine:3.24.3 # ff's Linux builds are static: any image with curl
+  image: alpine:3.24.4 # ff's Linux builds are static: any image with curl
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   resource_group: deploy-to-ff # one deploy at a time

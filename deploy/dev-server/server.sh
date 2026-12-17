@@ -15,6 +15,8 @@ secrets=$home/secrets
 proxy=/data/proxy
 # FF's names on this server, as the edge's settings give them (k8s/edge.env): api.<domain> and the others.
 domain="$(sed -n 's/^FF_API_HOST=api\.//p' "$src/deploy/dev-server/k8s/edge.env")"
+# FF's website is at the domain above: its www, and its bare name, which the proxy sends on to www (www/README.md).
+parent_domain="${domain#*.}"
 version="${FF_VERSION:?the tag of the images, such as the commit}"
 admin_allow="${FF_ADMIN_ALLOW:?the addresses, space apart, that reach the admin app and the administration of Keycloak}"
 # What the development cluster runs (hack/k8s/env.sh, hack/k8s/gvisor-up.sh): this server runs what was tested.
@@ -41,6 +43,17 @@ fail() { echo "server.sh: $*" >&2; exit 1; }
 write_if_changed() {
   if [ -f "$1" ] && [ "$(cat "$1")" = "$2" ]; then return 1; fi
   (umask 077 && printf '%s\n' "$2" >"$1.new") && chmod "$3" "$1.new" && mv "$1.new" "$1"
+}
+# <unit> <its data folder> <why, as comment lines>: the unit starts only once the disk that holds the folder is
+# mounted. systemd takes it at the unit's next start: nothing restarts here.
+wait_for_data() {
+  install -d -m 0755 "/etc/systemd/system/$1.service.d"
+  if write_if_changed "/etc/systemd/system/$1.service.d/wait-for-data.conf" "$3
+[Unit]
+RequiresMountsFor=$2" 0644; then
+    systemctl daemon-reload
+    echo "  $1 now waits for the disk of $2"
+  fi
 }
 
 [ "$(id -u)" = 0 ] || fail "run it as root: install.sh runs it with sudo"
@@ -95,6 +108,9 @@ chown 1000:deploy "$secrets/s3.json"
 chmod 0440 "$secrets/s3.json"
 
 step "PostgreSQL, S3, mail, and customers' database, cache and mail servers beside the cluster, on $host_address ($home)"
+wait_for_data docker /data/docker "# Docker keeps its data on the /data volume (data-root in /etc/docker/daemon.json). fstab mounts /data with
+# nofail, so without this Docker can start first and come up on an empty folder: on the 2026-12-14 boot it saw
+# no containers, volumes or networks."
 install -o deploy -g deploy -m 0644 "$src/deploy/dev-server/docker-compose.yml" "$home/docker-compose.yml"
 env_file="FF_HOST_ADDRESS=$host_address
 FF_DOMAIN=$domain
@@ -157,6 +173,8 @@ python3 -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1]))["postfi
 echo "  running: $("${compose[@]}" ps --format '{{.Service}}' | sort | paste -sd' '); S3 with FF's identities; both agents"
 
 step "k3s $k3s_version, without its ingress and load balancer, and gVisor $gvisor_release"
+wait_for_data k3s "$k3s_data" "# k3s keeps its data on the /data volume (data-dir in /etc/rancher/k3s/config.yaml). fstab mounts /data with
+# nofail, so without this k3s can start first and make a new, empty cluster in an empty folder of the root disk."
 changed=false
 install -d -m 0755 /etc/rancher/k3s
 write_if_changed /etc/rancher/k3s/config.yaml "# FF's development server (deploy/dev-server/server.sh). The server's proxy owns ports 80 and 443: no ingress,
@@ -372,7 +390,8 @@ echo "  $operator has the realm role ff-operator"
 
 step "FF's route in the server's own proxy ($proxy/sites/ff.caddy)"
 root="$(kubectl -n ff-edge exec deploy/ff-edge -- cat /data/caddy/pki/authorities/local/root.crt | openssl x509 -outform der | base64 -w0)"
-sed -e "s|@DOMAIN@|$domain|g" -e "s|@EDGE_ADDRESS@|$edge_address|" -e "s|@EDGE_ROOT@|$root|" "$src/deploy/dev-server/ff.caddy" >"$work/ff.caddy"
+sed -e "s|@DOMAIN@|$domain|g" -e "s|@PARENT_DOMAIN@|$parent_domain|g" -e "s|@EDGE_ADDRESS@|$edge_address|" -e "s|@EDGE_ROOT@|$root|" \
+  "$src/deploy/dev-server/ff.caddy" >"$work/ff.caddy"
 if cmp -s "$work/ff.caddy" "$proxy/sites/ff.caddy"; then
   echo "  unchanged"
 else
@@ -389,14 +408,14 @@ else
 fi
 
 step "every hostname, through the server's proxy, as from the internet"
-# Let's Encrypt's certificates for the ten fixed names, which the proxy asks for once it has the route: a minute
+# Let's Encrypt's certificates for the twelve fixed names, which the proxy asks for once it has the route: a minute
 # or so the first time. Checked against the system's roots alone. Each name needs its record in the DNS (README.md).
-# The status page answers once its own step has started its web server, and the downloads site once its account has
-# it (README.md); the proxy has their certificates before.
-for name in api console admin login s3 sqs email lambda status get; do
+# The status page answers once its own step has started its web server, and the downloads site and the website once
+# their account has them (README.md); the proxy has their certificates before.
+for host in {api,console,admin,login,s3,sqs,email,lambda,status,get}."$domain" "www.$parent_domain" "$parent_domain"; do
   for i in $(seq 1 60); do
-    curl -s -o /dev/null --cacert /etc/ssl/certs/ca-certificates.crt --resolve "$name.$domain:443:127.0.0.1" "https://$name.$domain/" && break
-    [ "$i" -lt 60 ] || fail "no certificate from Let's Encrypt for $name.$domain after 3 minutes: the proxy's log says why (docker compose --project-directory $proxy logs caddy)"
+    curl -s -o /dev/null --cacert /etc/ssl/certs/ca-certificates.crt --resolve "$host:443:127.0.0.1" "https://$host/" && break
+    [ "$i" -lt 60 ] || fail "no certificate from Let's Encrypt for $host after 3 minutes: the proxy's log says why (docker compose --project-directory $proxy logs caddy)"
     sleep 3
   done
 done
@@ -433,6 +452,8 @@ check "customers' mail's SES endpoint: SES's refusal of an unsigned request" "40
   "$(at "email.$domain" /v2/email/account) $(header x-amzn-errortype | cut -d: -f1)"
 check "Lambda's endpoint: Lambda's refusal of an unsigned request" "403 MissingAuthenticationTokenException" \
   "$(at "lambda.$domain" /2015-03-31/functions/) $(header x-amzn-errortype)"
+check "FF's website: its bare name sends its callers to www, with their path" "301 https://www.$parent_domain/pricing" \
+  "$(at "$parent_domain" /pricing) $(header location)"
 echo "server.sh: $passed checks passed; FF $version is up at https://console.$domain"
 
 step "ff, built here as one static binary, which the smoke test deploys a template with"

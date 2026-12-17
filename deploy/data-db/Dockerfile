@@ -1,11 +1,15 @@
-# The server of customers' databases (ADR 0008): PostgreSQL 18.6, apart from FF's own, TLS and SCRAM only, with who
-# may log in where in pg_hba.conf; and WAL-G 3.0.9, which ships each WAL segment and a nightly base backup, encrypted,
+# The server of customers' databases (ADR 0008): PostgreSQL 18.7, apart from FF's own, TLS and SCRAM only, with who
+# may log in where in pg_hba.conf; and WAL-G 3.0.11, which ships each WAL segment and a nightly base backup, encrypted,
 # to a second site, as FF's own server does (deploy/backup). Development runs it from docker-compose.yml's data-db
 # (its profile "data"); production runs it on a server of its own (README.md).
 #   docker build -t ff-data-db deploy/data-db
-FROM postgres:18.6-bookworm
-ARG WALG_VERSION=v3.0.9
-ARG WALG_SHA256=965a7147852435bc4b54f272799b63df826b54ef65cf7c4fc688c82b96c0c4eb
+FROM postgres:18.7-bookworm
+# Debian's fixes published since the image: every package upgraded from Debian's archive at each build, which the
+# image scan (hack/ci.sh) checks; PostgreSQL's own packages held at the tag's version.
+RUN apt-mark hold "postgresql-$PG_MAJOR" "postgresql-client-$PG_MAJOR" >/dev/null && apt-get update -qq \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -qq && rm -rf /var/lib/apt/lists/*
+ARG WALG_VERSION=v3.0.11
+ARG WALG_SHA256=011787e163ed62cdd03015ddd520d3aa6bcf1ca8acefebdd8e20f7d82bfcfa54
 ADD --checksum=sha256:${WALG_SHA256} https://github.com/wal-g/wal-g/releases/download/${WALG_VERSION}/wal-g-pg-20.04-amd64 /usr/local/bin/wal-g
 RUN chmod 0755 /usr/local/bin/wal-g && wal-g --version
 # The server's settings and its pg_hba.conf, which its own configuration includes from its first start (initdb/).

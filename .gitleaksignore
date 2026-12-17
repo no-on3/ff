@@ -48,6 +48,9 @@ d6b35baee2313b05035542fe86b825cfa8e6d80e:hack/spikes/cache/README.md:generic-api
 d6b35baee2313b05035542fe86b825cfa8e6d80e:hack/spikes/cache/valkey.sh:generic-api-key:16
 7b40ee9fd31cc819b3a8398d2d6b363de50f50c9:deploy/cache/Dockerfile:generic-api-key:6
 7b40ee9fd31cc819b3a8398d2d6b363de50f50c9:deploy/cache/README.md:generic-api-key:8
+# The same at 9.1.4, from 2026-12-17.
+84d4b21fdd8f02ab3aa3e01f7dfe218ea525c989:deploy/cache/Dockerfile:generic-api-key:6
+84d4b21fdd8f02ab3aa3e01f7dfe218ea525c989:deploy/cache/README.md:generic-api-key:8
 # The same, in the plan's log of the step's local data services, a line each commit of the step rewrites until the tag
 # was written in words.
 e7f76420f1eab6a6dd24eb5a01791abe5e79032d:docs/dev-tools-plan.md:generic-api-key:409

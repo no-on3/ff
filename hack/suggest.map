@@ -128,8 +128,10 @@ hack/spikes/lambda/sam/*                static unit
 hack/spikes/*                           static
 hack/*                                  static
 
-# The rest: the CI server's workflow, the compose project the suites start, the scanners' accepted findings.
+# The rest: the CI server's workflow, the compose project the suites start, the scanners' accepted findings; FF's
+# website, which static checks as a document, its README.
 .github/*                               static
+www/*                                   static
 docker-compose.yml                      static db l4 l5 cli aws-tools
 .trivyignore.yaml                       security
 .npmauditignore                         static security
