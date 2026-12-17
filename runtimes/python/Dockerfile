@@ -6,6 +6,9 @@
 FROM python:3.13-slim
 LABEL org.opencontainers.image.title="ff-runtime-python" \
       org.opencontainers.image.description="FF function runtime for Python, protocol v3"
+# Debian's fixes published since the image: every package upgraded from Debian's archive at each build, which the
+# image scan (hack/ci.sh) checks.
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -qq && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/ff
 COPY ff_runtime ./ff_runtime
 # The root filesystem is read-only at run time, so compile the runtime now.

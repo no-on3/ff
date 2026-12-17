@@ -5,8 +5,8 @@ Customers' PostgreSQL databases live on a server of their own, apart from FF's (
 ## The image
 
 `docker build -t ff-data-db deploy/data-db`:
-- **PostgreSQL 18.6,** the newest major version AWS RDS runs: FF never runs a newer one, so that every database can move to RDS. 19 comes once RDS offers it.
-- **WAL-G 3.0.9,** FF's version, its checksum checked, measured on PostgreSQL 18 by the spike (`backup-push`, `wal-push`, `backup-fetch`, `wal-fetch`).
+- **PostgreSQL 18.7,** the newest major version AWS RDS runs: FF never runs a newer one, so that every database can move to RDS. 19 comes once RDS offers it.
+- **WAL-G 3.0.11,** FF's version, its checksum checked; the spike measured 3.0.9 on PostgreSQL 18 (`backup-push`, `wal-push`, `backup-fetch`, `wal-fetch`).
 - **`postgresql.data.conf`,** which the server's own configuration includes from its first start: TLS only (1.2 at least), SCRAM, 200 connections, logins logged (the users are opaque names), and a session's temporary files limited to 5 GB, a setting customers can't change.
 - **`pg_hba.conf`,** who may log in where, first match winning: the superuser over the server's socket only; the backend's role, `ff_admin`, to the maintenance database only; each customer's user to its namesake database only; nothing without TLS.
 - **`initdb/`,** run at the first start: the settings included; the certificate checked, or made in development; the backend's role made.
