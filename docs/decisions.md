@@ -15,6 +15,9 @@ You said: "let's start with the landing page, create a landing page and deploy i
 **86. The page asks for an account by e-mail, to `hello@ffunc.cloud`,** not through the console's sign-up. ✅ Your answer: as recommended, the address yours. The development server's console sends its e-mail to Mailpit alone: a visitor who signed up there would wait for a confirmation that never comes.
 - **Still to change:** the address at OVH, which you make. The console's sign-up on the page once the server sends e-mail.
 
+**87. Grafana's memory limit at 768 MiB, from 384.** ✅ Your answer: as recommended. Grafana 13 runs about 15 built-in data sources as processes of their own, their binaries 320 MB of mapped memory, which didn't fit: it re-read them from the server's slow disk at 14 MB/s, all day, and with the other projects' writes the disk starved the backend and Keycloak. At 768 MiB, it re-read nothing in 30 s, and the server's load fell from 48 to 8.
+- **Changed already:** the server's Grafana, and `deploy/k8s/monitoring/base/50-grafana.yaml`.
+
 ## 2026-11-09: minisign's hash written by hand
 
 The minisign spike (M-01's part 5) found that `ff` has everything it needs to verify minisign's signatures except BLAKE2b, the hash minisign signs. The plan's D2 named the `blake2` crate for it; the spike's README recommended a BLAKE2b written from RFC 7693. Asked which ADR 0018 should choose, you answered the same day.
