@@ -18,6 +18,9 @@ You said: "let's start with the landing page, create a landing page and deploy i
 **87. Grafana's memory limit at 768 MiB, from 384.** ✅ Your answer: as recommended. Grafana 13 runs about 15 built-in data sources as processes of their own, their binaries 320 MB of mapped memory, which didn't fit: it re-read them from the server's slow disk at 14 MB/s, all day, and with the other projects' writes the disk starved the backend and Keycloak. At 768 MiB, it re-read nothing in 30 s, and the server's load fell from 48 to 8.
 - **Changed already:** the server's Grafana, and `deploy/k8s/monitoring/base/50-grafana.yaml`.
 
+**88. k3s waits for the data disk at boot, as Docker does.** ✅ Your answer: as recommended. fstab mounts `/data` with `nofail`, and at the 2026-12-14 boot Docker started first, on an empty folder of the root disk: every project's containers were down for three days. k3s keeps its data on the same disk.
+- **Changed already:** the server's drop-in, written by `server.sh`'s own function, with a daemon-reload and no restart, and Docker's, which another project's session made the same day, left as it is; `server.sh` writes both.
+
 ## 2026-11-09: minisign's hash written by hand
 
 The minisign spike (M-01's part 5) found that `ff` has everything it needs to verify minisign's signatures except BLAKE2b, the hash minisign signs. The plan's D2 named the `blake2` crate for it; the spike's README recommended a BLAKE2b written from RFC 7693. Asked which ADR 0018 should choose, you answered the same day.
