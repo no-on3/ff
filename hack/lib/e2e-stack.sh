@@ -336,22 +336,10 @@ e2e_cluster() {
     docker build -q -t ff-runtime-nodejs:24-v3 "$FF_REPO_ROOT/runtimes/nodejs" >/dev/null
   docker image inspect ff-runtime-python:3.13-v3 >/dev/null 2>&1 ||
     docker build -q -t ff-runtime-python:3.13-v3 "$FF_REPO_ROOT/runtimes/python" >/dev/null
-  # Imported into the node unless it holds these very ones, 16 s saved a run: an image built again, or one the node's
-  # kubelet removed to make room, is imported again.
-  e2e_on_node ff-runtime-nodejs:24-v3 ff-runtime-python:3.13-v3 ||
-    "$FF_REPO_ROOT/hack/k8s/load-images.sh" ff-runtime-nodejs:24-v3 ff-runtime-python:3.13-v3 >/dev/null 2>&1
+  # Imported unless the node holds these very builds; what failed, on the script's error output.
+  "$FF_REPO_ROOT/hack/k8s/load-images.sh" ff-runtime-nodejs:24-v3 ff-runtime-python:3.13-v3 >/dev/null ||
+    fail "the runtime images could not be imported into $FF_CLUSTER_NAME's node"
   echo "  $FF_CLUSTER_NAME ready, runtime images imported"
-}
-
-# e2e_on_node <image…>: whether the cluster's node holds each image as Docker has it, by its ID, which containerd and
-# Docker both take from the image's configuration.
-e2e_on_node() {
-  local node="k3d-$FF_CLUSTER_NAME-server-0" image id
-  for image in "$@"; do
-    id="$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null)" || return 1
-    [ -n "$id" ] && [ "$(docker exec "$node" crictl inspecti -o go-template --template '{{.status.id}}' "docker.io/library/$image" 2>/dev/null)" = "$id" ] ||
-      return 1
-  done
 }
 
 # e2e_build: the backend built, unless BE/dist is the build of its files as they are (hack/lib/backend-build.sh).
