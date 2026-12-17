@@ -5,7 +5,7 @@ The image that runs every Python function on FF. It speaks the same HTTP protoco
 | | |
 |---|---|
 | Image | `ff-runtime-python:3.13-v3` (`3.13` = Python 3.13, as in Lambda's `python3.13`; `v3` = runtime protocol, see [What changed in v3](#what-changed-in-v3)) |
-| Base | `python:3.13-slim` (Debian, glibc 2.41). First built 2026-10-16 from `sha256:70729b46c69b4f1e97c4822c1af3df53a1476cf5ddc6c087c0c10bc3a5678c2f` (Python 3.13.16); `3.13-v2` was built on 2026-10-17, and last rebuilt on 2026-10-20 (pip removed), still on Python 3.13.16; `3.13-v3` on 2026-10-21, on the same base, and rebuilt the same day to refuse a built-in module as the handler's, as Lambda does. The tag is deliberately not pinned to a digest, so rebuilds pick up security patches; rebuild regularly. |
+| Base | `python:3.13-slim` (Debian, glibc 2.41). First built 2026-10-16 from `sha256:70729b46c69b4f1e97c4822c1af3df53a1476cf5ddc6c087c0c10bc3a5678c2f` (Python 3.13.16); `3.13-v2` was built on 2026-10-17, and last rebuilt on 2026-10-20 (pip removed), still on Python 3.13.16; `3.13-v3` on 2026-10-21, on the same base, and rebuilt the same day to refuse a built-in module as the handler's, as Lambda does. The tag is deliberately not pinned to a digest, so rebuilds pick up security patches; rebuild regularly. Since 2026-12-17 each build also upgrades the base's packages from Debian's archive, with the fixes Debian published after the base image was made. |
 | Size | about 122 MB. pip is removed: functions ship their dependencies, nothing can be installed on a read-only root, and the packages pip vendors had advisories |
 | User | `10001:10001` (numeric, so Kubernetes `runAsNonRoot` can verify it) |
 | Dependencies | None: the runtime uses only the standard library |

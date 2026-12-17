@@ -59,7 +59,7 @@ cd "$repo"
 # Pinned to releases at least two weeks old when chosen.
 TRIVY_IMAGE=aquasec/trivy:0.75.0
 GITLEAKS_IMAGE=zricethezav/gitleaks:v8.30.1
-POSTGRES_IMAGE=postgres:15.19-alpine3.24
+POSTGRES_IMAGE=postgres:15.20-alpine3.24
 SEAWEEDFS_IMAGE=chrislusf/seaweedfs:4.48
 ACTIONLINT_IMAGE=rhysd/actionlint:1.7.12
 ci_dir="$repo/hack/.ci"
