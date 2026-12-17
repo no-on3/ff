@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the L3 integration suites (BE: npm run test:it) against the dev cluster.
-# Re-imports the runtime images first: in development they have no registry, so
-# anything kubelet's image GC removed could not be pulled back. Functions' code
+# Imports the runtime images the node lacks first: in development they have no
+# registry, so anything kubelet's image GC removed could not be pulled back. Functions' code
 # goes to the development registry, which it makes sure runs.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
