@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- The page's share image, www/site/assets/og.png, drawn at 1200×630 by headless Chrome: www/README.md says how. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="site/assets/site.css" />
+    <style>
+      body { width: 1200px; height: 630px; overflow: hidden; }
+      .og { position: relative; height: 630px; padding: 72px 80px; }
+      .og .brand { position: relative; font-size: 26px; gap: 14px; }
+      .og .mark { width: 44px; height: 44px; border-radius: 9px; font-size: 22px; }
+      .og h1 { position: relative; max-width: 660px; margin-top: 64px; font-size: 76px; line-height: 1.02; }
+      .og p { position: relative; max-width: 620px; margin-top: 28px; color: var(--muted); font-size: 26px; line-height: 1.4; }
+      .og img { position: absolute; top: 40px; right: 96px; height: 550px; width: auto; }
+      .og::before { content: ""; position: absolute; top: -120px; right: -60px; width: 720px; height: 720px; border-radius: 50%;
+        background: radial-gradient(closest-side, rgba(196, 214, 242, 0.6), rgba(238, 244, 251, 0.3) 60%, rgba(246, 246, 248, 0)); }
+    </style>
+  </head>
+  <body>
+    <div class="og">
+      <img src="site/assets/tunisia.svg" alt="" />
+      <span class="brand"><span class="mark">ff</span> FF</span>
+      <h1>AWS-compatible serverless, paid in dinars</h1>
+      <p>Lambda's handler, S3, SQS, SES and PostgreSQL, at AWS's prices in TND.</p>
+    </div>
+  </body>
+</html>

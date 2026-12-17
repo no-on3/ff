@@ -39,7 +39,16 @@ section "images"
 docker build -q -t ff-postgres-walg:drill "$repo/deploy/backup/postgres-walg" >/dev/null
 docker build -q -t ff-data-db:drill "$repo/deploy/data-db" >/dev/null
 docker build -q -t ff-backend:drill "$repo/BE" >/dev/null
-echo "  ff-postgres-walg (PostgreSQL 15.19, WAL-G 3.0.9), ff-data-db (PostgreSQL 18.6, WAL-G 3.0.9) and ff-backend built"
+# What each server runs, as its own binaries say, for this output and the record: "PostgreSQL 15.20 with WAL-G 3.0.11".
+versions() { # <image>
+  local postgres walg
+  postgres="$(docker run --rm --entrypoint postgres "$1" --version | awk '{print $3}')"
+  walg="$(docker run --rm --entrypoint wal-g "$1" --version | awk '{sub(/^v/, "", $3); print $3}')"
+  echo "PostgreSQL $postgres with WAL-G $walg"
+}
+ff_versions="$(versions ff-postgres-walg:drill)"
+customers_versions="$(versions ff-data-db:drill)"
+echo "  ff-postgres-walg ($ff_versions), ff-data-db ($customers_versions) and ff-backend built"
 
 section "two sites"
 docker network create "$network" >/dev/null
@@ -308,7 +317,7 @@ check "the next run finds nothing to delete" "packages copied to the second site
 checks_done "backup drill"
 echo "backup drill: restored to the target in $restore_seconds s, one customer's database in $one_seconds s"
 if $record; then
-  printf '| %s | %s | PostgreSQL 15.19 with WAL-G 3.0.9, both databases to a target time; one customer'"'"'s database from PostgreSQL 18.6 with WAL-G 3.0.9 to a target time; the legal records and the packages with rclone 1.75.1 | %s s; one database %s s | %s checks passed |\n' \
-    "$(date -u +%Y-%m-%d)" "$(git -C "$repo" rev-parse --short HEAD)" "$restore_seconds" "$one_seconds" "$passed" >>"$repo/docs/backup-drills.md"
+  printf '| %s | %s | %s, both databases to a target time; one customer'"'"'s database from %s to a target time; the legal records and the packages with rclone 1.75.1 | %s s; one database %s s | %s checks passed |\n' \
+    "$(date -u +%Y-%m-%d)" "$(git -C "$repo" rev-parse --short HEAD)" "$ff_versions" "$customers_versions" "$restore_seconds" "$one_seconds" "$passed" >>"$repo/docs/backup-drills.md"
   echo "recorded in docs/backup-drills.md"
 fi

@@ -57,10 +57,10 @@ impl Service {
     pub fn image(self) -> &'static str {
         match self {
             Service::Postgres => {
-                "postgres:18.6-bookworm@sha256:bbf83594798e144bff365a9c191c5d779f181fb3135902064ab8ff11918020fc"
+                "postgres:18.7-bookworm@sha256:d61945156bb80d74caf2b77220d826eca2c1bc4e28fc8d9a4b3b7addd490ad3d"
             }
             Service::Valkey => {
-                "valkey/valkey:9.1.2-alpine3.24@sha256:48332870af354a799964c0012ae1194a0bf2bf894eb508f945810596dc2d8d11"
+                "valkey/valkey:9.1.4-alpine3.24@sha256:b5ad35cc4be7a7a7188cbcc76dbd319dfa1b1d65b7bca00dbf67b1b6ca31aeff"
             }
         }
     }
@@ -388,8 +388,8 @@ mod tests {
             urls,
             ["DATABASE_URL=postgresql://app:pw@postgres:5432/app", "REDIS_URL=redis://default:pw@valkey:6379"]
         );
-        assert!(Service::Postgres.image().starts_with("postgres:18.6-bookworm@"), "FF's database server's");
-        assert!(Service::Valkey.image().starts_with("valkey/valkey:9.1.2-alpine3.24@"), "FF's cache server's");
+        assert!(Service::Postgres.image().starts_with("postgres:18.7-bookworm@"), "FF's database server's");
+        assert!(Service::Valkey.image().starts_with("valkey/valkey:9.1.4-alpine3.24@"), "FF's cache server's");
     }
 
     #[test]

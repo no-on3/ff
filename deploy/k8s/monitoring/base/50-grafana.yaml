@@ -102,12 +102,14 @@ spec:
               port: http
             periodSeconds: 30
           resources:
-            # Measured: about 250 MiB of its own once started, whatever GOMEMLIMIT says.
+            # Measured: about 250 MiB of its own once started, whatever GOMEMLIMIT says. The limit counts the page
+            # cache of its binary and its plugins' too: at 384 MiB, on the development server's slow disk, it re-read
+            # them at 14 MB/s, all day, and starved the backend and Keycloak of the disk.
             requests:
               cpu: 50m
               memory: 256Mi
             limits:
-              memory: 384Mi
+              memory: 768Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

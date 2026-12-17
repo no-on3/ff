@@ -66,8 +66,8 @@ Function pods use the FF runtime images `ff-runtime-nodejs:24-v3` and `ff-runtim
 ```bash
 runtimes/nodejs/test/container-smoke.sh    # builds ff-runtime-nodejs:24-v3 and checks it hardened
 runtimes/python/tests/container-smoke.sh   # builds ff-runtime-python:3.13-v3 and checks it hardened
-hack/k8s/load-images.sh                    # imports every local ff-runtime-* image into ff-dev
-hack/k8s/test-it.sh                        # L3: re-imports the images, then runs BE `npm run test:it` (~6 min)
+hack/k8s/load-images.sh                    # imports each local ff-runtime-* image ff-dev's node lacks, then checks it's there
+hack/k8s/test-it.sh                        # L3: imports the images the node lacks, then runs BE `npm run test:it` (~6 min)
 hack/k8s/test-it.sh functions.lifecycle    # only the suites whose path matches
 ```
 

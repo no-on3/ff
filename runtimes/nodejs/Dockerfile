@@ -15,6 +15,9 @@ RUN npm run build && npm prune --omit=dev
 FROM node:24-trixie-slim
 LABEL org.opencontainers.image.title="ff-runtime-nodejs" \
       org.opencontainers.image.description="FF function runtime for Node.js, protocol v3"
+# Debian's fixes published since the image: every package upgraded from Debian's archive at each build, which the
+# image scan (hack/ci.sh) checks.
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -qq && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/ff
 COPY --from=build /opt/ff/package.json ./
 COPY --from=build /opt/ff/node_modules ./node_modules

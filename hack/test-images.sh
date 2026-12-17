@@ -33,7 +33,7 @@ hardened=(--read-only --tmpfs /tmp:rw,size=64m --cap-drop ALL --security-opt no-
 section "the backend"
 docker build -q -t "ff-backend:$tag" "$FF_REPO_ROOT/BE" >/dev/null
 echo "  built ff-backend:$tag ($(size "ff-backend:$tag"))"
-check "it runs as the numeric user 10001, Node.js 24.21.0" "10001:10001 v24.21.0" \
+check "it runs as the numeric user 10001, Node.js 24.23.0" "10001:10001 v24.23.0" \
   "$(docker image inspect "ff-backend:$tag" --format '{{.Config.User}}') $(docker run --rm "ff-backend:$tag" node --version)"
 check "with its production dependencies only: TypeScript, which turns inline code into the JavaScript an export gives Lambda, but no ts-node, Jest or Nest CLI" \
   "node_modules/typescript" \

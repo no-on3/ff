@@ -1,102 +1,62 @@
 # Vulnerabilities hack/ci.sh's image scans accept, each in the one binary or package named, with why, and until when:
 # from expired_at on, the scan reports it again. Anything else, anywhere, fails the scan.
 vulnerabilities:
-  - id: CVE-2026-78661
+  - id: CVE-2026-97044
+    paths: [usr/bin/caddy]
+    statement: >-
+      Caddy 2.11.7 as the console's, the admin app's, the status page's and the edge's images build it, with Go 1.26.10 and x/net v0.62.0: converting a long, invalid Unicode hostname to ASCII spends CPU without bound. Caddy converts the names it is asked for, the edge's from anyone: CPU at most, nothing read or changed. Go 1.26.12 and x/net v0.64.0 fix it, both released on 2026-12-08: accepted until they are two weeks old, on 2026-12-22, when the images build Caddy with them.
+    expired_at: 2026-12-22
+  - id: CVE-2026-97047
+    paths: [usr/bin/caddy]
+    statement: >-
+      Caddy 2.11.7 as the console's, the admin app's, the status page's and the edge's images build it, with Go 1.26.10 and x/net v0.62.0: a backend answering with a great many trailers costs the server CPU in removing their duplicates. Only the edge proxies, and only to FF's backend, console and admin app, which send no trailers: CPU at most. Go 1.26.12 and x/net v0.64.0 fix it, both released on 2026-12-08: accepted until they are two weeks old, on 2026-12-22, when the images build Caddy with them.
+    expired_at: 2026-12-22
+  - id: CVE-2026-97048
+    paths: [usr/bin/caddy]
+    statement: >-
+      Caddy 2.11.7 as the console's, the admin app's, the status page's and the edge's images build it, with Go 1.26.10 and x/net v0.62.0: a Content-Type or Content-Disposition header with a great many RFC 2231 continuations costs memory where it is parsed. Caddy reads the headers of whatever it is sent, the edge's from anyone: memory at most, within the container's limit, nothing read or changed. Go 1.26.12 fixes it, released on 2026-12-08: accepted until it is two weeks old, on 2026-12-22, when the images build Caddy with it.
+    expired_at: 2026-12-22
+  - id: CVE-2026-97049
+    paths: [usr/bin/caddy]
+    statement: >-
+      Caddy 2.11.7 as the console's, the admin app's, the status page's and the edge's images build it, with Go 1.26.10 and x/net v0.62.0: a long Content-Disposition header stays whole in memory while only its field and file name count against the parser's limits. Caddy reads the headers of whatever it is sent, the edge's from anyone: memory at most, within the container's limit, nothing read or changed. Go 1.26.12 fixes it, released on 2026-12-08: accepted until it is two weeks old, on 2026-12-22, when the images build Caddy with it.
+    expired_at: 2026-12-22
+  - id: CVE-2026-97053
+    paths: [usr/bin/caddy]
+    statement: >-
+      Caddy 2.11.7 as the console's, the admin app's, the status page's and the edge's images build it, with Go 1.26.10 and x/net v0.62.0: a client that sends plain HTTP through an https:// proxy may later send an HTTPS request to the proxy instead of its target. Caddy's clients, the edge's proxy and its certificates' ACME client, use no proxy here: no Caddyfile sets one, nor the containers' environment. Go 1.26.12 fixes it, released on 2026-12-08: accepted until it is two weeks old, on 2026-12-22, when the images build Caddy with it.
+    expired_at: 2026-12-22
+  - id: CVE-2026-97044
     paths: [usr/local/bin/wal-g]
     statement: >-
-      WAL-G v3.0.9, the latest release (2026-08-20), was built with golang.org/x/net v0.58.0: a denial of service in x/net/html's parser. Here WAL-G reaches the second site's S3 and serves nothing, parsing no HTML: accepted, as its other advisories are, until a release built with v0.62.0 or newer, or WAL-G built from source with it (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
-    expired_at: 2026-11-20
-  - id: CVE-2026-85091
-    purls: [pkg:apk/alpine/zlib@1.3.2-r0]
-    statement: >-
-      Alpine's zlib 1.3.2-r0 in the backend's image (node:24.21.0-alpine3.24) and the cache's (valkey/valkey:9.1.2-alpine3.24): a heap overflow in gz_vacate, one of zlib's gzFile functions, which read and write .gz files. In the backend's, apk alone links it, and apk never runs once built (Node.js carries its own zlib); in the cache's, Alpine's Node.js links it for the agent, which compresses nothing, and Node.js's zlib module calls deflate and inflate, never a gzFile: nothing reaches it. Fixed in 1.3.2-r1, in alpine:3.24.3, which the images on plain Alpine moved to; Alpine's repository has 1.4-r0 now (2026-11-06), two weeks old on 2026-11-20, and Node.js's image with the fix, node:24.22.2-alpine3.24 (2026-11-05), on 2026-11-19: one or the other then.
-    expired_at: 2026-11-20
-  - id: CVE-2026-85091
-    purls: [pkg:deb/debian/zlib1g@1.3.dfsg+really1.3.1-1+b1]
-    statement: >-
-      Debian's zlib1g 1:1.3.dfsg+really1.3.1-1+b1 in the runtimes' images (node:24-trixie-slim, python:3.13-slim): a heap overflow in gz_vacate when gzprintf follows a stalled write, one of zlib's gzFile functions, which write .gz files. Node.js carries its own zlib, and Python's zlib and gzip modules call deflate and inflate, never a gzFile: only a customer's own native module that writes .gz files through the system's zlib could reach it, inside that customer's sandbox. Accepted, not shown harmless, until the fix, 1:1.3.dfsg+really1.3.1-1+deb13u1 (Debian's security archive, 2026-11-07), is two weeks old on 2026-11-21: the runtimes' images upgrade zlib1g then, unless their base images carry it. CVE-2026-76844 is the same package's, beside it.
-    expired_at: 2026-11-21
-  - id: CVE-2026-76844
-    purls: [pkg:deb/debian/zlib1g@1.3.dfsg+really1.3.1-1+b1]
-    statement: >-
-      Debian's zlib1g 1:1.3.dfsg+really1.3.1-1+b1 in the runtimes' images: a heap overflow when a gzFile write follows one whose write() failed. As CVE-2026-85091 beside it, in zlib's gzFile functions, which Node.js's and Python's zlib never call: accepted, not shown harmless, until the same fix is two weeks old on 2026-11-21.
-    expired_at: 2026-11-21
-  - id: CVE-2026-111943
+      WAL-G v3.0.11, the latest release (2026-12-02), was built with Go 1.27.4 and x/net v0.63.0, which Go 1.27.5 and x/net v0.64.0 fix (2026-12-08). Converting a long, invalid Unicode hostname to ASCII spends CPU without bound; WAL-G converts only the S3 endpoint its settings name: accepted, not shown harmless, until a release built with them, or WAL-G built from source with them (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
+    expired_at: 2027-01-17
+  - id: CVE-2026-97047
     paths: [usr/local/bin/wal-g]
     statement: >-
-      WAL-G v3.0.9, the latest release (2026-08-20), was built with Go 1.25.11: crypto/x509 may accept a chain through untrusted intermediates, a man in the middle of its TLS to the second site's S3. What it sends there is encrypted and authenticated with libsodium before it leaves the server (WALG_LIBSODIUM_KEY), so such a man reads nothing, and a backup changed on the way fails at its restore, which the monthly drill runs: accepted, not shown harmless, until a release built with Go 1.26.10 or newer, or WAL-G built from source with it (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
-    expired_at: 2026-11-20
-  - id: CVE-2026-84304
+      WAL-G v3.0.11, the latest release (2026-12-02), was built with Go 1.27.4 and x/net v0.63.0, which Go 1.27.5 and x/net v0.64.0 fix (2026-12-08). A backend answering with a great many trailers costs a server CPU; WAL-G serves and proxies nothing: accepted, not shown harmless, until a release built with them, or WAL-G built from source with them (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
+    expired_at: 2027-01-17
+  - id: CVE-2026-97048
     paths: [usr/local/bin/wal-g]
     statement: >-
-      WAL-G v3.0.9, the latest release (2026-08-20), was built with Go 1.25.11 and gRPC 1.83.0. Here it only talks to the second site's S3, over TLS, and serves nothing, which narrows what these reach: accepted, not shown harmless, until a release built with Go 1.26.6 or newer, or WAL-G built from source with it (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
-    expired_at: 2026-11-20
-  - id: CVE-2026-84445
+      WAL-G v3.0.11, the latest release (2026-12-02), was built with Go 1.27.4 and x/net v0.63.0, which Go 1.27.5 and x/net v0.64.0 fix (2026-12-08). A Content-Type or Content-Disposition header with a great many RFC 2231 continuations costs memory where it is parsed; only the second site's S3 sends WAL-G headers, over TLS: accepted, not shown harmless, until a release built with them, or WAL-G built from source with them (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
+    expired_at: 2027-01-17
+  - id: CVE-2026-97049
     paths: [usr/local/bin/wal-g]
     statement: >-
-      WAL-G v3.0.9, the latest release (2026-08-20), was built with Go 1.25.11 and gRPC 1.83.0. Here it only talks to the second site's S3, over TLS, and serves nothing, which narrows what these reach: accepted, not shown harmless, until a release built with Go 1.26.6 or newer, or WAL-G built from source with it (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
-    expired_at: 2026-11-20
-  - id: CVE-2026-33818
+      WAL-G v3.0.11, the latest release (2026-12-02), was built with Go 1.27.4 and x/net v0.63.0, which Go 1.27.5 and x/net v0.64.0 fix (2026-12-08). A long Content-Disposition header stays whole in memory while only its field and file name count against the parser's limits; only the second site's S3 sends WAL-G headers, over TLS: accepted, not shown harmless, until a release built with them, or WAL-G built from source with them (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
+    expired_at: 2027-01-17
+  - id: CVE-2026-97050
     paths: [usr/local/bin/wal-g]
     statement: >-
-      WAL-G v3.0.9, the latest release (2026-08-20), was built with Go 1.25.11 and gRPC 1.83.0. Here it only talks to the second site's S3, over TLS, and serves nothing, which narrows what these reach: accepted, not shown harmless, until a release built with Go 1.26.6 or newer, or WAL-G built from source with it (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
-    expired_at: 2026-11-20
-  - id: CVE-2026-39821
+      WAL-G v3.0.11, the latest release (2026-12-02), was built with Go 1.27.4 and x/net v0.63.0, which Go 1.27.5 and x/net v0.64.0 fix (2026-12-08). A crafted JSON document costs CPU and memory in encoding/json's errors; WAL-G decodes only what it wrote to the second site's S3 itself, its backups' sentinels: accepted, not shown harmless, until a release built with them, or WAL-G built from source with them (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
+    expired_at: 2027-01-17
+  - id: CVE-2026-97053
     paths: [usr/local/bin/wal-g]
     statement: >-
-      WAL-G v3.0.9, the latest release (2026-08-20), was built with Go 1.25.11 and gRPC 1.83.0. Here it only talks to the second site's S3, over TLS, and serves nothing, which narrows what these reach: accepted, not shown harmless, until a release built with Go 1.26.6 or newer, or WAL-G built from source with it (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
-    expired_at: 2026-11-20
-  - id: CVE-2026-39822
-    paths: [usr/local/bin/wal-g]
-    statement: >-
-      WAL-G v3.0.9, the latest release (2026-08-20), was built with Go 1.25.11 and gRPC 1.83.0. Here it only talks to the second site's S3, over TLS, and serves nothing, which narrows what these reach: accepted, not shown harmless, until a release built with Go 1.26.6 or newer, or WAL-G built from source with it (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
-    expired_at: 2026-11-20
-  - id: CVE-2026-56853
-    paths: [usr/local/bin/wal-g]
-    statement: >-
-      WAL-G v3.0.9, the latest release (2026-08-20), was built with Go 1.25.11 and gRPC 1.83.0. Here it only talks to the second site's S3, over TLS, and serves nothing, which narrows what these reach: accepted, not shown harmless, until a release built with Go 1.26.6 or newer, or WAL-G built from source with it (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
-    expired_at: 2026-11-20
-  - id: CVE-2026-56858
-    paths: [usr/local/bin/wal-g]
-    statement: >-
-      WAL-G v3.0.9, the latest release (2026-08-20), was built with Go 1.25.11 and gRPC 1.83.0. Here it only talks to the second site's S3, over TLS, and serves nothing, which narrows what these reach: accepted, not shown harmless, until a release built with Go 1.26.6 or newer, or WAL-G built from source with it (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
-    expired_at: 2026-11-20
-  - id: CVE-2026-56859
-    paths: [usr/local/bin/wal-g]
-    statement: >-
-      WAL-G v3.0.9, the latest release (2026-08-20), was built with Go 1.25.11 and gRPC 1.83.0. Here it only talks to the second site's S3, over TLS, and serves nothing, which narrows what these reach: accepted, not shown harmless, until a release built with Go 1.26.6 or newer, or WAL-G built from source with it (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
-    expired_at: 2026-11-20
-  - id: CVE-2026-56860
-    paths: [usr/local/bin/wal-g]
-    statement: >-
-      WAL-G v3.0.9, the latest release (2026-08-20), was built with Go 1.25.11 and gRPC 1.83.0. Here it only talks to the second site's S3, over TLS, and serves nothing, which narrows what these reach: accepted, not shown harmless, until a release built with Go 1.26.6 or newer, or WAL-G built from source with it (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
-    expired_at: 2026-11-20
-  - id: CVE-2026-56862
-    paths: [usr/local/bin/wal-g]
-    statement: >-
-      WAL-G v3.0.9, the latest release (2026-08-20), was built with Go 1.25.11 and gRPC 1.83.0. Here it only talks to the second site's S3, over TLS, and serves nothing, which narrows what these reach: accepted, not shown harmless, until a release built with Go 1.26.6 or newer, or WAL-G built from source with it (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
-    expired_at: 2026-11-20
-  - id: CVE-2026-78667
-    paths: [usr/local/bin/wal-g]
-    statement: >-
-      WAL-G v3.0.9, the latest release (2026-08-20), was built with Go 1.25.11 and gRPC 1.83.0. Here it only talks to the second site's S3, over TLS, and serves nothing, which narrows what these reach: accepted, not shown harmless, until a release built with Go 1.26.6 or newer, or WAL-G built from source with it (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
-    expired_at: 2026-11-20
-  - id: CVE-2026-78669
-    paths: [usr/local/bin/wal-g]
-    statement: >-
-      WAL-G v3.0.9, the latest release (2026-08-20), was built with Go 1.25.11 and gRPC 1.83.0. Here it only talks to the second site's S3, over TLS, and serves nothing, which narrows what these reach: accepted, not shown harmless, until a release built with Go 1.26.6 or newer, or WAL-G built from source with it (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
-    expired_at: 2026-11-20
-  - id: CVE-2026-97031
-    paths: [usr/local/bin/wal-g]
-    statement: >-
-      WAL-G v3.0.9, the latest release (2026-08-20), was built with Go 1.25.11 and gRPC 1.83.0. Here it only talks to the second site's S3, over TLS, and serves nothing, which narrows what these reach: accepted, not shown harmless, until a release built with Go 1.26.6 or newer, or WAL-G built from source with it (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
-    expired_at: 2026-11-20
+      WAL-G v3.0.11, the latest release (2026-12-02), was built with Go 1.27.4 and x/net v0.63.0, which Go 1.27.5 and x/net v0.64.0 fix (2026-12-08). A client that sends plain HTTP through an https:// proxy may later send an HTTPS request to the proxy instead of its target; WAL-G uses no proxy here: accepted, not shown harmless, until a release built with them, or WAL-G built from source with them (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
+    expired_at: 2027-01-17
   - id: CVE-2021-38599
     paths: [usr/local/bin/wal-g]
     statement: >-
       Fixed in WAL-G 1.1; the binary reports a pseudo-version (v0.0.0-2026...), which the scanner reads as older.
-  - id: CVE-2026-116587
-    paths: [usr/local/bin/wal-g]
-    statement: >-
-      WAL-G v3.0.9, the latest release (2026-08-20), was built with go-jose v4.1.4: a JWK with crafted RSA parameters makes its parser spend unbounded work. Here WAL-G reaches the second site's S3 with an access key, never a JWK, and serves nothing: accepted, not shown harmless, until a release built with go-jose 4.1.6 or newer, or WAL-G built from source with it (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
-    expired_at: 2026-11-20
