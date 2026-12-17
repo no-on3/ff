@@ -15,6 +15,8 @@ secrets=$home/secrets
 proxy=/data/proxy
 # FF's names on this server, as the edge's settings give them (k8s/edge.env): api.<domain> and the others.
 domain="$(sed -n 's/^FF_API_HOST=api\.//p' "$src/deploy/dev-server/k8s/edge.env")"
+# FF's website is at the domain above: its www, and its bare name, which the proxy sends on to www (www/README.md).
+parent_domain="${domain#*.}"
 version="${FF_VERSION:?the tag of the images, such as the commit}"
 admin_allow="${FF_ADMIN_ALLOW:?the addresses, space apart, that reach the admin app and the administration of Keycloak}"
 # What the development cluster runs (hack/k8s/env.sh, hack/k8s/gvisor-up.sh): this server runs what was tested.
@@ -372,7 +374,8 @@ echo "  $operator has the realm role ff-operator"
 
 step "FF's route in the server's own proxy ($proxy/sites/ff.caddy)"
 root="$(kubectl -n ff-edge exec deploy/ff-edge -- cat /data/caddy/pki/authorities/local/root.crt | openssl x509 -outform der | base64 -w0)"
-sed -e "s|@DOMAIN@|$domain|g" -e "s|@EDGE_ADDRESS@|$edge_address|" -e "s|@EDGE_ROOT@|$root|" "$src/deploy/dev-server/ff.caddy" >"$work/ff.caddy"
+sed -e "s|@DOMAIN@|$domain|g" -e "s|@PARENT_DOMAIN@|$parent_domain|g" -e "s|@EDGE_ADDRESS@|$edge_address|" -e "s|@EDGE_ROOT@|$root|" \
+  "$src/deploy/dev-server/ff.caddy" >"$work/ff.caddy"
 if cmp -s "$work/ff.caddy" "$proxy/sites/ff.caddy"; then
   echo "  unchanged"
 else
@@ -389,14 +392,14 @@ else
 fi
 
 step "every hostname, through the server's proxy, as from the internet"
-# Let's Encrypt's certificates for the ten fixed names, which the proxy asks for once it has the route: a minute
+# Let's Encrypt's certificates for the twelve fixed names, which the proxy asks for once it has the route: a minute
 # or so the first time. Checked against the system's roots alone. Each name needs its record in the DNS (README.md).
-# The status page answers once its own step has started its web server, and the downloads site once its account has
-# it (README.md); the proxy has their certificates before.
-for name in api console admin login s3 sqs email lambda status get; do
+# The status page answers once its own step has started its web server, and the downloads site and the website once
+# their account has them (README.md); the proxy has their certificates before.
+for host in {api,console,admin,login,s3,sqs,email,lambda,status,get}."$domain" "www.$parent_domain" "$parent_domain"; do
   for i in $(seq 1 60); do
-    curl -s -o /dev/null --cacert /etc/ssl/certs/ca-certificates.crt --resolve "$name.$domain:443:127.0.0.1" "https://$name.$domain/" && break
-    [ "$i" -lt 60 ] || fail "no certificate from Let's Encrypt for $name.$domain after 3 minutes: the proxy's log says why (docker compose --project-directory $proxy logs caddy)"
+    curl -s -o /dev/null --cacert /etc/ssl/certs/ca-certificates.crt --resolve "$host:443:127.0.0.1" "https://$host/" && break
+    [ "$i" -lt 60 ] || fail "no certificate from Let's Encrypt for $host after 3 minutes: the proxy's log says why (docker compose --project-directory $proxy logs caddy)"
     sleep 3
   done
 done
@@ -433,6 +436,8 @@ check "customers' mail's SES endpoint: SES's refusal of an unsigned request" "40
   "$(at "email.$domain" /v2/email/account) $(header x-amzn-errortype | cut -d: -f1)"
 check "Lambda's endpoint: Lambda's refusal of an unsigned request" "403 MissingAuthenticationTokenException" \
   "$(at "lambda.$domain" /2015-03-31/functions/) $(header x-amzn-errortype)"
+check "FF's website: its bare name sends its callers to www, with their path" "301 https://www.$parent_domain/pricing" \
+  "$(at "$parent_domain" /pricing) $(header location)"
 echo "server.sh: $passed checks passed; FF $version is up at https://console.$domain"
 
 step "ff, built here as one static binary, which the smoke test deploys a template with"

@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FF: AWS-compatible serverless, paid in dinars</title>
+    <meta
+      name="description"
+      content="Run Node.js and Python functions with Lambda's handler, with S3, SQS, SES and PostgreSQL beside them. AWS's prices in TND, paid by bank transfer."
+    />
+    <link rel="canonical" href="https://www.ffunc.cloud/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://www.ffunc.cloud/" />
+    <meta property="og:title" content="FF: AWS-compatible serverless, paid in dinars" />
+    <meta
+      property="og:description"
+      content="Lambda's handler, S3, SQS, SES and PostgreSQL, at AWS's prices in TND, paid by bank transfer. One command takes your app to AWS."
+    />
+    <meta property="og:image" content="https://www.ffunc.cloud/assets/og.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#f6f6f8" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="preload" href="assets/fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="assets/site.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to the content</a>
+
+    <header class="nav">
+      <div class="container">
+        <a class="brand" href="/" aria-label="FF, home">
+          <span class="mark" aria-hidden="true">ff</span>
+          FF
+        </a>
+        <ul class="nav-links">
+          <li><a href="#services">Services</a></li>
+          <li><a href="#pricing">Pricing</a></li>
+          <li><a href="#aws">Moving to AWS</a></li>
+          <li><a href="#questions">Questions</a></li>
+        </ul>
+        <div class="nav-actions">
+          <a class="nav-signin" href="https://console.dev.ffunc.cloud/">Sign in</a>
+          <a class="btn btn-primary btn-small" href="mailto:hello@ffunc.cloud?subject=An%20account%20on%20FF&amp;body=Name%20and%20company%3A%20%0D%0AWhat%20you%27d%20like%20to%20run%20on%20FF%3A%20">Ask for access</a>
+        </div>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero">
+        <div class="container">
+          <div>
+            <p class="pill"><b>Beta</b> We approve each account by hand</p>
+            <h1>AWS-compatible serverless, paid in dinars</h1>
+            <p class="lead">
+              Deploy Node.js and Python functions with Lambda's handler, and reach buckets, queues and e-mail with the AWS
+              SDKs you already use. You pay AWS's prices in TND, by bank transfer. When you want to move to AWS, one command
+              packs your app for it.
+            </p>
+            <div class="actions">
+              <a class="btn btn-primary" href="mailto:hello@ffunc.cloud?subject=An%20account%20on%20FF&amp;body=Name%20and%20company%3A%20%0D%0AWhat%20you%27d%20like%20to%20run%20on%20FF%3A%20">
+                Ask for access
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+              </a>
+              <a class="btn btn-secondary" href="#start">Install ff</a>
+            </div>
+            <p class="note"><strong>Free every month:</strong> 1 million requests and 400,000 GB-seconds. No card needed.</p>
+          </div>
+
+          <div class="hero-art">
+            <img class="map" src="assets/tunisia.svg" alt="" width="242" height="512" />
+            <figure class="code-card">
+              <figcaption class="code-head">handler.mjs <span class="tag">Runs on FF and on Lambda</span></figcaption>
+<pre><code><span class="k">import</span> { S3Client, PutObjectCommand }
+  <span class="k">from</span> <span class="s">"@aws-sdk/client-s3"</span>;
+
+<span class="k">const</span> s3 = <span class="k">new</span> <span class="f">S3Client</span>({});
+
+<span class="k">export const</span> <span class="f">handler</span> = <span class="k">async</span> (event) =&gt; {
+  <span class="k">const</span> order = JSON.<span class="f">parse</span>(event.body);
+  <span class="k">await</span> s3.<span class="f">send</span>(<span class="k">new</span> <span class="f">PutObjectCommand</span>({
+    Bucket: process.env.RECEIPTS_BUCKET,
+    Key: <span class="s">`orders/${order.id}.json`</span>,
+    Body: event.body,
+  }));
+  <span class="k">return</span> { statusCode: <span class="p">201</span> };
+};</code></pre>
+            </figure>
+            <div class="price-card">
+              <p class="title">Prices in TND</p>
+              <dl>
+                <div class="row">
+                  <dt>Requests</dt>
+                  <dd>0.6016 <small>per million</small></dd>
+                </div>
+                <div class="row">
+                  <dt>Running time</dt>
+                  <dd>0.00005013 <small>per GB-s</small></dd>
+                </div>
+                <div class="row free">
+                  <dt>Free each month</dt>
+                  <dd>1M <small>and</small> 400,000 <small>GB-s</small></dd>
+                </div>
+              </dl>
+              <p>AWS Lambda's US East prices, at the Central Bank of Tunisia's rate.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="tools" aria-label="Tools that work with FF">
+        <div class="container">
+          <p>Works with what you use today</p>
+          <ul>
+            <li>AWS CLI</li>
+            <li>AWS SDKs</li>
+            <li>boto3</li>
+            <li>SAM templates</li>
+            <li>Terraform</li>
+            <li>OpenTofu</li>
+            <li>GitHub Actions</li>
+            <li>GitLab CI</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="section" id="pricing">
+        <div class="container">
+          <p class="eyebrow">Paid in dinars</p>
+          <h2>AWS's prices, in dinars. <span class="soft">The same free tier, every month.</span></h2>
+          <p class="intro">
+            You pay what AWS Lambda charges, converted at the Central Bank of Tunisia's rate, measured in Lambda's own units:
+            requests, and gigabyte-seconds of running time.
+          </p>
+          <dl class="numbers">
+            <div class="free">
+              <dt>Requests free each month</dt>
+              <dd>1,000,000</dd>
+            </div>
+            <div class="free">
+              <dt>GB-seconds free each month</dt>
+              <dd>400,000</dd>
+            </div>
+            <div>
+              <dt>Per million requests after that</dt>
+              <dd>0.6016<small>TND</small></dd>
+            </div>
+            <div>
+              <dt>Per GB-second after that</dt>
+              <dd>0.00005013<small>TND</small></dd>
+            </div>
+          </dl>
+          <div class="columns">
+            <p>
+              <strong>You buy credit in advance, by bank transfer.</strong> The console's Billing page gives you a pro-forma with
+              19% VAT and a reference to put on your transfer, and we credit your account when the transfer arrives. Each month
+              you bought credit, you get an invoice in French.
+            </p>
+            <p>
+              <strong>The rest of your app is priced the same way.</strong> Buckets, queues, databases, caches and e-mail follow
+              AWS's price lists too. A price book never changes once it has started, so a past month keeps its prices.
+            </p>
+          </div>
+          <p class="fineprint">The current book: AWS's US East prices at 3.0080 TND per US dollar, the Central Bank of Tunisia's rate of 14 October 2026.</p>
+        </div>
+      </section>
+
+      <section class="section" id="services">
+        <div class="container">
+          <p class="eyebrow">Building blocks</p>
+          <h2>The services your app needs, <span class="soft">each with its AWS counterpart.</span></h2>
+          <p class="intro">
+            Functions, buckets, queues and e-mail speak Lambda's, S3's, SQS's and SES's APIs, so the AWS SDKs and the AWS CLI
+            reach them with only the endpoint changed. Inside a function, FF sets the endpoint for you:
+            <code>new S3Client({})</code> and <code>boto3.client("s3")</code> work as they are.
+          </p>
+          <div class="blocks">
+            <div class="group">
+              <div>
+                <h3>Run code</h3>
+                <p>Node.js 24, in TypeScript or JavaScript, and Python 3.13.</p>
+              </div>
+              <ul class="items">
+                <li>
+                  <span class="name">Functions <span class="as">Lambda</span></span>
+                  <p>Lambda's handler, events, errors and log lines. They scale to zero when idle.</p>
+                </li>
+                <li>
+                  <span class="name">Function URLs <span class="as">Lambda function URLs</span></span>
+                  <p>A web address for any function, on your own domain if you like, with HTTPS.</p>
+                </li>
+                <li>
+                  <span class="name">Schedules <span class="as">EventBridge</span></span>
+                  <p><code>rate(5 minutes)</code> or <code>cron(0 2 * * ? *)</code>, each run retried if it fails.</p>
+                </li>
+                <li>
+                  <span class="name">Calls that don't wait <span class="as">Lambda async invoke</span></span>
+                  <p>Answered with 202 at once, retried as Lambda retries them, sent on to a destination.</p>
+                </li>
+              </ul>
+            </div>
+            <div class="group">
+              <div>
+                <h3>Store files</h3>
+                <p>Your access keys, signed as AWS signs them.</p>
+              </div>
+              <ul class="items">
+                <li>
+                  <span class="name">Buckets <span class="as">S3</span></span>
+                  <p>Signature Version 4, presigned links, and events that call a function or fill a queue.</p>
+                </li>
+                <li>
+                  <span class="name">Static sites <span class="as">S3 website hosting</span></span>
+                  <p><code>ff sites deploy</code> uploads your build. Your own domain, with HTTPS.</p>
+                </li>
+              </ul>
+            </div>
+            <div class="group">
+              <div>
+                <h3>Send messages</h3>
+                <p>Between your functions, and to your users.</p>
+              </div>
+              <ul class="items">
+                <li>
+                  <span class="name">Queues <span class="as">SQS</span></span>
+                  <p>Standard queues with dead-letter queues, read by your functions in batches.</p>
+                </li>
+                <li>
+                  <span class="name">E-mail <span class="as">SES v2</span></span>
+                  <p>Your domain proved with DKIM, bounces and complaints kept in a suppression list.</p>
+                </li>
+              </ul>
+            </div>
+            <div class="group">
+              <div>
+                <h3>Keep data</h3>
+                <p>On servers kept apart from the functions' cluster.</p>
+              </div>
+              <ul class="items">
+                <li>
+                  <span class="name">PostgreSQL 18 <span class="as">RDS for PostgreSQL</span></span>
+                  <p>TLS only. Its connection string is shown once and set on your functions for you. The first GB-month is free.</p>
+                </li>
+                <li>
+                  <span class="name">Caches <span class="as">ElastiCache for Valkey</span></span>
+                  <p>A Valkey of your own, behind TLS and a password, reachable from your functions.</p>
+                </li>
+              </ul>
+            </div>
+            <div class="group">
+              <div>
+                <h3>Watch it run</h3>
+                <p>From the console, or from <code>ff</code>.</p>
+              </div>
+              <ul class="items">
+                <li>
+                  <span class="name">Logs <span class="as">CloudWatch Logs</span></span>
+                  <p>Searched by phrase or by call, or followed live as they come.</p>
+                </li>
+                <li>
+                  <span class="name">Metrics and alarms <span class="as">CloudWatch</span></span>
+                  <p>Named as CloudWatch names them, with alarms on your balance too.</p>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="band" id="aws">
+        <div class="container">
+          <div class="band-grid">
+            <div>
+              <p class="eyebrow">No lock-in</p>
+              <h2>When you outgrow FF, <span class="soft">take your app to AWS.</span></h2>
+              <p class="intro">
+                <code>ff export</code> writes what the move needs into one folder: a SAM template of your stack, the same stack
+                for Terraform, each function's code as Lambda runs it, and <code>MIGRATION.md</code>, a runbook that moves your
+                data first, then your queues, then your functions.
+              </p>
+            </div>
+            <div class="terminal">
+              <div class="terminal-head" aria-hidden="true"><span></span><span></span><span></span></div>
+<pre><code><span class="c">$</span> <span class="f">ff export</span> ./to-aws
+<span class="c">$</span> <span class="f">ls</span> -1F to-aws
+MIGRATION.md
+code/
+cost-estimate.md
+data/
+secrets.template.env
+template.yaml
+terraform/</code></pre>
+            </div>
+          </div>
+          <ul class="leaves">
+            <li>
+              <code>ff doctor</code>
+              <p>Reads your code and your template, and names what works on FF but not on Lambda.</p>
+            </li>
+            <li>
+              <code>ff usage --aws</code>
+              <p>Estimates what your last three months would have cost on AWS, line by line.</p>
+            </li>
+            <li>
+              <code>ScheduleState</code>
+              <p>Your schedules stay off on AWS until you switch them on, so nothing runs twice.</p>
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="section" id="start">
+        <div class="container">
+          <p class="eyebrow">From your terminal</p>
+          <h2>Four commands to your first function</h2>
+          <ol class="steps">
+            <li>
+              <div>
+                <h3>Install ff</h3>
+                <p>One binary for Linux, macOS and Windows. The script checks its SHA-256, and its signature when minisign is installed.</p>
+              </div>
+<pre class="cmd"><code><span class="p">$ </span>curl -fsSL https://get.dev.ffunc.cloud/install.sh | sh
+<span class="c"># Windows, in PowerShell</span>
+<span class="p">&gt; </span>irm https://get.dev.ffunc.cloud/install.ps1 | iex</code></pre>
+            </li>
+            <li>
+              <div>
+                <h3>Log in</h3>
+                <p>It opens your browser, shows a code, and waits while you approve this device.</p>
+              </div>
+<pre class="cmd"><code><span class="p">$ </span>ff login</code></pre>
+            </li>
+            <li>
+              <div>
+                <h3>Write and deploy</h3>
+                <p><code>ff init</code> writes a function's folder with Lambda's handler. <code>ff deploy</code> creates the function, or updates what changed.</p>
+              </div>
+<pre class="cmd"><code><span class="p">$ </span>ff init hello --runtime nodejs
+<span class="p">$ </span>ff deploy hello</code></pre>
+            </li>
+          </ol>
+          <p class="after-steps">
+            <code>ff init --list</code> names the templates: a REST API, a cron job, a queue worker, a site with its API, image
+            thumbnails, and payments through Konnect. <code>ff local start template.yaml</code> runs the whole app on your laptop,
+            in Docker, as FF runs it.
+          </p>
+        </div>
+      </section>
+
+      <section class="section" id="operations">
+        <div class="container">
+          <p class="eyebrow">Operations</p>
+          <h2>Logs, alarms and sandboxes <span class="soft">from the first deploy.</span></h2>
+          <div class="grid">
+            <div>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="1.5" /><path d="M2 19h20" /></svg>
+              <p><strong>Your laptop runs what FF runs.</strong> <code>ff local start</code> starts your template's functions, queues, buckets, sites, schedules and mail in Docker.</p>
+            </div>
+            <div>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 10h10M4 14h16M4 18h8" /></svg>
+              <p><strong>Logs you can follow live.</strong> Search a function's logs by phrase or by call, or tail them with <code>ff logs</code>.</p>
+            </div>
+            <div>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15Z" /><path d="M10 20.5a2 2 0 0 0 4 0" /></svg>
+              <p><strong>Alarms on errors and on money.</strong> Set CloudWatch-style alarms on any metric or on your balance, and get them by e-mail or signed webhook.</p>
+            </div>
+            <div>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2" /><circle cx="6" cy="18" r="2" /><circle cx="18" cy="9" r="2" /><path d="M6 8v8M18 11a5 5 0 0 1-5 5H8" /></svg>
+              <p><strong>Deploys from your CI.</strong> Ready-made jobs for GitHub Actions and GitLab CI run <code>ff deploy</code> at each push to your main branch.</p>
+            </div>
+            <div>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 19 6v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6Z" /><path d="m9 12 2 2 4-4" /></svg>
+              <p><strong>Sandboxed with gVisor.</strong> Your functions run in gVisor, in a namespace of your account's whose network policy denies everything by default.</p>
+            </div>
+            <div>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3" /><path d="M3 20a6 6 0 0 1 12 0M16 5a3 3 0 0 1 0 6M21 20a6 6 0 0 0-4-5.6" /></svg>
+              <p><strong>A team with roles.</strong> Invite owners, developers and viewers, give scripts API keys limited to scopes, and read the audit log of who changed what.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="questions">
+        <div class="container faq">
+          <div>
+            <p class="eyebrow">Questions</p>
+            <h2>Before you start</h2>
+          </div>
+          <div class="faq-list">
+            <details>
+              <summary>How do I pay?</summary>
+              <p>
+                With credit you buy in advance. The console's Billing page gives you a pro-forma: the amount, 19% VAT, our bank
+                account and a reference for your transfer's label. We credit your account when the transfer arrives. If you
+                withhold tax at source, send us the certificate and we credit that share too. Cards aren't supported yet.
+              </p>
+            </details>
+            <details>
+              <summary>What happens when my credit runs out?</summary>
+              <p>
+                Calls go on down to a small negative balance, then for a grace period, then stop until credit arrives. Owners get
+                e-mails before that, at the levels they choose, and the console shows a banner.
+              </p>
+            </details>
+            <details>
+              <summary>Does my Lambda code need changes?</summary>
+              <p>
+                No. FF calls <code>handler(event, context)</code> with Lambda's events, and inside a function the AWS SDKs reach
+                FF's buckets, queues and e-mail as they are. <code>ff doctor</code> names the few things that differ.
+              </p>
+            </details>
+            <details>
+              <summary>Can I deploy a SAM template?</summary>
+              <p>
+                Yes, within FF's subset of SAM: <code>ff deploy template.yaml</code>. Run <code>ff doctor</code> on it first: it
+                names each piece FF wouldn't take.
+              </p>
+            </details>
+            <details>
+              <summary>How do I get an account?</summary>
+              <p>
+                During the beta, we open accounts one at a time. Write to <a href="mailto:hello@ffunc.cloud">hello@ffunc.cloud</a>
+                with what you'd like to run, and we'll reply with the next step.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <section class="section start">
+        <div class="container">
+          <h2>Your first million requests each month are free</h2>
+          <p class="intro">Accounts open on request during the beta. Once yours is open, deploy with <code>ff</code> or from the console.</p>
+          <div class="cards">
+            <a class="card primary" href="mailto:hello@ffunc.cloud?subject=An%20account%20on%20FF&amp;body=Name%20and%20company%3A%20%0D%0AWhat%20you%27d%20like%20to%20run%20on%20FF%3A%20">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="8" r="3.5" /><path d="M3.5 20a6.5 6.5 0 0 1 13 0M19 8v6M16 11h6" /></svg>
+              <strong>Ask for access</strong>
+              <span>Write to hello@ffunc.cloud.</span>
+            </a>
+            <a class="card" href="https://get.dev.ffunc.cloud/">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></svg>
+              <strong>Download ff</strong>
+              <span>Signed builds for Linux, macOS and Windows.</span>
+            </a>
+            <a class="card" href="https://status.dev.ffunc.cloud/">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l2-6 4 12 2-6h6" /></svg>
+              <strong>FF's status</strong>
+              <span>Every service, checked every minute.</span>
+            </a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="container">
+        <div>
+          <a class="brand" href="/" aria-label="FF, home"><span class="mark" aria-hidden="true">ff</span> FF</a>
+          <p>Serverless apps on AWS's APIs, billed in dinars.</p>
+        </div>
+        <div>
+          <h2>FF</h2>
+          <ul>
+            <li><a href="#services">Services</a></li>
+            <li><a href="#pricing">Pricing</a></li>
+            <li><a href="#aws">Moving to AWS</a></li>
+            <li><a href="#questions">Questions</a></li>
+          </ul>
+        </div>
+        <div>
+          <h2>Use FF</h2>
+          <ul>
+            <li><a href="https://console.dev.ffunc.cloud/">Console</a></li>
+            <li><a href="https://get.dev.ffunc.cloud/">Downloads</a></li>
+            <li><a href="https://status.dev.ffunc.cloud/">Status</a></li>
+          </ul>
+        </div>
+        <p class="legal">
+          © 2026 FF. Amazon Web Services, AWS, AWS Lambda, Amazon S3, Amazon SQS, Amazon SES, Amazon CloudWatch, Amazon
+          EventBridge and Amazon ElastiCache are trademarks of Amazon.com, Inc. or its affiliates. FF is not affiliated with
+          Amazon.
+        </p>
+      </div>
+    </footer>
+
+    <script>
+      // The bar at the top gets its hairline once the page scrolls under it.
+      const nav = document.querySelector(".nav");
+      const mark = () => nav.classList.toggle("scrolled", window.scrollY > 8);
+      mark();
+      window.addEventListener("scroll", mark, { passive: true });
+    </script>
+  </body>
+</html>

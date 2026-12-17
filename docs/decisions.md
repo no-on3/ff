@@ -5,6 +5,16 @@
 | **What this is** | Every decision you have made about FF, newest first: what you decided and what it means, what has already changed because of it (with the commits), and what still has to change (with the task that will do it) |
 | **How it is kept** | When you answer a plan's questions, a new section goes at the top of this log, and the plan's own table says "confirmed". The questions still waiting for you are at the end |
 
+## 2026-12-17: FF's website, and the development server's disk
+
+You said: "let's start with the landing page, create a landing page and deploy it while I setup a new key". The page went up first at the site host of a bucket of FF's own, then, once your new OVH key worked, at `ffunc.cloud`'s names, which had shown OVH's parking page. The same day, the server's data disk, busy at 100%, made FF's API answer 502 twice. Asked the four questions together, you took each recommendation.
+
+**85. FF's website at `www.ffunc.cloud`, the bare name sending its callers there.** ✅ Your answer: as recommended, both names. The page is [`www/`](../www/README.md), the site of the bucket `ff-www` in the downloads site's account, which FF serves as it serves a customer's site: `www` a CNAME to the site's host, the bare name an A record to the development server, whose proxy redirects it. OVH's parking records, `www`'s A and TXT, are gone; the MX and SPF records stay.
+- **Changed already:** the records, on 2026-12-17; the proxy's route, its file backed up first; `www/`, `ff.caddy`'s two blocks, and `server.sh`'s wait for their certificates and its check of the redirect.
+
+**86. The page asks for an account by e-mail, to `hello@ffunc.cloud`,** not through the console's sign-up. ✅ Your answer: as recommended, the address yours. The development server's console sends its e-mail to Mailpit alone: a visitor who signed up there would wait for a confirmation that never comes.
+- **Still to change:** the address at OVH, which you make. The console's sign-up on the page once the server sends e-mail.
+
 ## 2026-11-09: minisign's hash written by hand
 
 The minisign spike (M-01's part 5) found that `ff` has everything it needs to verify minisign's signatures except BLAKE2b, the hash minisign signs. The plan's D2 named the `blake2` crate for it; the spike's README recommended a BLAKE2b written from RFC 7693. Asked which ADR 0018 should choose, you answered the same day.
