@@ -38,8 +38,12 @@ import { HOUR_MS } from './rating-hours';
 import { reconcile, reconciled } from './reconciliation';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
-/** Next year: its books start in the future whenever the tests run, as the database requires of a new book. */
-const Y = new Date().getUTCFullYear() + 1;
+/**
+ * The year after next: its books start in the future whenever the tests run, as the database requires of a new book,
+ * and after those the migrations add from next month's first hour, which in December is next year's January 1st,
+ * the very hour the January below starts its own book.
+ */
+const Y = new Date().getUTCFullYear() + 2;
 const at = (iso: string) => new Date(`${Y}-${iso}Z`);
 const MINUTE = 60_000;
 const SETTLE = 33 * MINUTE;
