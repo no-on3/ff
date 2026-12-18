@@ -7,7 +7,7 @@ FF's own install on its development server, the one in Canada ([decision log](..
 The server has its own rules ([`/data/proxy/README.md`](#its-files) on the server). One Caddy at `/data/proxy` owns ports 80 and 443 for every project. Each project has its directory, `/data/<project>`, owned by the user `deploy`, and one route file, `/data/proxy/sites/<project>.caddy`. FF follows them:
 - **k3s** without its ingress (Traefik) or its load balancer (ServiceLB), and node ports on the loopback alone: nothing of the cluster's listens on the public address. Its data is on the data disk, `/data/kubernetes/k3s`, which it waits for at boot, as Docker waits for `/data/docker`: the disk is mounted with `nofail`, and Docker once started before it, on an empty folder. gVisor runs every function, as in production.
 - **The edge** has a fixed address in the cluster, `10.43.0.252`, and the route file `ff.caddy` sends FF's hostnames there. The server's proxy terminates the internet's TLS; the edge does everything else as in production, and believes the caller's address only from that proxy (`FF_EDGE_TRUSTED_PROXIES`).
-- **Beside the cluster,** in the Compose project `ff` (`/data/ff`): PostgreSQL for the backend and Keycloak, S3 (SeaweedFS), Mailpit, and the servers of customers' databases ([`deploy/data-db`](../data-db/README.md)), caches ([`deploy/cache`](../cache/README.md)) and mail ([`deploy/mail`](../mail/README.md)). Each listens on the Docker bridge's address (docker0's), which the cluster's pods reach and the internet doesn't. Customers' three servers are on a network of their own, `10.199.0.0/24`, each at a fixed address there, with Mailpit, to which the mail server hands every message. The cluster's DNS answers their names, `db`, `cache` and `mail`, with docker0's address. The status page's web server is there too, on the proxy's network alone, as the server's other projects' web containers are.
+- **Beside the cluster,** in the Compose project `ff` (`/data/ff`): PostgreSQL for the backend and Keycloak, S3 (SeaweedFS), Mailpit for FF's own mail ([below](#ffs-own-mail)), and the servers of customers' databases ([`deploy/data-db`](../data-db/README.md)), caches ([`deploy/cache`](../cache/README.md)) and mail ([`deploy/mail`](../mail/README.md)). Each listens on the Docker bridge's address (docker0's), which the cluster's pods reach and the internet doesn't. Customers' three servers are on a network of their own, `10.199.0.0/24`, each at a fixed address there, with a Mailpit of their own, to which the mail server hands every message. The cluster's DNS answers their names, `db`, `cache` and `mail`, with docker0's address. The status page's web server is there too, on the proxy's network alone, as the server's other projects' web containers are.
 - **The firewall:** pods may reach the node's API server (6443) and its kubelet (10250), and, at docker0's address, PostgreSQL, S3 and mail beside the cluster (5433, 8333, 1025), which their Services send to the host itself; nothing else of the node. Functions' NetworkPolicy opens none of those three: customers' database and cache servers alone, on their ports, at their fixed addresses. A function connects to docker0's address, and Docker sends the connection on to the server's own address, which is the one the cluster's firewall checks the policy against.
 
 | | Production ([`deploy/k8s`](../k8s/README.md)) | This server |
@@ -17,8 +17,8 @@ The server has its own rules ([`/data/proxy/README.md`](#its-files) on the serve
 | Function URLs, buckets and sites | A wildcard certificate each, by DNS | A wildcard each, from the proxy's own authority, whose root your browser must trust |
 | Customers' own domains | Certificates on demand, at the edge | Not routed: the proxy sends FF's names alone, the downloads site's and the website's among them ([below](#the-downloads-site)) |
 | PostgreSQL and S3 | Servers of their own, backed up to a second site | Containers beside the cluster, no backup |
-| Mail | A mail server | Mailpit: every e-mail kept on the server, none sent |
-| Customers' databases, caches and mail | Servers of their own ([`deploy/data-db`](../data-db/README.md), [`deploy/cache`](../cache/README.md), [`deploy/mail`](../mail/README.md)), their certificates a public CA's | Containers beside the cluster, their certificates from CAs of their own; 20 caches' ports; customers' mail handed to Mailpit, none sent |
+| FF's own mail | A mail server | Mailpit, which keeps every e-mail, and sends on through FF's mailbox those to people, once the server has it ([below](#ffs-own-mail)) |
+| Customers' databases, caches and mail | Servers of their own ([`deploy/data-db`](../data-db/README.md), [`deploy/cache`](../cache/README.md), [`deploy/mail`](../mail/README.md)), their certificates a public CA's | Containers beside the cluster, their certificates from CAs of their own; 20 caches' ports; customers' mail handed to a Mailpit of their own, none sent |
 | Invoices | The seller's and the bank's details | Placeholders that say what they are |
 | Nodes | Several | One |
 
@@ -32,7 +32,7 @@ deploy/dev-server/install.sh next      # the first time, about 20 minutes; an up
 
 The same command installs and updates; once installed, the server also updates itself at night (step 11). It copies the checkout's files to `/data/ff/src` (those git tracks and those it doesn't ignore: never a `.env`, a key or `node_modules`), then runs [`server.sh`](server.sh) there as root. Each step of it does nothing when already done:
 1. FF's passwords and keys, made once in `/data/ff/secrets`.
-2. Docker's wait for the data disk; the Compose project, and the backend's and Keycloak's databases; the agents of customers' caches and mail checked with the backend's tokens.
+2. Docker's wait for the data disk; the Compose project, and the backend's and Keycloak's databases; FF's own Mailpit, which must say it sends on through the server's mailbox, or through none when it has none; the agents of customers' caches and mail checked with the backend's tokens.
 3. k3s's wait for the data disk; k3s and gVisor, at the versions the development cluster runs (`hack/k8s/env.sh`, `hack/k8s/gvisor-up.sh`), each checked against its release's checksum; the firewall's rules for pods; the names of customers' database, cache and mail servers in the cluster's DNS.
 4. The images, built on the server and given to k3s, tagged with the commit (with `-dirty-<time>` when the checkout has changes).
 5. `deploy/k8s`: base, the Secrets, logging, monitoring, gVisor's RuntimeClass; then the platform with `deploy/k8s/platform/deploy.sh` and this folder's overlay (`k8s/`), with what is the server's own added on the server (`/data/ff/overlay`).
@@ -47,18 +47,36 @@ Then [`smoke.sh`](smoke.sh) takes a customer's path through the proxy: an operat
 
 The admin app and Keycloak's administration answer only the address the server sees you connect from; `FF_ADMIN_ALLOW='<address>/32 …' deploy/dev-server/install.sh next` gives others.
 
-The updater reaches GitHub with the repository's read-only deploy key and a token that reads the workflow's results, which `install.sh` carries from your machine, once: `FF_UPDATER_KEY=<the key's private file> FF_UPDATER_TOKEN=<a file holding the token> deploy/dev-server/install.sh next`. The server keeps them, root's alone, in `/data/ff/updater`, until others are given. While the repository is public it needs neither: git reaches GitHub over HTTPS, and its API answers anyone. `install.sh` runs `server.sh` under the updater's lock, so the two never run at once.
+The updater reaches GitHub with the repository's read-only deploy key and a token that reads the workflow's results, which `install.sh` carries from your machine, once: `FF_UPDATER_KEY=<the key's private file> FF_UPDATER_TOKEN=<a file holding the token> deploy/dev-server/install.sh next`. The server keeps them, root's alone, in `/data/ff/updater`, until others are given. While the repository is public it needs neither: git reaches GitHub over HTTPS, and its API answers anyone. `install.sh` runs `server.sh` under the updater's lock, so the two never run at once. FF's mailbox is carried the same way, `FF_MAIL_RELAY=<file>` ([below](#ffs-own-mail)).
 
 ## Reaching it
 
 FF's names are under `dev.ffunc.cloud`, in OVH's DNS: `api`, `console`, `admin`, `login`, `s3`, `sqs`, `email`, `lambda` (Lambda's endpoint, since step 5) and `status` (the status page, since the developer tools), and the wildcards `*.fn`, `*.s3` and `*.site`, each an A record to the server's address; and `get`, the downloads site, a CNAME to its bucket's site host, `ff-downloads.site.dev.ffunc.cloud` ([below](#the-downloads-site)). FF's website is at the domain above, `ffunc.cloud`: `www`, a CNAME to its bucket's site host, `ff-www.site.dev.ffunc.cloud`, and the bare name, an A record to the server's address ([below](#the-website)). A new name's record must exist before `install.sh` runs, which waits for its certificate, and before the commit that adds it reaches `master`, which the server installs by itself at night. None has an AAAA record: the proxy gets IPv6 callers through Docker's relay, which hides their address, and the admin app answers by address. The domain is `k8s/edge.env`'s, from which `server.sh` and `smoke.sh` take it.
 
 1. **The proxy's root,** for function URLs and buckets, which your browser and your system must trust: `ssh next 'sudo docker compose --project-directory /data/proxy exec -T caddy cat /data/caddy/pki/authorities/local/root.crt' > ff-dev-root.crt`. It is the one that already signs the other projects' certificates for the server's address. The ten fixed names need nothing: their certificates are Let's Encrypt's.
-2. **The console,** `https://console.dev.ffunc.cloud`: sign up, confirm the address from the e-mail in Mailpit, and ask for an account.
+2. **The console,** `https://console.dev.ffunc.cloud`: sign up, confirm the address from the e-mail (in your mailbox once the server has FF's own, [below](#ffs-own-mail); in Mailpit before), and ask for an account.
 3. **The admin app,** `https://admin.dev.ffunc.cloud`, as `operator@dev.ffunc.cloud`: its password is `ssh next sudo cat /data/ff/secrets/operator-password`, and it sets up its one-time password at its first login. Approve the account there.
-4. **Mail:** `ssh -L 8026:127.0.0.1:8026 next`, then `http://localhost:8026`.
+4. **Mail:** FF's own, `ssh -L 8026:127.0.0.1:8026 next`, then `http://localhost:8026`; customers', the same with 8126.
 5. **The status page,** `https://status.dev.ffunc.cloud`, which anyone may read ([below](#the-status-page)).
 6. **The `ff` command:** `FF_ENDPOINT=https://api.dev.ffunc.cloud`, with an API key made in the console (the [getting-started guide](../../docs/getting-started.md)). The API's certificate is Let's Encrypt's; calling a function at its URL takes the proxy's root among your system's.
+
+## FF's own mail
+
+FF's own e-mails, Keycloak's (an address to confirm, a password to reset), the backend's (its notices, an address to prove), the operator's alerts and the updater's, go to Mailpit beside the cluster, which keeps each one (port 8026, above). Once the server has FF's mailbox, Mailpit also sends each on through it, from the mailbox's address, to everyone but the server's own names (`dev.ffunc.cloud` and below, where the operator, the smoke test and the status page's probe have theirs) and the names kept for examples and tests (`example.com`, `.test` and the like), whose e-mails stay on the server alone. An e-mail the mailbox refuses is refused to its sender too, and not kept: Keycloak then says so, and the backend tries its notice again later.
+
+- **The mailbox** is `no-reply@ffunc.cloud`, at OVH: its server `smtp.mail.ovh.net`, port 465, TLS from the first byte. Its settings are a file of yours, outside the repository, readable by you alone, which `install.sh` checks, then carries to the server once, as `/data/ff/secrets/mail-relay`: `FF_MAIL_RELAY=<the file> deploy/dev-server/install.sh next`. [`mail-relay.sh`](mail-relay.sh) says what each line takes; a password can't hold a single quote.
+
+  ```
+  host=smtp.mail.ovh.net
+  port=465
+  security=tls
+  user=no-reply@ffunc.cloud
+  password=<the mailbox's>
+  from=no-reply@ffunc.cloud
+  ```
+- **To stop sending,** remove it, `ssh next sudo rm /data/ff/secrets/mail-relay`, and run `install.sh` again: Mailpit keeps every e-mail and sends none on.
+- **Customers' mail never goes through it,** so that one customer's spam can't spoil the mailbox's name for FF's own e-mails: their mail server hands every message to a Mailpit of their own, which sends none on (port 8126).
+- **`hack/test-mail-relay.sh`** runs FF's own Mailpit as Compose runs it here, before a stand-in for the mailbox's server: what it sends on, from which address, what it keeps alone, and a refusal passed back.
 
 ## The status page
 
@@ -102,10 +120,11 @@ They come from the proxy's own authority: one certificate for `*.fn.dev.ffunc.cl
 | `k8s/` | The overlay of `deploy/k8s/platform` with FF's names under `dev.ffunc.cloud`, the edge's Service at its fixed address, the services beside the cluster, and the CAs of customers' database, cache and mail servers mounted for the backend |
 | `ff.caddy` | The route, which `server.sh` fills in with the edge's root and installs as `/data/proxy/sites/ff.caddy` |
 | `alertmanager.yaml` | The operator's alerts, to Mailpit |
+| `mail-relay.sh` | FF's mailbox's settings, from the file `install.sh` carries, as the lines of the `.env` that give FF's own Mailpit its relay; `server.sh` and `hack/test-mail-relay.sh` source it |
 | `status/` | The status page: `probe.sh`, the probe, and `render.py`, the page; their systemd service and timer, which `server.sh` installs in `/etc/systemd/system`, and `setup.sh`, which `server.sh` runs to make its user, its account, its stack (`probe/`), its key and its settings; `web/`, the page's web server, an image `server.sh` builds and Compose runs; `hack/test-status.sh` runs the probe against a stand-in for FF behind the proxy, then the renderer, and `hack/test-images.sh` the web server |
 | `updater/` | The updater: `update.sh`, its systemd service and timer, which `server.sh` installs in `/etc/systemd/system`, and GitHub's SSH host keys, which its git checks GitHub against; `hack/test-updater.sh` runs it against a stand-in for GitHub |
 
-On the server: `/data/ff/secrets` (the passwords and keys, readable by root and `deploy` alone, but `s3.json`, which SeaweedFS's own user reads too), `/data/ff/overlay` (made on each run), `/data/ff/updater` (the updater's settings, key, token, lock, log and runs, root's alone), `/data/ff/backups` (the databases' dumps, root's alone), `/data/ff/status` (the probe's minutes, settings and key, the days the renderer keeps, and the page, `ff-status`'s; the incidents, root's), `/usr/local/lib/ff-status` (the probe's and the renderer's scripts, which `ff-status` runs and can't change), `/data/kubernetes/k3s` (the cluster), `/etc/rancher/k3s` (its settings, and the nodes' login to the code registry), and the Docker volumes `ff_postgres`, `ff_s3`, `ff_mail`, `ff_data_db`, `ff_cache` and `ff_customer_mail`. The server's own rules are in `/data/proxy/README.md` there.
+On the server: `/data/ff/secrets` (the passwords and keys, and `mail-relay`, FF's mailbox's, once given, readable by root and `deploy` alone, but `s3.json`, which SeaweedFS's own user reads too), `/data/ff/overlay` (made on each run), `/data/ff/updater` (the updater's settings, key, token, lock, log and runs, root's alone), `/data/ff/backups` (the databases' dumps, root's alone), `/data/ff/status` (the probe's minutes, settings and key, the days the renderer keeps, and the page, `ff-status`'s; the incidents, root's), `/usr/local/lib/ff-status` (the probe's and the renderer's scripts, which `ff-status` runs and can't change), `/data/kubernetes/k3s` (the cluster), `/etc/rancher/k3s` (its settings, and the nodes' login to the code registry), and the Docker volumes `ff_postgres`, `ff_s3`, `ff_mail`, `ff_data_db`, `ff_cache` and `ff_customer_mail`. The server's own rules are in `/data/proxy/README.md` there.
 
 ## Removing it
 

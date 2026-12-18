@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # A customer's path on FF's development server (README.md), through the server's own proxy as the internet takes it,
 # and nothing of it left after: an operator and a customer of the test's own, made in Keycloak through its
-# administration inside the cluster; each signed in as a browser signs in, the operator setting up a one-time
-# password as at a first login; an account asked for, the operator told by e-mail, and the account approved; a
-# function deployed, invoked inside gVisor and called at its URL; a bucket at its own host, and its site; a queue sent
-# to and read; a database and a cache, reached from a function at the addresses FF gave it; a function made with the
-# AWS CLI at FF's Lambda endpoint, two versions of it and an alias moved; a SAM template deployed with ff, which
-# server.sh builds; an address proved by its link, and an e-mail from it handed to the server of customers' mail,
-# which gives it to Mailpit; and the status page's probe run once, every piece of FF found up, and its page through the
-# proxy saying so. Then everything deleted, the account closed and both users removed, whether the checks passed or
-# not.
+# administration inside the cluster; each signed in as a browser signs in, the operator setting up a one-time password
+# as at a first login; an account asked for, the operator told by e-mail, and the account approved; a function
+# deployed, invoked inside gVisor and called at its URL; a bucket at its own host, and its site; a queue sent to and
+# read; a database and a cache, reached from a function at the addresses FF gave it; a function made with the AWS CLI
+# at FF's Lambda endpoint, two versions of it and an alias moved; a SAM template deployed with ff, which server.sh
+# builds; an address proved by its link, which FF's own mail keeps, and an e-mail from it handed to the server of
+# customers' mail, which gives it to their Mailpit, never FF's own; and the status page's probe run once, every piece
+# of FF found up, and its page through the proxy saying so. Then everything deleted, the account closed and both users
+# removed, whether the checks passed or not.
 #   /data/ff/src/deploy/dev-server/smoke.sh        (on the server, as root: install.sh runs it after server.sh)
 set -euo pipefail
 here="$(dirname "${BASH_SOURCE[0]}")"
@@ -231,34 +231,36 @@ check "ff delete-stack deletes the stack, with its function" "0 deleted the stac
   "$(ff "$template" delete-stack --yes) $(tail -n 1 "$work/ff.out")"
 stack=""
 
-echo "== e-mail from the account, through the server of customers' mail, into Mailpit"
+echo "== e-mail from the account, through the server of customers' mail, into their Mailpit"
 sender="smoke-$run-mail@$domain"
 check "an address to send from" 201 "$(api "$customer" POST /email/identities "{\"identity\": \"$sender\"}")"
-mailpit() { curl -s -G "http://127.0.0.1:8026/api/v1/$1" ${2:+--data-urlencode "query=$2"}; } # <path> [search]
+# <port> <path> [search]: the API of the Mailpit of FF's own mail (8026) or of customers' (8126).
+mailpit() { curl -s -G "http://127.0.0.1:$1/api/v1/$2" ${3:+--data-urlencode "query=$3"}; }
 message=""
 for _ in $(seq 1 30); do
-  message="$(mailpit search "to:$sender" | jq -r '.messages[0].ID // empty')"
+  message="$(mailpit 8026 search "to:$sender" | jq -r '.messages[0].ID // empty')"
   [ -n "$message" ] && break
   sleep 1
 done
-link="$(if [ -n "$message" ]; then mailpit "message/$message" | jq -r .Text | grep -oE "https://email\.$domain/verify\?token=[A-Za-z0-9_-]+" | head -1; fi)"
-check "the link FF e-mails it, which Mailpit keeps, followed: the address proved" "200 SUCCESS" \
+link="$(if [ -n "$message" ]; then mailpit 8026 "message/$message" | jq -r .Text | grep -oE "https://email\.$domain/verify\?token=[A-Za-z0-9_-]+" | head -1; fi)"
+check "the link FF e-mails it, which FF's own Mailpit keeps, followed: the address proved" "200 SUCCESS" \
   "$(at "email.$domain" "${link:-https://email.$domain/verify}") $(api "$customer" GET "/email/identities/$sender" >/dev/null; jq -r .status "$work/page")"
 subject="Smoke $run"
 check "an e-mail from it, to it, as the sandbox allows" 201 "$(api "$customer" POST /email/messages \
   "$(jq -cn --arg from "$sender" --arg subject "$subject" '{from: $from, to: [$from], subject: $subject, text: "The development server smoke test"}')")"
 message=""
-# Found by its sender: FF's own e-mails about the account, its approval among them, name it too.
 for _ in $(seq 1 60); do
-  message="$(mailpit search "from:$sender" | jq -r '.messages[0].ID // empty')"
+  message="$(mailpit 8126 search "from:$sender" | jq -r '.messages[0].ID // empty')"
   [ -n "$message" ] && break
   sleep 1
 done
-check "in Mailpit, from the server of customers' mail, its return path FF's own bounce domain" "true true" \
+check "in customers' Mailpit, from the server of customers' mail, its return path FF's own bounce domain" "true true" \
   "$(if [ -n "$message" ]; then
-    mailpit "message/$message/headers" | jq --arg host "mail.$domain" '[.Received[]? | contains("by " + $host)] | any'
-    mailpit "message/$message" | jq --arg domain "@bounces.mail.$domain" '.ReturnPath | endswith($domain)'
+    mailpit 8126 "message/$message/headers" | jq --arg host "mail.$domain" '[.Received[]? | contains("by " + $host)] | any'
+    mailpit 8126 "message/$message" | jq --arg domain "@bounces.mail.$domain" '.ReturnPath | endswith($domain)'
   else echo none; fi | paste -sd' ')"
+check "none of it in FF's own Mailpit, whose mailbox customers' mail never goes through" 0 \
+  "$(mailpit 8026 search "from:$sender" | jq '.messages_count // .total // 0')"
 
 echo "== the status page: the probe run once, then its page through the proxy"
 # As its timer runs it each minute: every piece of FF, as a customer meets it, then the page made from that minute,

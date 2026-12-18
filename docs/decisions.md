@@ -5,6 +5,16 @@
 | **What this is** | Every decision you have made about FF, newest first: what you decided and what it means, what has already changed because of it (with the commits), and what still has to change (with the task that will do it) |
 | **How it is kept** | When you answer a plan's questions, a new section goes at the top of this log, and the plan's own table says "confirmed". The questions still waiting for you are at the end |
 
+## 2026-12-18: FF's own mail sent for real
+
+You asked why the console has no proper sign-up, "because of the email. can't we have an email?", then, with a key of OVH's for the domain's mail, to make the changes this answer had described: a mailbox at OVH that FF's own mail goes out through from the development server, the e-mails to its test addresses kept on it, customers' mail kept apart, the website's "Sign up", and the domain's DKIM and DMARC records. You had bought two of OVH's Zimbra accounts for it. Asked whether `hello@ffunc.cloud` should send its mail on to your own address, you said not now.
+
+**89. FF's own mail goes out through `no-reply@ffunc.cloud`,** one of your two Zimbra accounts at OVH; the other is `hello@ffunc.cloud`, the address the website gives. ✅ Your answer: the two Zimbra accounts. The server's Mailpit keeps every e-mail, as before, and sends on through the mailbox, from its address, those to people: Keycloak's, to confirm an address or reset a password, and the backend's, its notices and the links that prove an address. Those to the server's own names (the operator's, the smoke test's, the status probe's) and to names kept for tests stay on the server. Customers' mail never goes through the mailbox, so that one customer's spam can't spoil its name: their mail server hands it to a Mailpit of their own.
+- **Changed already:** the server's side, built and tested here (the [developer tools plan](dev-tools-plan.md)'s M-16, part 1): the mailbox's settings, which `install.sh` checks and carries (`FF_MAIL_RELAY`); the two Mailpits; `hack/test-mail-relay.sh`, against a stand-in for the mailbox.
+- **Still to change:** the two mailboxes at OVH and the domain's records, SPF's checked, DKIM's and DMARC's added, with a key that may manage the Zimbra accounts, which you are making (M-16's part 2); the mailbox's settings carried to the server, with your go-ahead; then the website's "Sign up" (part 3).
+
+**90. `hello@ffunc.cloud` keeps its mail in its own mailbox,** not sent on to your own address. ✅ Your answer: not now. You read it in OVH's webmail.
+
 ## 2026-12-17: FF's website, and the development server's disk
 
 You said: "let's start with the landing page, create a landing page and deploy it while I setup a new key". The page went up first at the site host of a bucket of FF's own, then, once your new OVH key worked, at `ffunc.cloud`'s names, which had shown OVH's parking page. The same day, the server's data disk, busy at 100%, made FF's API answer 502 twice. Asked the four questions together, you took each recommendation.
@@ -13,7 +23,7 @@ You said: "let's start with the landing page, create a landing page and deploy i
 - **Changed already:** the records, on 2026-12-17; the proxy's route, its file backed up first; `www/`, `ff.caddy`'s two blocks, and `server.sh`'s wait for their certificates and its check of the redirect.
 
 **86. The page asks for an account by e-mail, to `hello@ffunc.cloud`,** not through the console's sign-up. ✅ Your answer: as recommended, the address yours. The development server's console sends its e-mail to Mailpit alone: a visitor who signed up there would wait for a confirmation that never comes.
-- **Still to change:** the address at OVH, which you make. The console's sign-up on the page once the server sends e-mail.
+- **Still to change:** the address at OVH, one of the two mailboxes of 89; the console's sign-up on the page once the server sends e-mail (89).
 
 **87. Grafana's memory limit at 768 MiB, from 384.** ✅ Your answer: as recommended. Grafana 13 runs about 15 built-in data sources as processes of their own, their binaries 320 MB of mapped memory, which didn't fit: it re-read them from the server's slow disk at 14 MB/s, all day, and with the other projects' writes the disk starved the backend and Keycloak. At 768 MiB, it re-read nothing in 30 s, and the server's load fell from 48 to 8.
 - **Changed already:** the server's Grafana, and `deploy/k8s/monitoring/base/50-grafana.yaml`.
