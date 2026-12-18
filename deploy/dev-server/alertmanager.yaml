@@ -1,5 +1,6 @@
 # Alertmanager's configuration on FF's development server: every alert to the operator, through the server's
-# Mailpit, which keeps it and sends it nowhere. server.sh makes it the Secret alertmanager-config.
+# Mailpit, which keeps it and sends it nowhere, as the operator's address is one of the server's own names. server.sh
+# makes it the Secret alertmanager-config.
 global:
   smtp_smarthost: ff-dev-smtp.ff-system.svc.cluster.local:1025
   smtp_from: FF alerts <alerts@dev.ffunc.cloud>

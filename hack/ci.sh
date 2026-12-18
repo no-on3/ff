@@ -10,8 +10,9 @@
 #             in the history (gitleaks): what a push that changes only documents runs
 #   unit      the unit tests: the backend's (L1), the console's, the admin app's, both runtimes', the cache
 #             and mail servers' agents', the small app's handlers, the ff command's and its binary's (L1, L2),
-#             every SAM template kept as a fixture, which the SAM CLI's sam validate --lint takes, the alert rules'
-#             and the log collector's filter (these two in their own images)
+#             every SAM template kept as a fixture, which the SAM CLI's sam validate --lint takes, the development
+#             server's updater, status page and own mail against stand-ins (its mail in Mailpit's image), the alert
+#             rules' and the log collector's filter (these two in their own images)
 #   db        the backend's database tests (L2) and the migrations' drift check, on a PostgreSQL of its own,
 #             with servers of customers' databases and caches, and a store for buckets
 #   security  the dependencies' advisories (npm audit, but those .npmauditignore accepts until a date), and every
@@ -216,6 +217,7 @@ stage_unit() {
   step "the SAM fixtures, which sam validate --lint takes, cfn-lint inside it" hack/test-sam-fixtures.sh
   step "the development server's updater, against a stand-in for GitHub" hack/test-updater.sh
   step "the status page: its probe against a stand-in for FF behind the server's proxy, then the page" hack/test-status.sh
+  step "the development server's own mail, sent on through a stand-in mailbox, test addresses kept" hack/test-mail-relay.sh
   step "alert rules and dashboards" hack/k8s/test-monitoring-rules.sh
   step "log collector: configuration and filter" hack/k8s/test-logging-filter.sh
 }

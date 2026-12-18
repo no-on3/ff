@@ -13,6 +13,7 @@ home=/data/ff
 src="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 secrets=$home/secrets
 proxy=/data/proxy
+source "$src/deploy/dev-server/mail-relay.sh"
 # FF's names on this server, as the edge's settings give them (k8s/edge.env): api.<domain> and the others.
 domain="$(sed -n 's/^FF_API_HOST=api\.//p' "$src/deploy/dev-server/k8s/edge.env")"
 # FF's website is at the domain above: its www, and its bare name, which the proxy sends on to www (www/README.md).
@@ -30,7 +31,10 @@ beside=(ff-dev-postgres:postgres:5433 ff-dev-s3:s3:8333 ff-dev-smtp:smtp:1025)
 # a server at docker0's address, and Docker sends the connection on to the server's own, which is what the cluster's
 # firewall checks against functions' NetworkPolicy. The caches' ports are the backend's (k8s/backend.env).
 customers_subnet=10.199.0.0/24 customers_gateway=10.199.0.1
-data_db_address=10.199.0.10 cache_address=10.199.0.11 mail_address=10.199.0.12 mailpit_address=10.199.0.13
+data_db_address=10.199.0.10 cache_address=10.199.0.11 mail_address=10.199.0.12
+# Their mail's Mailpit. Not 10.199.0.13, which FF's own held while it kept customers' mail too: Compose may start this
+# one before it takes the other off this network.
+customer_mailpit_address=10.199.0.14
 cache_ports="$(sed -n 's/^FF_CACHE_PORTS=//p' "$src/deploy/dev-server/k8s/backend.env")"
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml PATH="/usr/local/bin:$PATH"
 compose=(docker compose --project-directory "$home")
@@ -64,6 +68,11 @@ RequiresMountsFor=$2" 0644; then
 id deploy >/dev/null 2>&1 || fail "no user deploy, which owns /data/<project>"
 host_address="$(ip -4 -o addr show docker0 | awk '{print $4}' | cut -d/ -f1)"
 [ -n "$host_address" ] || fail "no address on docker0, where the services beside the cluster listen"
+# The mailbox FF's own mail is sent on through, which install.sh carries (mail-relay.sh): none, its relay off.
+relay_env="$(mail_relay_env "$secrets/mail-relay" "$domain")" ||
+  fail "$secrets/mail-relay can't be used: the line above says why"
+relay_to="$(sed -n 's/^FF_MAIL_RELAY_HOST=//p' <<<"$relay_env")"
+relay_to="${relay_to:+$relay_to:$(sed -n 's/^FF_MAIL_RELAY_PORT=//p' <<<"$relay_env")}"
 
 step "FF's passwords and keys, made once ($secrets)"
 # Others may pass through FF's folder, and list nothing, so that the status page's probe reaches its own, status/:
@@ -122,10 +131,11 @@ FF_CUSTOMERS_GATEWAY=$customers_gateway
 FF_DATA_DB_ADDRESS=$data_db_address
 FF_CACHE_ADDRESS=$cache_address
 FF_MAIL_ADDRESS=$mail_address
-FF_MAILPIT_ADDRESS=$mailpit_address
+FF_CUSTOMER_MAILPIT_ADDRESS=$customer_mailpit_address
 FF_CACHE_PORTS=$cache_ports
 FF_CACHE_AGENT_TOKEN_SHA256=$(sha256sum <"$secrets/cache-agent-token" | cut -d' ' -f1)
-FF_MAIL_AGENT_TOKEN_SHA256=$(sha256sum <"$secrets/mail-agent-token" | cut -d' ' -f1)"
+FF_MAIL_AGENT_TOKEN_SHA256=$(sha256sum <"$secrets/mail-agent-token" | cut -d' ' -f1)
+$relay_env"
 write_if_changed "$home/.env" "$env_file" 0600 || true
 chown deploy:deploy "$home/.env"
 # Customers' servers' images, without BuildKit's provenance attestation, which names each build: with it, the same
@@ -153,6 +163,13 @@ for i in $(seq 1 60); do
   [ "$i" -lt 60 ] || { "${compose[@]}" logs --tail 5 s3 >&2; fail "S3 doesn't refuse an unsigned request on $host_address:8333"; }
   sleep 2
 done
+# FF's own mail sent on through the server's mailbox, or through none, as Mailpit itself says.
+relay="$(curl -fsS --max-time 5 http://127.0.0.1:8026/api/v1/webui | python3 -c 'import json, sys
+relay = json.load(sys.stdin)["MessageRelay"]
+print(relay["SMTPServer"] if relay["Enabled"] else "")')" || fail "FF's own Mailpit doesn't answer on 127.0.0.1:8026"
+[ "$relay" = "$relay_to" ] ||
+  fail "FF's own Mailpit sends on through '$relay', where $secrets/mail-relay says '$relay_to'"
+echo "  FF's own mail kept on 127.0.0.1:8026${relay_to:+ and sent on through $relay_to}; customers' on 127.0.0.1:8126"
 # The agents of customers' caches and mail answer the backend's token, at their names, with the certificates they
 # made from their own CAs, which the backend gets too (the overlay); the mail server's Postfix runs.
 "${compose[@]}" cp cache:/var/lib/ff-cache/tls/ca.crt "$work/cache-ca.crt"
