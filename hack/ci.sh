@@ -6,7 +6,7 @@
 #             locally, the installed dependencies are used as they are)
 #   static    linters and type checks, the builds, the ff command's formatting and lints, the docs' links and
 #             tables, npm audit's checker, the nightly run's issue, the docs-only rule and the suites' checks against
-#             stand-ins, how-it-works.html's script, every shell script parsed, the CI workflow linted, and secrets
+#             stand-ins, how-it-works.html's script, the documentation site built, every shell script parsed, the CI workflow linted, and secrets
 #             in the history (gitleaks): what a push that changes only documents runs
 #   unit      the unit tests: the backend's (L1), the console's, the admin app's, both runtimes', the cache
 #             and mail servers' agents', the small app's handlers, the ff command's and its binary's (L1, L2),
@@ -103,11 +103,11 @@ free_ports() {
 }
 
 # What each stage uses that deps installs: the directories npm ci runs in, the ff command's Rust, minisign the release's
-# tests sign with, the SAM CLI the unit tests lint the SAM fixtures with, and the AWS tools the ff suite checks an
+# tests sign with, mdBook, which builds the documentation site, the SAM CLI the unit tests lint the SAM fixtures with, and the AWS tools the ff suite checks an
 # export with. A stage that runs the backend here needs its packages; the images build in Docker
 # with their own, and npm audit reads the lockfiles.
 declare -A stage_uses=(
-  [static]="BE FE admin runtimes/nodejs rust minisign" [unit]="BE FE admin runtimes/nodejs rust sam" [db]=BE [security]=''
+  [static]="BE FE admin runtimes/nodejs rust minisign mdbook" [unit]="BE FE admin runtimes/nodejs rust sam" [db]=BE [security]=''
   [l3]=BE [l4]=BE [l5]=BE [cli]="BE rust aws minisign" [aws-tools]="BE rust" [images]=BE [platform]='' [advisories]='' [tools]=''
 )
 stage_uses[cluster]="${stage_uses[l3]} ${stage_uses[l4]} ${stage_uses[l5]} ${stage_uses[cli]} ${stage_uses[aws-tools]} ${stage_uses[images]}"
@@ -122,6 +122,7 @@ stage_deps() {
   done
   case "$uses" in *" rust "*) prepare "Rust for the ff command" hack/install-tools.sh rust ;; esac
   case "$uses" in *" minisign "*) prepare "minisign, pinned and checked" hack/install-tools.sh minisign ;; esac
+  case "$uses" in *" mdbook "*) prepare "mdBook, pinned and checked" hack/install-tools.sh mdbook ;; esac
   case "$uses" in
     *" aws "*) prepare "the SAM CLI, OpenTofu and AWS's provider, pinned and checked" hack/install-tools.sh tofu aws-provider sam ;;
     *" sam "*) prepare "the SAM CLI, pinned and checked" hack/install-tools.sh sam ;;
@@ -195,6 +196,7 @@ stage_static() {
   # shellcheck disable=SC2046 # one argument per file
   step "docs: fences, tables and relative links" python3 hack/check-docs.py $(git ls-files '*.md')
   step "how-it-works.html: its script parses" how_it_works_parses
+  step "the documentation site builds, without a warning, its links to headings found" hack/docs-site.sh "$ci_dir/docs-site"
   step "shell scripts parse" shell_scripts_parse
   step "shell scripts: no pipe into grep -q, which pipefail turns into a race" no_pipe_into_grep_q
   step "shell scripts and compose files: a fresh PostgreSQL waited for over TCP, not its socket" postgres_waited_over_tcp

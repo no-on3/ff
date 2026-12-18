@@ -8,7 +8,8 @@
 # for both, into hack/.terraform/mirror (a directory the CLIs install providers from,
 # in place of a registry), and the SAM CLI into hack/.sam, cfn-lint inside it; and
 # minisign, which checks and makes the signatures of ff's releases, in Windows's Git bash too; zig, into
-# hack/.zig/ (git-ignored), and cargo-zigbuild, which build ff for Linux and Windows. Each pinned to a release at
+# hack/.zig/ (git-ignored), and cargo-zigbuild, which build ff for Linux and Windows; and mdBook, which builds the
+# documentation site from www/docs (hack/docs-site.sh). Each pinned to a release at
 # least two weeks old when chosen. Idempotent: tools
 # already at the pinned version are left alone, and so is a Rust at least as
 # recent where there is no rustup to pin it with. Nothing is installed system-wide. It runs in macOS's own bash, 3.2,
@@ -19,6 +20,7 @@
 #   hack/install-tools.sh tofu terraform aws-provider archive-provider sam, or aws for the five
 #   hack/install-tools.sh minisign
 #   hack/install-tools.sh zig cargo-zigbuild
+#   hack/install-tools.sh mdbook
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -64,6 +66,18 @@ minisign_sha256() { # <version>-<os>
     0.12-linux) echo 9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73 ;;
     0.12-darwin) echo 89000b19535765f9cffc65a65d64a820f433ef6db8020667f7570e06bf6aac63 ;;
     0.12-windows) echo 37b600344e20c19314b2e82813db2bfdcc408b77b876f7727889dbd46d539479 ;;
+  esac
+}
+# mdBook, which builds the documentation site. Its releases publish no checksum file: the SHA-256s copied here are
+# those GitHub's API gives for the release's files (the `digest` of each), for the version pinned. Another version
+# needs MDBOOK_SHA256, the same way. Linux's builds are the static ones (musl), which need nothing of the machine's.
+MDBOOK_VERSION="${MDBOOK_VERSION:-0.5.4}"
+mdbook_sha256() { # <version>-<target>
+  case "$1" in
+    0.5.4-x86_64-unknown-linux-musl) echo 5222beabd3e37dc5be0d18ff99b79058469354db5c220153a1b92db5ba12be89 ;;
+    0.5.4-aarch64-unknown-linux-musl) echo 753e5c5c363ee8a56972344dcf91466f005a51db84a7aeffe427ae3ef83d6d44 ;;
+    0.5.4-x86_64-apple-darwin) echo a47d7bf0d5d670cff9ee6cce95537cbeb62dc10704d9e7131ffbd13e2b59a5de ;;
+    0.5.4-aarch64-apple-darwin) echo 03e8a6d8b13a2971e0b3280affd03b388373c1485e26f73407c3a76b0b1838df ;;
   esac
 }
 bin_dir="${FF_TOOLS_BIN:-$repo_root/hack/bin}"
@@ -391,14 +405,37 @@ install_cargo_zigbuild() {
   echo "installed cargo-zigbuild $CARGO_ZIGBUILD_VERSION (sha256 verified)"
 }
 
+install_mdbook() {
+  if [ -x "$bin_dir/mdbook" ] && [ "$("$bin_dir/mdbook" --version 2>/dev/null)" = "mdbook v$MDBOOK_VERSION" ]; then
+    echo "mdbook $MDBOOK_VERSION already installed"
+    return
+  fi
+  local target
+  case "$os-$arch" in
+    linux-amd64) target=x86_64-unknown-linux-musl ;;
+    linux-arm64) target=aarch64-unknown-linux-musl ;;
+    darwin-amd64) target=x86_64-apple-darwin ;;
+    darwin-arm64) target=aarch64-apple-darwin ;;
+    *) echo "mdbook is installed here for Linux and macOS alone" >&2; return 1 ;;
+  esac
+  local expected="${MDBOOK_SHA256:-$(mdbook_sha256 "$MDBOOK_VERSION-$target")}"
+  [ -n "$expected" ] || { echo "no checksum for mdbook $MDBOOK_VERSION on $target: give MDBOOK_SHA256, its file's digest in GitHub's API" >&2; return 1; }
+  local asset="mdbook-v$MDBOOK_VERSION-$target.tar.gz"
+  fetch "https://github.com/rust-lang/mdBook/releases/download/v$MDBOOK_VERSION/$asset" "$tmp/$asset"
+  verify "$tmp/$asset" "$expected"
+  tar -xzf "$tmp/$asset" -C "$tmp" mdbook
+  install -m 0755 "$tmp/mdbook" "$bin_dir/mdbook"
+  echo "installed mdbook $MDBOOK_VERSION (sha256 verified)"
+}
+
 [ $# -gt 0 ] || set -- kubectl k3d rust
 for tool in "$@"; do
   case "$tool" in
-    kubectl | k3d | rust | tofu | terraform | sam | minisign | zig) "install_$tool" ;;
+    kubectl | k3d | rust | tofu | terraform | sam | minisign | zig | mdbook) "install_$tool" ;;
     aws-provider) install_aws_provider ;;
     archive-provider) install_archive_provider ;;
     aws) install_tofu; install_terraform; install_aws_provider; install_archive_provider; install_sam ;;
     cargo-zigbuild) install_cargo_zigbuild ;;
-    *) echo "unknown tool $tool: kubectl, k3d, rust, tofu, terraform, aws-provider, archive-provider, sam, aws for those five, minisign, zig or cargo-zigbuild" >&2; exit 2 ;;
+    *) echo "unknown tool $tool: kubectl, k3d, rust, tofu, terraform, aws-provider, archive-provider, sam, aws for those five, minisign, zig, cargo-zigbuild or mdbook" >&2; exit 2 ;;
   esac
 done

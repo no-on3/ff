@@ -172,6 +172,8 @@ hack/.rust/
 hack/.zig/
 hack/.terraform/
 hack/.sam/
+# hack/docs-site.sh: the documentation site as built
+hack/.docs-site/
 *.kubeconfig
 
 # End-to-end test work files (K-08)
