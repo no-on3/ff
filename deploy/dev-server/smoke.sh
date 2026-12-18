@@ -68,15 +68,20 @@ check "each signed in as a browser is, the operator after setting up a one-time 
   "$(jq -e .access_token "$work/$customer.tokens" >/dev/null && echo true) $(jq -e .access_token "$work/$operator.tokens" >/dev/null && echo true)"
 
 echo "== an account, asked for and approved"
-mails_before="$(curl -s "http://127.0.0.1:8026/api/v1/search?query=to:operator@$domain" | jq '.messages_count // .total // 0')"
+# The backend tells the operator at FF's inbox, which Mailpit sends on to, keeping each e-mail: refused by the mailbox,
+# an e-mail is refused to the backend too, and not kept.
+inbox="$(sed -n 's/^FF_OPERATOR_EMAIL=//p' "$here/k8s/backend.env")"
+[ -n "$inbox" ] || fail "no FF_OPERATOR_EMAIL in $here/k8s/backend.env"
+told() { curl -s "http://127.0.0.1:8026/api/v1/search?query=to:$inbox" | jq '.messages_count // .total // 0'; }
+mails_before="$(told)"
 check "the customer asks for an account" 201 "$(api "$customer" POST /accounts "{\"name\": \"Smoke $run\", \"country\": \"TN\", \"useCase\": \"The development server smoke test\"}")"
 account="$(jq -r .id "$work/page")"
 for _ in $(seq 1 30); do
-  mails="$(curl -s "http://127.0.0.1:8026/api/v1/search?query=to:operator@$domain" | jq '.messages_count // .total // 0')"
+  mails="$(told)"
   [ "$mails" -gt "$mails_before" ] && break
   sleep 1
 done
-check "the operator is told by e-mail, which the server's Mailpit keeps" true "$([ "$mails" -gt "$mails_before" ] && echo true || echo false)"
+check "the operator is told by e-mail, at $inbox, through the server's Mailpit" true "$([ "$mails" -gt "$mails_before" ] && echo true || echo false)"
 check "the operator approves it, from the admin app's login" 200 "$(api "$operator" POST "/admin/accounts/$account/approve" '{"reason": "The development server smoke test"}')"
 
 echo "== a function, inside gVisor, and at its URL"

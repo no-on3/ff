@@ -5,6 +5,18 @@
 | **What this is** | Every decision you have made about FF, newest first: what you decided and what it means, what has already changed because of it (with the commits), and what still has to change (with the task that will do it) |
 | **How it is kept** | When you answer a plan's questions, a new section goes at the top of this log, and the plan's own table says "confirmed". The questions still waiting for you are at the end |
 
+## 2026-12-18: the website's sign-up, and the operator's notices
+
+Once FF's own mail went out, you were asked how the website's "Sign up" should work, as the console had no address for its sign-up form, and where the backend's notices to the operator should go, as they stayed on the server. You took both recommendations.
+
+**94. The website's "Sign up" opens the sign-up form at once,** at the console's sign-up address, `https://console.dev.ffunc.cloud/signup`, rather than at the console's login page and its own "Sign up". ✅ Your answer: as recommended, straight to the form, with the console's install and the website's deployment it needs. The form is Keycloak's, which the console asks for with OIDC's `prompt=create`; at `/signup` it asks at once, the form taking the address's place in the browser's history, so that Back leads from the form to the website. A login that has just failed there shows the login page and its reason instead.
+- **Changed already:** the console's sign-up address; the website's three buttons and its answer to "How do I get an account?" (the [developer tools plan](dev-tools-plan.md)'s M-16, part 3).
+- **Still to change:** the console installed on the server and the website deployed; then a sign-up end to end, by you, which closes 86 and 93.
+
+**95. The backend's notices to the operator go to `hello@ffunc.cloud`,** the inbox you read, rather than to `operator@dev.ffunc.cloud`, which stays on the server. ✅ Your answer: as recommended. They are three: an account waiting for approval, the month's invoices to write, and an account's mail stopped or reviewed. The smoke test asks for an account at each install, so `hello@` gets a notice from it each time. Alertmanager's alerts and the updater's reports still go to `operator@dev.ffunc.cloud`.
+- **Changed already:** `FF_OPERATOR_EMAIL` in the server's settings; the smoke test, which finds its account's notice at that address, so that a mailbox refusing FF's mail fails it (M-16, part 3).
+- **Still to change:** the install on the server.
+
 ## 2026-12-18: a documentation site, before the first public test
 
 You said you would post FF on Reddit for people to test it, and asked whether what it lacks is a blog of tutorials or a documentation section. Asked that, then whether to start, you took the recommendation with two conditions of your own.
@@ -19,7 +31,8 @@ You said you would post FF on Reddit for people to test it, and asked whether wh
 - **Changed already:** `www/docs`, which has no link to GitHub; nothing a visitor sees had one before either (the website, `ff`, its templates, the install scripts, the console).
 
 **93. The console's sign-up becomes any website's,** rather than the request by e-mail of decision 86. ✅ Your answer: you are fixing it now, in another session. The quickstart's first step is that sign-up.
-- **Still to change:** the website's "Ask for access" buttons and its answer to "How do I get an account?", the sign-up working since FF's own mail went out on 2026-12-18 (89; the [developer tools plan](dev-tools-plan.md)'s M-16, part 3).
+- **Changed already:** the website's "Ask for access" buttons, now "Sign up", and its answer to "How do I get an account?", the sign-up working since FF's own mail went out on 2026-12-18 (89, 94; the [developer tools plan](dev-tools-plan.md)'s M-16, part 3).
+- **Still to change:** the website deployed with them, and a sign-up end to end, by you (94).
 
 ## 2026-12-18: FF's own mail sent for real
 
@@ -28,7 +41,7 @@ You asked why the console has no proper sign-up, "because of the email. can't we
 **89. FF's own mail goes out through `no-reply@ffunc.cloud`,** one of your two Zimbra accounts at OVH; the other is `hello@ffunc.cloud`, the address the website gives. ✅ Your answer: the two Zimbra accounts. The server's Mailpit keeps every e-mail, as before, and sends on through the mailbox, from its address, those to people: Keycloak's, to confirm an address or reset a password, and the backend's, its notices and the links that prove an address. Those to the server's own names (the operator's, the smoke test's, the status probe's) and to names kept for tests stay on the server. Customers' mail never goes through the mailbox, so that one customer's spam can't spoil its name: their mail server hands it to a Mailpit of their own.
 - **Changed already:** the server's side, built and tested here (the [developer tools plan](dev-tools-plan.md)'s M-16, part 1): the mailbox's settings, which `install.sh` checks and carries (`FF_MAIL_RELAY`); the two Mailpits; `hack/test-mail-relay.sh`, against a stand-in for the mailbox.
 - **Changed already, at your go-ahead the same day:** the two mailboxes at OVH, on the two accounts you bought that day, and the domain's records: OVH's MX, its two DKIM keys and autodiscover's, your SPF kept, DMARC added, its reports to `hello@` (M-16, part 2); the mailbox's settings carried to the server with `master`'s `5b2fea9`, installed that afternoon. FF's own mail has gone out through `no-reply@ffunc.cloud` since 14:43 UTC, DKIM, SPF and DMARC passing.
-- **Still to change:** the website's "Sign up" (part 3), as decision 93 asks.
+- **Still to change:** the website's "Sign up" deployed (part 3; 94); the operator's notices, which stayed on the server, to `hello@` with the install (95).
 
 **90. `hello@ffunc.cloud` keeps its mail in its own mailbox,** not sent on to your own address. ✅ Your answer: not now. You read it in OVH's webmail.
 
@@ -41,7 +54,7 @@ You said: "let's start with the landing page, create a landing page and deploy i
 
 **86. The page asks for an account by e-mail, to `hello@ffunc.cloud`,** not through the console's sign-up. ✅ Your answer: as recommended, the address yours. The development server's console sends its e-mail to Mailpit alone: a visitor who signed up there would wait for a confirmation that never comes.
 - **Changed already:** the address at OVH, one of the two mailboxes of 89, on 2026-12-18.
-- **Still to change:** the console's sign-up on the page, now that the server sends e-mail (89), as decision 93 asks.
+- **Still to change:** the console's sign-up on the page, now that the server sends e-mail (89): its buttons changed, deployed next (93, 94).
 
 **87. Grafana's memory limit at 768 MiB, from 384.** ✅ Your answer: as recommended. Grafana 13 runs about 15 built-in data sources as processes of their own, their binaries 320 MB of mapped memory, which didn't fit: it re-read them from the server's slow disk at 14 MB/s, all day, and with the other projects' writes the disk starved the backend and Keycloak. At 768 MiB, it re-read nothing in 30 s, and the server's load fell from 48 to 8.
 - **Changed already:** the server's Grafana, and `deploy/k8s/monitoring/base/50-grafana.yaml`.

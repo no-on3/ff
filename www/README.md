@@ -26,7 +26,7 @@ Every number and name on the page is FF's, from where FF keeps it; when one of t
 - **The services and their AWS counterparts, the runtimes (Node.js 24, Python 3.13), PostgreSQL 18, the commands:** the guide and [`cli/README.md`](../cli/README.md).
 - **Installing `ff`:** the downloads site's two install scripts.
 
-Its buttons ask for an account by e-mail, to `hello@ffunc.cloud`, at OVH's mail for the domain, as they were written before the development server sent e-mail: until 2026-12-18 its console's went to Mailpit alone, so a visitor who signed up there would have waited for a confirmation that never came. They become the console's sign-up next ([decision 93](../docs/decisions.md)). "Sign in" leads to that console, for the accounts already open; "Download ff" and "FF's status" to the server's downloads site and status page.
+Its "Sign up" buttons lead to the console's sign-up address, `https://console.dev.ffunc.cloud/signup`, where the console opens the realm's sign-up form at once; its answer to "How do I get an account?" gives `hello@ffunc.cloud` for questions, at OVH's mail for the domain. Until 2026-12-18 they asked for an account by e-mail, as the development server's console sent its e-mail to Mailpit alone, so a visitor who signed up there would have waited for a confirmation that never came. "Sign in" leads to that console, for the accounts already open; "Download ff" and "FF's status" to the server's downloads site and status page.
 
 ### Changing it
 
