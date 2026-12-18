@@ -89,11 +89,11 @@ The pages say what `ff` does and what the development server is, from where FF k
 
 ### Deploying it
 
-By hand, as the landing page, with an API key of the account "FF downloads", once the site's bucket and its domain are made (`ff buckets create ff-docs`, `ff sites domains add ff-docs docs.ffunc.cloud`, the domain a CNAME to `ff-docs.site.dev.ffunc.cloud`, and its name in the server proxy's route, as `www`'s is):
+By hand, as the landing page, with an API key of the account "FF downloads":
 
 ```bash
 hack/docs-site.sh
 FF_ENDPOINT=https://api.dev.ffunc.cloud FF_TOKEN=<the key> ff sites deploy ff-docs hack/.docs-site
 ```
 
-The landing page links to it, so it goes up before the landing page's next deploy.
+It is the site of the bucket `ff-docs`, beside `ff-www`. Made on 2026-12-18: `ff buckets create ff-docs`, `ff sites deploy ff-docs hack/.docs-site`, then `ff sites domains add ff-docs docs.ffunc.cloud`. `docs.ffunc.cloud` is a CNAME to `ff-docs.site.dev.ffunc.cloud`, which proves the domain to FF, and the server's proxy gives it its certificate from Let's Encrypt, in the block of [`ff.caddy`](../deploy/dev-server/ff.caddy) that has `www`; `server.sh` waits for it with the others.
