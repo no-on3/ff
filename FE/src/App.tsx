@@ -1,8 +1,8 @@
 import { UserManager } from 'oidc-client-ts';
-import { useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { AuthProvider, hasAuthParams, useAuth } from 'react-oidc-context';
 import { Provider } from 'react-redux';
-import { LOGGED_OUT_PATH, oidcApiAuth, oidcSettings } from './auth/oidc';
+import { LOGGED_OUT_PATH, oidcApiAuth, oidcSettings, opensSignup, returnToAfterLogin } from './auth/oidc';
 import LoginPage from './components/LoginPage';
 import { config } from './config';
 import { loginNotice, returnPath } from './lib/session';
@@ -32,29 +32,40 @@ function afterLogin(user: { state?: unknown } | undefined): void {
 function LoginGate() {
   const auth = useAuth();
   const email = auth.user?.profile.email;
-  const { signoutRedirect } = auth;
+  const { signinRedirect, signoutRedirect } = auth;
   const login = useMemo<Login>(() => ({ email, logOut: () => void signoutRedirect() }), [email, signoutRedirect]);
   const failed = !auth.isLoading && !auth.isAuthenticated && auth.error !== undefined;
+  // The realm's sign-up form, then the console's home once the address is confirmed. From the sign-up address, the form
+  // replaces it in the history, so that the browser's Back leads from the form to the page that linked there.
+  const signUp = useCallback(
+    (redirectMethod: 'assign' | 'replace') => {
+      refusal = null;
+      void signinRedirect({ prompt: 'create', state: { returnTo: '/' }, redirectMethod });
+    },
+    [signinRedirect],
+  );
+  const signingUp = !auth.isLoading && !auth.isAuthenticated && opensSignup(window.location.pathname, failed);
 
   useEffect(() => {
     // A code that was used already or refused: drop it, so a reload doesn't try it again.
     if (failed && hasAuthParams()) window.history.replaceState(null, '', '/');
   }, [failed]);
 
-  if (auth.isLoading) return <div className="min-h-screen flex items-center justify-center text-gray-500">Loading…</div>;
+  useEffect(() => {
+    if (signingUp) signUp('replace');
+  }, [signingUp, signUp]);
+
+  if (auth.isLoading || signingUp) return <div className="min-h-screen flex items-center justify-center text-gray-500">Loading…</div>;
   if (!auth.isAuthenticated) {
-    const here = window.location.pathname === LOGGED_OUT_PATH || hasAuthParams() ? '/' : `${window.location.pathname}${window.location.search}`;
+    const here = returnToAfterLogin(window.location, hasAuthParams());
     return (
       <LoginPage
         notice={loginNotice(auth.error, refusal)}
         onLogIn={() => {
           refusal = null;
-          void auth.signinRedirect({ state: { returnTo: here } });
+          void signinRedirect({ state: { returnTo: here } });
         }}
-        onSignUp={() => {
-          refusal = null;
-          void auth.signinRedirect({ prompt: 'create', state: { returnTo: '/' } });
-        }}
+        onSignUp={() => signUp('assign')}
       />
     );
   }

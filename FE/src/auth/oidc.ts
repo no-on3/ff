@@ -6,6 +6,28 @@ import type { ApiAuth } from '../services/api';
 /** Where Keycloak sends the browser back after logging out. */
 export const LOGGED_OUT_PATH = '/logged-out';
 
+/** The address the website's "Sign up" leads to: the realm's sign-up form at once, without the login page first. */
+export const SIGNUP_PATH = '/signup';
+
+/**
+ * Whether a logged-out visit goes straight on to the realm's sign-up form: at
+ * the sign-up address, unless a login or a sign-up has just failed, whose
+ * reason the login page shows instead of sending the visitor away again.
+ */
+export function opensSignup(pathname: string, failed: boolean): boolean {
+  return pathname === SIGNUP_PATH && !failed;
+}
+
+/**
+ * The page to come back to after logging in from the login page: the one
+ * asked for, unless it only leads to the login (the page after logging out,
+ * the sign-up address, or the login's own return, its code in the address),
+ * which go home.
+ */
+export function returnToAfterLogin({ pathname, search }: Pick<Location, 'pathname' | 'search'>, loginReturn: boolean): string {
+  return loginReturn || pathname === LOGGED_OUT_PATH || pathname === SIGNUP_PATH ? '/' : `${pathname}${search}`;
+}
+
 /**
  * The login's settings: the authorization code flow with PKCE (oidc-client-ts
  * always uses it), back to the console's root, and the access token renewed

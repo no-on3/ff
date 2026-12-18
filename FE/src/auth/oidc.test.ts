@@ -1,6 +1,6 @@
 import type { User } from 'oidc-client-ts';
 import { describe, expect, it, vi } from 'vitest';
-import { LOGGED_OUT_PATH, oidcApiAuth, oidcSettings } from './oidc';
+import { LOGGED_OUT_PATH, SIGNUP_PATH, oidcApiAuth, oidcSettings, opensSignup, returnToAfterLogin } from './oidc';
 
 const NOW = Date.parse('2026-10-17T10:00:00Z');
 const user = (accessToken: string, secondsLeft: number) => ({ access_token: accessToken, expires_at: NOW / 1000 + secondsLeft }) as User;
@@ -25,6 +25,35 @@ describe('oidcSettings', () => {
   it('asks for the e-mail address the API needs, and renews tokens on its own', () => {
     expect(settings.scope?.split(' ')).toEqual(expect.arrayContaining(['openid', 'email']));
     expect(settings.automaticSilentRenew).toBe(true);
+  });
+});
+
+describe('opensSignup', () => {
+  it("sends a logged-out visit of the sign-up address on to the realm's sign-up form", () => {
+    expect(SIGNUP_PATH).toBe('/signup');
+    expect(opensSignup(SIGNUP_PATH, false)).toBe(true);
+  });
+
+  it('shows the login page instead when a login or a sign-up has just failed, with its reason', () => {
+    expect(opensSignup(SIGNUP_PATH, true)).toBe(false);
+  });
+
+  it('leaves every other address to the login page', () => {
+    for (const pathname of ['/', LOGGED_OUT_PATH, '/functions', '/signup/more', '/sign-up', '/SIGNUP']) {
+      expect(opensSignup(pathname, false)).toBe(false);
+    }
+  });
+});
+
+describe('returnToAfterLogin', () => {
+  it('comes back to the page asked for, with its query', () => {
+    expect(returnToAfterLogin({ pathname: '/functions/f-1', search: '?tab=logs' }, false)).toBe('/functions/f-1?tab=logs');
+  });
+
+  it("goes home from the addresses that only lead to the login: after logging out, the sign-up's, and the login's return", () => {
+    expect(returnToAfterLogin({ pathname: LOGGED_OUT_PATH, search: '' }, false)).toBe('/');
+    expect(returnToAfterLogin({ pathname: SIGNUP_PATH, search: '' }, false)).toBe('/');
+    expect(returnToAfterLogin({ pathname: '/', search: '?code=c-1&state=s-1' }, true)).toBe('/');
   });
 });
 
