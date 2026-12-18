@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| **Status** | Accepted: the [step-2 plan](../step-2-plan.md)'s D6 to D8, and its choices for buckets (its §9), confirmed by you on 2026-10-22; measured by V-01's spike on 2026-10-23 |
+| **Status** | Accepted: the step-2 plan's D6 to D8, and its choices for buckets (its §9), confirmed by you on 2026-10-22; measured by V-01's spike on 2026-10-23 |
 | **Date** | 2026-10-23 |
 | **Implementation** | Step-2 plan: decisions D6 to D9, D11 and D12; tasks V-06 to V-09 |
-| **Related** | [Parent plan](../local-markets-and-aws-portability-plan.md): E-04 (the S3 front door), E-07 (execution credentials), ADR-002 (the S3 engine), §4.7, §6.7; [What to build next](../what-to-build-next.md) §5.2; the spike, [`hack/spikes/data-services`](../../hack/spikes/data-services/README.md) |
+| **Related** | Parent plan: E-04 (the S3 front door), E-07 (execution credentials), ADR-002 (the S3 engine), §4.7, §6.7; What to build next §5.2; the spike, [`hack/spikes/data-services`](../../hack/spikes/data-services/README.md) |
 
 ## Context
 

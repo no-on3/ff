@@ -166,7 +166,7 @@ export function isRolledOut(deployment: Deployment): boolean {
 /**
  * Runs each function as a Deployment in its account's namespace (one namespace
  * per user), its code's image mounted (ADR 0003), and a ClusterIP Service in
- * front. See docs/kubernetes-migration-plan.md for how it came to be.
+ * front (ADR 0001).
  */
 export class KubernetesOrchestrator implements Orchestrator {
   private readonly logger = new Logger(KubernetesOrchestrator.name);

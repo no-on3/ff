@@ -5,7 +5,7 @@
 | **Status** | Accepted |
 | **Date** | 2026-10-20 |
 | **Supersedes** | The parent plan's F-09 "Prometheus, Grafana" sketch, and `infrastructure/grafana`, which no longer exists |
-| **Implementation** | [Client-readiness plan](../client-readiness-plan.md): task P-53, part 1 (the backend's log, `/readyz` and metrics) and part 2 (this stack) |
+| **Implementation** | Client-readiness plan: task P-53, part 1 (the backend's log, `/readyz` and metrics) and part 2 (this stack) |
 | **Related** | [ADR 0005](0005-log-pipeline.md), the log pipeline, whose store this one resembles |
 
 ## Context

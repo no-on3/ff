@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| **Status** | Accepted: the [step-2 plan](../step-2-plan.md)'s D1 to D5, D12 to D14, and its choices for databases (its §9), confirmed by you on 2026-10-22; measured by V-01's spike on 2026-10-23 |
+| **Status** | Accepted: the step-2 plan's D1 to D5, D12 to D14, and its choices for databases (its §9), confirmed by you on 2026-10-22; measured by V-01's spike on 2026-10-23 |
 | **Date** | 2026-10-23 |
 | **Implementation** | Step-2 plan: decisions D1 to D5, D10, D12 to D14; tasks V-02 to V-05 |
-| **Related** | [Parent plan](../local-markets-and-aws-portability-plan.md) §6.7 (PostgreSQL rather than DynamoDB); [What to build next](../what-to-build-next.md) §5.1; the [client-readiness plan](../client-readiness-plan.md)'s D13 (FF's own PostgreSQL, outside the cluster); [`deploy/backup`](../../deploy/backup/README.md); the spike, [`hack/spikes/data-services`](../../hack/spikes/data-services/README.md) |
+| **Related** | Parent plan §6.7 (PostgreSQL rather than DynamoDB); What to build next §5.1; the client-readiness plan's D13 (FF's own PostgreSQL, outside the cluster); [`deploy/backup`](../../deploy/backup/README.md); the spike, [`hack/spikes/data-services`](../../hack/spikes/data-services/README.md) |
 
 ## Context
 

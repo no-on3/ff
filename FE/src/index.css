@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /*
- * The console's tokens (docs/console-design-plan.md, "navy and paper"), the same as src/theme/tokens.ts, which
+ * The console's tokens ("navy and paper"), the same as src/theme/tokens.ts, which
  * tokens.test.ts checks: Tailwind's gray, blue and green scales redefined, so that every class the pages use follows
  * the direction; the colors with a role of their own (text-ink, bg-canvas, border-line, bg-attention, text-danger);
  * Geist; and soft navy-tinted shadows in place of Tailwind's grey ones.

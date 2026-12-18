@@ -1,6 +1,6 @@
 # Cache spike
 
-The measurements behind [ADR 0013](../../../docs/adr/0013-caches.md) (step 4's caches): the [step-4 plan](../../../docs/step-4-plan.md)'s W-01, its last part. One script:
+The measurements behind [ADR 0013](../../../docs/adr/0013-caches.md) (step 4's caches): the step-4 plan's W-01, its last part. One script:
 
 ```bash
 hack/spikes/cache/valkey.sh              # about a minute

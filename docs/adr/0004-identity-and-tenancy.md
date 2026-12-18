@@ -5,8 +5,8 @@
 | **Status** | Accepted |
 | **Date** | 2026-10-17 |
 | **Supersedes** | The development tenant `FF_DEV_USER_ID` and the `@User()` decorator (migration plan K-07); the parent plan's sketch of F-01, a principal `{ userId, orgId, roles }` |
-| **Implementation** | [Client-readiness plan](../client-readiness-plan.md): decisions D1 to D5 and D12; tasks P-02, P-10 to P-17, P-70 and P-71 |
-| **Related** | [Parent plan](../local-markets-and-aws-portability-plan.md) §4.8 (identity) and §9.2 (personal data); its ADR-006 (12-digit account IDs) |
+| **Implementation** | Client-readiness plan: decisions D1 to D5 and D12; tasks P-02, P-10 to P-17, P-70 and P-71 |
+| **Related** | Parent plan §4.8 (identity) and §9.2 (personal data); its ADR-006 (12-digit account IDs) |
 
 ## Context
 
@@ -71,7 +71,7 @@ Three facts shape the decision:
 - **Choosing the account:**
   - an API key acts on its own account;
   - a user's token acts on the account named by the `X-FF-Account` header. Without the header, the user's only account is used. A user with several accounts and no header gets 400, and one who names an account they don't belong to gets 404;
-  - `GET /me` lists the user's accounts and roles, so the console and the CLI can choose. An API key reads it too, whatever its scopes: the key itself and its own account, with its creator's role (added on 2026-10-21 with the [CLI plan](../cli-plan.md)'s C-02, for `ff whoami`).
+  - `GET /me` lists the user's accounts and roles, so the console and the CLI can choose. An API key reads it too, whatever its scopes: the key itself and its own account, with its creator's role (added on 2026-10-21 with the CLI plan's C-02, for `ff whoami`).
 - **Services take the account ID, and every query includes it** (`where: { id, accountId }`). Controllers never load a resource by its ID alone.
 - **Another account's resource answers 404,** exactly like one that doesn't exist, so an ID reveals nothing.
 - **Roles:**

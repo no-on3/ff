@@ -15,7 +15,7 @@ Customers' apps send mail with SES v2's API, at FF's SES endpoint ([ADR 0012](..
 
 ## Installing it
 
-1. **A machine of its own,** in Tunisia as FF's others (the [decision log](../../docs/decisions.md), 21), with an address of its own whose provider lets port 25 out (many clouds close it by default, and open it on asking), and a firewall: port 25 from the internet (bounces, complaints) and from the backend; the agent's port, 6391, from the backend alone. Nothing else.
+1. **A machine of its own,** in Tunisia as FF's others (the decision log, 21), with an address of its own whose provider lets port 25 out (many clouds close it by default, and open it on asking), and a firewall: port 25 from the internet (bounces, complaints) and from the backend; the agent's port, 6391, from the backend alone. Nothing else.
 2. **Its name,** such as `mail.ffunc.cloud`: an A record to its address, and the address's reverse record (PTR) back to that name, which receiving servers check. `FF_MAIL_HOSTNAME` names it, and the backend's `FF_EMAIL_MAIL_HOST`: each customer's return-path domain's MX record names it, and its SPF record allows it.
 3. **FF's own return-path domain,** for a customer's domain whose own isn't found yet, such as `bounces.mail.ffunc.cloud` (`FF_EMAIL_BOUNCE_DOMAIN`): an MX record to the server's name, and a TXT record `v=spf1 a:mail.ffunc.cloud -all`.
 4. **Its certificate,** for its name, from a public CA (Let's Encrypt, by DNS or on port 80), in `/var/lib/ff-mail/tls/server.crt` and `server.key`: the backend hands mail over TLS alone, and checks it; receiving servers see it when they ask for TLS. Renew it before it expires, then restart the server.

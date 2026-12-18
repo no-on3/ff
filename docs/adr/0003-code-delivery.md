@@ -2,11 +2,11 @@
 
 | | |
 |---|---|
-| **Status** | Accepted on 2026-10-21: proposed after the spike, and confirmed by you the same day, with the registry it adds to the platform (the [CLI plan](../cli-plan.md)'s question 2) |
-| **Supersedes** | The code ConfigMap of the [Kubernetes migration](../kubernetes-migration-plan.md) (K-03): for packages since the CLI plan's C-23, for inline code since its C-24 |
-| **Implementation** | The CLI plan's C-21 to C-28, the [step-1 plan](../step-1-plan.md)'s U-08: as built in development by C-23, in production's manifests by C-28, for inline code by C-24 (below), and lost images made again by C-29 |
+| **Status** | Accepted on 2026-10-21: proposed after the spike, and confirmed by you the same day, with the registry it adds to the platform (the CLI plan's question 2) |
+| **Supersedes** | The code ConfigMap of the Kubernetes migration (K-03): for packages since the CLI plan's C-23, for inline code since its C-24 |
+| **Implementation** | The CLI plan's C-21 to C-28, the step-1 plan's U-08: as built in development by C-23, in production's manifests by C-28, for inline code by C-24 (below), and lost images made again by C-29 |
 | **Evidence** | The spike `hack/spikes/code-delivery/run.sh` (the CLI plan's C-20), measured on 2026-10-21 |
-| **Related** | [ADR 0001](0001-orchestrator-kubernetes.md) (Kubernetes), [ADR 0002](0002-cli.md) (the CLI and Lambda's packaging rules), the [parent plan](../local-markets-and-aws-portability-plan.md)'s §6.1 (packaging; customers' own images later) |
+| **Related** | [ADR 0001](0001-orchestrator-kubernetes.md) (Kubernetes), [ADR 0002](0002-cli.md) (the CLI and Lambda's packaging rules), the parent plan's §6.1 (packaging; customers' own images later) |
 
 ## Context
 

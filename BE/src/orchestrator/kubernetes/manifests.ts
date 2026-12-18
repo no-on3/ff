@@ -1,6 +1,5 @@
 /**
- * Pure builders for every Kubernetes object FF creates. Conventions are
- * documented in docs/kubernetes-migration-plan.md §4.
+ * Pure builders for every Kubernetes object FF creates.
  */
 import { Runtime } from '../../functions/entities/function.entity';
 import { FunctionWorkload, TenantLimits, WorkloadEnvironment } from '../orchestrator.types';

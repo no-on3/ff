@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| **Status** | Accepted: the [step-3 plan](../step-3-plan.md)'s D1, and its choices (its §9), confirmed by you on 2026-10-23; where its messages live, measured by Q-01's spike the same day |
+| **Status** | Accepted: the step-3 plan's D1, and its choices (its §9), confirmed by you on 2026-10-23; where its messages live, measured by Q-01's spike the same day |
 | **Date** | 2026-10-23 |
 | **Implementation** | Step-3 plan: decisions D1 to D9 and D11; tasks Q-02 to Q-08. As built: Q-02 to Q-08 (below); Q-09 documented it: the guide's "Background work", `how-it-works.html`'s three scenarios of it, the page in French, and the export kit's [`data/sqs.md`](../../cli/templates/export/data/sqs.md) |
-| **Related** | [Parent plan](../local-markets-and-aws-portability-plan.md): ADR-003 (the queue's backend), E-03, E-05, E-04's notifications, §4.6, §6.7; [What to build next](../what-to-build-next.md) §6; the spike, [`hack/spikes/queue`](../../hack/spikes/queue/README.md) |
+| **Related** | Parent plan: ADR-003 (the queue's backend), E-03, E-05, E-04's notifications, §4.6, §6.7; What to build next §6; the spike, [`hack/spikes/queue`](../../hack/spikes/queue/README.md) |
 
 ## Context
 

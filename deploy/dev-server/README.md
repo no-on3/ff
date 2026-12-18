@@ -1,6 +1,6 @@
 # FF on its development server
 
-FF's own install on its development server, the one in Canada ([decision log](../../docs/decisions.md), 21): FF as production runs it, from [`deploy/k8s`](../k8s/README.md), on one machine that other sites share. It is for development and tests, never for a customer's personal data.
+FF's own install on its development server, the one in Canada (decision log, 21): FF as production runs it, from [`deploy/k8s`](../k8s/README.md), on one machine that other sites share. It is for development and tests, never for a customer's personal data.
 
 ## How it sits on the server
 
@@ -107,7 +107,7 @@ FF's own e-mails, Keycloak's (an address to confirm, a password to reset), the b
 
 ## Function URLs', buckets' and sites' certificates
 
-They come from the proxy's own authority: one certificate for `*.fn.dev.ffunc.cloud`, one for `*.s3.dev.ffunc.cloud`, one for `*.site.dev.ffunc.cloud`. Let's Encrypt's would need more of the proxy, which every project shares: either a DNS module in its Caddy, for DNS-01, with an OVH key that can change every record of `ffunc.cloud`, kept on this server; or certificates on demand, one per host, asking FF's backend which hosts are FF's, which takes a line in the proxy's main file (`on_demand_tls`). That choice is yours (the [decision log](../../docs/decisions.md)'s questions).
+They come from the proxy's own authority: one certificate for `*.fn.dev.ffunc.cloud`, one for `*.s3.dev.ffunc.cloud`, one for `*.site.dev.ffunc.cloud`. Let's Encrypt's would need more of the proxy, which every project shares: either a DNS module in its Caddy, for DNS-01, with an OVH key that can change every record of `ffunc.cloud`, kept on this server; or certificates on demand, one per host, asking FF's backend which hosts are FF's, which takes a line in the proxy's main file (`on_demand_tls`). That choice is yours (the decision log's questions).
 
 ## Its files
 

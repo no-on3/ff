@@ -1,6 +1,6 @@
 # Device flow spike
 
-How `ff login` will log a developer in: OAuth's device flow (RFC 8628) against the development realm's `ff-cli` client, in Keycloak. The [developer tools plan](../../../docs/dev-tools-plan.md)'s D1, its task list's M-01, part 2, for M-02 to build on.
+How `ff login` will log a developer in: OAuth's device flow (RFC 8628) against the development realm's `ff-cli` client, in Keycloak. The developer tools plan's D1, its task list's M-01, part 2, for M-02 to build on.
 
 ```bash
 hack/spikes/device-flow/run.sh      # about 3 minutes, Keycloak's start among them

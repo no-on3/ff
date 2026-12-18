@@ -1,6 +1,6 @@
 # Mail spike
 
-The measurements behind [ADR 0012](../../../docs/adr/0012-customer-mail.md) (step 4's e-mail from apps): the [step-4 plan](../../../docs/step-4-plan.md)'s W-01, its SES and DKIM halves. Two scripts:
+The measurements behind [ADR 0012](../../../docs/adr/0012-customer-mail.md) (step 4's e-mail from apps): the step-4 plan's W-01, its SES and DKIM halves. Two scripts:
 
 ```bash
 hack/spikes/mail/ses.sh    # about a minute; npm and pip fetch the SDKs the first time

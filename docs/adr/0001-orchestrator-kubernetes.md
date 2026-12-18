@@ -5,7 +5,7 @@
 | **Status** | Accepted |
 | **Date** | 2026-10-16 |
 | **Supersedes** | Nomad-based scheduling (`BE/src/nomad/`) |
-| **Implementation** | [Kubernetes migration plan](../kubernetes-migration-plan.md) |
+| **Implementation** | Kubernetes migration plan |
 
 ## Context
 

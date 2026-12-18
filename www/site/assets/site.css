@@ -1,5 +1,5 @@
 /*
- * FF's landing page. Its tokens are the console's ("navy and paper", docs/console-design-plan.md, FE/src/index.css):
+ * FF's landing page. Its tokens are the console's ("navy and paper", FE/src/index.css):
  * the same ink, greys, blues, greens and orange, Geist and Geist Mono, 8 px corners and navy-tinted shadows. Its
  * layout follows Column's own site, which the console's direction came from, and Laravel Cloud's hairline grid.
  */

@@ -1,6 +1,6 @@
 # Code delivery spike
 
-The measurements behind [ADR 0003](../../../docs/adr/0003-code-delivery.md): how a function's zip, with its libraries, reaches its pods. The [CLI plan](../../../docs/cli-plan.md)'s C-20.
+The measurements behind [ADR 0003](../../../docs/adr/0003-code-delivery.md): how a function's zip, with its libraries, reaches its pods. The CLI plan's C-20.
 
 ```bash
 hack/spikes/code-delivery/run.sh           # about 10 minutes, the first time: images to pull, wheels and packages to fetch

@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| **Status** | Accepted: the [step-4 plan](../step-4-plan.md)'s D1 to D3, and its choices (its §9), confirmed on 2026-10-30; how a bucket's files reach browsers, measured by W-01's spike the same day |
+| **Status** | Accepted: the step-4 plan's D1 to D3, and its choices (its §9), confirmed on 2026-10-30; how a bucket's files reach browsers, measured by W-01's spike the same day |
 | **Date** | 2026-10-30 |
 | **Implementation** | Step-4 plan: decisions D1 to D3; tasks W-02 and W-03. As built: W-02 and W-03 (below); W-09 documented it: the guide's "A static site", `how-it-works.html`'s scenario of it, the page in French, and the export kit's [`data/s3-website.md`](../../cli/templates/export/data/s3-website.md) |
-| **Related** | [ADR 0009](0009-buckets.md) (buckets, the S3 front door); [What to build next](../what-to-build-next.md) §7; the spike, [`hack/spikes/sites`](../../hack/spikes/sites/README.md) |
+| **Related** | [ADR 0009](0009-buckets.md) (buckets, the S3 front door); What to build next §7; the spike, [`hack/spikes/sites`](../../hack/spikes/sites/README.md) |
 
 ## Context
 

@@ -5,8 +5,8 @@
 | **Status** | Accepted |
 | **Date** | 2026-10-17 |
 | **Supersedes** | Nothing: D10 of the client-readiness plan left the collector to this spike |
-| **Implementation** | [Client-readiness plan](../client-readiness-plan.md): decision D10; tasks P-42 (the pipeline), P-43 (the logs API), P-45 (deletion at account closure) |
-| **Related** | [Parent plan](../local-markets-and-aws-portability-plan.md) ADR-008 (VictoriaLogs); the spike's harness, [`hack/spikes/p41-logging/`](../../hack/spikes/p41-logging/README.md) |
+| **Implementation** | Client-readiness plan: decision D10; tasks P-42 (the pipeline), P-43 (the logs API), P-45 (deletion at account closure) |
+| **Related** | Parent plan ADR-008 (VictoriaLogs); the spike's harness, [`hack/spikes/p41-logging/`](../../hack/spikes/p41-logging/README.md) |
 
 ## Context
 
