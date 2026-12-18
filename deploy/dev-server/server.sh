@@ -16,7 +16,8 @@ proxy=/data/proxy
 source "$src/deploy/dev-server/mail-relay.sh"
 # FF's names on this server, as the edge's settings give them (k8s/edge.env): api.<domain> and the others.
 domain="$(sed -n 's/^FF_API_HOST=api\.//p' "$src/deploy/dev-server/k8s/edge.env")"
-# FF's website is at the domain above: its www, and its bare name, which the proxy sends on to www (www/README.md).
+# FF's website is at the domain above: its www, its bare name, which the proxy sends on to www, and docs, its
+# documentation (www/README.md).
 parent_domain="${domain#*.}"
 version="${FF_VERSION:?the tag of the images, such as the commit}"
 admin_allow="${FF_ADMIN_ALLOW:?the addresses, space apart, that reach the admin app and the administration of Keycloak}"
@@ -425,11 +426,11 @@ else
 fi
 
 step "every hostname, through the server's proxy, as from the internet"
-# Let's Encrypt's certificates for the twelve fixed names, which the proxy asks for once it has the route: a minute
+# Let's Encrypt's certificates for the thirteen fixed names, which the proxy asks for once it has the route: a minute
 # or so the first time. Checked against the system's roots alone. Each name needs its record in the DNS (README.md).
-# The status page answers once its own step has started its web server, and the downloads site and the website once
-# their account has them (README.md); the proxy has their certificates before.
-for host in {api,console,admin,login,s3,sqs,email,lambda,status,get}."$domain" "www.$parent_domain" "$parent_domain"; do
+# The status page answers once its own step has started its web server, and the downloads site, the website and the
+# documentation once their account has them (README.md); the proxy has their certificates before.
+for host in {api,console,admin,login,s3,sqs,email,lambda,status,get}."$domain" {www,docs}."$parent_domain" "$parent_domain"; do
   for i in $(seq 1 60); do
     curl -s -o /dev/null --cacert /etc/ssl/certs/ca-certificates.crt --resolve "$host:443:127.0.0.1" "https://$host/" && break
     [ "$i" -lt 60 ] || fail "no certificate from Let's Encrypt for $host after 3 minutes: the proxy's log says why (docker compose --project-directory $proxy logs caddy)"

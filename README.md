@@ -65,7 +65,7 @@ Nomad is no longer used; its development VM was removed.
 | `hack/` | Development scripts: tools, dev cluster, image import, tests, resource guard |
 | `infrastructure/` | SeaweedFS (S3) identities for `docker-compose.yml` |
 | `docs/` | The [getting-started guide](docs/getting-started.md), plans, ADRs, and the [Kubernetes dev guide](docs/kubernetes-dev-guide.md) |
-| `www/` | FF's website, `www.ffunc.cloud`: one static page, which FF serves as a customer's site ([its README](www/README.md)) |
+| `www/` | FF's website, `www.ffunc.cloud`, one static page, and its documentation site, `docs.ffunc.cloud`, built by mdBook from `www/docs`: both served by FF as a customer's site ([its README](www/README.md)) |
 | `examples/` | Example functions (Node.js and Python) used by the getting-started guide |
 
 ## Quick start (development)
