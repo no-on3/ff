@@ -95,7 +95,7 @@ Each task, or part of one, is one commit with its tests and its documents, as th
 
 - [ ] **M-16** FF's own mail sent for real, and the website's sign-up (decision 89; added on 2026-12-18):
   - [x] part 1, the server's side: FF's own Mailpit sends on through the mailbox `mail-relay.sh` reads from `/data/ff/secrets/mail-relay`, which `install.sh` checks and carries (`FF_MAIL_RELAY=<file>`), from the mailbox's address, all but the e-mails to the server's own names and to test names; customers' mail in a Mailpit of their own, its page on 8126; `server.sh` checks Mailpit's own report; `hack/test-mail-relay.sh` in the unit stage; the smoke test's customers' mail read from their Mailpit; the README's section;
-  - [ ] part 2, with your key that manages the Zimbra accounts: `no-reply@` and `hello@` made, their passwords in files of yours; the domain checked by OVH, its DKIM and DMARC records added; the settings carried to the server with your go-ahead, and a real e-mail to `hello@`;
+  - [x] part 2, with your key that manages the Zimbra accounts: `no-reply@` and `hello@` made, on the two accounts you bought, their passwords in files of yours; the domain attached, OVH writing its MX, DKIM and autodiscover records, DMARC added; the settings carried to the server with your go-ahead, and a real e-mail from its Mailpit to `hello@`, DKIM, SPF and DMARC passing;
   - [ ] part 3, the website's buttons "Sign up", to the console's sign-up, deployed once part 2 works; a sign-up end to end, by you; decision 86 closed.
 
 ### Phase 5: one request's trail

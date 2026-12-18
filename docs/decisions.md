@@ -12,13 +12,14 @@ You said you would post FF on Reddit for people to test it, and asked whether wh
 **91. A documentation site, not a blog, at `docs.ffunc.cloud`.** ✅ Your answer: yes, as recommended: about twenty pages in English, built by mdBook from Markdown in [`www/docs`](../www/README.md#the-documentation-site), in the website's look, which FF serves as it serves a customer's site. A tester arrives asking how to try FF in five minutes, which a quickstart and a contents list answer and a dated post doesn't; a blog can come later, for stories.
 - **Changed already:** `www/docs`, its build, `hack/docs-site.sh`, with mdBook pinned by `hack/install-tools.sh`, and the static stage building it; the website's links to it, and its start's missing command, `ff config set endpoint`, without which `ff login` looks for FF on the visitor's own machine.
 - **Changed already, at your go-ahead the same day:** the record, `docs` a CNAME to `ff-docs.site.dev.ffunc.cloud`; the bucket `ff-docs`, in the downloads site's account, its 43 files deployed and its domain verified; the proxy's route, its file backed up first, `docs` beside `www` in `ff.caddy`, with `server.sh`'s wait for its certificate; then the website with its links. `https://docs.ffunc.cloud` answers with Let's Encrypt's certificate.
-- **Still to change:** this branch into `master`. The server installs `master`'s newest commit at night, with `master`'s route, which hasn't `docs` until then: an install of another commit first would leave `docs.ffunc.cloud` without its route. The pages say what the development server does today: [`www/README.md`](../www/README.md#the-documentation-site) lists the sentences to change when it changes.
+- **Changed already, at your go-ahead the same day:** this branch into `master`, with the mail's, in `96968c3`, and installed by hand that afternoon with `5b2fea9`, `docs`'s route with it.
+- **Still to change:** the pages say what the development server does today: [`www/README.md`](../www/README.md#the-documentation-site) lists the sentences to change when it changes.
 
 **92. The documentation never links to the repository, nor to its documents.** ✅ Your condition: the repository is public for a short time only. The pages are written for customers from what `docs/` and the `ff` command's own help say, and send a reader nowhere but FF's sites; problems are reported by e-mail, to `hello@ffunc.cloud`, since GitHub's issues close with the repository.
 - **Changed already:** `www/docs`, which has no link to GitHub; nothing a visitor sees had one before either (the website, `ff`, its templates, the install scripts, the console).
 
 **93. The console's sign-up becomes any website's,** rather than the request by e-mail of decision 86. ✅ Your answer: you are fixing it now, in another session. The quickstart's first step is that sign-up.
-- **Still to change:** the website's "Ask for access" buttons and its answer to "How do I get an account?", once the sign-up is live.
+- **Still to change:** the website's "Ask for access" buttons and its answer to "How do I get an account?", the sign-up working since FF's own mail went out on 2026-12-18 (89; the [developer tools plan](dev-tools-plan.md)'s M-16, part 3).
 
 ## 2026-12-18: FF's own mail sent for real
 
@@ -26,7 +27,8 @@ You asked why the console has no proper sign-up, "because of the email. can't we
 
 **89. FF's own mail goes out through `no-reply@ffunc.cloud`,** one of your two Zimbra accounts at OVH; the other is `hello@ffunc.cloud`, the address the website gives. ✅ Your answer: the two Zimbra accounts. The server's Mailpit keeps every e-mail, as before, and sends on through the mailbox, from its address, those to people: Keycloak's, to confirm an address or reset a password, and the backend's, its notices and the links that prove an address. Those to the server's own names (the operator's, the smoke test's, the status probe's) and to names kept for tests stay on the server. Customers' mail never goes through the mailbox, so that one customer's spam can't spoil its name: their mail server hands it to a Mailpit of their own.
 - **Changed already:** the server's side, built and tested here (the [developer tools plan](dev-tools-plan.md)'s M-16, part 1): the mailbox's settings, which `install.sh` checks and carries (`FF_MAIL_RELAY`); the two Mailpits; `hack/test-mail-relay.sh`, against a stand-in for the mailbox.
-- **Still to change:** the two mailboxes at OVH and the domain's records, SPF's checked, DKIM's and DMARC's added, with a key that may manage the Zimbra accounts, which you are making (M-16's part 2); the mailbox's settings carried to the server, with your go-ahead; then the website's "Sign up" (part 3).
+- **Changed already, at your go-ahead the same day:** the two mailboxes at OVH, on the two accounts you bought that day, and the domain's records: OVH's MX, its two DKIM keys and autodiscover's, your SPF kept, DMARC added, its reports to `hello@` (M-16, part 2); the mailbox's settings carried to the server with `master`'s `5b2fea9`, installed that afternoon. FF's own mail has gone out through `no-reply@ffunc.cloud` since 14:43 UTC, DKIM, SPF and DMARC passing.
+- **Still to change:** the website's "Sign up" (part 3), as decision 93 asks.
 
 **90. `hello@ffunc.cloud` keeps its mail in its own mailbox,** not sent on to your own address. ✅ Your answer: not now. You read it in OVH's webmail.
 
@@ -38,7 +40,8 @@ You said: "let's start with the landing page, create a landing page and deploy i
 - **Changed already:** the records, on 2026-12-17; the proxy's route, its file backed up first; `www/`, `ff.caddy`'s two blocks, and `server.sh`'s wait for their certificates and its check of the redirect.
 
 **86. The page asks for an account by e-mail, to `hello@ffunc.cloud`,** not through the console's sign-up. ✅ Your answer: as recommended, the address yours. The development server's console sends its e-mail to Mailpit alone: a visitor who signed up there would wait for a confirmation that never comes.
-- **Still to change:** the address at OVH, one of the two mailboxes of 89; the console's sign-up on the page once the server sends e-mail (89).
+- **Changed already:** the address at OVH, one of the two mailboxes of 89, on 2026-12-18.
+- **Still to change:** the console's sign-up on the page, now that the server sends e-mail (89), as decision 93 asks.
 
 **87. Grafana's memory limit at 768 MiB, from 384.** ✅ Your answer: as recommended. Grafana 13 runs about 15 built-in data sources as processes of their own, their binaries 320 MB of mapped memory, which didn't fit: it re-read them from the server's slow disk at 14 MB/s, all day, and with the other projects' writes the disk starved the backend and Keycloak. At 768 MiB, it re-read nothing in 30 s, and the server's load fell from 48 to 8.
 - **Changed already:** the server's Grafana, and `deploy/k8s/monitoring/base/50-grafana.yaml`.
