@@ -1,12 +1,14 @@
 # What FF finds beside the cluster on its development server (README.md): its own PostgreSQL (the backend's and
-# Keycloak's databases), S3, a mail catcher, the servers of customers' databases, caches and mail, and the status
-# page's web server. server.sh installs this file as /data/ff/docker-compose.yml, beside the checkout in /data/ff/src,
-# and writes /data/ff/.env, these variables. No port is public: each listens on the Docker bridge's address on the
-# host (FF_HOST_ADDRESS, docker0's), which the cluster's pods reach and the internet doesn't; Mailpit's pages on the
-# loopback alone, through SSH; the status page through the server's proxy alone. Customers' servers are on a network
-# of their own, each at a fixed address there: Docker sends a connection to docker0's address on to that one, which is
-# the address the cluster's firewall sees, and functions' NetworkPolicy opens (server.sh). server.sh builds their
-# images itself, so that an install starts none of them again when nothing of theirs changed (it says why).
+# Keycloak's databases), S3, FF's own mail (Mailpit, which sends it on through FF's mailbox once the server has it),
+# the servers of customers' databases, caches and mail (their mail kept in a Mailpit of its own, sent nowhere), and
+# the status page's web server. server.sh installs this file as /data/ff/docker-compose.yml, beside the checkout in
+# /data/ff/src, and writes /data/ff/.env, these variables. No port is public: each listens on the Docker bridge's
+# address on the host (FF_HOST_ADDRESS, docker0's), which the cluster's pods reach and the internet doesn't; the two
+# Mailpits' pages on the loopback alone, through SSH; the status page through the server's proxy alone. Customers'
+# servers are on a network of their own, each at a fixed address there: Docker sends a connection to docker0's address
+# on to that one, which is the address the cluster's firewall sees, and functions' NetworkPolicy opens (server.sh).
+# server.sh builds their images itself, so that an install starts none of them again when nothing of theirs changed
+# (it says why).
 name: ff
 
 services:
@@ -37,23 +39,49 @@ services:
       - s3:/data
       - ./secrets/s3.json:/etc/seaweedfs/s3.json:ro
 
-  # Every e-mail FF and Keycloak send, and every one customers' mail server hands it, kept here and sent nowhere:
-  # development only.
+  # FF's own mail: every e-mail the backend, Keycloak, the operator's alerts and the updater send, kept here. With the
+  # server's mailbox (mail-relay.sh), sent on through it as well, from the mailbox's address, unless it is to one of
+  # the server's own names or of those kept for examples and tests. An e-mail the mailbox refuses is refused here
+  # too, and not kept, so that Keycloak shows the error and the backend tries again later. Without a mailbox, sent
+  # nowhere.
   mail:
     image: axllent/mailpit:v1.31.4
     restart: unless-stopped
     environment:
       MP_DATABASE: /data/mailpit.db
       MP_MAX_MESSAGES: "5000"
+      MP_SMTP_RELAY_ALL: ${FF_MAIL_RELAY_ALL:-false}
+      MP_SMTP_RELAY_FWD_SMTP_ERRORS: ${FF_MAIL_RELAY_ALL:-false}
+      MP_SMTP_RELAY_HOST: ${FF_MAIL_RELAY_HOST:-}
+      MP_SMTP_RELAY_PORT: ${FF_MAIL_RELAY_PORT:-}
+      MP_SMTP_RELAY_TLS: ${FF_MAIL_RELAY_TLS:-false}
+      MP_SMTP_RELAY_STARTTLS: ${FF_MAIL_RELAY_STARTTLS:-false}
+      MP_SMTP_RELAY_AUTH: plain
+      MP_SMTP_RELAY_USERNAME: ${FF_MAIL_RELAY_USER:-}
+      MP_SMTP_RELAY_PASSWORD: ${FF_MAIL_RELAY_PASSWORD:-}
+      MP_SMTP_RELAY_OVERRIDE_FROM: ${FF_MAIL_RELAY_FROM:-}
+      MP_SMTP_RELAY_BLOCKED_RECIPIENTS: ${FF_MAIL_RELAY_BLOCKED:-}
     ports:
       - "${FF_HOST_ADDRESS:?}:1025:1025"
       - "127.0.0.1:8026:8025"
-    networks:
-      default:
-      customers:
-        ipv4_address: ${FF_MAILPIT_ADDRESS:?}
     volumes:
       - mail:/data
+
+  # Customers' mail: every message customers' mail server hands it, kept here and sent nowhere. It never reaches FF's
+  # own mailbox, whose good name one customer's spam would spoil for every e-mail FF sends.
+  customer-mailpit:
+    image: axllent/mailpit:v1.31.4
+    restart: unless-stopped
+    environment:
+      MP_DATABASE: /data/mailpit.db
+      MP_MAX_MESSAGES: "5000"
+    ports:
+      - "127.0.0.1:8126:8025"
+    networks:
+      customers:
+        ipv4_address: ${FF_CUSTOMER_MAILPIT_ADDRESS:?}
+    volumes:
+      - customer_mailpit:/data
 
   # Customers' databases (deploy/data-db), its certificate from a CA it makes at its first start, for its name and
   # the address functions and the backend reach it at.
@@ -104,9 +132,10 @@ services:
       timeout: 3s
       retries: 30
 
-  # Customers' mail (deploy/mail): Postfix, which takes what the backend hands it and gives every message to Mailpit
-  # instead of its recipients' servers, and FF's agent, which gives back what bounced. The backend reaches it from
-  # the pods' network, which the cluster puts behind its own address on this network, the gateway's.
+  # Customers' mail (deploy/mail): Postfix, which takes what the backend hands it and gives every message to their
+  # Mailpit, customer-mailpit, instead of its recipients' servers, and FF's agent, which gives back what bounced. The
+  # backend reaches it from the pods' network, which the cluster puts behind its own address on this network, the
+  # gateway's.
   customer-mail:
     build: src/deploy/mail
     image: ff-mail:dev-server
@@ -115,7 +144,7 @@ services:
       FF_MAIL_AGENT_TOKEN_SHA256: ${FF_MAIL_AGENT_TOKEN_SHA256:?}
       FF_MAIL_HOSTNAME: mail.${FF_DOMAIN:?}
       FF_MAIL_RELAY_FROM: ${FF_CUSTOMERS_GATEWAY:?}/32
-      FF_MAIL_RELAYHOST: mail:1025
+      FF_MAIL_RELAYHOST: customer-mailpit:1025
       FF_MAIL_TLS_NAMES: "DNS:mail.${FF_DOMAIN:?},IP:${FF_HOST_ADDRESS:?}"
     ports:
       - "${FF_HOST_ADDRESS:?}:25:25"
@@ -157,8 +186,8 @@ networks:
   # The server's proxy's (/data/proxy), which every project's web container joins.
   proxy:
     external: true
-  # Customers' database, cache and mail servers', and Mailpit's, to which the mail server hands every message: each at
-  # its own address, so that none takes another's.
+  # Customers' database, cache and mail servers', and their mail's Mailpit, to which the mail server hands every
+  # message: each at its own address, so that none takes another's.
   customers:
     ipam:
       config:
@@ -172,3 +201,4 @@ volumes:
   data_db:
   cache:
   customer_mail:
+  customer_mailpit:

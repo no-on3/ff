@@ -115,7 +115,10 @@ kubectl wait --for=condition=Ready node --all --timeout=120s >/dev/null
 # CoreDNS's Deployment a moment after the node is ready.
 for _ in $(seq 1 60); do kubectl -n kube-system get deployment coredns >/dev/null 2>&1 && break; sleep 2; done
 kubectl -n kube-system rollout status deployment/coredns --timeout=180s >/dev/null
-k3d image import -c "$cluster" ff-backend:e2e ff-console:e2e ff-admin:e2e ff-edge:e2e ff-runtime-nodejs:24-v3 "$zot_image" >/dev/null 2>&1
+# Imported, then asked for on the node: k3d's import can fail a node's and exit 0 all the same, and the migrations'
+# pod would then wait on an image no registry has. What failed, on load-images.sh's error output.
+FF_CLUSTER_NAME="$cluster" "$FF_REPO_ROOT/hack/k8s/load-images.sh" ff-backend:e2e ff-console:e2e ff-admin:e2e \
+  ff-edge:e2e ff-runtime-nodejs:24-v3 "$zot_image" >/dev/null || fail "the images could not be imported into $cluster's node"
 echo "  $cluster: k3s ${FF_K3S_IMAGE#*:}, the images imported"
 
 section "outside the cluster: PostgreSQL, S3, Mailpit"

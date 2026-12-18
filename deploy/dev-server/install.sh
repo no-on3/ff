@@ -10,6 +10,9 @@
 #   FF_UPDATER_KEY=<file> FF_UPDATER_TOKEN=<file> deploy/dev-server/install.sh <ssh host>
 #       the updater's: the repository's read-only deploy key, its private half; a file holding a GitHub token that
 #       reads the workflow's results. Each is carried once; the server keeps it until another is given.
+#   FF_MAIL_RELAY=<file> deploy/dev-server/install.sh <ssh host>
+#       the mailbox FF's own mail is sent on through, its server and login (mail-relay.sh says what the file holds):
+#       checked here, then carried once, as the updater's are.
 set -euo pipefail
 host="${1:?usage: $0 <ssh host, as your SSH config names it> [--no-smoke]}"
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -21,22 +24,33 @@ if ! git diff --quiet HEAD || [ -n "$(git ls-files --others --exclude-standard)"
 # administration answer it alone.
 admin_allow="${FF_ADMIN_ALLOW:-$(ssh "$host" 'echo "${SSH_CLIENT%% *}"')/32}"
 
-for file in "${FF_UPDATER_KEY:-}" "${FF_UPDATER_TOKEN:-}"; do
-  [ -z "$file" ] || [ -r "$file" ] || { echo "install.sh: can't read $file, which FF_UPDATER_KEY or FF_UPDATER_TOKEN names" >&2; exit 2; }
+for file in "${FF_UPDATER_KEY:-}" "${FF_UPDATER_TOKEN:-}" "${FF_MAIL_RELAY:-}"; do
+  [ -z "$file" ] || [ -r "$file" ] || {
+    echo "install.sh: can't read $file, which FF_UPDATER_KEY, FF_UPDATER_TOKEN or FF_MAIL_RELAY names" >&2
+    exit 2
+  }
 done
+if [ -n "${FF_MAIL_RELAY:-}" ]; then
+  source "$repo/deploy/dev-server/mail-relay.sh"
+  domain="$(sed -n 's/^FF_API_HOST=api\.//p' "$repo/deploy/dev-server/k8s/edge.env")"
+  mail_relay_env "$FF_MAIL_RELAY" "$domain" >/dev/null || exit 2
+fi
 
 echo "== the checkout, to $host:/data/ff/src ($version)"
 ssh "$host" 'sudo install -d -o deploy -g deploy -m 0751 /data/ff && sudo install -d -o deploy -g deploy -m 0750 /data/ff/src &&
-  sudo install -d -m 0700 /data/ff/updater'
+  sudo install -d -o deploy -g deploy -m 0700 /data/ff/secrets && sudo install -d -m 0700 /data/ff/updater'
 rsync -a --delete --filter=':- .gitignore' --exclude=.git --rsync-path='sudo -u deploy rsync' ./ "$host:/data/ff/src/"
-# <name> <file>: the file, given on stdin, as root's alone in the updater's folder; never on a command line.
+# <folder> <name> <file>: the file, given on stdin, as /data/ff/<folder>/<name>, readable by the folder's owner alone
+# (root, or for secrets/ deploy, as server.sh makes them); never on a command line.
 carry() {
-  [ -n "$2" ] || return 0
-  echo "== $1, to $host:/data/ff/updater/$1"
-  ssh "$host" "sudo sh -c 'umask 077 && cat >/data/ff/updater/$1.new && mv /data/ff/updater/$1.new /data/ff/updater/$1'" <"$2"
+  [ -n "$3" ] || return 0
+  local to="/data/ff/$1/$2"
+  echo "== $2, to $host:$to"
+  ssh "$host" "sudo sh -c 'umask 077 && cat >$to.new && chown --reference=/data/ff/$1 $to.new && mv $to.new $to'" <"$3"
 }
-carry deploy-key "${FF_UPDATER_KEY:-}"
-carry github-token "${FF_UPDATER_TOKEN:-}"
+carry updater deploy-key "${FF_UPDATER_KEY:-}"
+carry updater github-token "${FF_UPDATER_TOKEN:-}"
+carry secrets mail-relay "${FF_MAIL_RELAY:-}"
 
 # The updater's lock, which an update holds: server.sh never runs twice at once.
 ssh "$host" "sudo flock -n -E 75 /data/ff/updater/lock env FF_VERSION='$version' FF_ADMIN_ALLOW='$admin_allow' bash /data/ff/src/deploy/dev-server/server.sh" || {
