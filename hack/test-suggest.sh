@@ -48,8 +48,10 @@ check "a suite needed whole runs whole, its sections dropped; a section named tw
   "hack/check-resources.sh|FF_CI_JOBS=2 hack/ci.sh static l4|hack/cli-e2e.sh --only queues,buckets" \
   "$(commands "l4:queues static l4 cli:queues,buckets cli:queues")"
 check "FF_CI_JOBS as it is set" "hack/check-resources.sh|FF_CI_JOBS=4 hack/ci.sh unit" "$(FF_CI_JOBS=4 commands unit)"
+# Its message in a file of the test's own: hack/.ci isn't there in a fresh checkout.
+err="$(mktemp)"
+on_exit 'rm -f "$err"'
 check "a commit that isn't one: refused, exit 2" "2 suggest: no-such-commit is no commit" \
-  "$("$repo/hack/ci.sh" suggest no-such-commit 2>"$repo/hack/.ci/suggest.err" >/dev/null && echo 0 || echo $?) $(cat "$repo/hack/.ci/suggest.err")"
-rm -f "$repo/hack/.ci/suggest.err"
+  "$("$repo/hack/ci.sh" suggest no-such-commit 2>"$err" >/dev/null && echo 0 || echo $?) $(cat "$err")"
 
 checks_done suggest
