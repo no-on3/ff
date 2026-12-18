@@ -1,6 +1,6 @@
-# Alertmanager's configuration on FF's development server: every alert to the operator, through the server's
-# Mailpit, which keeps it and sends it nowhere, as the operator's address is one of the server's own names. server.sh
-# makes it the Secret alertmanager-config.
+# Alertmanager's configuration on FF's development server: every alert to FF's inbox, which the operator reads, through
+# the server's Mailpit, which keeps it and sends it on through FF's mailbox. server.sh puts the inbox in, the backend's
+# FF_OPERATOR_EMAIL (k8s/backend.env), and makes it the Secret alertmanager-config.
 global:
   smtp_smarthost: ff-dev-smtp.ff-system.svc.cluster.local:1025
   smtp_from: FF alerts <alerts@dev.ffunc.cloud>
@@ -14,5 +14,5 @@ route:
 receivers:
   - name: operator
     email_configs:
-      - to: operator@dev.ffunc.cloud
+      - to: '@OPERATOR_INBOX@'
         send_resolved: true

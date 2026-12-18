@@ -37,6 +37,9 @@ data_db_address=10.199.0.10 cache_address=10.199.0.11 mail_address=10.199.0.12
 # one before it takes the other off this network.
 customer_mailpit_address=10.199.0.14
 cache_ports="$(sed -n 's/^FF_CACHE_PORTS=//p' "$src/deploy/dev-server/k8s/backend.env")"
+# FF's inbox, which the operator reads: the backend's notices go there, and Alertmanager's alerts and the updater's
+# reports, which this script gives it.
+operator_inbox="$(sed -n 's/^FF_OPERATOR_EMAIL=//p' "$src/deploy/dev-server/k8s/backend.env")"
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml PATH="/usr/local/bin:$PATH"
 compose=(docker compose --project-directory "$home")
 work="$(mktemp -d "$home/.run-XXXXXX")" # on the data disk, readable by root alone: some files here hold secrets
@@ -65,6 +68,7 @@ RequiresMountsFor=$2" 0644; then
 [ -n "$k3s_version" ] && [ -n "$gvisor_release" ] || fail "no k3s or gVisor version in $src/hack: is the checkout whole?"
 [ -n "$domain" ] || fail "no FF_API_HOST=api.<domain> in $src/deploy/dev-server/k8s/edge.env"
 [ -n "$cache_ports" ] || fail "no FF_CACHE_PORTS=<first>-<last> in $src/deploy/dev-server/k8s/backend.env"
+[ -n "$operator_inbox" ] || fail "no FF_OPERATOR_EMAIL=<address> in $src/deploy/dev-server/k8s/backend.env"
 [ -d "$proxy/sites" ] || fail "no proxy at $proxy: on this server, the projects' sites reach ports 80 and 443 through it"
 id deploy >/dev/null 2>&1 || fail "no user deploy, which owns /data/<project>"
 host_address="$(ip -4 -o addr show docker0 | awk '{print $4}' | cut -d/ -f1)"
@@ -307,7 +311,13 @@ apply_secret ff-system keycloak --from-file=KC_DB_PASSWORD="$secrets/keycloak-db
   --from-literal=FF_SMTP_PASSWORD=unused
 kubectl apply -k "$src/deploy/k8s/logging" >/dev/null
 kubectl apply -f "$src/deploy/k8s/monitoring/base/00-namespace.yaml" >/dev/null
-apply_secret ff-monitoring alertmanager-config --from-file=alertmanager.yaml="$src/deploy/dev-server/alertmanager.yaml"
+sed "s|@OPERATOR_INBOX@|$operator_inbox|" "$src/deploy/dev-server/alertmanager.yaml" >"$work/alertmanager.yaml"
+alerts_before="$(kubectl -n ff-monitoring get secret alertmanager-config -o jsonpath='{.data.alertmanager\.yaml}' 2>/dev/null || true)"
+apply_secret ff-monitoring alertmanager-config --from-file=alertmanager.yaml="$work/alertmanager.yaml"
+# Alertmanager reads its configuration at start only, so a new one restarts it, as hack/k8s/monitoring-up.sh does.
+if [ "$alerts_before" != "$(base64 -w0 <"$work/alertmanager.yaml")" ] && kubectl -n ff-monitoring get deployment alertmanager >/dev/null 2>&1; then
+  kubectl -n ff-monitoring rollout restart deployment/alertmanager >/dev/null
+fi
 apply_secret ff-monitoring grafana-admin --from-file=password="$secrets/grafana-password"
 kubectl apply -k "$src/deploy/k8s/monitoring/base" >/dev/null
 kubectl apply -f "$src/deploy/k8s/optional/runtimeclass-gvisor.yaml" >/dev/null
@@ -521,13 +531,13 @@ check "the status page, through the proxy: made, never cached" "200 true no-cach
   "$(at "status.$domain" /) $(grep -q '<title>FF status</title>' "$work/body" && echo true || echo false) $(header cache-control)"
 
 step "the updater: master's newest commit that passed, installed at night (updater/update.sh, $home/updater)"
-# Its settings: the admin allow list, which it gives this script; the server's mail and the operator, for a failure.
+# Its settings: the admin allow list, which it gives this script; the server's mail and FF's inbox, for a failure.
 # Then the version installed, last, as everything above passed.
 updater="$home/updater"
 install -d -m 0700 "$updater"
 write_if_changed "$updater/settings" "admin_allow=$admin_allow
 mail=smtp://$host_address:1025
-operator=operator@$domain" 0600 || true
+operator=$operator_inbox" 0600 || true
 # A failure stops its timer until someone looks; this script, run by hand once someone has, starts it again.
 timer ff-updater "$src/deploy/dev-server/updater" "every 10 minutes"
 [ -s "$updater/deploy-key" ] || echo "  no deploy key, which install.sh carries: git reaches GitHub over HTTPS, as a public repository allows"
