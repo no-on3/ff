@@ -24,7 +24,7 @@ hack/cli-smoke.sh <ff binary>                  # on the system the binary is for
 
 ## What it found
 
-On 2026-11-08, on this laptop (8 processors, 2 jobs), with Rust 1.91.0, zig 0.17.0 and cargo-zigbuild 0.24.0, the release builds of `438d68b`:
+On 2026-11-08, on this laptop (8 processors, 2 jobs), with Rust 1.91.0, zig 0.17.0 and cargo-zigbuild 0.24.0, the release builds of `61cf745`:
 
 | Target | Built | Seconds | Size | The file |
 |---|---|---|---|---|
@@ -41,7 +41,7 @@ On 2026-11-08, on this laptop (8 processors, 2 jobs), with Rust 1.91.0, zig 0.17
 
 ### On GitHub's runners
 
-On 2026-11-08, `ci.yml`'s `cross` jobs, dispatched twice: at `4ee381f` (run 42528875346), then at `7f27961` (run 42530168016) with what the first had found fixed. The table gives the second run's figures, and the first's in brackets where they differ. Nothing is cached, so each job builds from scratch, the tests' build included.
+On 2026-11-08, `ci.yml`'s `cross` jobs, dispatched twice: at `866e149` (run 42528875346), then at `dbe0ea8` (run 42530168016) with what the first had found fixed. The table gives the second run's figures, and the first's in brackets where they differ. Nothing is cached, so each job builds from scratch, the tests' build included.
 
 | Job | Runner | What it did | Result | Minutes |
 |---|---|---|---|---|

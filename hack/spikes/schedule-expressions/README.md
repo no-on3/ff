@@ -35,7 +35,7 @@ On 2026-11-08, with Rust 1.91.0 and Node.js 24.22.0, in a release build:
    - Numbers in messages printed as JavaScript prints them: `007` as 7, and 22 digits as `1e+21`.
    - An empty `cron()` counted as one field, as JavaScript's `split` counts it.
    - A rate's interval kept as wide as the backend's: up to 2^53 − 1 days, held in an `i128`.
-3. **Two bugs in the backend, fixed before this spike** (`2bd1420`):
+3. **Two bugs in the backend, fixed before this spike** (`0ce9733`):
    - `rate(5 constructors)` was taken with no interval, because JavaScript's `in` finds `constructor` on every object.
    - A rate that runs beyond what a JavaScript `Date` holds, such as `rate(100000000 days)`, made an invalid date.
 

@@ -2,67 +2,62 @@
 # commit:file:rule:line. Anything else in these files is still reported.
 
 # An old doc's curl examples: "Authorization: Bearer YOUR_TOKEN", a placeholder.
-1945b3ef0631a416422b6c0b8069c72fc992a8ff:docs/monitoring-debugging.md:curl-auth-header:106
-1945b3ef0631a416422b6c0b8069c72fc992a8ff:docs/monitoring-debugging.md:curl-auth-header:145
-1945b3ef0631a416422b6c0b8069c72fc992a8ff:docs/monitoring-debugging.md:curl-auth-header:175
-1945b3ef0631a416422b6c0b8069c72fc992a8ff:docs/monitoring-debugging.md:curl-auth-header:60
-1945b3ef0631a416422b6c0b8069c72fc992a8ff:docs/monitoring-debugging.md:curl-auth-header:75
-1945b3ef0631a416422b6c0b8069c72fc992a8ff:docs/monitoring-debugging.md:curl-auth-header:91
+acf2b47e3dd8ddf0f8c5c25e8668c283fdf5129b:docs/monitoring-debugging.md:curl-auth-header:106
+acf2b47e3dd8ddf0f8c5c25e8668c283fdf5129b:docs/monitoring-debugging.md:curl-auth-header:145
+acf2b47e3dd8ddf0f8c5c25e8668c283fdf5129b:docs/monitoring-debugging.md:curl-auth-header:175
+acf2b47e3dd8ddf0f8c5c25e8668c283fdf5129b:docs/monitoring-debugging.md:curl-auth-header:60
+acf2b47e3dd8ddf0f8c5c25e8668c283fdf5129b:docs/monitoring-debugging.md:curl-auth-header:75
+acf2b47e3dd8ddf0f8c5c25e8668c283fdf5129b:docs/monitoring-debugging.md:curl-auth-header:91
 
 # `curl -sN ... | sed -u 's/^data: //'`: sed's -u read as curl's user and password.
-80edcab21b20f3b060af8999fc5e93c1a23d6123:docs/getting-started.md:curl-auth-user:250
+e207bdd5b9c4c37cd3f52f37deff5042a112b28b:docs/getting-started.md:curl-auth-user:250
 
 # A made-up UUID a test uses as an ID.
-1991c0ed8c4ff923ed40e737292c5912ea7628a0:BE/src/admin/admin-accounts.controller.spec.ts:generic-api-key:20
+13fe907a733d7462088d5f06ca720f0c100b053d:BE/src/admin/admin-accounts.controller.spec.ts:generic-api-key:20
 
 # A made-up API key ID in an audit entry's actor (key:0123456789ab).
-db4d11ad7f0f48f2e2a4c4ecbca738fc0a8d9074:BE/src/audit/audit.service.spec.ts:generic-api-key:98
+440ad1e1fdb885ff28c0ac8e131e5fe70bb28e02:BE/src/audit/audit.service.spec.ts:generic-api-key:98
 
 # A fake JWT a test feeds to the key format check (eyJhbGciOiJSUzI1NiJ9.e30.sig).
-ba4fdf5f123f7fc2c9801cb8b0407ee598e43017:BE/src/api-keys/api-key-format.spec.ts:generic-api-key:24
+5901af5a14b33d33d42610be18f86a2148736ed5:BE/src/api-keys/api-key-format.spec.ts:generic-api-key:24
 
 # Made-up access key IDs, which are no secret on AWS either (the secret is the other half): how-it-works.html's
 # simulations, a test of ff's key formats, and a test of a function's environment.
-5ab9ba7f103f4deb494a7e9feaa842349ac43803:docs/how-it-works.html:generic-api-key:692
-5ab9ba7f103f4deb494a7e9feaa842349ac43803:docs/how-it-works.html:generic-api-key:693
-5f7a6e01127915d497a42834b1b63fd16d2d119a:docs/how-it-works.html:generic-api-key:1225
-5f7a6e01127915d497a42834b1b63fd16d2d119a:docs/how-it-works.html:generic-api-key:1238
-a032412e1c92022e5e09cb3dd4bad325aaaad595:cli/src/commands/buckets.rs:aws-access-token:284
-e698ad817789250184a23444a17e1062c61c8890:cli/src/commands/keys.rs:aws-access-token:382
-6565961b813d57b2ba4a25ff42f0a70bd0d58186:BE/src/functions/functions.service.spec.ts:generic-api-key:1681
-de6622df8698677ecb303e6db2e73d3612e4582c:docs/how-it-works.html:generic-api-key:1590
-de6622df8698677ecb303e6db2e73d3612e4582c:docs/how-it-works.html:generic-api-key:1617
+aad26fa83aceb9dc2086d626c8620b5635029837:docs/how-it-works.html:generic-api-key:692
+aad26fa83aceb9dc2086d626c8620b5635029837:docs/how-it-works.html:generic-api-key:693
+ed9be2e13502e0befd531faec6907f67a390e294:docs/how-it-works.html:generic-api-key:1225
+ed9be2e13502e0befd531faec6907f67a390e294:docs/how-it-works.html:generic-api-key:1238
+8b9cd549985b96e1eee8a02918d2cbb9e6cb5d39:cli/src/commands/buckets.rs:aws-access-token:284
+6e2c56889a1fe43e52e4e65b8ff56c6cca1ef1bc:cli/src/commands/keys.rs:aws-access-token:382
+001488af62012735f27b7972ade1ced1356cff93:BE/src/functions/functions.service.spec.ts:generic-api-key:1681
+bec1f65de49859ee06cf888066ef032b66e922ce:docs/how-it-works.html:generic-api-key:1590
+bec1f65de49859ee06cf888066ef032b66e922ce:docs/how-it-works.html:generic-api-key:1617
 
 # A made-up DNS verification token a test checks a TXT record against.
-d0f5604181033285d0ce20dc5f8a8ea5233a27e6:BE/src/function-urls/domain-check.spec.ts:generic-api-key:5
+787a16dd7a82ce097af5792bd5d06d9874986410:BE/src/function-urls/domain-check.spec.ts:generic-api-key:5
 
 # A made-up API key ID in a function URL's event (k1a2b3c4d5e6).
-7eb725b157c53dd54174c3b07188c482a596baf9:BE/src/function-urls/function-url.gateway.spec.ts:generic-api-key:261
+693582a54d1c5eb562fac65437ed8521c26b875a:BE/src/function-urls/function-url.gateway.spec.ts:generic-api-key:261
 
 # "Authorization: Bearer the-callers-own-token": a made-up token the test checks the history masks.
-7eb725b157c53dd54174c3b07188c482a596baf9:hack/e2e.sh:curl-auth-header:325
+693582a54d1c5eb562fac65437ed8521c26b875a:hack/e2e.sh:curl-auth-header:325
 
 # Valkey's image, valkey/valkey:9.1.2-alpine3.24: "valkey:" read as a key and its value.
-d6b35baee2313b05035542fe86b825cfa8e6d80e:docs/adr/0013-caches.md:generic-api-key:18
-d6b35baee2313b05035542fe86b825cfa8e6d80e:hack/spikes/cache/README.md:generic-api-key:12
-d6b35baee2313b05035542fe86b825cfa8e6d80e:hack/spikes/cache/valkey.sh:generic-api-key:16
-7b40ee9fd31cc819b3a8398d2d6b363de50f50c9:deploy/cache/Dockerfile:generic-api-key:6
-7b40ee9fd31cc819b3a8398d2d6b363de50f50c9:deploy/cache/README.md:generic-api-key:8
+6640fa3d289d31ee56bbf871a8de106adaba90c3:docs/adr/0013-caches.md:generic-api-key:18
+6640fa3d289d31ee56bbf871a8de106adaba90c3:hack/spikes/cache/README.md:generic-api-key:12
+6640fa3d289d31ee56bbf871a8de106adaba90c3:hack/spikes/cache/valkey.sh:generic-api-key:16
+f332c018b26f47c5d076d1382c4d5cf8b8318e88:deploy/cache/Dockerfile:generic-api-key:6
+f332c018b26f47c5d076d1382c4d5cf8b8318e88:deploy/cache/README.md:generic-api-key:8
 # The same at 9.1.4, from 2026-12-17.
-84d4b21fdd8f02ab3aa3e01f7dfe218ea525c989:deploy/cache/Dockerfile:generic-api-key:6
-84d4b21fdd8f02ab3aa3e01f7dfe218ea525c989:deploy/cache/README.md:generic-api-key:8
-# The same, in the plan's log of the step's local data services, a line each commit of the step rewrites until the tag
-# was written in words.
-e7f76420f1eab6a6dd24eb5a01791abe5e79032d:docs/dev-tools-plan.md:generic-api-key:409
-58750e62a60312684dfbf8d9ca718d7da802d30e:docs/dev-tools-plan.md:generic-api-key:409
-6348544955f2140cc9d081b4fb771fc0a1f9af9f:docs/dev-tools-plan.md:generic-api-key:409
+669479dd6dfe168a2131f5c8e0f165330692d93f:deploy/cache/Dockerfile:generic-api-key:6
+669479dd6dfe168a2131f5c8e0f165330692d93f:deploy/cache/README.md:generic-api-key:8
 
 # "Authorization: Bearer ff-cache-dev": the development cache server's own token (docker-compose.yml), which
 # production refuses; the second where its check moved, to a section of its own.
-7b40ee9fd31cc819b3a8398d2d6b363de50f50c9:hack/e2e.sh:curl-auth-header:903
-eeac5b66167ddd553bc86087553e1ac4528d3c3d:hack/e2e.sh:curl-auth-header:1775
+f332c018b26f47c5d076d1382c4d5cf8b8318e88:hack/e2e.sh:curl-auth-header:903
+3dda6bcfe1c907583d86f742f1c4555131424c74:hack/e2e.sh:curl-auth-header:1775
 
 # ZIG_KEY: zig's public key, which checks the signature of its releases, as ziglang.org/download gives it: the spike's,
 # then hack/install-tools.sh's.
-4ee381fcbbddc7c5909077fb7cb2d150f016801c:hack/spikes/cross-build/run.sh:generic-api-key:20
-858b9593067cff2c1eb984e233a4e0eb25da0150:hack/install-tools.sh:generic-api-key:44
+866e14926797da5b6290be4e17e4498abb52e6bc:hack/spikes/cross-build/run.sh:generic-api-key:20
+7804f96424452f525f91ef9ed68c392782b2782a:hack/install-tools.sh:generic-api-key:44

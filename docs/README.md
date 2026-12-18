@@ -35,4 +35,4 @@ Elsewhere in the repository:
 - [`deploy/dev-server`](../deploy/dev-server/README.md): FF on its development server, beside other sites, behind that server's own proxy, under `dev.ffunc.cloud`;
 - [`www/docs`](../www/README.md#the-documentation-site): the documentation site for FF's customers, `docs.ffunc.cloud`, in English: the quickstart, a tutorial, a page per service, the tools, the prices and the beta's limits.
 
-Older documents described the platform before Kubernetes: Nomad, MinIO, the old CLI, and an auto-scaling design. They were removed because they no longer matched the code. Git history still has them, for example at commit `46f8397`.
+Older documents described the platform before Kubernetes: Nomad, MinIO, the old CLI, and an auto-scaling design. They were removed because they no longer matched the code. Git history still has them, for example at commit `f69971c`.
