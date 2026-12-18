@@ -38,11 +38,11 @@ get.@DOMAIN@ {
 	import ff-edge
 }
 
-# FF's website, the eleventh and the twelfth, at the domain above the server's (www/README.md): www, the site of a
-# bucket of the downloads account, its domain proved by its CNAME to the site's host and served by the edge as the
-# downloads site is; the bare name, an A record to the server, sent on to www here. Their certificates from Let's
-# Encrypt, as get's.
-www.@PARENT_DOMAIN@ {
+# FF's website and its documentation, the eleventh to the thirteenth, at the domain above the server's
+# (www/README.md): www and docs, each the site of a bucket of the downloads account, its domain proved by its CNAME to
+# the site's host and served by the edge as the downloads site is; the bare name, an A record to the server, sent on
+# to www here. Their certificates from Let's Encrypt, as get's.
+www.@PARENT_DOMAIN@, docs.@PARENT_DOMAIN@ {
 	import ff-edge
 }
 

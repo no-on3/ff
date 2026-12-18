@@ -1,0 +1,15 @@
+/* Geist and Geist Mono, the console's and the website's fonts: hack/docs-site.sh copies their files, www/site's, beside this one. */
+@font-face {
+  font-family: "Geist";
+  src: url("geist-latin-wght-normal.woff2") format("woff2-variations");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("geist-mono-latin-wght-normal.woff2") format("woff2-variations");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}

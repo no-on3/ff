@@ -37,6 +37,7 @@
           <li><a href="#pricing">Pricing</a></li>
           <li><a href="#aws">Moving to AWS</a></li>
           <li><a href="#questions">Questions</a></li>
+          <li><a href="https://docs.ffunc.cloud/">Docs</a></li>
         </ul>
         <div class="nav-actions">
           <a class="nav-signin" href="https://console.dev.ffunc.cloud/">Sign in</a>
@@ -311,7 +312,7 @@ terraform/</code></pre>
       <section class="section" id="start">
         <div class="container">
           <p class="eyebrow">From your terminal</p>
-          <h2>Four commands to your first function</h2>
+          <h2>Five commands to your first function</h2>
           <ol class="steps">
             <li>
               <div>
@@ -325,9 +326,10 @@ terraform/</code></pre>
             <li>
               <div>
                 <h3>Log in</h3>
-                <p>It opens your browser, shows a code, and waits while you approve this device.</p>
+                <p>Tell <code>ff</code> where FF is, once. Then it opens your browser, shows a code, and waits while you approve this device.</p>
               </div>
-<pre class="cmd"><code><span class="p">$ </span>ff login</code></pre>
+<pre class="cmd"><code><span class="p">$ </span>ff config set endpoint https://api.dev.ffunc.cloud
+<span class="p">$ </span>ff login</code></pre>
             </li>
             <li>
               <div>
@@ -341,7 +343,8 @@ terraform/</code></pre>
           <p class="after-steps">
             <code>ff init --list</code> names the templates: a REST API, a cron job, a queue worker, a site with its API, image
             thumbnails, and payments through Konnect. <code>ff local start template.yaml</code> runs the whole app on your laptop,
-            in Docker, as FF runs it.
+            in Docker, as FF runs it. <a href="https://docs.ffunc.cloud/">The documentation</a> has the quickstart, a tutorial
+            and a page for each service.
           </p>
         </div>
       </section>
@@ -469,6 +472,7 @@ terraform/</code></pre>
         <div>
           <h2>Use FF</h2>
           <ul>
+            <li><a href="https://docs.ffunc.cloud/">Docs</a></li>
             <li><a href="https://console.dev.ffunc.cloud/">Console</a></li>
             <li><a href="https://get.dev.ffunc.cloud/">Downloads</a></li>
             <li><a href="https://status.dev.ffunc.cloud/">Status</a></li>
