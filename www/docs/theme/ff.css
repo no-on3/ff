@@ -1,0 +1,188 @@
+/*
+ * FF's documentation in the website's look (www/site/assets/site.css): the console's ink, greys and blues, Geist and
+ * Geist Mono, 8 px corners. mdBook's own style stays underneath; this file changes its light theme's colors, its
+ * fonts, and the shapes of code, tables and notes. Its dark themes stay mdBook's.
+ */
+:root {
+  --mono-font: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --content-max-width: 880px;
+  --code-font-size: 13px;
+  --sidebar-target-width: 280px;
+  --ff-ink: #111a4a;
+  --ff-line: #e3e4e8;
+  --ff-radius: 8px;
+}
+
+.light,
+html:not(.js) {
+  --bg: #ffffff;
+  --fg: #232730;
+  --sidebar-bg: #f6f6f8;
+  --sidebar-fg: #575a64;
+  --sidebar-non-existant: #a4a7af;
+  --sidebar-active: #1e4199;
+  --sidebar-spacer: #e3e4e8;
+  --sidebar-header-border-color: #c4d6f2;
+  --scrollbar: #a4a7af;
+  --icons: #6b6e77;
+  --icons-hover: #111a4a;
+  --links: #1e4199;
+  --inline-code-color: #111a4a;
+  --theme-popup-bg: #ffffff;
+  --theme-popup-border: #cfd1d7;
+  --theme-hover: #eeeff2;
+  --quote-bg: #eef4fb;
+  --quote-border: #d4e3f7;
+  --warning-border: #ec652b;
+  --table-border-color: #e3e4e8;
+  --table-header-bg: #f6f6f8;
+  --table-alternate-bg: #ffffff;
+  --searchbar-border-color: #cfd1d7;
+  --searchbar-bg: #ffffff;
+  --searchbar-fg: #232730;
+  --searchbar-shadow-color: #c4d6f2;
+  --searchresults-header-fg: #6b6e77;
+  --searchresults-border-color: #cfd1d7;
+  --searchresults-li-bg: #eef4fb;
+  --search-mark-bg: #d4e3f7;
+  --copy-button-filter-hover: invert(18%) sepia(60%) saturate(2400%) hue-rotate(213deg) brightness(88%) contrast(96%);
+  --blockquote-note-color: #1e4199;
+  --blockquote-tip-color: #167e6c;
+  --blockquote-warning-color: #b84a17;
+}
+
+html {
+  font-family: "Geist", ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.content {
+  line-height: 1.6;
+}
+.content h1,
+.content h2,
+.content h3 {
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+.content h1 {
+  font-size: 3.2rem;
+  font-weight: 600;
+}
+.content h2 {
+  margin-block-start: 2.2em;
+  font-size: 2.2rem;
+  font-weight: 600;
+}
+.content h3 {
+  font-size: 1.8rem;
+  font-weight: 600;
+}
+.light .content h1,
+.light .content h2,
+.light .content h3,
+.light .menu-title {
+  color: var(--ff-ink);
+}
+.content a:hover {
+  text-decoration: underline;
+}
+
+.menu-title {
+  font-size: 1.7rem;
+  font-weight: 600;
+}
+
+/* The links the bar gets from ff.js: the website and the console. */
+.right-buttons .ff-link {
+  display: inline-block;
+  width: auto;
+  padding: 0 10px;
+  font-size: 1.4rem;
+  font-weight: 500;
+  line-height: var(--menu-bar-height);
+  color: var(--icons);
+  text-decoration: none;
+}
+.right-buttons .ff-link:hover {
+  color: var(--icons-hover);
+}
+
+/* Code: a line under a command's comment reads as its answer, so the blocks keep their lines unwrapped. */
+.content pre {
+  border-radius: var(--ff-radius);
+}
+.content pre > code {
+  padding: 14px 16px;
+  line-height: 1.55;
+}
+.content :not(pre) > code {
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.light .content pre > code.hljs {
+  background: #f6f6f8;
+  border: 1px solid var(--ff-line);
+  border-radius: var(--ff-radius);
+}
+.light .content :not(pre) > code.hljs,
+.light .content :not(pre) > code {
+  background: #eeeff2;
+}
+
+/* Tables take the page's width, their header a quiet band, as the console's. */
+.content table {
+  width: 100%;
+  margin: 1.2em 0;
+  border-collapse: collapse;
+  font-size: 0.94em;
+}
+.content table th,
+.content table td {
+  padding: 8px 12px;
+  vertical-align: top;
+  text-align: left;
+}
+.content table thead th {
+  font-weight: 600;
+}
+.light .content table,
+.light .content table td,
+.light .content table th {
+  border: 0;
+  border-bottom: 1px solid var(--ff-line);
+}
+.light .content table thead th {
+  color: var(--ff-ink);
+}
+/* A command or a name in a table stays on its line: a flag broken from its command reads as two. */
+.content table td code {
+  white-space: nowrap;
+}
+@media (max-width: 720px) {
+  .content table td code {
+    white-space: normal;
+  }
+}
+
+.content blockquote {
+  border-radius: var(--ff-radius);
+}
+
+.sidebar .sidebar-scrollbox {
+  padding: 16px 12px;
+}
+.chapter li.part-title {
+  margin-top: 1.4em;
+  font-size: 1.2rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.light .chapter li.part-title {
+  color: #6b6e77;
+}
+.chapter li a.active {
+  font-weight: 600;
+}

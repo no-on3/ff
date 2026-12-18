@@ -1,4 +1,8 @@
-# FF's website
+# FF's website and its documentation
+
+Two static sites, each served by FF as it serves a customer's site: the landing page, below, and [the documentation site](#the-documentation-site), `https://docs.ffunc.cloud`, built from `docs/`.
+
+## The landing page
 
 FF's landing page, `https://www.ffunc.cloud`: one static page, no build, no script but the few lines that draw the bar's border once the page scrolls. FF serves it as it serves a customer's site: it is the site of the bucket `ff-www`, in the account "FF downloads", beside the downloads site ([the development server](../deploy/dev-server/README.md#the-website)).
 
@@ -14,7 +18,7 @@ FF's landing page, `https://www.ffunc.cloud`: one static page, no build, no scri
 | `map.py` | Draws `tunisia.svg` from Natural Earth's outline of Tunisia (1:110m, in the public domain): 812 dots on a grid of an eighth of a degree |
 | `og.html` | The share image's page |
 
-## Its facts
+### Its facts
 
 Every number and name on the page is FF's, from where FF keeps it; when one of these changes, the page changes with it:
 - **Lambda's prices in dinars, the free tier and the rate:** the price book, `BE/src/migrations/1792235773406-PriceBooks.ts`, AWS's US East prices at the Central Bank of Tunisia's rate of 14 October 2026, 3.0080 TND per US dollar. A new book changes the hero's card, the pricing section's four numbers and its fine print, and `og.html` if its line changes.
@@ -24,7 +28,7 @@ Every number and name on the page is FF's, from where FF keeps it; when one of t
 
 Its buttons ask for an account by e-mail, to `hello@ffunc.cloud`, at OVH's mail for the domain: the development server's console sends its e-mail to Mailpit alone, so a visitor who signed up there would wait for a confirmation that never comes. "Sign in" leads to that console, for the accounts already open; "Download ff" and "FF's status" to the server's downloads site and status page.
 
-## Changing it
+### Changing it
 
 - **The page:** open `site/index.html` in a browser; it needs no server. Check it at a phone's width too.
 - **The map:** `python3 www/map.py`.
@@ -35,7 +39,7 @@ Its buttons ask for an account by e-mail, to `hello@ffunc.cloud`, at OVH's mail 
     --screenshot="$PWD/www/site/assets/og.png" "file://$PWD/www/og.html"
   ```
 
-## Deploying it
+### Deploying it
 
 By hand, with an API key of the account "FF downloads", `storage:read` and `storage:write` (the development server's [downloads site](../deploy/dev-server/README.md#the-downloads-site) says who keeps it):
 
@@ -45,6 +49,51 @@ FF_ENDPOINT=https://api.dev.ffunc.cloud FF_TOKEN=<the key> ff sites deploy ff-ww
 
 It uploads the files whose content changed, pages last, and deletes those the folder no longer has. The site's own address, `https://ff-www.site.dev.ffunc.cloud`, shows it at once, with a certificate from the server proxy's own authority. Made on 2026-12-17: `ff buckets create ff-www`, `ff sites deploy ff-www www/site`, then `ff sites domains add ff-www www.ffunc.cloud`.
 
-## Its domain
+### Its domain
 
 `www.ffunc.cloud` is a CNAME to `ff-www.site.dev.ffunc.cloud`, which proves the domain to FF as a customer's is proved (`ff sites domains verify ff-www www.ffunc.cloud`). The bare name, `ffunc.cloud`, is an A record to the server's address, which the proxy answers with a permanent redirect to `www`, the path kept; its MX and SPF records are OVH's mail's, and stay. The proxy gives both names their certificates from Let's Encrypt ([`ff.caddy`](../deploy/dev-server/ff.caddy)), and `server.sh` waits for them, so both records must exist before the server installs a commit that has them.
+
+## The documentation site
+
+`https://docs.ffunc.cloud`: how to use FF, for its customers, in English. Its pages are Markdown in `docs/src`, which [mdBook](https://rust-lang.github.io/mdBook/) builds into a static site with a contents list and a search. It links to FF's sites alone, never to this repository, which isn't always public.
+
+| File | What it is |
+|---|---|
+| `docs/src/SUMMARY.md` | The contents list: a page is on the site once it is named here |
+| `docs/src/*.md` | The pages: the quickstart, `ff local`, a tutorial, the templates, a page per service, the tools, moving to AWS, the prices, and the beta's limits |
+| `docs/book.toml` | mdBook's settings |
+| `docs/theme/ff.css` | The website's look over mdBook's light theme: the console's colors, Geist and Geist Mono |
+| `docs/theme/ff.js` | The bar's two links, to the website and the console |
+| `docs/theme/fonts/fonts.css` | The two fonts' declarations; their files are `site/assets/fonts`', copied at each build |
+| `docs/theme/favicon.svg` | A link to `site/favicon.svg` |
+
+### Building it
+
+```bash
+hack/install-tools.sh mdbook      # once: mdBook, pinned and checked, into hack/bin
+hack/docs-site.sh                 # the site, in hack/.docs-site
+python3 -m http.server -d hack/.docs-site --bind 127.0.0.1 8000    # to read it at http://127.0.0.1:8000
+```
+
+The build fails when mdBook warns, and when a page links to a heading another page hasn't; `hack/ci.sh static` runs it, and `hack/check-docs.py` checks the pages' fences, tables and links to one another with the repository's other documents.
+
+### Its facts
+
+The pages say what `ff` does and what the development server is, from where FF keeps each fact. When one of these changes, the pages change with it:
+- **The commands and their flags:** `ff <command> --help`, and [`cli/README.md`](../cli/README.md). The files `ff init` writes are named in the tutorial and in `templates.md`.
+- **The beta plan's limits,** in `beta.md` and each service's table: the plan's, as the migrations write it (`BE/src/plans/test-fixtures.ts` has them in one place).
+- **The prices, the free tiers and the rate,** in `billing.md`: the price book, as [the landing page's](#its-facts).
+- **The addresses:** the development server's, under `dev.ffunc.cloud` ([its README](../deploy/dev-server/README.md#reaching-it)); `theme/ff.js` has the console's.
+- **What the development server doesn't do as production will,** in `beta.md`, with a note on the pages it touches (`quickstart.md`, `tutorial-rest-api.md`, `sites.md`, `email.md`, `databases.md`, `caches.md`): functions' addresses, sites and buckets' hosts certified by the proxy's own authority, customers' domains not routed, customers' mail handed to Mailpit, databases and caches reached by functions alone, no backup, and billing in shadow mode, the platform's setting at its default. Each of those sentences goes when the server changes.
+- **How an account opens:** `quickstart.md`'s first step, the console's sign-up.
+
+### Deploying it
+
+By hand, as the landing page, with an API key of the account "FF downloads", once the site's bucket and its domain are made (`ff buckets create ff-docs`, `ff sites domains add ff-docs docs.ffunc.cloud`, the domain a CNAME to `ff-docs.site.dev.ffunc.cloud`, and its name in the server proxy's route, as `www`'s is):
+
+```bash
+hack/docs-site.sh
+FF_ENDPOINT=https://api.dev.ffunc.cloud FF_TOKEN=<the key> ff sites deploy ff-docs hack/.docs-site
+```
+
+The landing page links to it, so it goes up before the landing page's next deploy.

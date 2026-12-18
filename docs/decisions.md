@@ -5,6 +5,20 @@
 | **What this is** | Every decision you have made about FF, newest first: what you decided and what it means, what has already changed because of it (with the commits), and what still has to change (with the task that will do it) |
 | **How it is kept** | When you answer a plan's questions, a new section goes at the top of this log, and the plan's own table says "confirmed". The questions still waiting for you are at the end |
 
+## 2026-12-18: a documentation site, before the first public test
+
+You said you would post FF on Reddit for people to test it, and asked whether what it lacks is a blog of tutorials or a documentation section. Asked that, then whether to start, you took the recommendation with two conditions of your own.
+
+**89. A documentation site, not a blog, at `docs.ffunc.cloud`.** ✅ Your answer: yes, as recommended: about twenty pages in English, built by mdBook from Markdown in [`www/docs`](../www/README.md#the-documentation-site), in the website's look, which FF serves as it serves a customer's site. A tester arrives asking how to try FF in five minutes, which a quickstart and a contents list answer and a dated post doesn't; a blog can come later, for stories.
+- **Changed already:** `www/docs`, its build, `hack/docs-site.sh`, with mdBook pinned by `hack/install-tools.sh`, and the static stage building it; the website's links to it, and its start's missing command, `ff config set endpoint`, without which `ff login` looks for FF on the visitor's own machine.
+- **Still to change:** the DNS record of `docs.ffunc.cloud`, its bucket and its first deploy, then the website's with its new links, each at your go-ahead. The pages say what the development server does today: [`www/README.md`](../www/README.md#the-documentation-site) lists the sentences to change when it changes.
+
+**90. The documentation never links to the repository, nor to its documents.** ✅ Your condition: the repository is public for a short time only. The pages are written for customers from what `docs/` and the `ff` command's own help say, and send a reader nowhere but FF's sites; problems are reported by e-mail, to `hello@ffunc.cloud`, since GitHub's issues close with the repository.
+- **Changed already:** `www/docs`, which has no link to GitHub; nothing a visitor sees had one before either (the website, `ff`, its templates, the install scripts, the console).
+
+**91. The console's sign-up becomes any website's,** rather than the request by e-mail of decision 86. ✅ Your answer: you are fixing it now, in another session. The quickstart's first step is that sign-up.
+- **Still to change:** the website's "Ask for access" buttons and its answer to "How do I get an account?", once the sign-up is live.
+
 ## 2026-12-17: FF's website, and the development server's disk
 
 You said: "let's start with the landing page, create a landing page and deploy it while I setup a new key". The page went up first at the site host of a bucket of FF's own, then, once your new OVH key worked, at `ffunc.cloud`'s names, which had shown OVH's parking page. The same day, the server's data disk, busy at 100%, made FF's API answer 502 twice. Asked the four questions together, you took each recommendation.

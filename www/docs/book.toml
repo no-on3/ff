@@ -1,0 +1,20 @@
+# FF's documentation site, https://docs.ffunc.cloud: built by mdBook (hack/docs-site.sh), served by FF as a site.
+[book]
+title = "FF documentation"
+description = "How to use FF: functions with AWS Lambda's handler, with buckets, queues, databases, sites, e-mail and caches beside them."
+language = "en"
+src = "src"
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+# Flags such as --publish stay as typed outside code too.
+smart-punctuation = false
+no-section-label = true
+additional-css = ["theme/ff.css"]
+additional-js = ["theme/ff.js"]
+# The site answers at its host's root: the page for an address it hasn't finds its style there.
+site-url = "/"
+
+[output.html.print]
+enable = false
