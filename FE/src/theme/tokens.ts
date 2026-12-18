@@ -1,6 +1,6 @@
 /**
- * The console's design tokens: its colors, fonts, corners and shadows, as the console design plan's direction sets
- * them (docs/console-design-plan.md, "navy and paper"). index.css's @theme gives Tailwind the same values, since CSS
+ * The console's design tokens: its colors, fonts, corners and shadows, as the console's design direction sets
+ * them ("navy and paper"). index.css's @theme gives Tailwind the same values, since CSS
  * can't import them from here, and tokens.test.ts keeps both equal; MUI's theme (mui.ts) reads them from here.
  */
 

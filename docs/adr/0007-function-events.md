@@ -5,8 +5,8 @@
 | **Status** | Accepted; its choice for the functions made before, the wrapper until switched, confirmed by you on 2026-10-22 with the step-1 plan's other choices (its §9) |
 | **Date** | 2026-10-21 |
 | **Supersedes** | The event of FF's original wrapper, `{ body, headers, method, query, path }`, which the Kubernetes migration kept (K-05) |
-| **Implementation** | [Step-1 plan](../step-1-plan.md): decision D5, task U-03 |
-| **Related** | [Parent plan](../local-markets-and-aws-portability-plan.md) §6.2 (the runtime contract), §6.4 (event payloads), Appendix D, task R-04; the [CLI plan](../cli-plan.md)'s question 1 |
+| **Implementation** | Step-1 plan: decision D5, task U-03 |
+| **Related** | Parent plan §6.2 (the runtime contract), §6.4 (event payloads), Appendix D, task R-04; the CLI plan's question 1 |
 
 ## Context
 

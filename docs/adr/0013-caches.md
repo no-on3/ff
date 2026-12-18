@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| **Status** | Accepted: the [step-4 plan](../step-4-plan.md)'s D7, and its choices (its §9), confirmed on 2026-10-30; Valkey as the server of customers' caches would run it, measured by W-01's spike the same day |
+| **Status** | Accepted: the step-4 plan's D7, and its choices (its §9), confirmed on 2026-10-30; Valkey as the server of customers' caches would run it, measured by W-01's spike the same day |
 | **Date** | 2026-10-30 |
 | **Implementation** | Step-4 plan: decision D7; tasks W-04 and W-05. As built: W-04 and W-05 (below); W-09 documented it: the guide's "A cache", `how-it-works.html`'s scenario of it, the page in French, and the export kit's [`data/elasticache.md`](../../cli/templates/export/data/elasticache.md) |
-| **Related** | [ADR 0008](0008-customer-databases.md) (customers' databases, on a server apart from the cluster); the [client-readiness plan](../client-readiness-plan.md)'s D5; the spike, [`hack/spikes/cache`](../../hack/spikes/cache/README.md) |
+| **Related** | [ADR 0008](0008-customer-databases.md) (customers' databases, on a server apart from the cluster); the client-readiness plan's D5; the spike, [`hack/spikes/cache`](../../hack/spikes/cache/README.md) |
 
 ## Context
 

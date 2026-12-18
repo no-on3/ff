@@ -1,6 +1,6 @@
 # Cross-build spike
 
-How `ff`'s releases will be built for the five systems customers run it on: Linux on x86_64 and arm64, Windows on x86_64, macOS on x86_64 and arm64. The measurements behind ADR 0018 (`ff`'s releases); the [developer tools plan](../../../docs/dev-tools-plan.md)'s D2, its task list's M-01, part 1, for M-03 to build on.
+How `ff`'s releases will be built for the five systems customers run it on: Linux on x86_64 and arm64, Windows on x86_64, macOS on x86_64 and arm64. The measurements behind ADR 0018 (`ff`'s releases); the developer tools plan's D2, its task list's M-01, part 1, for M-03 to build on.
 
 **Since M-03's part 1,** what it found is built for good: `hack/build-cli.sh <target>` builds each, zig and cargo-zigbuild pinned in `hack/install-tools.sh`; `hack/cli-smoke.sh`, this spike's `smoke.sh` moved, runs a binary on its system; `ci.yml`'s `cli-builds` jobs replaced its `cross` ones. `run.sh` installs its tools from there too.
 

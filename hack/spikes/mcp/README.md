@@ -1,6 +1,6 @@
 # MCP spike
 
-How `ff mcp` will speak to an AI assistant: the Model Context Protocol over stdio, as its clients start a server. The [developer tools plan](../../../docs/dev-tools-plan.md)'s D5, its task list's M-01, part 6, for M-09 to build on.
+How `ff mcp` will speak to an AI assistant: the Model Context Protocol over stdio, as its clients start a server. The developer tools plan's D5, its task list's M-01, part 6, for M-09 to build on.
 
 ```bash
 hack/spikes/mcp/run.sh      # under a minute: the server's tests and build, a client as the specification describes one,

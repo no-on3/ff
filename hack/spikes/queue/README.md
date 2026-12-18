@@ -1,6 +1,6 @@
 # Queue spike
 
-The measurements behind [ADR 0010](../../../docs/adr/0010-queue.md) (step 3's queue): the [step-3 plan](../../../docs/step-3-plan.md)'s Q-01. Two halves, each a script:
+The measurements behind [ADR 0010](../../../docs/adr/0010-queue.md) (step 3's queue): the step-3 plan's Q-01. Two halves, each a script:
 
 ```bash
 hack/spikes/queue/storage.sh                 # about 3 minutes; fetches pgmq's release the first time

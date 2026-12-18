@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| **Status** | Accepted: the [step-4 plan](../step-4-plan.md)'s D4 to D6, and its choices (its §9), confirmed on 2026-10-30; SES v2's API as AWS's clients speak it, and a customer's DKIM signature through a Postfix, measured by W-01's spike the same day |
+| **Status** | Accepted: the step-4 plan's D4 to D6, and its choices (its §9), confirmed on 2026-10-30; SES v2's API as AWS's clients speak it, and a customer's DKIM signature through a Postfix, measured by W-01's spike the same day |
 | **Date** | 2026-10-30 |
 | **Implementation** | Step-4 plan: decisions D4 to D6; tasks W-06 to W-08. As built: W-06 to W-08 (below), decision 3 changed by W-07; W-09 documented it: the guide's "E-mail from apps", `how-it-works.html`'s scenario of it, the page in French, and the export kit's [`data/ses.md`](../../cli/templates/export/data/ses.md) |
-| **Related** | [ADR 0010](0010-queue.md) (the queue that carries the mail to send); the [local markets and AWS portability plan](../local-markets-and-aws-portability-plan.md) §4.10, §9.2, §10; the spike, [`hack/spikes/mail`](../../hack/spikes/mail/README.md) |
+| **Related** | [ADR 0010](0010-queue.md) (the queue that carries the mail to send); the local markets and AWS portability plan §4.10, §9.2, §10; the spike, [`hack/spikes/mail`](../../hack/spikes/mail/README.md) |
 
 ## Context
 

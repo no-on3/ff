@@ -1,6 +1,6 @@
 # Sites spike
 
-The measurements behind [ADR 0011](../../../docs/adr/0011-static-sites.md) (step 4's static sites): the [step-4 plan](../../../docs/step-4-plan.md)'s W-01, its first half. One script:
+The measurements behind [ADR 0011](../../../docs/adr/0011-static-sites.md) (step 4's static sites): the step-4 plan's W-01, its first half. One script:
 
 ```bash
 hack/spikes/sites/website.sh                      # about a minute

@@ -1,6 +1,6 @@
 # Local front door spike
 
-The question: should `ff local` answer S3 and SQS with a port of the front doors in Rust, inside `ff`, or with the backend's own front doors run in Node.js? The spike builds both ways for the same six operations and measures them. It is the measure behind ADR 0017 and the plan's choice 5. The [developer tools plan](../../../docs/dev-tools-plan.md)'s D3; its task list's M-01, part 3.
+The question: should `ff local` answer S3 and SQS with a port of the front doors in Rust, inside `ff`, or with the backend's own front doors run in Node.js? The spike builds both ways for the same six operations and measures them. It is the measure behind ADR 0017 and the plan's choice 5. The developer tools plan's D3; its task list's M-01, part 3.
 
 ```bash
 hack/spikes/local-front-door/run.sh    # about 3 minutes

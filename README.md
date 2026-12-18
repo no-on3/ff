@@ -1,6 +1,6 @@
 # FF: a serverless functions platform
 
-FF deploys and runs Node.js (TypeScript or JavaScript) and Python functions with AWS Lambda's handler contract, on Kubernetes. It targets markets where international payments and the big clouds are hard to use, such as Tunisia. Customers there get a local platform, and their functions stay portable to AWS Lambda when they move. See the [local markets and AWS portability plan](docs/local-markets-and-aws-portability-plan.md).
+FF deploys and runs Node.js (TypeScript or JavaScript) and Python functions with AWS Lambda's handler contract, on Kubernetes. It targets markets where international payments and the big clouds are hard to use, such as Tunisia. Customers there get a local platform, and their functions stay portable to AWS Lambda when they move. See the local markets and AWS portability plan.
 
 ## What works today
 
@@ -41,7 +41,7 @@ FF deploys and runs Node.js (TypeScript or JavaScript) and Python functions with
 - **Deployment:** images for the backend, the console, the admin app and the edge, each non-root on a read-only root; `deploy/k8s/platform` deploys them with Keycloak and a Caddy edge proxy (Let's Encrypt, an admin allowlist), migrations first, every workload behind its own NetworkPolicy, PostgreSQL and S3 outside the cluster. `hack/e2e-platform.sh` deploys it on a cluster of its own and takes a customer's path through the edge.
 - **Backups** ([deploy/backup](deploy/backup/README.md)): point-in-time recovery of FF's and Keycloak's databases to a second site, encrypted, with at most 5 minutes of WAL at risk, and of customers' databases, 7 days of it, with a key of their own; the invoices and withholding certificates mirrored hourly; customers' buckets not copied to the second site, which the guide tells them, with how to keep a copy of their own; restore runbooks, one customer's database from a point in time among them, and a monthly drill (`hack/backup-drill.sh`) recorded in `docs/backup-drills.md`.
 - **Admin dashboard:** a separate web app in `admin/`, for you as FF's operator: Keycloak's client `ff-admin`, the realm role `ff-operator` and a one-time password. It opens on the accounts waiting for your approval; every account has a page with its members, functions, usage, balance and history, where you approve, reject, suspend, reactivate or close it, change its plan or internet egress, and turn its databases and buckets off or on, and its owners get an e-mail. Its Payments page finds a pro-forma by the reference on the bank statement, records the transfer, and takes the withholding certificate; its Invoices page issues a month's invoices and their credit notes; its Prices page makes new price books, tried first on last month; its Plans page edits plans' limits, which apply at once. Every change takes a reason, which the audit log keeps; the operator audit log lists every operator's actions, filtered by operator, account, action and date, and exports them as CSV. The platform's settings are there too.
-- **The `ff` command** ([`cli/`](cli/README.md), Rust, one static binary that talks to the API only): `ff deploy` a file, or a folder as a package with its libraries, creating the function or updating what changed, and `ff package`, the same zip for AWS Lambda too; `ff invoke`, `ff logs` with the live tail, `ff list`, `get`, `history`, `scale` and `delete`, by the function's name; `ff local invoke` and `ff local start`, a function run on this machine in Docker as its pod runs it; `ff init`, a new function's folder; `ff db`, the account's databases, a new one's connection string set as functions' secrets; `ff config` and `ff whoami`, with an API key or, in development, the account to act as. Its exit codes tell a failed deploy (4) and a failed call (5) from the account's refusal (6). `hack/build-cli.sh` makes the static Linux binary, `hack/cli-e2e.sh` tests it against the stack. The [CLI plan](docs/cli-plan.md) builds it, task by task.
+- **The `ff` command** ([`cli/`](cli/README.md), Rust, one static binary that talks to the API only): `ff deploy` a file, or a folder as a package with its libraries, creating the function or updating what changed, and `ff package`, the same zip for AWS Lambda too; `ff invoke`, `ff logs` with the live tail, `ff list`, `get`, `history`, `scale` and `delete`, by the function's name; `ff local invoke` and `ff local start`, a function run on this machine in Docker as its pod runs it; `ff init`, a new function's folder; `ff db`, the account's databases, a new one's connection string set as functions' secrets; `ff config` and `ff whoami`, with an API key or, in development, the account to act as. Its exit codes tell a failed deploy (4) and a failed call (5) from the account's refusal (6). `hack/build-cli.sh` makes the static Linux binary, `hack/cli-e2e.sh` tests it against the stack. The CLI plan builds it, task by task.
 - **Console:** a React + Vite web app in `FE/`: login and sign-up, the new account's onboarding and approval, account settings, members, API keys, the function pages, which show each role only what it may do, with each function's variables and secrets, its URL and its domains, its schedules, its logs, searched or followed live, its metrics and its alarms; the account's alarms, notifications and usage; and billing: the balance on every page, credit by bank transfer against a pro-forma, the invoices and the usage statements.
 
 **Not implemented yet**, despite what older documents say:
@@ -58,7 +58,7 @@ Nomad is no longer used; its development VM was removed.
 | `FE/` | Console (React, Vite, Tailwind) |
 | `admin/` | Admin dashboard for FF's operators (React, Vite, Tailwind): a separate app, behind its own login (P-70) |
 | `runtimes/` | Function runtime images, `nodejs/` and `python/`, runtime protocol 3 |
-| `cli/` | The `ff` command (Rust): one binary that works through the API only, being built as the [CLI plan](docs/cli-plan.md) says |
+| `cli/` | The `ff` command (Rust): one binary that works through the API only |
 | `deploy/dev-server/` | FF on its development server, as production runs it, on one machine that other sites share, behind its own proxy, under `dev.ffunc.cloud`: one command installs and updates it |
 | `deploy/data-db/` | The server of customers' databases: PostgreSQL 18 with WAL-G, TLS and SCRAM only, who may log in where, and how to install it ([ADR 0008](docs/adr/0008-customer-databases.md)) |
 | `deploy/k8s/` | Cluster manifests: `base/` (namespace, RBAC, admission policy), `dev/` (base plus the Service proxy a backend outside the cluster needs), `logging/` (the log pipeline), `monitoring/` (the operator's metrics, alerts and dashboards), `platform/` (the backend, the apps, Keycloak and the edge proxy, with their deploy script), `backup/` (the legal records' mirror) and `optional/` (gVisor) |
@@ -103,7 +103,7 @@ To start the console: `cd FE && npm install && npm run dev`. It runs on http://l
 
 ## Tests
 
-Run them one at a time on a shared machine, with `hack/check-resources.sh` first: that rule and the repository's other working rules are in [CLAUDE.md](CLAUDE.md).
+Run them one at a time on a shared machine, with `hack/check-resources.sh` first: that rule and the repository's other working rules are in the getting-started guide's [working rules](docs/getting-started.md#7-working-rules).
 
 | Level | Command | What it covers |
 |---|---|---|
@@ -129,19 +129,6 @@ Run them one at a time on a shared machine, with `hack/check-resources.sh` first
 - [Getting started](docs/getting-started.md): local setup from a fresh clone, and how to use FF day to day.
 - [How FF works](docs/how-it-works.html): every feature from request to result, as step-by-step simulations with the messages and records at each hop (open it in a browser).
 - [Kubernetes dev guide](docs/kubernetes-dev-guide.md): cluster, images, tests, gVisor, troubleshooting.
-- [Client-readiness plan](docs/client-readiness-plan.md): the work that takes FF to its first paying customers, task by task, with its progress log.
-- [Kubernetes migration plan](docs/kubernetes-migration-plan.md): the design and the task log K-00 to K-13.
-- [Local markets and AWS portability plan](docs/local-markets-and-aws-portability-plan.md): the product and portability roadmap.
-- [CLI plan](docs/cli-plan.md): the `ff` command-line tool, in six phases; phases 0 to 2 done with step 1.
-- [What to build next](docs/what-to-build-next.md): what FF adds after functions, in five steps, and the longer view.
-- [Step 1 plan](docs/step-1-plan.md): environment variables and secrets, AWS's events, function URLs, schedules, packages and the CLI, task by task, with its progress log; done in development.
-- [Step 2 plan](docs/step-2-plan.md): a database and file storage, managed PostgreSQL and buckets behind an S3 front door, task by task, with its progress log; done in development.
-- [Step 3 plan](docs/step-3-plan.md): background work, a queue shown as Lambda's asynchronous invoke, SQS queues and bucket notifications, task by task, with its progress log; done in development.
-- [Step 4 plan](docs/step-4-plan.md): the whole app runs here, static sites, e-mail from apps and a cache, task by task, with its progress log; done in development.
-- [Step 5 plan](docs/step-5-plan.md): the way out, AWS Lambda's API signed as AWS signs, versions and aliases, Terraform, SAM templates and the export kit, task by task, with its progress log; done in development on 2026-11-04; its [task list](docs/step-5-tasks.md) has the pipeline's tasks too.
-- [Step 6 plan](docs/step-6-plan.md): the first paying customers, card top-ups through Konnect, invoices El Fatoora accepts, `ff login` and `ff`'s downloads, a domain for customers' content, the development server updating itself; proposed on 2026-11-04, its choices waiting for you.
-- [Console design plan](docs/console-design-plan.md): the console's new look, navy and paper, chosen on 2026-10-22, task by task.
-- [Decision log](docs/decisions.md): every decision you made about FF, with what it changed and what is still to change, and the questions still waiting for you.
 - [deploy/k8s](deploy/k8s/README.md): what the backend is allowed to do in a cluster, and why; how to deploy the platform.
 - [deploy/backup](deploy/backup/README.md): the backups, the restore runbook and the monthly drill.
 - [deploy/dev-server](deploy/dev-server/README.md): FF on its development server, how to install it and reach it.

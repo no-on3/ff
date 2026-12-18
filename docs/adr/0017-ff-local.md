@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Accepted: the [developer tools plan](../dev-tools-plan.md)'s D3 and its choices 5 and 6, confirmed on 2026-11-08 (the [decision log](../decisions.md)'s 74 and 75); the shape measured by M-01's spikes the same day |
+| **Status** | Accepted: the developer tools plan's D3 and its choices 5 and 6, confirmed on 2026-11-08 (the decision log's 74 and 75); the shape measured by M-01's spikes the same day |
 | **Date** | 2026-11-09 |
 | **Implementation** | Developer tools plan: decision D3; tasks M-05 (functions, URLs, schedules and Lambda's invoke), M-06 (queues and buckets) and M-07 (databases, caches, mail, and the small app end to end). As built: below, under "As built"; M-07's part 4 documented it: the guide's [The whole app on your laptop](../getting-started.md#the-whole-app-on-your-laptop-ff-local), with its table of what `ff local` is and isn't, and [`cli/README.md`](../../cli/README.md) |
 | **Related** | [ADR 0002](0002-cli.md) (the `ff` command); [ADR 0007](0007-function-events.md) (the URL event `ff local` builds); [ADR 0009](0009-buckets.md), [ADR 0010](0010-queue.md), [ADR 0012](0012-customer-mail.md) and [ADR 0014](0014-lambda-api.md) (the front doors it answers as); [ADR 0016](0016-sam-templates.md) (the template it reads); the spikes, [`hack/spikes/local-front-door`](../../hack/spikes/local-front-door/README.md) and [`hack/spikes/schedule-expressions`](../../hack/spikes/schedule-expressions/README.md) |

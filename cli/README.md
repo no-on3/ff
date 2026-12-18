@@ -1,6 +1,6 @@
 # `ff`, FF's command-line tool
 
-One Rust binary that deploys, invokes and reads FF's functions, through FF's API only: no storage keys, no cluster access ([ADR 0002](../docs/adr/0002-cli.md)). The [CLI plan](../docs/cli-plan.md) and the [developer tools plan](../docs/dev-tools-plan.md) built it task by task; their progress logs say how, and the getting-started guide's [developer's tools](../docs/getting-started.md#3-use-ff) how to use it.
+One Rust binary that deploys, invokes and reads FF's functions, through FF's API only: no storage keys, no cluster access ([ADR 0002](../docs/adr/0002-cli.md)). The getting-started guide's [developer's tools](../docs/getting-started.md#3-use-ff) say how to use it.
 
 ## Commands
 

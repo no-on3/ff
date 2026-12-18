@@ -1141,7 +1141,7 @@ export default function configuration(env: Env = process.env) {
         bic: parsed.FF_BANK_BIC ?? null,
       },
     },
-    // Kubernetes driver settings (docs/kubernetes-migration-plan.md §4.5).
+    // Kubernetes driver settings.
     kubernetes: {
       // Empty: use the in-cluster API server (KUBERNETES_SERVICE_HOST/PORT).
       apiUrl: parsed.K8S_API_URL ?? '',

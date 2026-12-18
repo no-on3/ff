@@ -1,6 +1,6 @@
 # Schedule expressions spike
 
-How `ff local` will read EventBridge's schedule expressions, `rate()` and `cron()`, to run a function's schedules on time. It ports the backend's reader (`BE/src/schedules/schedule-expression.ts`) to Rust and checks that the port says what the backend says. The [developer tools plan](../../../docs/dev-tools-plan.md)'s D3; its task list's M-01, part 4, for M-05 to build on.
+How `ff local` will read EventBridge's schedule expressions, `rate()` and `cron()`, to run a function's schedules on time. It ports the backend's reader (`BE/src/schedules/schedule-expression.ts`) to Rust and checks that the port says what the backend says. The developer tools plan's D3; its task list's M-01, part 4, for M-05 to build on.
 
 ```bash
 hack/spikes/schedule-expressions/run.sh                        # under a minute

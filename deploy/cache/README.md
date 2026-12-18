@@ -17,7 +17,7 @@ Customers' caches, Valkey as ElastiCache runs it, live on a server of their own,
 
 ## Installing it
 
-1. **A machine of its own,** in Tunisia as FF's others (the [decision log](../../docs/decisions.md), 21), its memory the caches' `maxmemory` together and about 15 MB more each (ADR 0013's measure), and a firewall: the caches' ports (6400 to 6999, `FF_CACHE_PORTS`) from the cluster's nodes and, for developers' laptops, the internet; the agent's, 6390, from the backend alone. Nothing else.
+1. **A machine of its own,** in Tunisia as FF's others (the decision log, 21), its memory the caches' `maxmemory` together and about 15 MB more each (ADR 0013's measure), and a firewall: the caches' ports (6400 to 6999, `FF_CACHE_PORTS`) from the cluster's nodes and, for developers' laptops, the internet; the agent's, 6390, from the backend alone. Nothing else.
 2. **Its name,** such as `cache.ffunc.cloud`, in DNS: caches' addresses name it, and its certificate does.
 3. **Its certificate,** for that name, from a public CA (Let's Encrypt, by DNS or on port 80), in `/var/lib/ff-cache/tls/server.crt` and `server.key`: every client then connects with `rediss://` and checks it. Renew it before it expires, then restart the server: the caches read it when they start, and lose their keys, as caches may.
 4. **The backend's token,** 32 random bytes, kept in FF's password manager: the server gets its SHA-256 alone, `FF_CACHE_AGENT_TOKEN_SHA256` (`printf %s "$token" | sha256sum`).

@@ -1,6 +1,6 @@
 # Data services spike
 
-The measurements behind [ADR 0008](../../../docs/adr/0008-customer-databases.md) (customers' databases) and [ADR 0009](../../../docs/adr/0009-buckets.md) (buckets behind FF's S3 front door): the [step-2 plan](../../../docs/step-2-plan.md)'s V-01. Two halves, run one at a time:
+The measurements behind [ADR 0008](../../../docs/adr/0008-customer-databases.md) (customers' databases) and [ADR 0009](../../../docs/adr/0009-buckets.md) (buckets behind FF's S3 front door): the step-2 plan's V-01. Two halves, run one at a time:
 
 ```bash
 hack/spikes/data-services/databases.sh                # about 30 minutes, most of it making and dropping 1,000 databases

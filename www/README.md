@@ -10,7 +10,7 @@ FF's landing page, `https://www.ffunc.cloud`: one static page, no build, no scri
 |---|---|
 | `site/index.html` | The page |
 | `site/404.html` | The page for an address the site hasn't |
-| `site/assets/site.css` | Its style: the console's colors, type and shapes ([the console's design plan](../docs/console-design-plan.md)) |
+| `site/assets/site.css` | Its style: the console's colors, type and shapes (the console's design plan) |
 | `site/assets/fonts/` | Geist and Geist Mono, the console's fonts: their Latin variable files from `@fontsource-variable` 5.3.0, under the SIL Open Font License (`OFL.txt`) |
 | `site/assets/tunisia.svg` | Tunisia in dots, drawn by `map.py` |
 | `site/assets/og.png` | The image a link to the page shows, 1200 by 630, drawn from `og.html` |
