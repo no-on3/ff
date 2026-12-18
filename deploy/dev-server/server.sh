@@ -461,9 +461,18 @@ check "the admin app and Keycloak's administration refuse an address not allowed
   "$(at "admin.$domain" /) $(at "login.$domain" /admin/master/console/)"
 check "buckets' S3 endpoint: S3's refusal of an unsigned request" 403 "$(at "s3.$domain" /)"
 # A host under the function domain, the S3 endpoint or the sites' domain that is no URL, no bucket and no site: the
-# edge gets no certificate for it, as the backend says no, so the proxy has nothing to give but its own 502.
-check "a host that is no function URL, no bucket or no site gets nothing from the edge" "502 502 502" \
-  "$(at "nothing-$(hex 4).fn.$domain" /) $(at "nobody-$(hex 4).s3.$domain" /) $(at "nosite-$(hex 4).site.$domain" /)"
+# edge gets no certificate for it, as the backend says no. Asked of the edge itself, beside a name it serves: the proxy
+# sends these hosts' requests to the edge over the connections it keeps open for them, whichever host opened one, and
+# the status page's probe asks for its site and its function's URL every minute, so through the proxy such a host
+# reaches the edge, and the backend's own answer, unless no connection is open, as just after the edge restarts.
+base64 -d <<<"$root" | openssl x509 -inform der -out "$work/edge-root.pem"
+edge_at() { # <host>: the edge's answer's status, from the edge itself; 000 when it has no certificate for the host
+  curl -s --max-time 20 --cacert "$work/edge-root.pem" --resolve "$1:443:$edge_address" -o /dev/null -w '%{http_code}' \
+    "https://$1/" || true
+}
+check "a host that is no function URL, no bucket or no site gets no certificate from the edge, which serves the console" \
+  "200 000 000 000" "$(edge_at "console.$domain") $(edge_at "nothing-$(hex 4).fn.$domain") $(edge_at "nobody-$(hex 4).s3.$domain") $(
+    edge_at "nosite-$(hex 4).site.$domain")"
 check "queues' SQS endpoint: SQS's refusal of an unsigned request" "true" \
   "$(code="$(at "sqs.$domain" / -X POST)"; [ "${code:0:1}" = 4 ] && echo true || echo "false ($code)")"
 check "customers' mail's SES endpoint: SES's refusal of an unsigned request" "403 MissingAuthenticationTokenException" \
