@@ -16,6 +16,7 @@ cli/templates/webhook/*                 static unit cli:template_webhook
 cli/templates/*                         static unit cli
 docs/*                                  static
 *.md                                    static
+LICENSE                                 static
 
 # The backend, a module at a time where its suites' sections are its own; L5 tries every route, so it runs whole.
 BE/src/queues/*                         static unit db l4:queues,mappings,notifications,sites_counted l5 cli:queues,event_sources,queues_counted,local_queues,local_buckets aws-tools
