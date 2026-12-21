@@ -1,0 +1,25 @@
+# FF's blog, https://www.ffunc.cloud/blog/: how FF is built and run, in short technical posts. Zola builds it
+# (hack/www-site.sh), into the website's folder; its posts are content/*.md.
+base_url = "https://www.ffunc.cloud/blog"
+title = "FF's blog"
+description = "How FF is built and run: short technical notes from the team behind AWS-compatible serverless in Tunisia."
+default_language = "en"
+compile_sass = false
+build_search_index = false
+generate_feeds = true
+feed_filenames = ["atom.xml"]
+# The website has its own robots.txt and sitemap, or none: the blog's would sit at /blog/, where no crawler reads them.
+generate_robots_txt = false
+generate_sitemap = false
+
+[markdown]
+# A heading's link, on hover, for pointing at a part of a post.
+insert_anchor_links = "right"
+external_links_no_referrer = true
+smart_punctuation = true
+
+[markdown.highlighting]
+theme = "github-light"
+
+[extra]
+author = "The FF team"

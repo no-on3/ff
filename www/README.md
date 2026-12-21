@@ -1,10 +1,10 @@
 # FF's website and its documentation
 
-Two static sites, each served by FF as it serves a customer's site: the landing page, below, and [the documentation site](#the-documentation-site), `https://docs.ffunc.cloud`, built from `docs/`.
+Two static sites, each served by FF as it serves a customer's site: the landing page, below, with [its blog](#the-blog) at `/blog/`, built from `blog/`, and [the documentation site](#the-documentation-site), `https://docs.ffunc.cloud`, built from `docs/`.
 
 ## The landing page
 
-FF's landing page, `https://www.ffunc.cloud`: one static page, no build, no script but the few lines that draw the bar's border once the page scrolls. FF serves it as it serves a customer's site: it is the site of the bucket `ff-www`, in the account "FF downloads", beside the downloads site ([the development server](../deploy/dev-server/README.md#the-website)).
+FF's landing page, `https://www.ffunc.cloud`: one static page, no build, no script but the few lines that draw the bar's border once the page scrolls; the blog, which Zola builds, goes into its `blog/` folder when the site is put together for a deploy. FF serves it as it serves a customer's site: it is the site of the bucket `ff-www`, in the account "FF downloads", beside the downloads site ([the development server](../deploy/dev-server/README.md#the-website)).
 
 | File | What it is |
 |---|---|
@@ -30,7 +30,7 @@ Its "Sign up" buttons lead to the console's sign-up address, `https://console.de
 
 ### Changing it
 
-- **The page:** open `site/index.html` in a browser; it needs no server. Check it at a phone's width too.
+- **The page:** open `site/index.html` in a browser; it needs no server, though its links to the blog, `/blog/`, lead nowhere from a file. Check it at a phone's width too.
 - **The map:** `python3 www/map.py`.
 - **The share image,** after a change to `og.html` or to the style it borrows:
 
@@ -41,17 +41,53 @@ Its "Sign up" buttons lead to the console's sign-up address, `https://console.de
 
 ### Deploying it
 
-By hand, with an API key of the account "FF downloads", `storage:read` and `storage:write` (the development server's [downloads site](../deploy/dev-server/README.md#the-downloads-site) says who keeps it):
+The site is put together first, `site/`'s files and the blog built into its `blog/` folder ([the blog](#the-blog)), then deployed by hand, with an API key of the account "FF downloads", `storage:read` and `storage:write` (the development server's [downloads site](../deploy/dev-server/README.md#the-downloads-site) says who keeps it):
 
 ```bash
-FF_ENDPOINT=https://api.dev.ffunc.cloud FF_TOKEN=<the key> ff sites deploy ff-www www/site
+hack/www-site.sh                  # the website, in hack/.www-site
+FF_ENDPOINT=https://api.dev.ffunc.cloud FF_TOKEN=<the key> ff sites deploy ff-www hack/.www-site
 ```
 
-It uploads the files whose content changed, pages last, and deletes those the folder no longer has. The site's own address, `https://ff-www.site.dev.ffunc.cloud`, shows it at once, with a certificate from the server proxy's own authority. Made on 2026-12-17: `ff buckets create ff-www`, `ff sites deploy ff-www www/site`, then `ff sites domains add ff-www www.ffunc.cloud`.
+It uploads the files whose content changed, pages last, and deletes those the folder no longer has: a deploy of `www/site` alone would take the blog down. The site's own address, `https://ff-www.site.dev.ffunc.cloud`, shows it at once, with a certificate from the server proxy's own authority. Made on 2026-12-17: `ff buckets create ff-www`, `ff sites deploy ff-www www/site`, then `ff sites domains add ff-www www.ffunc.cloud`.
 
 ### Its domain
 
 `www.ffunc.cloud` is a CNAME to `ff-www.site.dev.ffunc.cloud`, which proves the domain to FF as a customer's is proved (`ff sites domains verify ff-www www.ffunc.cloud`). The bare name, `ffunc.cloud`, is an A record to the server's address, which the proxy answers with a permanent redirect to `www`, the path kept; its MX and SPF records are OVH's mail's, and stay. The proxy gives both names their certificates from Let's Encrypt ([`ff.caddy`](../deploy/dev-server/ff.caddy)), and `server.sh` waits for them, so both records must exist before the server installs a commit that has them.
+
+## The blog
+
+`https://www.ffunc.cloud/blog/`: how FF is built and run, in short technical posts, in English. Each post is a Markdown file in `blog/content`, which [Zola](https://www.getzola.org/) builds into pages in the website's look, with an Atom feed, `/blog/atom.xml`. No script; the website's style for the bar, the fonts and the colors, and a few rules of its own for reading.
+
+| File | What it is |
+|---|---|
+| `blog/zola.toml` | Zola's settings: the blog's address, title and description, the feed, the code's colors (`github-light`) |
+| `blog/content/_index.md` | The list of posts, newest first |
+| `blog/content/<date>-<name>.md` | A post |
+| `blog/templates/` | The pages: `base.html` (the bar and the footer), `index.html` (the list), `page.html` (a post), `anchor-link.html` (a heading's `#`) |
+| `blog/static/blog.css` | Its style, over the website's `site/assets/site.css` |
+
+### Writing a post
+
+A file in `blog/content`, named by its date and its address: `2026-12-21-how-this-blog-is-built.md` is the post of 21 December 2026 at `/blog/how-this-blog-is-built/`. It starts with its front matter, in TOML:
+
+```toml
+title = "How this blog is built"
+description = "One line: the list of posts shows it, and so do a link's preview and the search engines."
+# authors = ["Someone"]       # the FF team without it
+# draft = true                # left out of the build until it is removed
+```
+
+between two lines of `+++`. The build stops on a post without its date or its description. Then Markdown: `##` and `###` for its parts (the title is the page's only `#`), fenced code with its language, which Zola colors, a link to another post by its file, `[the post](@/2026-12-21-how-this-blog-is-built.md)`, which the build checks, and images beside the post when it becomes a folder (`blog/content/<date>-<name>/index.md` and its files).
+
+### Building it
+
+```bash
+hack/install-tools.sh zola        # once: Zola, pinned and checked, into hack/bin
+hack/www-site.sh                  # the website and its blog, in hack/.www-site
+python3 -m http.server -d hack/.www-site --bind 127.0.0.1 8000    # to read it at http://127.0.0.1:8000/blog/
+```
+
+The blog's pages reach the website's style and fonts by their path from the site's root, `/assets/`, so they are read through a server, never from a file. `hack/ci.sh static` builds it. A post is published when the website is [deployed](#deploying-it).
 
 ## The documentation site
 

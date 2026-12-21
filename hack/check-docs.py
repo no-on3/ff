@@ -5,7 +5,8 @@ Checks, per file:
   * code fences are balanced, a closing one has nothing after it (Markdown would keep the block open, and the
     text after it would show as code), and an opening one names one language at most;
   * every table row has the same number of cells as its header;
-  * every relative link target exists (anchors are not checked);
+  * every relative link target exists (anchors are not checked; nor are the blog's links to its own pages, @/…,
+    which Zola checks when it builds them);
   * an HTML page's scripts parse (node --check), as hack/ci.sh's static stage checks how-it-works.html's: one
     syntax error, such as a quote not escaped in a string, stops a page's whole script.
 
@@ -75,6 +76,8 @@ def check(path: Path) -> list[str]:
         for target in LINK.findall(line):
             if re.match(r"^[a-z][a-z0-9+.-]*:", target) or target.startswith("#"):
                 continue  # external URL or same-page anchor
+            if target.startswith("@/"):
+                continue  # a blog post's link to another of its pages, which Zola's build checks
             file_part = target.split("#", 1)[0]
             if file_part and not (path.parent / file_part).exists():
                 problems.append(f"{path}:{number}: broken relative link -> {target}")

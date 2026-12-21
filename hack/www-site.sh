@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# The website's folder, https://www.ffunc.cloud's, as `ff sites deploy` uploads it: www/site's files as they are, and the
+# blog, built from www/blog by Zola as hack/install-tools.sh pins it, in its blog/ folder. Refused, with nothing built,
+# when Zola isn't installed or the folder holds something else than a site built here; failed when Zola fails, as it
+# does on a post without its date or its description.
+#   hack/www-site.sh [<site folder>]     hack/.www-site (git-ignored) without one
+set -euo pipefail
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+[ $# -le 1 ] || { echo "usage: hack/www-site.sh [<site folder>]" >&2; exit 2; }
+site="${1:-$repo/hack/.www-site}"
+zola="${FF_TOOLS_BIN:-$repo/hack/bin}/zola"
+refuse() { echo "no website built: $*" >&2; exit 1; }
+
+[ -x "$zola" ] || refuse "zola isn't installed (hack/install-tools.sh zola)"
+# The folder is emptied before each build: only one a build made, which the blog's feed marks, is emptied.
+if [ -e "$site" ]; then
+  [ -d "$site" ] || refuse "$site isn't a folder"
+  [ -z "$(ls -A "$site")" ] || [ -f "$site/blog/atom.xml" ] || refuse "$site holds something else than a site built here"
+fi
+rm -rf "$site"
+mkdir -p "$site"
+site="$(cd "$site" && pwd)"
+
+cp -R "$repo/www/site/." "$site/"
+log="$(mktemp)"
+trap 'rm -f "$log"' EXIT
+"$zola" --root "$repo/www/blog" build --output-dir "$site/blog" >"$log" 2>&1 ||
+  { cat "$log" >&2; echo "zola failed" >&2; exit 1; }
+# Zola's page for a missing address: the website has its own, for every path.
+rm -f "$site/blog/404.html"
+echo "the website: $site (the blog: $(find "$site/blog" -mindepth 2 -name index.html | wc -l | tr -d ' ') published)"

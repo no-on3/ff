@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+
+{% block meta %}
+    <title>{{ config.title }}</title>
+    <meta name="description" content="{{ config.description }}" />
+    <link rel="canonical" href="{{ config.base_url }}/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="{{ config.base_url }}/" />
+    <meta property="og:title" content="{{ config.title }}" />
+    <meta property="og:description" content="{{ config.description }}" />
+{%- endblock %}
+
+{% block content %}
+      <header class="blog-head">
+        <h1>Blog</h1>
+        <p>{{ config.description }}</p>
+      </header>
+
+      {%- if section.pages %}
+      <ol class="posts">
+        {%- for page in section.pages %}
+        <li>
+          <time datetime="{{ page.date }}">{{ page.date | date(format="%-d %b %Y") }}</time>
+          <div>
+            <h2><a href="{{ page.slug }}/">{{ page.title }}</a></h2>
+            <p>{{ page.description }}</p>
+          </div>
+        </li>
+        {%- endfor %}
+      </ol>
+      {%- else %}
+      <p class="empty">Nothing yet: the first post is on its way.</p>
+      {%- endif %}
+{% endblock %}

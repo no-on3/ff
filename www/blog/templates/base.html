@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    {%- block meta %}{% endblock %}
+    <meta property="og:site_name" content="FF" />
+    <meta property="og:image" content="https://www.ffunc.cloud/assets/og.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#f6f6f8" />
+    <link rel="alternate" type="application/atom+xml" title="{{ config.title }}" href="{{ get_url(path='atom.xml') }}" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preload" href="/assets/fonts/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    {#- The website's style, for the bar, the fonts and the colors; the blog's own over it. Both by their path from the
+        site's root, so that a copy served anywhere but under www.ffunc.cloud reads them too. #}
+    <link rel="stylesheet" href="/assets/site.css" />
+    <link rel="stylesheet" href="/blog/blog.css" />
+  </head>
+  <body class="blog">
+    <a class="skip" href="#main">Skip to the content</a>
+
+    <header class="nav scrolled">
+      <div class="container">
+        <a class="brand" href="/" aria-label="FF, home">
+          <span class="mark" aria-hidden="true">ff</span>
+          FF
+        </a>
+        <ul class="nav-links">
+          <li><a href="/#services">Services</a></li>
+          <li><a href="/#pricing">Pricing</a></li>
+          <li><a href="https://docs.ffunc.cloud/">Docs</a></li>
+          <li><a href="/blog/" aria-current="page">Blog</a></li>
+        </ul>
+        <div class="nav-actions">
+          <a class="nav-signin" href="https://console.dev.ffunc.cloud/">Sign in</a>
+          <a class="btn btn-primary btn-small" href="https://console.dev.ffunc.cloud/signup">Sign up</a>
+        </div>
+      </div>
+    </header>
+
+    <main id="main" class="column">{% block content %}{% endblock %}</main>
+
+    <footer class="blog-foot">
+      <div class="column">
+        <span>© {{ now() | date(format="%Y") }} FF</span>
+        <a href="/">Website</a>
+        <a href="https://docs.ffunc.cloud/">Docs</a>
+        <a href="/blog/atom.xml">Feed</a>
+      </div>
+    </footer>
+  </body>
+</html>

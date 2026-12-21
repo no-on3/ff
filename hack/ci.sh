@@ -104,11 +104,11 @@ free_ports() {
 }
 
 # What each stage uses that deps installs: the directories npm ci runs in, the ff command's Rust, minisign the release's
-# tests sign with, mdBook, which builds the documentation site, the SAM CLI the unit tests lint the SAM fixtures with, and the AWS tools the ff suite checks an
+# tests sign with, mdBook and Zola, which build the documentation site and the website's blog, the SAM CLI the unit tests lint the SAM fixtures with, and the AWS tools the ff suite checks an
 # export with. A stage that runs the backend here needs its packages; the images build in Docker
 # with their own, and npm audit reads the lockfiles.
 declare -A stage_uses=(
-  [static]="BE FE admin runtimes/nodejs rust minisign mdbook" [unit]="BE FE admin runtimes/nodejs rust sam" [db]=BE [security]=''
+  [static]="BE FE admin runtimes/nodejs rust minisign mdbook zola" [unit]="BE FE admin runtimes/nodejs rust sam" [db]=BE [security]=''
   [l3]=BE [l4]=BE [l5]=BE [cli]="BE rust aws minisign" [aws-tools]="BE rust" [images]=BE [platform]='' [advisories]='' [tools]=''
 )
 stage_uses[cluster]="${stage_uses[l3]} ${stage_uses[l4]} ${stage_uses[l5]} ${stage_uses[cli]} ${stage_uses[aws-tools]} ${stage_uses[images]}"
@@ -124,6 +124,7 @@ stage_deps() {
   case "$uses" in *" rust "*) prepare "Rust for the ff command" hack/install-tools.sh rust ;; esac
   case "$uses" in *" minisign "*) prepare "minisign, pinned and checked" hack/install-tools.sh minisign ;; esac
   case "$uses" in *" mdbook "*) prepare "mdBook, pinned and checked" hack/install-tools.sh mdbook ;; esac
+  case "$uses" in *" zola "*) prepare "Zola, pinned and checked" hack/install-tools.sh zola ;; esac
   case "$uses" in
     *" aws "*) prepare "the SAM CLI, OpenTofu and AWS's provider, pinned and checked" hack/install-tools.sh tofu aws-provider sam ;;
     *" sam "*) prepare "the SAM CLI, pinned and checked" hack/install-tools.sh sam ;;
@@ -198,6 +199,7 @@ stage_static() {
   step "docs: fences, tables and relative links" python3 hack/check-docs.py $(git ls-files '*.md')
   step "how-it-works.html: its script parses" how_it_works_parses
   step "the documentation site builds, without a warning, its links to headings found" hack/docs-site.sh "$ci_dir/docs-site"
+  step "the website and its blog build, every post with its date and its description" hack/www-site.sh "$ci_dir/www-site"
   step "shell scripts parse" shell_scripts_parse
   step "shell scripts: no pipe into grep -q, which pipefail turns into a race" no_pipe_into_grep_q
   step "shell scripts and compose files: a fresh PostgreSQL waited for over TCP, not its socket" postgres_waited_over_tcp
