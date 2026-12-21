@@ -6,8 +6,9 @@
  * creation to its container's start, the start to the runtime listening, and
  * the runtime listening to the function's code loaded, which must fit in the
  * runtime's start-up limit (10 s at the smallest sizes). It deletes what it made.
- * Run it through hack/k8s/cold-start-benchmark.sh, which sets the cluster up;
- * K8S_RUNTIME_IMAGE_NODEJS and K8S_RUNTIME_IMAGE_PYTHON measure other images.
+ * Each function's code reaches its pods as an image (ADR 0003), made and pushed to the development registry as the
+ * cluster's suites push one. Run it through hack/k8s/cold-start-benchmark.sh, which sets the cluster and the registry
+ * up; K8S_RUNTIME_IMAGE_NODEJS and K8S_RUNTIME_IMAGE_PYTHON measure other images.
  *   hack/k8s/cold-start-benchmark.sh [--runtime-class gvisor] [--runtime nodejs|python] [--memory 128] [--at-once 3] [--rounds 2]
  */
 import { execFileSync } from 'node:child_process';
@@ -15,6 +16,7 @@ import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import { describeError } from '../src/common/describe-error';
 import { EventFormat, Runtime } from '../src/functions/entities/function.entity';
+import { inlineCodeImage } from '../src/functions/test-fixtures';
 import { FunctionWorkload } from '../src/orchestrator/orchestrator.types';
 import { KubeClient, paths } from '../src/orchestrator/kubernetes/kube-client';
 import { KubernetesOrchestrator } from '../src/orchestrator/kubernetes/kubernetes.orchestrator';
@@ -90,13 +92,14 @@ function podTiming(ns: string, fn: FunctionWorkload): Omit<Timing, 'deployToRead
   };
 }
 
-async function round(orchestrator: KubernetesOrchestrator, ns: string, accountId: string, options: Options): Promise<Timing[]> {
+async function round(orchestrator: KubernetesOrchestrator, ns: string, accountId: string, codeImage: string, options: Options): Promise<Timing[]> {
   const fns: FunctionWorkload[] = Array.from({ length: options.atOnce }, (_, i) => ({
     id: randomUUID(),
     name: `cold-start-${i}`,
     accountId,
     runtime: options.runtime,
     code: CODE[options.runtime],
+    codeImage,
     handler: 'function.handler',
     memory: options.memory,
     timeout: 3,
@@ -158,8 +161,10 @@ async function main(): Promise<void> {
   console.log('round  deploy→Ready  first call  created→started  started→listening  listening→loaded');
   const all: Timing[] = [];
   try {
+    // One image for every function: they run the same code, and the driver refuses a deploy without one.
+    const codeImage = await inlineCodeImage(CODE[options.runtime], options.runtime, accountId);
     for (let r = 1; r <= options.rounds; r++) {
-      for (const t of await round(orchestrator, ns, accountId, options)) {
+      for (const t of await round(orchestrator, ns, accountId, codeImage, options)) {
         all.push(t);
         console.log(
           `${String(r).padStart(5)}  ${seconds(t.deployToReadyMs / 1000)}        ${seconds(t.firstCallMs / 1000)}      ${seconds(t.createdToStartedS)}           ${seconds(t.startedToListeningS)}             ${seconds(t.listeningToLoadedS)}`,
