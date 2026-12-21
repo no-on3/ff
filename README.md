@@ -136,4 +136,4 @@ Run them one at a time on a shared machine, with `hack/check-resources.sh` first
 
 ## License
 
-MIT
+MIT: see [LICENSE](LICENSE). The AWS Signature Version 4 test suite in [BE/src/common/signature-v4-suite](BE/src/common/signature-v4-suite) keeps its own license, Apache 2.0, with its notice beside it.

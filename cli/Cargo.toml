@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.91"
 description = "The ff command: deploy, invoke and read FF's functions through its API"
-license = "UNLICENSED"
+license = "MIT"
 publish = false
 
 [dependencies]
