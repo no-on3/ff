@@ -36,7 +36,7 @@ Loading the code must fit in the start-up limit, 10 s (or the function's timeout
 - **The image keeps a V8 code cache of TypeScript** (`/opt/ff/typescript.codecache`, `src/typescript-cache.ts`), written at the build after a transpile, so that it holds the transpile's code too. The worker loads TypeScript with it. In gVisor at 0.1 CPU that takes 2.0 to 2.2 s, and the first transpile 0.2 to 0.4 s; a 128 MB function's code now loads in 2 to 5 s.
 - **Only a `.ts` handler loads TypeScript.** A `.js`, `.mjs` or `.cjs` one never does.
 - **The cache only speeds things up.** Without it, or if V8 refuses it (made by another Node.js version), TypeScript is compiled as before, only slower. `test/container-smoke.sh` checks that the image's cache is taken in a worker thread.
-- `hack/k8s/cold-start-benchmark.sh` measures it on the dev cluster, any size and RuntimeClass, several functions at once.
+- `hack/k8s/cold-start-benchmark.sh` measures it on the dev cluster, a call to a function at zero split into its stages, any size and RuntimeClass, inline or packaged, several functions at once.
 - **On the glibc base** (2026-10-21), 128 MB in gVisor, three at once, two rounds: the code loaded 1.4 to 2.3 s after the runtime listened, and each function was ready 5.1 to 8.0 s after its deploy.
 
 ## HTTP protocol

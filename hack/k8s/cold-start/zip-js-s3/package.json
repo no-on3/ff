@@ -1,0 +1,8 @@
+{
+  "name": "cold-start-zip-js-s3",
+  "private": true,
+  "description": "The cold start benchmark's JavaScript with the AWS SDK's S3 client",
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1156.0"
+  }
+}

@@ -46,6 +46,11 @@ fi
 cd "$FF_REPO_ROOT/BE"
 status=0
 npm run test:it -- "$@" || status=$?
+# The cold start benchmark's smallest case, after a whole run, so that it can't stop working unseen: one call from zero.
+if [ "$status" -eq 0 ] && [ "$#" -eq 0 ]; then
+  "$FF_REPO_ROOT/hack/k8s/cold-start-benchmark.sh" --case inline-ts --calls 1 --sandbox "${K8S_IT_RUNTIME_CLASS:-none}" \
+    --out "$FF_REPO_ROOT/hack/.cold-start/l3" || status=$?
+fi
 if [ "$status" -ne 0 ]; then
   source "$FF_REPO_ROOT/hack/lib/evidence.sh"
   evidence_started_at="$started_at"

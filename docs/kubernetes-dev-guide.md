@@ -219,12 +219,21 @@ Then, once for the cluster, run `kubectl apply -f deploy/k8s/optional/runtimecla
 
 ### Cold starts
 
-`hack/k8s/cold-start-benchmark.sh` deploys functions through the backend's own Kubernetes driver, several at once, and times each one: from the deploy to Ready and to its first answer, and inside the pod from its creation to its container's start, to the runtime listening, to the code loaded. Loading the code must fit in the runtime's start-up limit, 10 s at the smallest sizes. The functions go in a namespace of their own, deleted at the end.
+`hack/k8s/cold-start-benchmark.sh` times what a caller waits for a function at zero, through the backend's own Kubernetes driver: each function is deployed, then for each call scaled to zero (a version's objects removed, for a version's first call) and called. Each call's wait is split into five stages, in milliseconds: *asked*, from the call's arrival to the driver's write that asks for a pod; *placed*, to the container's start; *booted*, to the runtime listening; *loaded*, to the function's code loaded; *seen*, to the call given to the function, which the readiness probe and the driver's polling hold up. Then a warm call, for the floor. The container's start comes from Kubernetes in whole seconds, so *placed* and *booted* share up to a second between them; the other moments are this machine's clock, the runtime's lines stamped by the node. Each table gives each stage's median and slowest, and its 95th percentile from twenty calls on, and goes with the machine, the commit and the images into `hack/.cold-start/`, as JSON and Markdown. The functions go in a namespace of their own, deleted at the end. Loading the code must fit in the runtime's start-up limit, 10 s at the smallest sizes; a call that fails is timed as it fails.
+
+Its cases are the functions as the console makes one, `inline-ts` and `inline-python` (the default), and as `ff package` makes a zip, from `hack/k8s/cold-start/`: `zip-js`, `zip-js-s3` with the AWS SDK's S3 client, and `zip-python-boto3`. The packaged cases need `ff` (`cli/target/release/ff`, or `FF_BIN`). The dev node's memory (`FF_NODE_MEMORY`) may not hold the larger sizes several at once.
 
 ```bash
-hack/k8s/cold-start-benchmark.sh --runtime-class gvisor                    # Node.js, 128 MB, 3 at once, 2 rounds
-hack/k8s/cold-start-benchmark.sh --runtime python --memory 256 --at-once 1 --rounds 5
-K8S_RUNTIME_IMAGE_NODEJS=ff-runtime-nodejs:other hack/k8s/cold-start-benchmark.sh   # another image, against this one
+hack/k8s/cold-start-benchmark.sh                                             # both inline cases, 128 MB, gVisor, 5 calls
+hack/k8s/cold-start-benchmark.sh --case all --memory 128,512,1024 --sandbox gvisor,none --calls 5
+hack/k8s/cold-start-benchmark.sh --case inline-ts --target latest,version --calls 20 --at-once 3
+K8S_RUNTIME_IMAGE_NODEJS=ff-runtime-nodejs:other hack/k8s/cold-start-benchmark.sh --case inline-ts   # another image
+```
+
+With `--api`, it measures an FF it doesn't run beside, such as the development server, through its API as a customer calls a function: one inline case at 128 MB, in an account of its own whose plan's idle window is a few seconds, its API key read from `--key-file` and never printed. It makes `--calls` copies of the function, leaves them to go idle together (`--idle-wait`, then until the function's metrics show no instance for two minutes), calls each once from zero, one after the other, then once more warm, and counts a call only if the function's metrics count its cold start. The API gives no stages: each call's whole wait, from the request to its answer, beside the warm call's. The functions are deleted at the end. L4 runs it with one call (`cold_start_api_read`); L3 runs the cluster's smallest case after a whole run.
+
+```bash
+hack/k8s/cold-start-benchmark.sh --api https://api.dev.ffunc.cloud --key-file ~/.config/ff-dev/cold-start.key --case inline-ts --calls 20
 ```
 
 Measured on the dev cluster on 2026-10-20, 128 MB, in seconds:

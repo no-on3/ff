@@ -43,6 +43,7 @@ BE/src/accounts/*                       static unit db l5 cli:login
 BE/src/api-keys/*                       static unit db l5 cli:login
 BE/src/retention/*                      static unit db l5
 BE/src/orchestrator/*                   static unit db l3 l4 l5 cli aws-tools images
+BE/scripts/cold-start-*                 static l3 l4:cold_start_api_read
 BE/src/*                                static unit db l3 l4 l5 cli aws-tools
 BE/*                                    static unit db security l3 l4 l5 cli aws-tools images
 
@@ -107,6 +108,7 @@ hack/test-status.sh                     static unit
 hack/test-mail-relay.sh                 static unit
 hack/test-evidence.sh                   static l3
 hack/k8s/test-it.sh                     static l3
+hack/k8s/cold-start*                    static l3 l4:cold_start_api_read
 hack/lib/s3-clients/*                   static l4:buckets
 hack/lib/sqs-clients/*                  static l4:queues
 hack/lib/local-functions/*              static cli:local_queues,local_buckets,local_mail

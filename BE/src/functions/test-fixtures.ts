@@ -202,8 +202,11 @@ export function noPackages(): [PackagesService, CodeImagesService] {
 const DEV_REGISTRY = process.env.FF_CODE_REGISTRY ?? 'http://127.0.0.1:5056';
 const DEV_REGISTRY_PULL = process.env.FF_CODE_REGISTRY_PULL ?? 'ff-dev-registry:5000';
 
-/** Pushes a package's image to the development registry: its reference, by digest, as the node pulls it. */
-async function pushToDevRegistry(accountId: string, built: Pick<InlinePackage, 'zip' | 'codeSha256'>): Promise<string> {
+/**
+ * Pushes a package's image to the development registry: its reference, by digest, as the node pulls it. The cold start
+ * benchmark pushes its zips' images with it too.
+ */
+export async function pushToDevRegistry(accountId: string, built: Pick<InlinePackage, 'zip' | 'codeSha256'>): Promise<string> {
   const work = mkdtempSync(join(tmpdir(), 'ff-test-image-'));
   try {
     const zip = join(work, 'package.zip');
