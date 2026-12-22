@@ -13,6 +13,7 @@ import {
 import { describeError } from '../../common/describe-error';
 import { REQUEST_ID_HEADER } from '../../common/request-context';
 import { FunctionLogLine, FunctionLogsPage, FunctionRef, FunctionWorkload, InvokeOptions, InvokeResult, LogsFilter, LogsQuery, Orchestrator, PublishedVersion, TenantLimits, WorkloadInstances } from '../orchestrator.types';
+import { ColdStartMoments, ColdStartStages, stagesOf } from './cold-start-stages';
 import { KubeApi, KubeRequestTimeoutError, KubeResponse, paths } from './kube-client';
 import { KubernetesSettings } from './kubernetes.settings';
 import { LogStore, namespaceFilter, pageQuery, quoted, tailQuery, toLine, toPage } from './log-store';
@@ -219,6 +220,12 @@ export interface DriverOptions {
    * without one, or while its watch is down, a wait reads the Deployment every `pollIntervalMs`.
    */
   view?: PodWatch;
+  /**
+   * Told each cold start's stages (cold-start-stages.ts), once, as the call is answered or fails: those whose two
+   * moments the driver saw. Until the runtimes report their own start, it sees the call's arrival, its write that asks
+   * for a pod, the container's start in the view (in whole seconds) and the call sent: the stages asked and placed.
+   */
+  coldStartStages?: (stages: ColdStartStages) => void;
 }
 
 /**
@@ -235,6 +242,7 @@ export class KubernetesOrchestrator implements Orchestrator {
   private readonly refusedRetryMs: number;
   private readonly stopAnsweringMs: number;
   private readonly view?: PodWatch;
+  private readonly coldStartStages?: (stages: ColdStartStages) => void;
 
   constructor(
     private readonly settings: KubernetesSettings,
@@ -246,6 +254,7 @@ export class KubernetesOrchestrator implements Orchestrator {
     this.refusedRetryMs = options.refusedRetryMs ?? 5000;
     this.stopAnsweringMs = options.stopAnsweringMs ?? (STOP_DELAY_SECONDS + 1) * 1000;
     this.view = options.view;
+    this.coldStartStages = options.coldStartStages;
     this.logStore = new LogStore(settings.invokeMode, api);
   }
 
@@ -779,10 +788,14 @@ export class KubernetesOrchestrator implements Orchestrator {
 
   async invoke(fn: FunctionWorkload, payload: unknown, options: InvokeOptions = {}): Promise<InvokeResult> {
     const { start } = options;
+    const arrived = Date.now();
     let initMs: number | undefined;
+    // A cold start's moments, as the driver sees them; none for a warm call.
+    let moments: ColdStartMoments | undefined;
     try {
       const { desired, ready, exists } = await this.instances(fn);
       if (ready === 0) {
+        moments = { arrived };
         // A cold start: how long it takes is recorded, even when it fails (D7 doesn't bill it).
         const waitStarted = Date.now();
         try {
@@ -792,6 +805,7 @@ export class KubernetesOrchestrator implements Orchestrator {
             if (!workload) throw new OrchestratorError(`Version ${fn.version} of function ${fn.id} has no Deployment, and the call gave no way to make one`);
             this.logger.log(`Cold start: deploying version ${fn.version} of ${fn.id}`);
             await this.deployVersion(workload);
+            moments.podAsked = Date.now();
           } else if (desired === 0) {
             // Only raise from zero: an instance may already be starting, perhaps asked for by the
             // scaler for a burst of calls, and setting 1 here would take the others away again.
@@ -803,19 +817,40 @@ export class KubernetesOrchestrator implements Orchestrator {
               this.logger.log(`Cold start: scaling ${fn.id} from zero`);
               await this.scale(fn, 1);
             }
+            moments.podAsked = Date.now();
           }
           await this.waitForAnInstance(fn, this.settings.readyTimeoutSeconds * 1000);
         } finally {
           initMs = Date.now() - waitStarted;
         }
       }
-      return { ...this.toResult(await this.post(fn, payload, options)), ...(initMs !== undefined ? { initMs } : {}) };
+      const sent = moments ? (at: number) => (moments!.given = at) : undefined;
+      return { ...this.toResult(await this.post(fn, payload, options, sent)), ...(initMs !== undefined ? { initMs } : {}) };
     } catch (error) {
       throw withInitMs(error, initMs);
+    } finally {
+      if (moments) this.tellColdStart(fn, moments);
     }
   }
 
-  private async post(fn: FunctionWorkload, payload: unknown, { requestId, traceId, logTail, clientContext }: InvokeOptions): Promise<KubeResponse> {
+  /**
+   * A cold start's stages, to whoever counts them. The container's start comes from the view: the first of the workload's
+   * pods to start since the call arrived (Kubernetes gives it in whole seconds, so up to one before), told to stop or not.
+   */
+  private tellColdStart(fn: FunctionWorkload, moments: ColdStartMoments): void {
+    if (!this.coldStartStages) return;
+    if (this.view?.current) {
+      const starts = this.view
+        .podsOf(this.namespaceOf(fn), workloadResourceName(fn))
+        .map((pod) => pod.startedAt)
+        .filter((at): at is number => at !== undefined && at >= moments.arrived - 1000);
+      if (starts.length > 0) moments.containerStarted = Math.min(...starts);
+    }
+    this.coldStartStages(stagesOf(moments));
+  }
+
+  /** `sent` is told as each attempt is sent: the last one is when the function was given the call. */
+  private async post(fn: FunctionWorkload, payload: unknown, { requestId, traceId, logTail, clientContext }: InvokeOptions, sent?: (at: number) => void): Promise<KubeResponse> {
     const ns = this.namespaceOf(fn);
     const name = workloadResourceName(fn);
     const body = JSON.stringify(payload);
@@ -844,6 +879,7 @@ export class KubernetesOrchestrator implements Orchestrator {
       let res: KubeResponse | undefined;
       let failure: unknown;
       try {
+        sent?.(Date.now());
         res = await send(deadline !== undefined);
       } catch (error) {
         failure = error;

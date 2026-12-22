@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { podWatchObserver } from '../monitoring/operator-metrics';
+import { observeColdStartStages, podWatchObserver } from '../monitoring/operator-metrics';
 import { KubeApi, KubeClient } from './kubernetes/kube-client';
 import { KubernetesOrchestrator } from './kubernetes/kubernetes.orchestrator';
 import { KubernetesSettings, resolveKubernetesSettings } from './kubernetes/kubernetes.settings';
@@ -50,7 +50,8 @@ const KUBE_API = Symbol('KUBE_API');
       provide: ORCHESTRATOR,
       inject: [KUBERNETES_SETTINGS, KUBE_API, PodView],
       // Its waits end as the view sees the pods get there, and fall back to reading the Deployment while it can't.
-      useFactory: (settings: KubernetesSettings, api: KubeApi, view: PodView): Orchestrator => new KubernetesOrchestrator(settings, api, { view }),
+      useFactory: (settings: KubernetesSettings, api: KubeApi, view: PodView): Orchestrator =>
+        new KubernetesOrchestrator(settings, api, { view, coldStartStages: observeColdStartStages }),
     },
   ],
   exports: [ORCHESTRATOR],

@@ -1,4 +1,5 @@
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from 'prom-client';
+import { ColdStartStages, STAGES } from '../orchestrator/kubernetes/cold-start-stages';
 
 /**
  * The operator's metrics, in Prometheus's text format on an internal port
@@ -30,6 +31,28 @@ export const coldStartSeconds = new Histogram({
   buckets: [0.1, 0.25, 0.5, 1, 2, 4, 8, 15, 30, 60],
   registers: [registry],
 });
+
+/**
+ * Where cold starts' time goes, stage by stage (src/orchestrator/kubernetes/cold-start-stages.ts): each stage of each
+ * cold start whose two moments the driver saw. Every stage's series is there from the start, at zero, so that the
+ * store holds them before the first cold start.
+ */
+export const coldStartStageSeconds = new Histogram({
+  name: 'ff_cold_start_stage_seconds',
+  help: 'Cold starts, stage by stage: asked (the driver), placed (to the container), booted, loaded, seen (to the call)',
+  labelNames: ['stage'],
+  buckets: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 15, 30],
+  registers: [registry],
+});
+for (const stage of STAGES) coldStartStageSeconds.zero({ stage });
+
+/** One cold start's stages, each known one observed. */
+export function observeColdStartStages(stages: ColdStartStages): void {
+  for (const stage of STAGES) {
+    const ms = stages[stage];
+    if (ms !== undefined) coldStartStageSeconds.observe({ stage }, ms / 1000);
+  }
+}
 
 /** Each attempt to deliver a notification: delivered, to be retried, or failed for good. */
 export const notificationAttempts = new Counter({

@@ -15,6 +15,7 @@ import {
   OrchestratorError,
   initMsOf,
 } from '../orchestrator.errors';
+import { ColdStartStages } from './cold-start-stages';
 import { KubeApi, KubeRequestTimeoutError, KubeResponse, RequestOptions } from './kube-client';
 import { KubernetesOrchestrator, isRolledOut, loadErrorIn } from './kubernetes.orchestrator';
 import { StoredLine, decodeCursor, pageQuery, tailQuery } from './log-store';
@@ -752,6 +753,72 @@ describe('KubernetesOrchestrator', () => {
 
       expect(view.waits).toBe(0);
       expect(api.requests).toHaveLength(1);
+    });
+  });
+
+  describe("a cold start's stages, told once for the operator's metrics", () => {
+    let told: ColdStartStages[];
+    let view: HandView;
+    const counting = (options: { view?: HandView } = {}, timeouts = {}) =>
+      new KubernetesOrchestrator(settings(timeouts), api, { pollIntervalMs: 5, coldStartStages: (stages) => told.push(stages), ...options });
+    /** A pod of the function's whose container the view saw start `ms` from now, in whole milliseconds here. */
+    const startedIn = (ms: number, over: Partial<FunctionPod> = {}): FunctionPod => ({
+      namespace: ns,
+      name: 'pod-1',
+      workload: name,
+      phase: 'Running',
+      ready: true,
+      stopping: false,
+      startedAt: Date.now() + ms,
+      seenAt: Date.now(),
+      ...over,
+    });
+    beforeEach(() => {
+      told = [];
+      view = new HandView();
+    });
+
+    it('gives the driver its part, asked, and the pod its placing, from the container start the view saw; the runtime\'s stages unknown until it says them', async () => {
+      api.objects.set(deploymentPath, { ...rolledOut(0), status: { readyReplicas: 0 } });
+      view.change([startedIn(40)]);
+
+      await counting({ view }).invoke(fn, {});
+
+      expect(told).toHaveLength(1);
+      const [stages] = told;
+      expect([stages.asked! >= 0, stages.placed! > 0, stages.total! >= 0]).toEqual([true, true, true]);
+      expect([stages.booted, stages.loaded, stages.seen]).toEqual([undefined, undefined, undefined]);
+    });
+
+    it("takes the container start of the pod started for the call, not of one started before it, as one told to stop; none without a view", async () => {
+      api.objects.set(deploymentPath, { ...rolledOut(0), status: { readyReplicas: 0 } });
+      // The stand-in's scale makes the Deployment ready at once.
+      view.change([startedIn(-60_000, { name: 'old', stopping: true, ready: false }), startedIn(40, { name: 'new' })]);
+      await counting({ view }).invoke(fn, {});
+      api.objects.set(deploymentPath, { ...rolledOut(0), status: { readyReplicas: 0 } });
+      await counting().invoke(fn, {});
+
+      expect(told.map((stages) => [stages.asked !== undefined, stages.placed !== undefined])).toEqual([
+        [true, true],
+        [true, false],
+      ]);
+    });
+
+    it('tells the stages a cold start reached when it fails, and nothing for a warm call', async () => {
+      api.objects.set(deploymentPath, { ...rolledOut(0), status: { readyReplicas: 0 } });
+      // Its pod starts and never becomes ready.
+      api.scaleDeployment = async (_namespace: string, _name: string, replicas: number) => {
+        api.scaled.push(replicas);
+      };
+      api.storeRows = [];
+      view.change([startedIn(10, { ready: false })]);
+
+      await expect(counting({ view }, { readyTimeoutSeconds: 0.05 }).invoke(fn, {})).rejects.toBeInstanceOf(OrchestratorError);
+      api.objects.set(deploymentPath, rolledOut(1));
+      await counting({ view }).invoke(fn, {});
+
+      expect(told).toHaveLength(1);
+      expect([told[0].asked !== undefined, told[0].placed !== undefined, told[0].total]).toEqual([true, true, undefined]);
     });
   });
 
