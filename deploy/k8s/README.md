@@ -15,7 +15,7 @@
 | File | Object | Purpose |
 |---|---|---|
 | `dev/kustomization.yaml` | | `base/` plus the file below |
-| `dev/10-clusterrole-dev.yaml` | ClusterRole + ClusterRoleBinding `ff-controller-dev-proxy` | `services/proxy` (get, create): in development the backend runs outside the cluster and invokes functions through the API server (`K8S_INVOKE_MODE=proxy`). Production runs it inside the cluster, calling the Services directly, so `base/` doesn't grant this |
+| `dev/10-clusterrole-dev.yaml` | ClusterRole + ClusterRoleBinding `ff-controller-dev-proxy` | `services/proxy` and `pods/proxy` (get, create): in development the backend runs outside the cluster and invokes functions through the API server (`K8S_INVOKE_MODE=proxy`), a pod still starting through the pod's own proxy, as no Service lists it yet. Production runs it inside the cluster, calling the Services and a starting pod's address directly, so `base/` doesn't grant this |
 
 ## Logging
 
@@ -230,9 +230,9 @@ Optional in development, required in production (see "Platform").
 | `networking.k8s.io/networkpolicies` | get, list, watch, create, patch, update, delete | Default-deny policy per tenant |
 | `secrets` | create, patch, update, delete: **never get, list or watch** | A function's variables and secrets, which its pods read through `envFrom` ("Functions' environments", below) |
 | `pods` | get, list, watch | Readiness checks and failure diagnostics. `pods/log` went in P-43 (client-readiness plan): the logs, and the load error a failed deploy names, come from the log store |
-| `services/proxy` | get, create | **Development only,** in `dev/`: invoking functions through the API server |
+| `services/proxy`, `pods/proxy` | get, create | **Development only,** in `dev/`: invoking functions through the API server, and a pod still starting, which the runtime holds the call for until its code has loaded |
 
-**Not granted:** reading secrets (get, list, watch), `pods/log`, creating pods directly, `pods/exec`/`attach`/`portforward`, roles and bindings, nodes, `impersonate`, `escalate`, `bind`, and, in production, `services/proxy`.
+**Not granted:** reading secrets (get, list, watch), `pods/log`, creating pods directly, `pods/exec`/`attach`/`portforward`, roles and bindings, nodes, `impersonate`, `escalate`, `bind`, and, in production, `services/proxy` and `pods/proxy`.
 
 ## Why an admission policy
 
@@ -242,7 +242,7 @@ RBAC cannot scope permissions by namespace label, so the rules above apply clust
 
 The namespace must be named `ff-t-*` and labelled `app.kubernetes.io/managed-by=ff-controller`. As a result, a compromised backend cannot touch `kube-system`, `ff-system`, `default`, or any namespace it did not create. It also cannot remove its own label to escape the check. Other users are unaffected.
 
-The policy also checks calls through a Service's proxy, which reach admission as `CONNECT`: with the development overlay, the backend can proxy into its tenants' Services, and into one more: the log store's, `ff-system/victoria-logs`, by that name and port 9428 only, which the development backend queries this way (P-43). Production grants no proxy at all, so this allows nothing there. The prefix is fixed: the backend's configuration accepts no `K8S_NAMESPACE_PREFIX` but `ff-t-`, since any other would make every deploy fail here.
+The policy also checks calls through a Service's or a pod's proxy, which reach admission as `CONNECT`: with the development overlay, the backend can proxy into its tenants' Services and pods, and into one more Service: the log store's, `ff-system/victoria-logs`, by that name and port 9428 only, which the development backend queries this way (P-43). Production grants no proxy at all, so this allows nothing there. The prefix is fixed: the backend's configuration accepts no `K8S_NAMESPACE_PREFIX` but `ff-t-`, since any other would make every deploy fail here.
 
 ## Cluster-wide reads (decided 2026-10-17, reviewed 2026-10-20)
 
@@ -278,4 +278,4 @@ A function's variables and secrets reach its pods through a Secret in its accoun
 - the backend keeps them in its database encrypted with the keys of `ff-encryption-keys` (the backup runbook says where their copy lives);
 - in etcd, Secrets are encrypted only when the cluster says so: start k3s with `--secrets-encryption` (or turn it on with `k3s secrets-encrypt enable`, then rotate). A cluster without it keeps every Secret, FF's own included, in clear on its disks.
 
-`hack/k8s/test-rbac.sh` checks all of this against a live cluster, both what is allowed and what is denied. For the production manifests, it removes the development overlay's binding, checks that no Service proxy is left, and restores it.
+`hack/k8s/test-rbac.sh` checks all of this against a live cluster, both what is allowed and what is denied. For the production manifests, it removes the development overlay's binding, checks that no Service or pod proxy is left, and restores it.

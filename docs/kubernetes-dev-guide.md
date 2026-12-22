@@ -42,7 +42,7 @@ kubectl get pods -A
 ```bash
 hack/k8s/cluster-up.sh             # create (or start) the cluster, apply deploy/k8s/dev, install the log pipeline, mint credentials
 hack/k8s/cluster-up.sh --monitoring    # the same, and the operator's monitoring (below)
-hack/k8s/test-rbac.sh              # verify RBAC, the production manifests and the admission policy (35 checks)
+hack/k8s/test-rbac.sh              # verify RBAC, the production manifests and the admission policy (49 checks)
 hack/k8s/registry-up.sh            # the code registry, for a cluster made before it (cluster-up.sh runs it)
 hack/k8s/cluster-down.sh           # delete the cluster, its registry's container, and the local credentials
 ```
