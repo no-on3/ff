@@ -516,8 +516,9 @@ sql "INSERT INTO plans (id, name, limits) SELECT 'e2e-cold-start', 'E2E cold sta
 sql "UPDATE accounts SET plan_id = 'e2e-cold-start' WHERE id = '$cold_account'"
 check "an account of its own, on a plan whose idle window is a second" 1 \
   "$(q "SELECT limits->>'idleSeconds' FROM plans p JOIN accounts a ON a.plan_id = p.id WHERE a.id = '$cold_account'")"
-# Its exit status goes to a file: each section runs in a subshell, which a later one can't wait for.
-rm -f "$work/cold-start.status"
+# Its exit status goes to a file: each section runs in a subshell, which a later one can't wait for. The work
+# folder outlives a run, so an earlier run's table and status go first: the read takes the table it finds.
+rm -rf "$work/cold-start" "$work/cold-start.status"
 (
   status=0
   (cd "$FF_REPO_ROOT/BE" && npx ts-node scripts/cold-start-benchmark.ts --api "$api" --dev-account "$cold_account" --case inline-ts \
