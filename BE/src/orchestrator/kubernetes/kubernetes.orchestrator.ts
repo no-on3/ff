@@ -104,6 +104,20 @@ interface Pod extends Listed {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
+ * Asks `check` until it gives a value, `intervalMs` apart, and gives that value back. A check that gives none past
+ * `timeoutMs` ends the wait with the error `late` makes, after the check: a wait always looks once more at its end.
+ */
+async function pollUntil<T>(timeoutMs: number, intervalMs: number, check: () => Promise<T | undefined>, late: () => Error | Promise<Error>): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await check();
+    if (value !== undefined) return value;
+    if (Date.now() >= deadline) throw await late();
+    await sleep(intervalMs);
+  }
+}
+
+/**
  * The connections direct calls keep open to functions' Services, each closed once unused for 5 seconds. A runtime that
  * stops waits as long for its callers to close theirs (CALLER_IDLE_CLOSE_MS in both runtimes): one it closed itself
  * could cross a call on its way, which would be lost.
@@ -420,11 +434,12 @@ export class KubernetesOrchestrator implements Orchestrator {
     const current = await this.api.get<{ status?: { phase?: string } }>(paths.namespace(ns));
     if (!current) return;
     if (current.status?.phase !== 'Terminating') await this.api.delete(paths.namespace(ns));
-    const deadline = Date.now() + timeoutMs;
-    while (await this.api.get(paths.namespace(ns))) {
-      if (Date.now() >= deadline) throw new OrchestratorError(`Namespace ${ns} is still being deleted after ${Math.round(timeoutMs / 1000)} s`);
-      await sleep(this.pollIntervalMs);
-    }
+    await pollUntil(
+      timeoutMs,
+      this.pollIntervalMs,
+      async () => ((await this.api.get(paths.namespace(ns))) ? undefined : true),
+      () => new OrchestratorError(`Namespace ${ns} is still being deleted after ${Math.round(timeoutMs / 1000)} s`),
+    );
   }
 
   /**
@@ -439,13 +454,12 @@ export class KubernetesOrchestrator implements Orchestrator {
     const key = await this.logStoreDeleteKey();
     const running = (await this.logStore.activeDeletions(key)).find((task) => task.filter === filter);
     const taskId = running?.task_id ?? (await this.logStore.startDeletion(filter, key));
-    const deadline = Date.now() + timeoutMs;
-    while ((await this.logStore.activeDeletions(key)).some((task) => task.task_id === taskId)) {
-      if (Date.now() >= deadline) {
-        throw new OrchestratorError(`Deleting the log lines of ${ns} is still running after ${Math.round(timeoutMs / 1000)} s (task ${taskId})`);
-      }
-      await sleep(this.pollIntervalMs);
-    }
+    await pollUntil(
+      timeoutMs,
+      this.pollIntervalMs,
+      async () => ((await this.logStore.activeDeletions(key)).some((task) => task.task_id === taskId) ? undefined : true),
+      () => new OrchestratorError(`Deleting the log lines of ${ns} is still running after ${Math.round(timeoutMs / 1000)} s (task ${taskId})`),
+    );
     if ((await this.logStore.query(`${filter} | limit 1 | fields _time`)).length > 0) {
       throw new OrchestratorError(`Log lines of ${ns} are still in the log store after their deletion (task ${taskId})`);
     }
@@ -496,26 +510,32 @@ export class KubernetesOrchestrator implements Orchestrator {
     const name = workloadResourceName(fn);
     const deadline = Date.now() + timeoutMs;
     let nextLoadCheck = Date.now() + this.loadCheckIntervalMs;
-    let deployment: Deployment | null;
-    for (;;) {
-      deployment = await this.api.get<Deployment>(paths.apps(ns, 'deployments', name));
-      if (!deployment) throw new OrchestratorError(`Deployment ${ns}/${name} does not exist`);
-      if (done(deployment)) return deployment;
-      if (Date.now() >= deadline) break;
-      // Code that fails to load never becomes ready, and its runtime says so within a second:
-      // waiting out the timeout would only keep the caller waiting for the same answer.
-      if (Date.now() >= nextLoadCheck) {
-        const loadError = await this.loadErrorSoFar(fn, ns, deployment);
-        if (loadError) throw loadError;
-        nextLoadCheck = Date.now() + this.loadCheckIntervalMs;
-      }
-      await sleep(this.pollIntervalMs);
-    }
-    const { details, loadError } = await this.diagnose(fn, ns, deployment);
-    // The function's own error, which its owner may see; anything else is the platform's (D4).
-    if (loadError) throw loadError;
-    throw new OrchestratorError(
-      `Function "${fn.name}" did not become ready within ${Math.round(timeoutMs / 1000)} s${details ? `: ${details}` : ''}`,
+    let last!: Deployment;
+    return pollUntil(
+      timeoutMs,
+      this.pollIntervalMs,
+      async () => {
+        const deployment = await this.api.get<Deployment>(paths.apps(ns, 'deployments', name));
+        if (!deployment) throw new OrchestratorError(`Deployment ${ns}/${name} does not exist`);
+        last = deployment;
+        if (done(deployment)) return deployment;
+        // Code that fails to load never becomes ready, and its runtime says so within a second:
+        // waiting out the timeout would only keep the caller waiting for the same answer.
+        if (Date.now() < deadline && Date.now() >= nextLoadCheck) {
+          const loadError = await this.loadErrorSoFar(fn, ns, deployment);
+          if (loadError) throw loadError;
+          nextLoadCheck = Date.now() + this.loadCheckIntervalMs;
+        }
+        return undefined;
+      },
+      async () => {
+        const { details, loadError } = await this.diagnose(fn, ns, last);
+        // The function's own error, which its owner may see; anything else is the platform's (D4).
+        return (
+          loadError ??
+          new OrchestratorError(`Function "${fn.name}" did not become ready within ${Math.round(timeoutMs / 1000)} s${details ? `: ${details}` : ''}`)
+        );
+      },
     );
   }
 
