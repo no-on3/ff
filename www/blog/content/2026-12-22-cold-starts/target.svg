@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 138" class="cst" role="img" aria-labelledby="cst-title cst-desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 138" width="540" height="186" class="cst" role="img" aria-labelledby="cst-title cst-desc">
   <title id="cst-title">The target against the first measurements</title>
   <desc id="cst-desc">At the median, a cold start took 7.1 seconds and the target is under 2 seconds. At the 95th percentile it took 8.1 seconds and the target is under 3 seconds. Five seconds have to go in both cases.</desc>
   <style>

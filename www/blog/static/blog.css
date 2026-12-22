@@ -220,8 +220,8 @@ body.blog {
   border-bottom-color: var(--line-strong);
 }
 
-/* A drawing: on white with a hairline, as the code is; no wider than reads well, so its letters stay near the text's
-   size on a wide screen and readable on a phone. */
+/* A drawing: on white with a hairline, as the code is. Its file says its size on a wide screen (its width and
+   height), chosen so that its letters are near the text's size there; a narrower screen shrinks it. */
 .prose .figure {
   margin: 1.8em 0;
   padding: 20px 20px 16px;
@@ -231,8 +231,7 @@ body.blog {
 }
 .figure svg {
   display: block;
-  width: 100%;
-  max-width: 540px;
+  max-width: 100%;
   height: auto;
   margin: 0 auto;
 }

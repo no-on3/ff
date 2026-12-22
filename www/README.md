@@ -87,7 +87,7 @@ A drawing is an SVG file beside the post and one line in its text:
 {{ <figure file="cold-call.svg" caption="What it shows, in a sentence or two." /> }}
 ```
 
-`blog/templates/components.html` draws the file into the page itself, where it takes the page's fonts, with its caption under it. The file needs a `<title>`, which a screen reader reads, class names of its own, since its style reaches the whole page, and no empty line: Markdown would end the drawing there, so the build stops on one. A drawing that moves is animated by its own CSS, with no script. It rests on a picture that reads without the animation, which a reader who asked their system for less motion gets, and `animated={true}` in its line gives it a box that pauses it.
+`blog/templates/components.html` draws the file into the page itself, where it takes the page's fonts, with its caption under it. The file needs a `<title>`, which a screen reader reads, its `width` and `height`, the size it has on a wide screen (a narrower one shrinks it, so a drawing full of text gets a small canvas and its letters stay readable on a phone), class names of its own, since its style reaches the whole page, and no empty line: Markdown would end the drawing there, so the build stops on one. A drawing that moves is animated by its own CSS, with no script. It rests on a picture that reads without the animation, which a reader who asked their system for less motion gets, and `animated={true}` in its line gives it a box that pauses it.
 
 ### Building it
 

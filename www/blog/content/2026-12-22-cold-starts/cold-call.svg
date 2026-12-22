@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 262" class="csf" role="img" aria-labelledby="csf-title csf-desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 262" width="540" height="354" class="csf" role="img" aria-labelledby="csf-title csf-desc">
   <title id="csf-title">A first call and a second call to a function on FF</title>
   <desc id="csf-desc">A call arrives at FF's backend. The function has no pod, so the backend asks Kubernetes for one. Kubernetes starts the pod: a gVisor sandbox, the runtime, then the function's code. The backend then sends the call to the pod. The caller waits 7 seconds. A second call goes straight to the running pod and is answered in 5 milliseconds.</desc>
   <style>
