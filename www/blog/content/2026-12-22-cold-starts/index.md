@@ -162,6 +162,44 @@ We timed this gap because the whole wait hides it. The time to load the code cha
 
 Before the experiment we had set a bar: the early call is worth building only if the answer comes 300 ms or more sooner than with a probe every second. Python's answer came 628 ms sooner, and TypeScript's 253 ms.
 
+Python passed the bar. TypeScript missed it by 47 ms, held back by its 200 ms. The wait that the early call removes was about 400 ms for both, so we built it for both.
+
+The runtime had to change first. Until then it only ever received a call after its code was loaded, so we wrote tests to see what it did with a call that came sooner. They found a trap. A call that finds the function busy waits in the runtime for its turn, up to a limit, and the Node.js runtime counted the load as part of that wait. With a load longer than the limit, a call sent early would have been answered "Rate exceeded" without ever having its turn. The new runtime holds a call that comes during the load, and starts the call's limit when the code is loaded. It also reports when its process started, to the millisecond. This removes the first limit of our method: the benchmark no longer needs Kubernetes' whole seconds for the container's start.
+
+In the backend, the call now follows the pod. As soon as the watch shows that the function's pod has an address, the backend sends the call to it. The pod refuses at first, because the runtime is not listening yet, and the backend tries again every 50 ms. Then the runtime takes the call, holds it, and gives it to the function the moment the code is loaded. If the call never reached a runtime, because the pod is gone or still refuses after 10 seconds, the backend waits for "ready" as it did before. It never sends a call twice: if the connection breaks once the call has been sent, the function may have run, so the caller gets an error.
+
+A third timer went away with this change. When a function's code failed to load, the backend used to learn it by reading the function's logs every 3 seconds. Now the held call comes back with the load's error.
+
+One of our tests on a real cluster moves the pod's first readiness probe a minute away and then calls the function. The answer arrives while Kubernetes still says that the pod is not ready.
+
+The first run of those tests failed twice, on an answer the backend did not know. In development the backend runs outside the cluster and reaches a pod through Kubernetes' own API. It knew one wording for a pod that is not listening yet, "connection refused". k3s connects to a pod through a tunnel of its own, and the tunnel says "502 Bad Gateway". The experiment had never shown us these words, because it took any answer that looked like a refusal. The backend takes only the exact words it knows: an error of another kind can follow a call that already ran, and that call must not be sent again. We added the tunnel's words.
+
+The readiness probe stays, and now runs every second. Kubernetes still needs it to add the pod to the cluster's routing, which later calls use. The first call does not wait for it any more.
+
+To measure the early call alone, the benchmark got a second switch, `--early-call off`. Both runs have the new runtime and the probe every second, so the first column is not the watch's column from the table above:
+
+```bash
+hack/k8s/cold-start-benchmark.sh --case inline-ts,inline-python --calls 20 --early-call off
+hack/k8s/cold-start-benchmark.sh --case inline-ts,inline-python --calls 20
+```
+
+| Median, in ms | Waiting for "ready" | Call sent early |
+|---|---:|---:|
+| TypeScript: the caller's wait | 6,949 | 6,631 |
+| Python: the caller's wait | 5,978 | 5,510 |
+| TypeScript: from code loaded to call given | 409 | 2 |
+| Python: from code loaded to call given | 514 | 1 |
+
+Python's caller waited 468 ms less and TypeScript's 318 ms less. The wait after the load is gone. It is now shorter than our stamps are exact. The runtime reports one of the two moments and Kubernetes stamps the other, and in some starts they come out in the wrong order. The benchmark gives no figure for those: 4 of TypeScript's 20 starts and 10 of Python's.
+
+{{ <figure file="early-call.svg" animated={true} caption="The last seconds before a pod's first answer, played at a third of their speed. The pod's moments are the medians of the Python function's 20 cold starts, and the probe's two moments are an example. Waiting for the probe, the call reaches the function 0.51 seconds after the code is loaded. Sent early, it is already there." /> }}
+
+TypeScript's 200 ms are still there. Its handler answers 200 ms after it gets the call. In the first run, where the call came later, it answered in 3 ms.
+
+The totals carry some noise. Between the two runs the "placed" stage, which the early call has no reason to change, grew by 179 ms for TypeScript and shrank by 96 ms for Python. The gap after the load is the cleaner figure.
+
+After this fix, a cold start on our development cluster takes 6.6 seconds for TypeScript and 5.5 for Python at the median. What is left is the pod's own start and the load of the code. The second fix is about the load.
+
 ## Second fix: the code compiled before the pod starts
 
 In the baseline the TypeScript function took 2.7 seconds to load its code, and a JavaScript one 0.9. TypeScript is JavaScript with types added, and a compiler has to turn it into JavaScript before it runs. FF's Node.js runtime did that inside the pod, at every cold start. The function is three lines long. Most of the time went into loading the compiler itself, about 9 MB of JavaScript, on a tenth of a CPU.

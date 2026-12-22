@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 222" width="540" height="300" class="cse" role="img" aria-labelledby="cse-title cse-desc">
+  <title id="cse-title">A cold start's first call, waiting for the readiness probe and sent to the pod as it starts</title>
+  <desc id="cse-desc">An example built from the medians of 20 cold starts of the Python function. The runtime listens 4.36 seconds after the call arrived, and its code is loaded at 5.45 seconds. Before, the probe gets "not yet" at 4.9 seconds and "yes" at 5.9, and the call is given to the function 0.51 seconds after the code was loaded. After, the backend sends the call to the pod as it starts. The call is refused until the runtime listens, a try every 50 ms. Then the runtime holds it while the code loads, and gives it to the function at once when the code is loaded.</desc>
+  <style>
+    /* At rest, and for a reader who asked for less motion, the drawing shows the whole story; the animation plays it at a third of its speed. */
+    .cse text{font-family:var(--font-sans,ui-sans-serif,system-ui,sans-serif);font-size:11.5px;fill:#111a4a}
+    .cse .cse-lane{font-size:12px;font-weight:600}
+    .cse .cse-said{font-size:11px;fill:#575a64}
+    .cse .cse-note{font-size:11px;fill:#6b6e77}
+    .cse .cse-sent{font-weight:600}
+    .cse-line,.cse-axis{fill:none;stroke:#cfd1d7}
+    .cse-mark{fill:none;stroke:#111a4a;stroke-width:1.5}
+    .cse-try{fill:none;stroke:#878a93;stroke-width:1.5}
+    .cse-not{fill:#fff;stroke:#6b6e77;stroke-width:1.5}
+    .cse-dot{fill:#111a4a}
+    .cse-ring{fill:#111a4a;stroke:#fff;stroke-width:1.5}
+    .cse-lost{fill:#ec652b;transform-box:fill-box;transform-origin:left center;animation:cse-lost 16s linear infinite}
+    .cse-held{fill:#b5a6f1;transform-box:fill-box;transform-origin:left center;animation:cse-held 16s linear infinite}
+    .cse-clock{fill:none;stroke:#111a4a;stroke-dasharray:2 3;opacity:0;animation:cse-clock 16s linear infinite}
+    .cse-begin{animation:cse-begin 16s ease infinite}
+    .cse-taken{animation:cse-taken 16s ease infinite}
+    .cse-no{animation:cse-no 16s ease infinite}
+    .cse-loaded{animation:cse-loaded 16s ease infinite}
+    .cse-yes{animation:cse-yes 16s ease infinite}
+    .cse-late{animation:cse-late 16s ease infinite}
+    @keyframes cse-begin{0%,6.25%{opacity:0}8.12%,96.88%{opacity:1}100%{opacity:0}}
+    @keyframes cse-taken{0%,12.91%{opacity:0}14.78%,96.88%{opacity:1}100%{opacity:0}}
+    @keyframes cse-no{0%,23.13%{opacity:0}25%,96.88%{opacity:1}100%{opacity:0}}
+    @keyframes cse-loaded{0%,33.49%{opacity:0}35.37%,96.88%{opacity:1}100%{opacity:0}}
+    @keyframes cse-yes{0%,41.88%{opacity:0}43.75%,96.88%{opacity:1}100%{opacity:0}}
+    @keyframes cse-late{0%,43.13%{opacity:0}45.01%,96.88%{opacity:1}100%{opacity:0}}
+    @keyframes cse-held{0%,12.91%{opacity:1;transform:scaleX(0)}33.49%,96.88%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+    @keyframes cse-lost{0%,33.49%{opacity:1;transform:scaleX(0)}43.13%,96.88%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+    @keyframes cse-clock{0%,4.38%{opacity:0;transform:translateX(0)}6.25%{opacity:1;transform:translateX(0)}62.5%{opacity:1;transform:translateX(345px)}65.62%,100%{opacity:0;transform:translateX(345px)}}
+  </style>
+  <text class="cse-lane" x="8" y="16">Before: the call waits for the probe</text>
+  <path class="cse-line" d="M28 58H373M28 154H373"/>
+  <rect class="cse-lost" x="195.1" y="54" width="59.1" height="8" rx="2"/>
+  <g class="cse-no"><circle class="cse-not" cx="131.5" cy="58" r="4.5"/><text class="cse-said" x="131.5" y="79" text-anchor="middle">not yet</text></g>
+  <g class="cse-loaded"><path class="cse-mark" d="M195.1 45V58"/><text x="190.1" y="42" text-anchor="end">the code is loaded</text></g>
+  <g class="cse-yes"><circle class="cse-ring" cx="246.5" cy="58" r="4.5"/><text class="cse-said" x="246.5" y="79" text-anchor="middle">yes</text></g>
+  <g class="cse-late"><path class="cse-mark" d="M254.2 45V58"/><text class="cse-sent" x="200.1" y="42">call given 0.51 s later</text></g>
+  <text class="cse-lane" x="8" y="112">After: the call goes to the pod as it starts</text>
+  <g class="cse-begin"><path class="cse-try" d="M28 150v8M33.7 150v8M39.5 150v8M45.3 150v8M51 150v8M56.8 150v8M62.5 150v8M68.2 150v8"/><text class="cse-said" x="28" y="173">refused until the runtime listens, a try every 50 ms</text></g>
+  <rect class="cse-held" x="68.8" y="150" width="126.3" height="8" rx="2"/>
+  <text class="cse-taken" x="190.1" y="138" text-anchor="end">held while the code loads</text>
+  <g class="cse-loaded"><path class="cse-mark" d="M195.1 141V154"/><circle class="cse-dot" cx="195.1" cy="154" r="4.5"/><text class="cse-sent" x="200.1" y="138">call given at once</text></g>
+  <path class="cse-clock" d="M28 26V162"/>
+  <path class="cse-axis" d="M28 182v4M143 182v4M258 182v4M373 182v4"/>
+  <text class="cse-note" x="28" y="199" text-anchor="middle">4 s</text>
+  <text class="cse-note" x="143" y="199" text-anchor="middle">5 s</text>
+  <text class="cse-note" x="258" y="199" text-anchor="middle">6 s</text>
+  <text class="cse-note" x="373" y="199" text-anchor="middle">7 s</text>
+  <text class="cse-note" x="200" y="215" text-anchor="middle">since the call arrived</text>
+</svg>
