@@ -62,8 +62,8 @@ It uploads the files whose content changed, pages last, and deletes those the fo
 |---|---|
 | `blog/zola.toml` | Zola's settings: the blog's address, title and description, the feed, the code's colors (`github-light`) |
 | `blog/content/_index.md` | The list of posts, newest first |
-| `blog/content/<date>-<name>.md` | A post |
-| `blog/templates/` | The pages: `base.html` (the bar and the footer), `index.html` (the list), `page.html` (a post), `anchor-link.html` (a heading's `#`) |
+| `blog/content/<date>-<name>.md` | A post; `<date>-<name>/index.md` when it has drawings or images, which sit beside it |
+| `blog/templates/` | The pages: `base.html` (the bar and the footer), `index.html` (the list), `page.html` (a post), `anchor-link.html` (a heading's `#`), `components.html` (what a post's text can call: a drawing with its caption) |
 | `blog/static/blog.css` | Its style, over the website's `site/assets/site.css` |
 
 ### Writing a post
@@ -79,12 +79,24 @@ description = "One line: the list of posts shows it, and so do a link's preview 
 
 between two lines of `+++`. The build stops on a post without its date or its description. Then Markdown: `##` and `###` for its parts (the title is the page's only `#`), fenced code with its language, which Zola colors, a link to another post by its file, `[the post](@/2027-01-05-cold-starts.md)`, which the build checks, and images beside the post when it becomes a folder (`blog/content/<date>-<name>/index.md` and its files).
 
+A post's text is also a template, as Zola reads it since 0.23: `{{` and `{%` in it are Tera's, and a code sample that holds them goes between `{% raw %}` and `{% endraw %}`.
+
+A drawing is an SVG file beside the post and one line in its text:
+
+```text
+{{ <figure file="cold-call.svg" caption="What it shows, in a sentence or two." /> }}
+```
+
+`blog/templates/components.html` draws the file into the page itself, where it takes the page's fonts, with its caption under it. The file needs a `<title>`, which a screen reader reads, class names of its own, since its style reaches the whole page, and no empty line: Markdown would end the drawing there, so the build stops on one. A drawing that moves is animated by its own CSS, with no script. It rests on a picture that reads without the animation, which a reader who asked their system for less motion gets, and `animated={true}` in its line gives it a box that pauses it.
+
 ### Building it
 
 ```bash
 hack/install-tools.sh zola        # once: Zola, pinned and checked, into hack/bin
 hack/www-site.sh                  # the website and its blog, in hack/.www-site
 python3 -m http.server -d hack/.www-site --bind 127.0.0.1 8000    # to read it at http://127.0.0.1:8000/blog/
+hack/www-site.sh --drafts         # the same with the posts still marked as drafts, in hack/.www-site-drafts
+python3 -m http.server -d hack/.www-site-drafts --bind 127.0.0.1 8000
 ```
 
 The blog's pages reach the website's style and fonts by their path from the site's root, `/assets/`, so they are read through a server, never from a file. `hack/ci.sh static` builds it. A post is published when the website is [deployed](#deploying-it).

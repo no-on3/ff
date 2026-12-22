@@ -176,6 +176,7 @@ hack/.sam/
 hack/.docs-site/
 # hack/www-site.sh: the website and its blog as built
 hack/.www-site/
+hack/.www-site-drafts/
 *.kubeconfig
 
 # End-to-end test work files (K-08)

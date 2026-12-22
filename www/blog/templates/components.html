@@ -1,0 +1,19 @@
+{#- What a post's text can call, as `{{ <figure file="…" caption="…" /> }}`.
+
+    A drawing kept beside its post as an SVG file, drawn into the page itself, where it takes the page's fonts and a
+    screen reader reads its title. The page's Markdown ends a block of HTML at an empty line, so a drawing with one
+    would be cut there and its rest printed as text: the build stops on it. An animated drawing gets a box that pauses
+    it, since it runs beside the text a reader is reading. #}
+{% component figure(@page, file, caption, animated=false) %}
+{%- set drawing = load_data(path=page.colocated_path ~ file, format="plain") -%}
+{%- if "
+
+" in drawing %}{{ throw(message=page.relative_path ~ ": " ~ file ~ " has an empty line, which would end the drawing in the page") }}{% endif -%}
+<figure class="figure">
+{{ drawing | trim | safe }}
+{% if animated -%}
+<label class="figure-pause"><input type="checkbox" /> Pause the animation</label>
+{% endif -%}
+<figcaption>{{ caption | markdown(inline=true) | safe }}</figcaption>
+</figure>
+{% endcomponent figure %}

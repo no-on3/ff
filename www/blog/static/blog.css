@@ -220,6 +220,61 @@ body.blog {
   border-bottom-color: var(--line-strong);
 }
 
+/* A drawing: on white with a hairline, as the code is; no wider than reads well, so its letters stay near the text's
+   size on a wide screen and readable on a phone. */
+.prose .figure {
+  margin: 1.8em 0;
+  padding: 20px 20px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.figure svg {
+  display: block;
+  width: 100%;
+  max-width: 540px;
+  height: auto;
+  margin: 0 auto;
+}
+.figure figcaption {
+  margin-top: 16px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.55;
+}
+/* An animated drawing runs beside the text: its box stops it where it is. */
+.figure-pause {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  margin-top: 14px;
+  color: var(--label);
+  font-size: 13px;
+  cursor: pointer;
+}
+.figure-pause input {
+  margin: 0;
+  accent-color: var(--ink);
+}
+.figure:has(.figure-pause input:checked) svg * {
+  animation-play-state: paused !important;
+}
+.figure-pause + figcaption {
+  margin-top: 8px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .figure svg * {
+    animation: none !important;
+  }
+  .figure-pause {
+    display: none;
+  }
+  .figure-pause + figcaption {
+    margin-top: 16px;
+  }
+}
+
 .blog .blog-foot {
   padding: 28px 0 40px;
   background: none;
@@ -255,5 +310,8 @@ body.blog {
   }
   .prose {
     font-size: 16px;
+  }
+  .prose .figure {
+    padding: 14px 10px 12px;
   }
 }
