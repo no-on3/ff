@@ -13,6 +13,6 @@ export const LAMBDA_EVENT_PROTOCOL = 3;
 
 /**
  * The first protocol whose runtime holds a call that comes while its code loads, so that a cold start's call can be
- * sent to its pod before the pod is ready, and says what its start took in its first answer.
+ * sent to its pod before the pod is ready, and says what its start took in its first answer and in that of every call it held.
  */
 export const EARLY_CALL_PROTOCOL = 4;

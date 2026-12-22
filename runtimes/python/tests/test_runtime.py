@@ -504,6 +504,19 @@ class CallsDuringTheLoad(RuntimeTest):
 
         self.assertEqual(sorted((r.status, r.json["event"]["n"]) for r in results), [(200, 1), (200, 2)])
 
+    def test_tells_its_start_on_the_answer_to_every_call_that_came_while_the_code_loaded_and_on_no_later_one(self):
+        rt = self.loading(FF_MAX_QUEUE_WAIT_MS="5000")
+
+        with ThreadPoolExecutor(3) as pool:
+            held = list(pool.map(lambda n: rt.invoke({"n": n}), [1, 2, 3]))
+        later = rt.invoke({"n": 4})
+
+        starts = [tuple(res.headers.get(name) for name in ("x-ff-started-at", "x-ff-boot-ms", "x-ff-load-ms")) for res in held]
+        self.assertEqual([res.status for res in held], [200, 200, 200])
+        self.assertNotIn(None, starts[0])
+        self.assertEqual(starts, [starts[0]] * 3)
+        self.assertNotIn("x-ff-started-at", later.headers)
+
     def test_tells_on_its_first_answer_what_its_start_took_and_on_every_answer_how_long_the_call_waited_in_it(self):
         before = time.time() * 1000
         rt = self.loading(FF_MAX_QUEUE_WAIT_MS="5000")
@@ -552,10 +565,10 @@ class CallsDuringTheLoad(RuntimeTest):
             self.assertFunctionError(res, 500, "Runtime.ImportModuleError", r"^Unable to import module 'function': boom after loading a while$", load_failed=True)
             self.assertEqual(res.json, failed.json["error"])
             self.assertGreaterEqual(float(res.headers["x-ff-queued-ms"]), 500)  # it waited for the load
-        # One answer tells the start, its load up to the failure.
-        told = [res for res in results if "x-ff-load-ms" in res.headers]
-        self.assertEqual(len(told), 1)
-        self.assertGreaterEqual(float(told[0].headers["x-ff-load-ms"]), 790)
+        # Each answer tells the start, its load up to the failure: both calls came while the code loaded.
+        loads = [float(res.headers["x-ff-load-ms"]) for res in results]
+        self.assertEqual(loads, [loads[0]] * 2)
+        self.assertGreaterEqual(loads[0], 790)
 
     def test_answers_a_call_waiting_for_a_load_that_outlasts_the_start_up_limit_with_sandbox_timedout(self):
         rt = self.loading(FF_TEST_INIT_MS="3000", FF_INIT_TIMEOUT_MS="500", FF_MAX_QUEUE_WAIT_MS="5000")

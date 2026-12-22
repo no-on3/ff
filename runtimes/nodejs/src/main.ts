@@ -163,7 +163,8 @@ let stdoutRelay: OutputRelay | undefined;
 /**
  * The runtime's start, on performance.now()'s clock, which starts with this process (performance.timeOrigin): when the
  * server listened, and when the code's first load ended, loaded or failed. The first answer to a call tells them, and
- * the first call's REPORT their sum.
+ * so does the answer to every call that came while the code first loaded, as each waited for that load; the first
+ * call's REPORT tells their sum.
  */
 const start: { listeningAt?: number; loadEndedAt?: number; told: boolean; reported: boolean } = { told: false, reported: false };
 
@@ -215,10 +216,14 @@ function sendJson(res: http.ServerResponse, status: number, value: unknown, head
   send(res, status, JSON.stringify(value), headers);
 }
 
-/** What every answer to a call the runtime took says: how long it waited inside the runtime; the first one, the start's times. */
+/**
+ * What every answer to a call the runtime took says: how long it waited inside the runtime; the first one, and that of
+ * every call that came while the code first loaded, the start's times.
+ */
 function waitHeaders(inv: Invocation): Record<string, string> {
   const waitedMs = (inv.startedAt ?? performance.now()) - inv.arrivedAt;
-  const times = start.told ? undefined : startTimes();
+  let times = startTimes();
+  if (times && start.told && inv.arrivedAt >= start.loadEndedAt!) times = undefined;
   if (times) start.told = true;
   return {
     'x-ff-queued-ms': waitedMs.toFixed(2),

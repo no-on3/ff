@@ -666,6 +666,20 @@ describe('calls that arrive while the code loads', () => {
     await rt.stop();
   });
 
+  it('tells its start on the answer to every call that came while the code loaded, each having waited for that load, and on no later one', async () => {
+    const rt = await loading({ FF_MAX_QUEUE_WAIT_MS: '5000' });
+
+    const held = await Promise.all([1, 2, 3].map((n) => invoke(rt, { n })));
+    const later = await invoke(rt, { n: 4 });
+
+    const starts = held.map((res) => ['x-ff-started-at', 'x-ff-boot-ms', 'x-ff-load-ms'].map((name) => res.headers.get(name)));
+    assert.deepEqual(held.map((res) => res.status), [200, 200, 200]);
+    assert.ok(starts[0].every((value) => value !== null), `the first answer's start: ${starts[0]}`);
+    assert.deepEqual(starts, [starts[0], starts[0], starts[0]]);
+    assert.equal(later.headers.get('x-ff-started-at'), null);
+    await rt.stop();
+  });
+
   it('tells on its first answer what its start took, and on every answer how long the call waited in it', async () => {
     const before = Date.now();
     const rt = await loading({ FF_MAX_QUEUE_WAIT_MS: '5000' });
@@ -707,12 +721,9 @@ describe('calls that arrive while the code loads', () => {
       assert.deepEqual([res.headers.get('x-ff-function-error'), res.headers.get('x-ff-load-failed')], ['Unhandled', 'true']);
       assert.ok(Number(res.headers.get('x-ff-queued-ms')) >= 500, `waited ${res.headers.get('x-ff-queued-ms')} ms for the load`);
     }
-    // The first answer tells the start, its load up to the failure.
-    assert.deepEqual(
-      results.map((r) => r.headers.get('x-ff-load-ms') !== null),
-      [true, false],
-    );
-    assert.ok(Number(results[0].headers.get('x-ff-load-ms')) >= 790);
+    // Each answer tells the start, its load up to the failure: both calls came while the code loaded.
+    const loads = results.map((r) => Number(r.headers.get('x-ff-load-ms')));
+    assert.ok(loads.every((ms) => ms >= 790) && loads[0] === loads[1], `loads ${loads}`);
     assert.equal(failed.body.error.errorType, 'Runtime.ImportModuleError');
     assert.match(failed.body.error.errorMessage, /boom after loading a while/);
     await rt.stop();

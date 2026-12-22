@@ -121,7 +121,8 @@ OUTPUT = Output()
 
 class Start:
     """The runtime's start, on time.monotonic()'s clock: when the process started, when the server listened, and when
-    the code's first load ended, loaded or failed. The first answer to a call tells them, and the first call's REPORT
+    the code's first load ended, loaded or failed. The first answer to a call tells them, and so does the answer to
+    every call that came while the code first loaded, as each waited for that load; the first call's REPORT tells
     their sum."""
 
     def __init__(self):
@@ -141,9 +142,13 @@ class Start:
         boot_ms = (self.listening - self.process_started) * 1000
         return self.started_at_ms, boot_ms, max(0.0, (self.load_ended - self.listening) * 1000)
 
-    def first_answer_headers(self):
+    def answer_headers(self, arrived):
+        """The start's times for the answer to a call that came at `arrived`, on time.monotonic()'s clock: the first
+        answer's, and that of every call that came while the code first loaded; {} for the others."""
         with self.lock:
-            times = None if self.told else self.times()
+            times = self.times()
+            if times is not None and self.told and arrived >= self.load_ended:
+                times = None
             self.told = self.told or times is not None
         if times is None:
             return {}
@@ -306,11 +311,12 @@ class Supervisor:
 
     def invoke(self, call):
         """Runs one admitted invocation. Returns (status, body, headers), the headers saying how long the call waited
-        in the runtime, and, on its first answer, what its start took."""
+        in the runtime, and, on its first answer and on that of a call that came while the code first loaded, what its
+        start took."""
         arrived = time.monotonic()
         status, body, headers, ran_at = self._invoke(call)
         waited_ms = ((time.monotonic() if ran_at is None else ran_at) - arrived) * 1000
-        return status, body, {**headers, "x-ff-queued-ms": f"{waited_ms:.2f}", **START.first_answer_headers()}
+        return status, body, {**headers, "x-ff-queued-ms": f"{waited_ms:.2f}", **START.answer_headers(arrived)}
 
     def _invoke(self, call):
         """(status, body, headers, when the call started to run, or None when it never did)."""

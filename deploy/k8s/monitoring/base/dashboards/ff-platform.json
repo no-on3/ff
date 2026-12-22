@@ -563,7 +563,7 @@
       "id": 20,
       "type": "timeseries",
       "title": "Cold starts by stage",
-      "description": "Where a cold start's time goes, each stage's median and 95th percentile: asked, the backend's reads and writes before it asks for a pod; placed, to the container's start; booted, to the runtime listening; loaded, to its code loaded; seen, to the call given to the function. A runtime of protocol 4 says its start, its listening and its load in its first answer, to the millisecond; before it, the container's start is Kubernetes', in whole seconds, and booted, loaded and seen are unknown.",
+      "description": "Where a cold start's time goes, each stage's median and 95th percentile: asked, the backend's reads and writes before it asks for a pod; placed, to the container's start; booted, to the runtime listening; loaded, to its code loaded; seen, to the call given to the function. A runtime of protocol 4 says its start, its listening and its load in its first answer and in that of every call it held for its load, to the millisecond; before it, the container's start is Kubernetes', in whole seconds, and booted, loaded and seen are unknown.",
       "datasource": {
         "type": "prometheus",
         "uid": "victoria-metrics"

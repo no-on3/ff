@@ -25,9 +25,9 @@ export interface ColdStartMoments {
 }
 
 /**
- * What a runtime says its start took, since protocol 4, in its first answer's headers and its "function initialized"
- * line: when its process started, in milliseconds since the epoch; its boot, to listening; and its load, to the code
- * loaded.
+ * What a runtime says its start took, since protocol 4, in the headers of its first answer and of every call it held
+ * for its load, and in its "function initialized" line: when its process started, in milliseconds since the epoch; its
+ * boot, to listening; and its load, to the code loaded.
  */
 export interface RuntimeStart {
   startedAt: number;
