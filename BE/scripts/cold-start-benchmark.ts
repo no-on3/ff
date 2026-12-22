@@ -18,6 +18,8 @@
  *     [--cpu 100m,250m,500m,1,2]
  * --cpu sets $LATEST's pods to each CPU given, its request and its limit, in place of its size's share, for the curve of
  * a start's time by CPU; the size's memory stays.
+ * --package <zip>:<nodejs|python>:<handler>[,...] times a zip of your own, a case named after its file; alone unless
+ * --case is given too.
  * With --api, through an FF's API instead (scripts/cold-start-api.ts): one inline case at 128 MB, its calls' whole wait.
  *   hack/k8s/cold-start-benchmark.sh --api https://api.example --key-file <file> [--case inline-ts] [--calls 20]
  *     [--idle-wait 150]
@@ -64,11 +66,22 @@ const CASES = {
   'zip-python-boto3': { runtime: Runtime.PYTHON, handler: 'app.handler', inline: undefined },
 } as const;
 type CaseName = keyof typeof CASES;
+
+/** A case as it runs: its name, its runtime and handler, and its code, inline or a zip's file. */
+interface Case {
+  name: string;
+  runtime: Runtime;
+  handler: string;
+  inline?: string;
+  zip?: string;
+}
 const TARGETS = ['latest', 'version'] as const;
 type Target = (typeof TARGETS)[number];
 
 interface Options {
   cases: CaseName[];
+  /** Zips of the caller's own, given by --package. */
+  ownPackages: Case[];
   memories: number[];
   /** CPUs to set the pods to, in Kubernetes' quantities; none for the size's own. */
   cpus: string[];
@@ -89,6 +102,7 @@ interface Options {
 function parseArgs(args: string[]): Options {
   const options: Options = {
     cases: ['inline-ts', 'inline-python'],
+    ownPackages: [],
     memories: [128],
     cpus: [],
     sandboxes: ['gvisor'],
@@ -101,12 +115,21 @@ function parseArgs(args: string[]): Options {
   };
   const list = (value: string) => value.split(',').filter((item) => item !== '');
   const bad = (name: string, value: string) => new Error(`Unknown or bad argument ${name} ${value}: see the usage at the top of scripts/cold-start-benchmark.ts`);
+  let casesGiven = false;
   for (let i = 0; i < args.length; i += 2) {
     const [name, value] = [args[i], args[i + 1] ?? ''];
     if (name === '--case') {
       const cases = value === 'all' ? (Object.keys(CASES) as CaseName[]) : list(value);
       if (cases.length === 0 || !cases.every((item) => item in CASES)) throw bad(name, value);
       options.cases = cases as CaseName[];
+      casesGiven = true;
+    } else if (name === '--package') {
+      for (const item of list(value)) {
+        const [file, runtime, handler] = item.split(':');
+        if (!file?.endsWith('.zip') || (runtime !== 'nodejs' && runtime !== 'python') || !handler) throw bad(name, item);
+        const zip = path.resolve(CALLER, file);
+        options.ownPackages.push({ name: path.basename(zip, '.zip'), runtime: runtime === 'nodejs' ? Runtime.NODEJS : Runtime.PYTHON, handler, zip });
+      }
     } else if (name === '--memory') {
       const memories = list(value).map(Number);
       if (memories.length === 0 || !memories.every((mb) => Number.isInteger(mb) && mb >= 128 && mb <= 10_240)) throw bad(name, value);
@@ -131,13 +154,23 @@ function parseArgs(args: string[]): Options {
     else if (name === '--idle-wait' && Number.isInteger(Number(value)) && Number(value) >= 0) options.idleWaitSeconds = Number(value);
     else throw bad(name, value);
   }
+  if (options.ownPackages.length > 0 && !casesGiven) options.cases = [];
   if (options.cpus.length > 0 && options.targets.includes('version')) {
     throw new Error("--cpu sets $LATEST's pods: a version's are made again at each of its first calls");
   }
-  if (options.api && (options.cases.length !== 1 || CASES[options.cases[0]].inline === undefined)) {
+  if (options.api && (options.cases.length !== 1 || options.ownPackages.length > 0 || CASES[options.cases[0]].inline === undefined)) {
     throw new Error('--api measures one inline case at a time: --case inline-ts or --case inline-python');
   }
   return options;
+}
+
+/** The cases a run times: the named ones, a packaged one's zip made by the script, then the caller's own. */
+function casesOf(options: Options): Case[] {
+  const named = options.cases.map((name): Case => {
+    const spec = CASES[name];
+    return { name, runtime: spec.runtime, handler: spec.handler, ...(spec.inline ? { inline: spec.inline } : { zip: path.join(options.packages, `${name}.zip`) }) };
+  });
+  return [...named, ...options.ownPackages];
 }
 
 /** The driver's Kubernetes client, noting when each write to a Deployment was answered: when its pod was asked for. */
@@ -195,7 +228,7 @@ interface Pod {
 
 /** One cold call: its stages, what its caller waited, the driver's init_ms, and a warm call's time after it. */
 interface Call {
-  case: CaseName;
+  case: string;
   memory: number;
   sandbox: string;
   target: Target;
@@ -281,7 +314,7 @@ async function toZero(orchestrator: KubernetesOrchestrator, api: KubeApi, ns: st
 }
 
 interface Cell {
-  case: CaseName;
+  case: string;
   memory: number;
   /** The CPU its pods were set to, else its size's own. */
   cpu?: string;
@@ -289,11 +322,10 @@ interface Cell {
   target: Target;
 }
 
-async function measure(cell: Cell, options: Options, settings: KubernetesSettings, client: KubeClient, accountId: string, codeImage: string): Promise<Call[]> {
+async function measure(cell: Cell, spec: Case, options: Options, settings: KubernetesSettings, client: KubeClient, accountId: string, codeImage: string): Promise<Call[]> {
   const api = new NotingApi(client);
   const orchestrator = new KubernetesOrchestrator({ ...settings, runtimeClass: cell.sandbox }, api);
   const ns = accountNamespace(settings.namespacePrefix, accountId);
-  const spec = CASES[cell.case];
   const tenant: TenantLimits = { quota: { pods: 10, cpu: '8', memory: '8Gi' }, internetEgress: false };
   const latest: FunctionWorkload[] = Array.from({ length: options.atOnce }, (_, i) => ({
     id: randomUUID(),
@@ -484,9 +516,9 @@ async function main(): Promise<void> {
     platformEgress: [],
     dataDbCa: '',
   };
-  for (const name of options.cases) {
-    const file = path.join(options.packages, `${name}.zip`);
-    if (!CASES[name].inline && !existsSync(file)) throw new Error(`${file} is missing: hack/k8s/cold-start-benchmark.sh makes it with ff package`);
+  const cases = casesOf(options);
+  for (const { zip } of cases) {
+    if (zip && !existsSync(zip)) throw new Error(`${zip} is missing: hack/k8s/cold-start-benchmark.sh makes the packaged cases' with ff package`);
   }
   const client = new KubeClient({ server: settings.apiUrl, tokenFile: settings.tokenFile, caFile: settings.caFile });
   const kubernetes = (await client.get<{ gitVersion?: string }>('/version'))?.gitVersion ?? 'unknown';
@@ -506,16 +538,16 @@ async function main(): Promise<void> {
   const all: Call[] = [];
   const markdown: string[] = [`# Cold starts, ${meta.date}`, '', `Commit ${meta.commit}; ${meta.machine}; Kubernetes ${kubernetes}; images ${Object.values(settings.runtimeImages).join(', ')}; ${options.calls} call(s) a cell, ${options.atOnce} at once. ${meta.precision}.`, ''];
   try {
-    for (const name of options.cases) {
-      const spec = CASES[name];
-      const codeImage = spec.inline ? await inlineCodeImage(spec.inline, spec.runtime, accountId) : await zipImage(accountId, path.join(options.packages, `${name}.zip`));
+    for (const spec of cases) {
+      const name = spec.name;
+      const codeImage = spec.inline ? await inlineCodeImage(spec.inline, spec.runtime, accountId) : await zipImage(accountId, spec.zip!);
       for (const memory of options.memories) {
         for (const sandbox of options.sandboxes) {
           for (const target of options.targets) {
             for (const cpu of options.cpus.length > 0 ? options.cpus : [undefined]) {
               const cell: Cell = { case: name, memory, sandbox, target, ...(cpu ? { cpu } : {}) };
               console.log(`\n${cellTitle(cell)}\n${HEADER.join('\n')}`);
-              const calls = await measure(cell, options, settings, client, accountId, codeImage);
+              const calls = await measure(cell, spec, options, settings, client, accountId, codeImage);
               all.push(...calls);
               const summary = summaryRows(summaries(calls));
               console.log(summary.join('\n'));
