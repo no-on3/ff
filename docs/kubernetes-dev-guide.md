@@ -236,16 +236,31 @@ With `--api`, it measures an FF it doesn't run beside, such as the development s
 hack/k8s/cold-start-benchmark.sh --api https://api.dev.ffunc.cloud --key-file ~/.config/ff-dev/cold-start.key --case inline-ts --calls 20
 ```
 
-Measured on the dev cluster on 2026-10-20, 128 MB, in seconds:
+Measured on the dev cluster on 2026-12-21, commit `049eca8` (8 × i5-1135G7, 15 GiB; k3s v1.37.1, gVisor `20260928.0`), each function's `$LATEST` called from zero, in milliseconds. At 128 MB in gVisor, 20 calls each, the stages' medians:
 
-| | Deploy to Ready | Container started to runtime listening | Listening to code loaded |
+| | asked | placed | booted | loaded | seen | waited, median | 95th percentile | slowest |
+|---|---|---|---|---|---|---|---|---|
+| Inline TypeScript | 5 | 2,035 | 1,412 | 2,651 | 939 | 7,057 | 8,070 | 8,217 |
+| Inline Python | 5 | 1,916 | 2,400 | 898 | 1,188 | 7,045 | 7,063 | 7,064 |
+
+Elsewhere 5 calls a cell, the caller's wait, median (slowest):
+
+| At 128 MB | gVisor | No sandbox |
+|---|---|---|
+| Inline TypeScript | 7,067 (10,071) | 8,064 (14,073) |
+| A JavaScript zip | 5,039 (6,088) | 6,058 (6,065) |
+| A JavaScript zip with the S3 client | 12,095 (12,176) | 8,072 (10,088) |
+| Inline Python | 8,067 (9,074) | 6,052 (7,058) |
+| A Python zip with boto3 | never starts: its load passes the 10 s start-up limit, and the caller has the error after about 18 s | the same |
+
+| In gVisor | 128 MB (100m CPU) | 512 MB (289m) | 1024 MB (579m) |
 |---|---|---|---|
-| Node.js, runc | 6.1 to 8.2 | 1.3 to 1.9 | 3.2 to 3.5 |
-| Node.js, gVisor | 6.1 to 11.1 | 1.6 to 3.8 | 2.0 to 5.0 |
-| Node.js, gVisor, before the TypeScript code cache | 14.2 to 15.1 | 2.7 to 3.1 | 8.9 to 9.4 |
-| Python, gVisor | 6.1 to 7.1 | 3.8 to 4.0 | 0.9 to 1.0 |
+| Inline TypeScript | 7,057 (8,217) | 5,059 (6,060) | 3,038 (4,052) |
+| Inline Python | 7,045 (7,064) | 5,062 (6,058) | 3,037 (4,051) |
 
-The Node.js image keeps a V8 code cache of the TypeScript compiler, written at its build after a transpile ([runtimes/nodejs](../runtimes/nodejs/README.md#start-up)): compiling the compiler took most of the start-up limit inside gVisor. Deploy to Ready also counts the readiness probe's period and the backend's polling.
+A version's first call, at 128 MB in gVisor: TypeScript 10,170 (12,180), Python 8,096 (9,122), its driver's work before the pod up to a second. Three functions at once: inline TypeScript 9,202 (11,218), each pod placed in 3.8 s rather than 2.0.
+
+What they show: nearly every wait ends just past a whole second, because the backend reads the Deployment once a second, and *seen* also counts the readiness probe's 2 s period; *placed* is about 2 s at any size; at 128 MB the rest is mostly CPU, a tenth of one, which boto3's import doesn't get through in 10 s with or without the sandbox; gVisor's cost is in starting Python (about 1.5 s more to boot) and in opening many files (the S3 client's load, 5.5 s against 3.7). The Node.js image keeps a V8 code cache of the TypeScript compiler, written at its build after a transpile ([runtimes/nodejs](../runtimes/nodejs/README.md#start-up)): compiling the compiler took most of the start-up limit inside gVisor, and a `.ts` handler's load is still mostly the compiler's.
 
 ## The log pipeline
 
