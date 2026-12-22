@@ -472,6 +472,68 @@ export async function handler() {
     }
   });
 
+  it("answers a cold start before the kubelet's probe says its pod is ready: the probe's first check put a minute off", async () => {
+    const view = new PodView(client, s.namespacePrefix);
+    view.start();
+    const driver = new KubernetesOrchestrator(s, client, { view });
+    const late = await imaged({ id: randomUUID(), accountId: tenant, name: 'it-early-call', code: greeter(1), memory: 128, timeout: 5 });
+    const podsOfIt = () => view.podsOf(ns, functionResourceName(late.id));
+    try {
+      await eventually(async () => view.current, 15_000);
+      await driver.deploy(late, limits());
+      await driver.waitUntilReady(late, 90_000);
+      await driver.scale(late, 0);
+      await eventually(async () => podsOfIt().length === 0 && (await driver.readyInstances(late)) === 0, 60_000);
+      // At zero, so that no pod rolls: the next pod's probe first checks it a minute after its container starts.
+      const probe = '/spec/template/spec/containers/0/readinessProbe';
+      const patched = await client.request('PATCH', `${paths.apps(ns, 'deployments', functionResourceName(late.id))}?fieldManager=it`, {
+        body: JSON.stringify([
+          { op: 'add', path: `${probe}/initialDelaySeconds`, value: 60 },
+          { op: 'replace', path: `${probe}/periodSeconds`, value: 60 },
+        ]),
+        contentType: 'application/json-patch+json',
+      });
+      expect(patched.status).toBe(200);
+
+      const started = Date.now();
+      const result = await driver.invoke(late, { name: 'early' });
+      const took = Date.now() - started;
+
+      expect(result.output).toEqual({ version: 1, message: 'Hello early' });
+      expect(took).toBeLessThan(40_000);
+      expect(podsOfIt().filter((pod) => !pod.stopping).map((pod) => pod.ready)).toEqual([false]);
+    } finally {
+      await driver.remove(late).catch(() => undefined);
+      await view.stop();
+    }
+  });
+
+  it("answers a cold start whose code fails to load with the load's error as the runtime gives it, not from the log store", async () => {
+    const view = new PodView(client, s.namespacePrefix);
+    view.start();
+    const told: ColdStartStages[] = [];
+    const driver = new KubernetesOrchestrator(s, client, { view, coldStartStages: (seen) => told.push(seen) });
+    const broken = await imaged({ id: randomUUID(), accountId: tenant, name: 'it-early-broken', code: 'throw new Error("boom at init");', timeout: 3 });
+    const podsOfIt = () => view.podsOf(ns, functionResourceName(broken.id));
+    try {
+      await eventually(async () => view.current, 15_000);
+      await driver.deploy(broken, limits());
+      await driver.scale(broken, 0);
+      await eventually(async () => podsOfIt().length === 0, 60_000);
+
+      const failure = await driver.invoke(broken, {}).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(FunctionLoadError);
+      expect(failure).toMatchObject({ errorType: 'Runtime.ImportModuleError', message: 'Error: boom at init' });
+      // The call was given to the runtime, which answered it as the load failed: a wait for a ready pod sends none.
+      expect(told).toHaveLength(1);
+      expect([told[0].loaded! > 0, told[0].seen !== undefined]).toEqual([true, true]);
+    } finally {
+      await driver.remove(broken).catch(() => undefined);
+      await view.stop();
+    }
+  });
+
   it('enforces the tenant NetworkPolicy: DNS allowed, cluster-internal addresses blocked', async () => {
     await withCode(fn, networkProbe);
     await orchestrator.update(fn, limits());
