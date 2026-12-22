@@ -375,10 +375,12 @@ export function deploymentManifest(
                 readOnlyRootFilesystem: true,
                 capabilities: { drop: ['ALL'] },
               },
+              // Each second, so that a pod whose code has loaded joins its Service's endpoints within a second, for the calls
+              // that don't go to it as it starts; six failures in a row take it out, the 6 s that three allowed 2 s apart.
               readinessProbe: {
                 httpGet: { path: '/readyz', port: 'http' },
-                periodSeconds: 2,
-                failureThreshold: 3,
+                periodSeconds: 1,
+                failureThreshold: 6,
               },
               livenessProbe: {
                 httpGet: { path: '/healthz', port: 'http' },

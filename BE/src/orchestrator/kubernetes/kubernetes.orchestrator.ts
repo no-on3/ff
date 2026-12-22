@@ -183,6 +183,8 @@ const functionConnections = new http.Agent({ keepAlive: true, timeout: 5_000 });
 const NOT_RUN_HEADER = 'x-ff-not-run';
 /** The runtimes' mark on an answer that gives the error of a load that failed, the call not run (since protocol 4). */
 const LOAD_FAILED_HEADER = 'x-ff-load-failed';
+/** How soon a call that reached no ready pod through the Service is first tried again; each later wait doubles, to a second. */
+const FIRST_RETRY_MS = 25;
 /** How often a call to a pod still starting is tried again while its runtime refuses the connection, not listening yet. */
 const STARTING_POD_RETRY_MS = 50;
 /** A direct call's errors that say its connection was never made, so that the call never reached a runtime. */
@@ -977,10 +979,11 @@ export class KubernetesOrchestrator implements Orchestrator {
       : () => this.postThroughProxy(paths.serviceProxy(ns, name, 'http', '/invoke'), body, timeoutMs, headers);
     // A call the function never got is tried again, a little later each time, for a few seconds from the first refusal,
     // before it fails. A pod that has just become ready joins the Service's endpoints on each node a moment later, and
-    // until then the Service refuses a direct call's connection; a pod that stops refuses, saying the call never ran,
-    // what still reaches it (both runtimes), while the others take it.
+    // until then the Service refuses a direct call's connection: the first try again comes soon, as that moment is
+    // short. A pod that stops refuses, saying the call never ran, what still reaches it (both runtimes), while the others
+    // take it.
     let deadline: number | undefined;
-    for (let wait = 100; ; wait = Math.min(2 * wait, 1000)) {
+    for (let wait = FIRST_RETRY_MS; ; wait = Math.min(2 * wait, 1000)) {
       let res: KubeResponse | undefined;
       let failure: unknown;
       try {

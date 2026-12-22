@@ -886,7 +886,7 @@ const SCENARIOS = [
           { kind: 'log', lines: [JSON.stringify({ time: '2026-10-16T14:00:08.874Z', level: 'info', msg: 'function initialized', handler: 'function.handler' })] }],
         set: { 'Runtime.main process': 'listening on :8080 · /readyz 200', 'Runtime.worker': 'code loaded · idle' } },
       { from: 'node', to: 'pod', kind: 'req', label: 'readiness probe /readyz → 200', title: 'kubelet sees the pod ready',
-        text: 'kubelet probes /readyz every 2 s. On 200 the pod becomes Ready, joins the Service\'s endpoints, and the Deployment reports 1/1 ready. kubelet also probes /healthz every 10 s; three failures in a row there restart the container.',
+        text: 'kubelet probes /readyz every second. On 200 the pod becomes Ready, joins the Service\'s endpoints, and the Deployment reports 1/1 ready. kubelet also probes /healthz every 10 s; three failures in a row there restart the container.',
         code: 'manifests.ts (readinessProbe, livenessProbe)',
         msg: [{ kind: 'http', first: 'GET /readyz HTTP/1.1' }, { kind: 'http', first: 'HTTP/1.1 200 OK', headers: { 'content-type': 'application/json' }, body: { status: 'ready' } }],
         set: { [K + '.Pod']: 'Running · Ready', [K + '.Deployment']: 'replicas 1 · ready 1/1' } },
@@ -2115,7 +2115,7 @@ const SCENARIOS = [
         text: 'The first answer also tells what the start took: when the process started, its boot and its load, which the backend\'s cold start metrics and the call\'s init_ms read. Measured on the development cluster before the call went early: 7–10 s for the whole call, against milliseconds when warm.', code: 'runtimes/nodejs/src/main.ts', t: '⏱ 7–10 s end to end',
         msg: { kind: 'http', first: 'HTTP/1.1 200 OK', headers: { 'content-type': 'application/json', 'x-ff-request-id': '…', 'x-ff-duration-ms': '1.06', 'x-ff-max-memory-used-mb': '97', 'x-ff-queued-ms': '0.00', 'x-ff-started-at': '…', 'x-ff-boot-ms': '…', 'x-ff-load-ms': '…' }, body: { message: 'Hello Sousse', requestId: '…' } },
         set: { 'Runtime.worker': 'code loaded · idle' } },
-      { from: 'node', to: 'pod', kind: 'req', label: 'readiness probe → Ready', title: 'Then the pod is Ready', text: 'The kubelet\'s next probe, up to 2 s after the load, finds the pod ready, and it joins the Service\'s endpoints for the calls that follow. This one was answered already.', code: 'kubelet readiness probe',
+      { from: 'node', to: 'pod', kind: 'req', label: 'readiness probe → Ready', title: 'Then the pod is Ready', text: 'The kubelet\'s next probe, up to a second after the load, finds the pod ready, and it joins the Service\'s endpoints for the calls that follow. This one was answered already.', code: 'kubelet readiness probe',
         set: { [K + '.Pod']: 'Running · Ready', [K + '.Deployment']: 'replicas 1 · ready 1/1' } },
       { from: 'api', to: 'db', kind: 'req', label: 'UPDATE invocation · INSERT usage record', title: 'Completed, with the cold start apart',
         text: 'The invocation\'s duration is the handler\'s 1.06 ms. The usage record keeps the cold start in init_ms, the 7,412 ms from the call\'s arrival to its code loaded, and bills 2 ms: D7 doesn\'t bill cold starts.',
@@ -3721,7 +3721,7 @@ function runtimeDiagram() {
     box(20, 40, 260, 170, 'Main process', ['HTTP server on :8080', 'GET /healthz → 200 while alive', 'GET /readyz → 200 once code is loaded', 'POST /invoke → 1 running, 32 waiting', 'timer per invocation (FUNCTION_TIMEOUT)', 'START / END / REPORT log lines', 'replaces a timed-out or crashed worker', 'SIGTERM: stop accepting, drain, exit'], '--c-pod') +
     box(370, 40, 250, 130, 'Worker', ['Node.js: worker thread, heap limits', 'Python: child process, memory budget', 'loads /var/task/function.* once', 'runs handler(event, context)', 'one invocation at a time'], '--c-worker') +
     box(370, 290, 250, 116, 'Your code', ['/var/task: the code image, read-only', 'returns JSON-serializable data', 'console.log, print → the pod log', 'writable: /tmp only'], '--c-worker') +
-    box(20, 290, 260, 116, 'kubelet, outside the container', ['readiness probe /readyz every 2 s', 'liveness probe /healthz every 10 s', 'SIGTERM on scale-down or rollout'], '--c-node') +
+    box(20, 290, 260, 116, 'kubelet, outside the container', ['readiness probe /readyz every second', 'liveness probe /healthz every 10 s', 'SIGTERM on scale-down or rollout'], '--c-node') +
     arrow('M280,90 L368,90') + label(324, 82, 'event') +
     arrow('M368,130 L282,130') + label(324, 148, 'result') +
     arrow('M280,190 C330,190 340,160 368,160', true) +

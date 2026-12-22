@@ -1694,8 +1694,8 @@ describe('KubernetesOrchestrator', () => {
           const started = Date.now();
 
           await expect(directly(1000).invoke(fn, {}, { requestId: 'inv-4' })).rejects.toMatchObject({ code: 'ECONNREFUSED' });
-          // At 0, 100, 300 and 700 ms, the next wait ending past the second given; three when the machine is slow.
-          expect([calls.urls.length >= 3 && calls.urls.length <= 4, Date.now() - started < 1000]).toEqual([true, true]);
+          // At 0, 25, 75, 175, 375 and 775 ms, the next wait ending past the second given; five when the machine is slow.
+          expect([calls.urls.length >= 5 && calls.urls.length <= 6, Date.now() - started < 1000]).toEqual([true, true]);
         } finally {
           calls.restore();
         }
@@ -1805,6 +1805,25 @@ describe('KubernetesOrchestrator', () => {
 
         expect(result.output).toBe('answered');
         expect(api.requests).toHaveLength(4);
+      });
+
+      it('tries a call that reached no pod again soon, then later each time: 25 ms, then twice as long', async () => {
+        api.objects.set(deploymentPath, rolledOut(1));
+        const noEndpoints = proxyAnswer('no endpoints available for service "fn-1"');
+        api.responses.push(noEndpoints, noEndpoints, { status: 200, headers: {}, body: '"answered"' });
+        const at: number[] = [];
+        const send = api.request.bind(api);
+        jest.spyOn(api, 'request').mockImplementation((method: string, path: string, options?: RequestOptions) => {
+          at.push(Date.now());
+          return send(method, path, options);
+        });
+
+        await orchestrator.invoke(fn, {});
+
+        const [first, second] = [at[1] - at[0], at[2] - at[1]];
+        expect(first).toBeGreaterThanOrEqual(24);
+        expect(first).toBeLessThan(90);
+        expect(second).toBeGreaterThanOrEqual(49);
       });
 
       it("doesn't take a direct call's 503 without the runtime's mark for the proxy's: a direct call has no proxy", async () => {

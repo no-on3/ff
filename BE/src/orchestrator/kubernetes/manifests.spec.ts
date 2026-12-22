@@ -193,6 +193,13 @@ describe('Kubernetes manifests', () => {
       expect(c.livenessProbe.httpGet).toEqual({ path: '/healthz', port: 'http' });
     });
 
+    it('probes readiness each second, six failures in a row taking the pod out: the 6 s that three allowed 2 s apart', () => {
+      const { periodSeconds, failureThreshold } = container(build()).readinessProbe;
+
+      expect({ periodSeconds, failureThreshold }).toEqual({ periodSeconds: 1, failureThreshold: 6 });
+      expect(periodSeconds * failureThreshold).toBe(2 * 3);
+    });
+
     it('rolls out on code changes without losing availability', () => {
       const d = build();
 
