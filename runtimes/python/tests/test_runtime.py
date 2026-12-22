@@ -474,6 +474,67 @@ class InitFailures(RuntimeTest):
         self.assertRegex(failed.json["error"]["errorMessage"], r"Init phase timed out after 0\.50 seconds")
 
 
+class CallsDuringTheLoad(RuntimeTest):
+    """Calls that arrive while the code loads, on code that takes FF_TEST_INIT_MS to load."""
+
+    def loading(self, **env):
+        rt = self.start("slow-init", **{"FF_TEST_INIT_MS": "800", **env})
+        status = rt.request("GET", "/readyz")
+        self.assertEqual((status.status, status.json["status"]), (503, "starting"))
+        return rt
+
+    def test_holds_the_first_call_for_the_load_whatever_the_queue_wait_limit_and_runs_it_once_loaded(self):
+        rt = self.loading(FF_MAX_QUEUE_WAIT_MS="300")
+
+        res = rt.invoke({"n": 1})
+
+        self.assertEqual(res.status, 200, res.text)
+        self.assertEqual(res.json, {"loadedFor": 800, "event": {"n": 1}})
+        output = rt.logs()
+        self.assertLess(output.index("function initialized"), output.index("START RequestId:"), output)
+
+    def test_counts_the_load_in_the_limit_of_a_call_waiting_behind_the_first_from_its_arrival(self):
+        rt = self.loading(FF_MAX_QUEUE_WAIT_MS="300")
+
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda n: rt.invoke({"n": n}), [1, 2]))
+
+        self.assertEqual(sorted(r.status for r in results), [200, 429])
+        throttled = next(r for r in results if r.status == 429)
+        self.assertEqual(
+            throttled.json,
+            {"errorType": "TooManyRequestsException", "errorMessage": "Rate exceeded: no instance was free within 0.30 seconds"},
+        )
+
+    def test_admits_one_call_and_ff_max_queue_waiting_while_the_code_loads_and_answers_429_past_them(self):
+        rt = self.loading(FF_MAX_QUEUE="2", FF_MAX_QUEUE_WAIT_MS="5000")
+
+        with ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(lambda n: rt.invoke({"n": n}), [1, 2, 3, 4]))
+
+        self.assertEqual(sorted(r.status for r in results), [200, 200, 200, 429])
+        throttled = next(r for r in results if r.status == 429)
+        self.assertEqual(throttled.json, {"errorType": "TooManyRequestsException", "errorMessage": "Rate exceeded"})
+
+    def test_answers_every_call_waiting_for_a_load_that_fails_with_the_load_s_error(self):
+        rt = self.loading(FF_TEST_INIT_FAILS="1", FF_MAX_QUEUE_WAIT_MS="5000")
+
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda n: rt.invoke({"n": n}), [1, 2]))
+        failed = rt.failed()
+
+        for res in results:
+            self.assertFunctionError(res, 500, "Runtime.ImportModuleError", r"^Unable to import module 'function': boom after loading a while$")
+            self.assertEqual(res.json, failed.json["error"])
+
+    def test_answers_a_call_waiting_for_a_load_that_outlasts_the_start_up_limit_with_sandbox_timedout(self):
+        rt = self.loading(FF_TEST_INIT_MS="3000", FF_INIT_TIMEOUT_MS="500", FF_MAX_QUEUE_WAIT_MS="5000")
+
+        res = rt.invoke({"n": 1})
+
+        self.assertFunctionError(res, 500, "Sandbox.Timedout", r"^Init phase timed out after 0\.50 seconds$")
+
+
 class RequestValidation(RuntimeTest):
     def test_rejects_bodies_above_6_mb_with_413(self):
         rt = self.start("echo")

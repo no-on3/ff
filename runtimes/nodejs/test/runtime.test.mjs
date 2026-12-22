@@ -617,6 +617,73 @@ describe('initialization failures keep the pod unready', () => {
   });
 });
 
+describe('calls that arrive while the code loads', () => {
+  /** The runtime on code that takes `ms` to load, called as soon as it listens, the load still under way. */
+  const loading = async (env = {}) => {
+    const rt = await startRuntime('slow-init', { FF_TEST_INIT_MS: '800', ...env });
+    const status = await request(rt.base, 'GET', '/readyz');
+    assert.deepEqual([status.status, status.json.status], [503, 'starting']);
+    return rt;
+  };
+
+  it('queues a call that arrives while the code loads and runs it once the code has loaded', async () => {
+    const rt = await loading({ FF_MAX_QUEUE_WAIT_MS: '5000' });
+
+    const res = await invoke(rt, { n: 1 });
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.json, { loadedFor: 800, event: { n: 1 } });
+    const output = rt.logs();
+    assert.ok(output.indexOf('"msg":"function initialized"') < output.indexOf('START RequestId:'), output);
+    await rt.stop();
+  });
+
+  it("counts the load in a waiting call's limit, from its arrival: 429 when the load outlasts FF_MAX_QUEUE_WAIT_MS", async () => {
+    const rt = await loading({ FF_MAX_QUEUE_WAIT_MS: '300' });
+
+    const res = await invoke(rt, { n: 1 });
+
+    assert.equal(res.status, 429);
+    assert.deepEqual(res.json, { errorType: 'TooManyRequestsException', errorMessage: 'Rate exceeded: no instance was free within 0.30 seconds' });
+    await rt.stop();
+  });
+
+  it('queues calls up to FF_MAX_QUEUE while the code loads, and answers 429 past it', async () => {
+    const rt = await loading({ FF_MAX_QUEUE: '2', FF_MAX_QUEUE_WAIT_MS: '5000' });
+
+    const results = await Promise.all([1, 2, 3].map((n) => invoke(rt, { n })));
+
+    assert.deepEqual(results.map((r) => r.status).sort(), [200, 200, 429]);
+    assert.deepEqual(results.find((r) => r.status === 429).json, { errorType: 'TooManyRequestsException', errorMessage: 'Rate exceeded' });
+    await rt.stop();
+  });
+
+  it("answers every call waiting for a load that fails with the load's error", async () => {
+    const rt = await loading({ FF_TEST_INIT_FAILS: '1', FF_MAX_QUEUE_WAIT_MS: '5000' });
+
+    const results = await Promise.all([1, 2].map((n) => invoke(rt, { n })));
+    const failed = await readyzUntil(rt, (r) => r.body.status === 'failed');
+
+    for (const res of results) {
+      assert.equal(res.status, 500);
+      assert.deepEqual(res.json, failed.body.error);
+    }
+    assert.equal(failed.body.error.errorType, 'Runtime.ImportModuleError');
+    assert.match(failed.body.error.errorMessage, /boom after loading a while/);
+    await rt.stop();
+  });
+
+  it('answers a call waiting for a load that outlasts the start-up limit with Sandbox.Timedout', async () => {
+    const rt = await loading({ FF_TEST_INIT_MS: '3000', FF_INIT_TIMEOUT_MS: '500', FF_MAX_QUEUE_WAIT_MS: '5000' });
+
+    const res = await invoke(rt, { n: 1 });
+
+    assert.equal(res.status, 500);
+    assert.deepEqual(res.json, { errorType: 'Sandbox.Timedout', errorMessage: 'Init phase timed out after 0.50 seconds' });
+    await rt.stop();
+  });
+});
+
 describe('request validation and limits', () => {
   it('rejects bodies above 6 MB with 413', async () => {
     const rt = await startRuntime('js-function');
