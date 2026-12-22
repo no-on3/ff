@@ -99,6 +99,7 @@ export const paths = {
     `/apis/networking.k8s.io/v1/namespaces/${ns}/${plural}${name ? `/${name}` : ''}`,
   serviceProxy: (ns: string, service: string, port: string, path: string) =>
     `/api/v1/namespaces/${ns}/services/${service}:${port}/proxy${path}`,
+  podProxy: (ns: string, pod: string, port: number, path: string) => `/api/v1/namespaces/${ns}/pods/${pod}:${port}/proxy${path}`,
 };
 
 function toApiError(res: KubeResponse): KubeApiError {

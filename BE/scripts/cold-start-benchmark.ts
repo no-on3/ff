@@ -17,13 +17,15 @@
  * cluster and the registry up; K8S_RUNTIME_IMAGE_NODEJS and K8S_RUNTIME_IMAGE_PYTHON measure other images.
  *   hack/k8s/cold-start-benchmark.sh [--case inline-ts,inline-python|all] [--memory 128,512,1024]
  *     [--sandbox gvisor,none] [--target latest,version] [--calls 5] [--at-once 1] [--out hack/.cold-start]
- *     [--cpu 100m,250m,500m,1,2] [--view on|off]
+ *     [--cpu 100m,250m,500m,1,2] [--view on|off] [--early-call on|off]
  * --cpu sets $LATEST's pods to each CPU given, its request and its limit, in place of its size's share, for the curve of
  * a start's time by CPU; the size's memory stays.
  * --package <zip>:<nodejs|python>:<handler>[,...] times a zip of your own, a case named after its file; alone unless
  * --case is given too.
  * The driver's waits follow a view of the pods, as the backend's do; --view off times them as they were before it, a
- * read of the Deployment each second.
+ * read of the Deployment each second. A cold start's call goes to its pod as soon as the view shows the pod's address
+ * and its runtime holds a call for its load (protocol 4), as the backend's does; --early-call off sends it once a pod is
+ * ready, as before.
  * With --api, through an FF's API instead (scripts/cold-start-api.ts): one inline case at 128 MB, its calls' whole wait.
  *   hack/k8s/cold-start-benchmark.sh --api https://api.example --key-file <file> [--case inline-ts] [--calls 20]
  *     [--idle-wait 150]
@@ -104,6 +106,8 @@ interface Options {
   idleWaitSeconds: number;
   /** Whether the driver's waits follow a view of the pods, as the backend's do. */
   view: boolean;
+  /** Whether a cold start's call goes to its pod as it starts, as the backend's does (K8S_EARLY_CALL); it needs the view. */
+  earlyCall: boolean;
 }
 
 function parseArgs(args: string[]): Options {
@@ -120,6 +124,7 @@ function parseArgs(args: string[]): Options {
     out: path.join(REPO, 'hack/.cold-start'),
     idleWaitSeconds: 150,
     view: true,
+    earlyCall: true,
   };
   const list = (value: string) => value.split(',').filter((item) => item !== '');
   const bad = (name: string, value: string) => new Error(`Unknown or bad argument ${name} ${value}: see the usage at the top of scripts/cold-start-benchmark.ts`);
@@ -161,6 +166,7 @@ function parseArgs(args: string[]): Options {
     else if (name === '--dev-account' && value) options.devAccount = value;
     else if (name === '--idle-wait' && Number.isInteger(Number(value)) && Number(value) >= 0) options.idleWaitSeconds = Number(value);
     else if (name === '--view' && (value === 'on' || value === 'off')) options.view = value === 'on';
+    else if (name === '--early-call' && (value === 'on' || value === 'off')) options.earlyCall = value === 'on';
     else throw bad(name, value);
   }
   if (options.ownPackages.length > 0 && !casesGiven) options.cases = [];
@@ -524,6 +530,7 @@ async function main(): Promise<void> {
     imagePullPolicy: 'IfNotPresent',
     runtimeClass: '',
     readyTimeoutSeconds: 120,
+    earlyCall: options.earlyCall,
     egressInternet: false,
     ingressAllowCidrs: [],
     logStoreDeleteKeyFile: '/nonexistent',
@@ -547,7 +554,7 @@ async function main(): Promise<void> {
     atOnce: options.atOnce,
     precision:
       "milliseconds on this machine's clock; the container's start too where the runtime tells it (protocol 4), else as Kubernetes gives it, in whole seconds, and placed and booted then share up to a second between them",
-    waits: options.view ? "on a view of the pods, as the backend's" : 'a read of the Deployment each second',
+    waits: `${options.view ? "on a view of the pods, as the backend's" : 'a read of the Deployment each second'}, ${options.view && options.earlyCall ? 'the call sent to its pod as it starts' : 'the call sent once a pod is ready'}`,
   };
   console.log(`Cold starts, ${meta.date}, commit ${meta.commit}, ${meta.machine}, Kubernetes ${kubernetes}; ${options.calls} call(s), ${options.atOnce} at once; the driver's waits ${meta.waits}. Milliseconds.`);
   const accountId = `cold-start-${randomUUID()}`;

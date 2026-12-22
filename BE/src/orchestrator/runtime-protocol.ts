@@ -11,5 +11,8 @@ export function runtimeProtocolOf(image: string): number | undefined {
 /** The first protocol to hand a function AWS Lambda's event, rather than FF's original wrapper of it. */
 export const LAMBDA_EVENT_PROTOCOL = 3;
 
-/** The first protocol whose runtime says what its start took, in its first answer: its process's start, its boot and its load. */
-export const START_TIMES_PROTOCOL = 4;
+/**
+ * The first protocol whose runtime holds a call that comes while its code loads, so that a cold start's call can be
+ * sent to its pod before the pod is ready, and says what its start took in its first answer.
+ */
+export const EARLY_CALL_PROTOCOL = 4;

@@ -63,6 +63,14 @@ export function maxQueueWaitMs(fn: Pick<FunctionWorkload, 'timeout'>): number {
   return fn.timeout * 1000;
 }
 
+/**
+ * How long a runtime gives the function's code to load before it answers Sandbox.Timedout: the runtimes' own default,
+ * which the pods leave as it is (FF_INIT_TIMEOUT_MS unset): the function's timeout, and at least 10 s.
+ */
+export function initLimitMs(fn: Pick<FunctionWorkload, 'timeout'>): number {
+  return Math.max(10_000, fn.timeout * 1000);
+}
+
 /** Lambda-like proportional CPU: 1,769 MB ≈ 1 vCPU, never below 100m. */
 export function cpuMillicores(memoryMb: number): number {
   return Math.max(100, Math.round((memoryMb / 1769) * 1000));

@@ -462,6 +462,9 @@ const appShape = {
   // Production without a sandbox: only for a cluster that tries the platform's manifests, never with customers' code.
   K8S_ALLOW_UNSANDBOXED: flag(false),
   K8S_READY_TIMEOUT_SECONDS: integer(90, 1, 3600),
+  // A cold start's call sent to its pod while it starts, which a runtime of protocol 4 holds for its load; false waits
+  // for the pod to be ready, as before.
+  K8S_EARLY_CALL: flag(true),
   // Each account's own setting decides whether its functions reach the internet (off until the operator turns it
   // on); false cuts every account off, whatever its setting.
   K8S_EGRESS_INTERNET: flag(true),
@@ -1158,6 +1161,7 @@ export default function configuration(env: Env = process.env) {
       imagePullPolicy: parsed.K8S_IMAGE_PULL_POLICY,
       runtimeClass: parsed.K8S_RUNTIME_CLASS ?? '',
       readyTimeoutSeconds: parsed.K8S_READY_TIMEOUT_SECONDS,
+      earlyCall: parsed.K8S_EARLY_CALL,
       egressInternet: parsed.K8S_EGRESS_INTERNET,
       ingressAllowCidrs: parsed.K8S_INGRESS_ALLOW_CIDRS,
       logStoreDeleteKeyFile: parsed.K8S_LOG_STORE_DELETE_KEY_FILE,

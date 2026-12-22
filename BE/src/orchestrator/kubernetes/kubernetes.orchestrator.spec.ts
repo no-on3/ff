@@ -18,6 +18,7 @@ import {
 import { ColdStartStages } from './cold-start-stages';
 import { KubeApi, KubeApiError, KubeRequestTimeoutError, KubeResponse, RequestOptions } from './kube-client';
 import { KubernetesOrchestrator, isRolledOut, loadErrorIn } from './kubernetes.orchestrator';
+import { KubernetesSettings } from './kubernetes.settings';
 import { StoredLine, decodeCursor, pageQuery, tailQuery } from './log-store';
 import { FunctionPod, PodWatch } from './pod-view';
 import { BLOCKED_EGRESS_CIDRS, DATA_DB_CA_SECRET, INTERNET_PORTS, RUNTIME_PORT, TENANT_NETWORK_POLICY_NAME, TENANT_QUOTA_NAME } from './manifests';
@@ -1146,6 +1147,181 @@ describe('KubernetesOrchestrator', () => {
       res.end('"answered"');
     };
 
+    describe("a cold start's call sent to its pod as it starts, its runtime on protocol 4", () => {
+      let view: HandView;
+      let told: ColdStartStages[];
+      const podPath = (pod: string) => `/api/v1/namespaces/${ns}/pods/${pod}:${RUNTIME_PORT}/proxy/invoke`;
+      const servicePath = `/api/v1/namespaces/${ns}/services/${name}:http/proxy/invoke`;
+      /** A pod of the function's that the view shows starting: its address, and its runtime's protocol from its label. */
+      const starting = (over: Partial<FunctionPod> = {}): FunctionPod => ({
+        namespace: ns,
+        name: 'pod-1',
+        workload: name,
+        phase: 'Running',
+        address: '10.42.0.9',
+        protocol: 4,
+        ready: false,
+        stopping: false,
+        seenAt: Date.now(),
+        ...over,
+      });
+      /** A driver whose wait for an instance leaves room for the start-up limit, 10 s, which the runtime may hold the call for. */
+      const early = (over: Partial<KubernetesSettings> = {}) =>
+        new KubernetesOrchestrator(settings({ readyTimeoutSeconds: 30, ...over }), api, { pollIntervalMs: 5, view, coldStartStages: (stages) => told.push(stages) });
+      /** The API server's answer, through a pod's proxy, while the pod's runtime doesn't listen yet. */
+      const refusedByPod: KubeResponse = {
+        status: 503,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'Status',
+          apiVersion: 'v1',
+          metadata: {},
+          status: 'Failure',
+          message: 'error trying to reach service: dial tcp 10.42.0.9:8080: connect: connection refused',
+          reason: 'ServiceUnavailable',
+          code: 503,
+        }),
+      };
+      // At zero; the stand-in's scale makes its Deployment ready at once, which the wait for a ready instance would see.
+      const atZero = () => api.objects.set(deploymentPath, { ...rolledOut(0), status: { readyReplicas: 0 } });
+      const paths = () => api.requests.map((request) => request.path);
+      beforeEach(() => {
+        view = new HandView();
+        told = [];
+        atZero();
+      });
+
+      it("sends it to the pod as soon as the view shows the pod's address, before the pod is ready, and takes the runtime's answer", async () => {
+        view.change([starting()]);
+        const startedAt = Date.now() + 100;
+        api.responses.push({
+          status: 200,
+          headers: { 'x-ff-started-at': String(startedAt), 'x-ff-boot-ms': '20.00', 'x-ff-load-ms': '300.00', 'x-ff-queued-ms': '0.00', 'x-ff-duration-ms': '1.5' },
+          body: '{"hello":"world"}',
+        });
+
+        const result = await early().invoke(fn, {});
+
+        expect(paths()).toEqual([podPath('pod-1')]);
+        expect([result.output, result.durationMs]).toEqual([{ hello: 'world' }, 1.5]);
+        // It waited until the code had loaded, as the runtime says: 320 ms after its process started, itself 100 ms on.
+        expect(result.initMs).toBeGreaterThanOrEqual(320);
+        expect(result.initMs).toBeLessThan(1000);
+        // The runtime held the call for the load: the function was given it as the code had loaded.
+        const [stages] = told;
+        expect([stages.booted, stages.loaded, stages.seen]).toEqual([20, 300, 0]);
+      });
+
+      it("tries a refused connection again every 50 ms until its runtime listens, refused as Kubernetes says it or as k3s's tunnel to the node does", async () => {
+        view.change([starting()]);
+        const refusedThroughTunnel: KubeResponse = {
+          ...refusedByPod,
+          body: refusedByPod.body.replace('dial tcp 10.42.0.9:8080: connect: connection refused', 'proxy error from 127.0.0.1:6443 while dialing 10.42.0.9:8080, code 502: 502 Bad Gateway'),
+        };
+        expect(refusedThroughTunnel.body).toContain('while dialing');
+        api.responses.push(refusedByPod, refusedThroughTunnel, { status: 200, headers: {}, body: '"answered"' });
+
+        const started = Date.now();
+        const result = await early().invoke(fn, {});
+
+        expect(result.output).toBe('answered');
+        expect(paths()).toEqual([podPath('pod-1'), podPath('pod-1'), podPath('pod-1')]);
+        expect(Date.now() - started).toBeGreaterThanOrEqual(100);
+      });
+
+      it("answers at once with the load's error when the code fails to load, as the wait for a ready pod reads it in the log; a function's own error is its own", async () => {
+        view.change([starting()]);
+        const failure = (headers: Record<string, string>): KubeResponse => ({
+          status: 500,
+          headers: { 'x-ff-function-error': 'Unhandled', 'x-ff-queued-ms': '0.00', ...headers },
+          body: JSON.stringify({ errorType: 'Runtime.ImportModuleError', errorMessage: "Cannot find module 'missing'" }),
+        });
+        api.responses.push(failure({ 'x-ff-load-failed': 'true' }));
+
+        const loadError = await early().invoke(fn, {}).catch((error) => error);
+        atZero();
+        view.change([starting({ name: 'pod-2' })]);
+        api.responses.push(failure({}));
+        const ownError = await early().invoke(fn, {}).catch((error) => error);
+
+        expect(loadError).toBeInstanceOf(FunctionLoadError);
+        expect([loadError.errorType, loadError.message, initMsOf(loadError)! >= 0]).toEqual(['Runtime.ImportModuleError', "Cannot find module 'missing'", true]);
+        expect(ownError).toBeInstanceOf(FunctionRuntimeError);
+        expect(ownError).not.toBeInstanceOf(FunctionLoadError);
+        // Neither waited for the log store to say it.
+        expect(api.storeQueries).toEqual([]);
+        expect(paths()).toEqual([podPath('pod-1'), podPath('pod-2')]);
+      });
+
+      it('leaves a call the pod never got to the wait for a ready instance, then sends it through the Service: the pod gone, its runtime refusing it as it stops, or the pod out of reach', async () => {
+        const gone: KubeResponse = {
+          status: 404,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ kind: 'Status', apiVersion: 'v1', metadata: {}, status: 'Failure', message: 'pods "pod-1" not found', reason: 'NotFound', code: 404 }),
+        };
+        const stopping: KubeResponse = { status: 503, headers: { 'x-ff-not-run': 'shutting-down' }, body: '{"errorType":"ServiceUnavailableException","errorMessage":"Runtime is shutting down"}' };
+        const outOfReach: KubeResponse = {
+          ...refusedByPod,
+          body: refusedByPod.body.replace('connect: connection refused', 'connect: no route to host'),
+        };
+        for (const answer of [gone, stopping, outOfReach]) {
+          atZero();
+          view.change([starting()]);
+          api.requests = [];
+          api.responses.push(answer, { status: 200, headers: {}, body: '"answered"' });
+
+          const result = await early().invoke(fn, {});
+
+          expect(result.output).toBe('answered');
+          expect(paths()).toEqual([podPath('pod-1'), servicePath]);
+        }
+      });
+
+      it('stops trying a pod that refuses once the view says it went, and waits for a ready instance', async () => {
+        view.change([starting()]);
+        api.responses.push(refusedByPod);
+        setTimeout(() => view.change([]), 20);
+
+        await early().invoke(fn, {});
+
+        expect(paths()).toEqual([podPath('pod-1'), servicePath]);
+      });
+
+      it('waits for a ready pod as before when its runtime is on protocol 3 or says none, with the early call off, or with less than the start-up limit left of the wait', async () => {
+        const cases: Array<[Partial<FunctionPod>, Partial<KubernetesSettings>]> = [
+          [{ protocol: 3 }, {}],
+          [{ protocol: undefined }, {}],
+          [{}, { earlyCall: false }],
+          [{}, { readyTimeoutSeconds: 5 }],
+        ];
+        for (const [pod, over] of cases) {
+          atZero();
+          view.change([starting(pod)]);
+          api.requests = [];
+
+          await early(over).invoke(fn, {});
+
+          expect(paths()).toEqual([servicePath]);
+        }
+      });
+
+      it("calls the pod at its address in the cluster, production's way, a refused connection tried again", async () => {
+        view.change([starting()]);
+        const pod = await podAnswering((_req, res) => answered(res));
+        const refusing = await refusingPort();
+        const calls = sendDirectCallsTo((attempt) => (attempt === 1 ? refusing : pod.port));
+        try {
+          const result = await early({ invokeMode: 'direct' }).invoke(fn, {});
+
+          expect(result.output).toBe('answered');
+          expect(calls.urls).toEqual([`http://10.42.0.9:${RUNTIME_PORT}/invoke`, `http://10.42.0.9:${RUNTIME_PORT}/invoke`]);
+        } finally {
+          calls.restore();
+          await pod.close();
+        }
+      });
+    });
+
     it('posts the payload through the API server proxy and maps the runtime headers', async () => {
       api.objects.set(deploymentPath, rolledOut(1));
       api.responses.push({
@@ -1563,18 +1739,19 @@ describe('KubernetesOrchestrator', () => {
         expect(api.requests).toHaveLength(3);
       });
 
-      it("tries again a proxied call that reached no pod: none behind the Service yet, as just after one became ready, or its connection refused", async () => {
+      it("tries again a proxied call that reached no pod: none behind the Service yet, as just after one became ready, or its connection refused, which k3s's tunnel to the node says as its own 502", async () => {
         api.objects.set(deploymentPath, rolledOut(1));
         api.responses.push(
           proxyAnswer('no endpoints available for service "fn-1"'),
           proxyAnswer('error trying to reach service: dial tcp 10.42.0.9:8080: connect: connection refused'),
+          proxyAnswer('error trying to reach service: proxy error from 127.0.0.1:6443 while dialing 10.42.0.9:8080, code 502: 502 Bad Gateway'),
           { status: 200, headers: {}, body: '"answered"' },
         );
 
         const result = await orchestrator.invoke(fn, {});
 
         expect(result.output).toBe('answered');
-        expect(api.requests).toHaveLength(3);
+        expect(api.requests).toHaveLength(4);
       });
 
       it("doesn't take a direct call's 503 without the runtime's mark for the proxy's: a direct call has no proxy", async () => {

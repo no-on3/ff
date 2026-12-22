@@ -15,6 +15,7 @@ export const settings = (overrides: Partial<KubernetesSettings> = {}): Kubernete
   imagePullPolicy: 'IfNotPresent',
   runtimeClass: '',
   readyTimeoutSeconds: 5,
+  earlyCall: true,
   egressInternet: true,
   ingressAllowCidrs: [],
   logStoreDeleteKeyFile: '/nonexistent/victoria-logs-delete-key',

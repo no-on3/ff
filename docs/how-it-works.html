@@ -518,6 +518,7 @@
             <tr><td>Backend wait for an answer</td><td>One timeout of waiting for a free instance, plus the timeout, plus 2 s; then the invocation is <code>TIMEOUT</code></td></tr>
             <tr><td>Wait for create or update</td><td>90 s (<code>FF_READY_TIMEOUT_SECONDS</code>)</td></tr>
             <tr><td>Wait for a cold start</td><td>90 s (<code>K8S_READY_TIMEOUT_SECONDS</code>)</td></tr>
+            <tr><td>A cold start's call</td><td>Sent to its pod as soon as the pod has its address, before it is ready, when its runtime holds a call for its load (protocol 4); a refused connection is tried again every 50 ms. <code>K8S_EARLY_CALL=false</code> waits for the pod to be ready</td></tr>
             <tr><td>A call is lost</td><td>When it is still <code>RUNNING</code> after one timeout of waiting, the timeout, the cold-start limit and 30 s: the backend stopped during it. It becomes <code>LOST</code>, unbilled, within the next minute</td></tr>
             <tr><td>Scale to zero</td><td>After the plan's idle window without invocations (<code>idleSeconds</code>, 900 s on beta)</td></tr>
             <tr><td>Instances</td><td>min 0, max 3 by default; <code>PUT /functions/:id/scaling-config</code> sets them, both up to the plan's <code>instancesPerFunction</code> (10 on beta)</td></tr>
