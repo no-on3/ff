@@ -42,6 +42,8 @@ import { KubernetesSettings } from '../src/orchestrator/kubernetes/kubernetes.se
 import { LABELS, accountNamespace, isVersionLabelled, workloadResourceName } from '../src/orchestrator/kubernetes/naming';
 
 const REPO = path.resolve(__dirname, '../..');
+/** Where the benchmark was started from, which its script leaves for BE/: the folder its paths are relative to. */
+const CALLER = process.env.FF_CALLER_DIR ?? process.cwd();
 
 /** The functions measured: as the console makes one in each runtime, and as zips, with and without a library. */
 const CASES = {
@@ -121,10 +123,10 @@ function parseArgs(args: string[]): Options {
       options.targets = targets as Target[];
     } else if (name === '--calls' && Number.isInteger(Number(value)) && Number(value) >= 1) options.calls = Number(value);
     else if (name === '--at-once' && Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 6) options.atOnce = Number(value);
-    else if (name === '--packages' && value) options.packages = path.resolve(value);
-    else if (name === '--out' && value) options.out = path.resolve(value);
+    else if (name === '--packages' && value) options.packages = path.resolve(CALLER, value);
+    else if (name === '--out' && value) options.out = path.resolve(CALLER, value);
     else if (name === '--api' && /^https?:\/\//.test(value)) options.api = value;
-    else if (name === '--key-file' && value) options.keyFile = path.resolve(value);
+    else if (name === '--key-file' && value) options.keyFile = path.resolve(CALLER, value);
     else if (name === '--dev-account' && value) options.devAccount = value;
     else if (name === '--idle-wait' && Number.isInteger(Number(value)) && Number(value) >= 0) options.idleWaitSeconds = Number(value);
     else throw bad(name, value);

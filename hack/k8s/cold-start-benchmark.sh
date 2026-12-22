@@ -14,6 +14,8 @@
 #   hack/k8s/cold-start-benchmark.sh --api https://api.example --key-file <file> [--case inline-ts] [--calls 20]
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
+# The paths given are the caller's: the benchmark runs from BE/.
+export FF_CALLER_DIR="$PWD"
 
 for arg in "$@"; do
   if [ "$arg" = --api ]; then
