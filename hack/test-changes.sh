@@ -17,7 +17,7 @@ kind() { if is_document "$1"; then echo document; else echo code; fi; }
 section "paths"
 for path in docs/getting-started.md docs/how-it-works.html docs/adr/0010-queue.md README.md LICENSE hack/spikes/lambda/README.md \
   www/site/index.html www/site/assets/site.css www/docs/book.toml www/docs/theme/ff.css www/docs/src/quickstart.md \
-  www/blog/zola.toml www/blog/templates/page.html www/blog/content/2026-12-21-how-this-blog-is-built.md; do
+  www/blog/zola.toml www/blog/templates/page.html www/blog/content/2027-01-05-cold-starts.md; do
   check "$path is a document" document "$(kind "$path")"
 done
 for path in cli/templates/function/README.md cli/templates/function/nodejs/function.ts hack/ci.sh hack/docs-site.sh hack/www-site.sh \
