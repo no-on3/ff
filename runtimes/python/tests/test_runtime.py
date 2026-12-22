@@ -147,12 +147,14 @@ class RuntimeTest(unittest.TestCase):
         self.addCleanup(runtime.stop)
         return runtime
 
-    def assertFunctionError(self, result, status, error_type, message=None):
+    def assertFunctionError(self, result, status, error_type, message=None, load_failed=False):
         self.assertEqual(result.status, status, result.text)
         self.assertEqual(result.json["errorType"], error_type)
         if message:
             self.assertRegex(result.json["errorMessage"], message)
         self.assertEqual(result.headers.get("x-ff-function-error"), "Unhandled")
+        # Only the error of a load that failed says so, which the backend tells from the function's own.
+        self.assertEqual(result.headers.get("x-ff-load-failed"), "true" if load_failed else None)
 
 
 class SuccessfulInvocations(RuntimeTest):
@@ -445,7 +447,7 @@ class InitFailures(RuntimeTest):
                 self.assertEqual(failed.status, 503)
                 self.assertEqual(failed.json["error"]["errorType"], error_type)
                 self.assertRegex(failed.json["error"]["errorMessage"], message)
-                self.assertFunctionError(res, 500, error_type, message)
+                self.assertFunctionError(res, 500, error_type, message, load_failed=True)
 
     def test_exits_so_the_container_restarts_when_a_replacement_cannot_load_code_that_loaded_before(self):
         marker_dir = tempfile.TemporaryDirectory(prefix="ff-rt-")
@@ -547,7 +549,7 @@ class CallsDuringTheLoad(RuntimeTest):
         failed = rt.failed()
 
         for res in results:
-            self.assertFunctionError(res, 500, "Runtime.ImportModuleError", r"^Unable to import module 'function': boom after loading a while$")
+            self.assertFunctionError(res, 500, "Runtime.ImportModuleError", r"^Unable to import module 'function': boom after loading a while$", load_failed=True)
             self.assertEqual(res.json, failed.json["error"])
             self.assertGreaterEqual(float(res.headers["x-ff-queued-ms"]), 500)  # it waited for the load
         # One answer tells the start, its load up to the failure.
@@ -560,7 +562,7 @@ class CallsDuringTheLoad(RuntimeTest):
 
         res = rt.invoke({"n": 1})
 
-        self.assertFunctionError(res, 500, "Sandbox.Timedout", r"^Init phase timed out after 0\.50 seconds$")
+        self.assertFunctionError(res, 500, "Sandbox.Timedout", r"^Init phase timed out after 0\.50 seconds$", load_failed=True)
 
 
 class RequestValidation(RuntimeTest):

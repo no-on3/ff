@@ -240,6 +240,12 @@ function respondError(inv: Invocation, status: number, error: FunctionError): vo
   sendJson(inv.res, status, error, { ...invocationHeaders(inv), 'x-ff-function-error': 'Unhandled' });
 }
 
+/**
+ * The headers of an answer that gives the error of a load that failed, the call not run: the backend tells it from the
+ * function's own error by the second, as a cold start that failed.
+ */
+const LOAD_FAILED = { 'x-ff-function-error': 'Unhandled', 'x-ff-load-failed': 'true' } as const;
+
 /** A call refused before it ran, as the header says, so that the caller may send it to another instance: the backend does. */
 function refuseNotRun(res: http.ServerResponse, headers: Record<string, string> = {}): void {
   sendJson(res, 503, { errorType: 'ServiceUnavailableException', errorMessage: 'Runtime is shutting down' }, { ...headers, 'x-ff-not-run': 'shutting-down' });
@@ -313,7 +319,7 @@ function fail(error: FunctionError): void {
     if (inv.timer) clearTimeout(inv.timer);
     if (inv.queueTimer) clearTimeout(inv.queueTimer);
     clearTimeout(inv.outputTimer);
-    respondError(inv, 500, error);
+    sendJson(inv.res, 500, error, { ...invocationHeaders(inv), ...LOAD_FAILED });
   }
   if (everReady) {
     log({ level: 'error', msg: 'function reload failed; exiting so the container restarts', ...error });
@@ -540,7 +546,7 @@ async function acceptInvocation(req: http.IncomingMessage, res: http.ServerRespo
     return;
   }
   if (state === 'failed' && initError) {
-    sendJson(res, 500, initError, { 'x-ff-function-error': 'Unhandled' });
+    sendJson(res, 500, initError, LOAD_FAILED);
     return;
   }
   if (shuttingDown) {

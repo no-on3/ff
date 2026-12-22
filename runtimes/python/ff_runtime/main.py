@@ -105,6 +105,9 @@ class Call:
 # A call refused before it ran, as the header says, so that the caller may send it to another instance: the backend does.
 NOT_RUN = (503, json.dumps({"errorType": "ServiceUnavailableException", "errorMessage": "Runtime is shutting down"}),
            {"x-ff-not-run": "shutting-down"})
+# The answer's headers when it gives the error of a load that failed, the call not run: the backend tells it from the
+# function's own error by the second, as a cold start that failed.
+LOAD_FAILED = {"x-ff-function-error": "Unhandled", "x-ff-load-failed": "true"}
 # How long the backend keeps a connection to a function unused before it closes it (kubernetes.orchestrator.ts): a
 # runtime that stops waits as long for its callers to close their connections.
 CALLER_IDLE_CLOSE_MS = 5000
@@ -281,7 +284,7 @@ class Supervisor:
             if SHUTTING_DOWN.is_set():
                 return NOT_RUN
             if self.state == "failed":
-                return 500, json.dumps(self.init_error), {"x-ff-function-error": "Unhandled"}
+                return 500, json.dumps(self.init_error), LOAD_FAILED
             if self.pending > MAX_QUEUE:  # one running plus MAX_QUEUE waiting
                 return 429, json.dumps({"errorType": "TooManyRequestsException", "errorMessage": "Rate exceeded"}), {}
             self.pending += 1
@@ -327,7 +330,9 @@ class Supervisor:
                 # After a timeout or crash, a fresh worker is loading user code.
                 self.lock.wait_for(lambda: self.state != "starting", INIT_TIMEOUT_MS / 1000 + 5)
                 if self.state != "ready":
-                    error = self.init_error or {"errorType": "Runtime.Unavailable", "errorMessage": "Runtime is not ready"}
+                    if self.init_error:
+                        return 500, json.dumps(self.init_error), LOAD_FAILED, None
+                    error = {"errorType": "Runtime.Unavailable", "errorMessage": "Runtime is not ready"}
                     return 500, json.dumps(error), {"x-ff-function-error": "Unhandled"}, None
                 process, sock, streams = self.process, self.sock, self.streams
             ran_at = time.monotonic()

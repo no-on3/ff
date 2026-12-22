@@ -47,7 +47,7 @@ Loading the code must fit in the start-up limit, 10 s (or the function's timeout
 | `GET /readyz` | `200 {"status":"ready"}` once user code is loaded. Otherwise `503 {"status":"starting"}`, or `503 {"status":"failed","error":{errorType,errorMessage}}` (readiness probe) |
 | `POST /invoke` | Body = JSON payload (empty means `{}`). Optional headers: `X-FF-Request-Id`; `X-FF-Trace-Id`, the call's trace, which the handler gets in `_X_AMZN_TRACE_ID` (see [Environment](#environment)); `X-FF-Log-Type: Tail`, for the call's log (see [Logs](#logs)); `X-FF-Client-Context`, Lambda's `ClientContext`, the base64 of a JSON object, which the handler gets as `context.clientContext`. Returns `200` with the handler's return value as JSON (`null` for `undefined`). A call that comes while the code loads is held until it has loaded, then run. |
 
-**Response headers:** `X-FF-Request-Id`, `X-FF-Duration-Ms`, `X-FF-Max-Memory-Used-Mb`, `X-FF-Log-Result` when the call's log was asked for, and `X-FF-Function-Error: Unhandled` on function errors. Every answer to a call the runtime took, run or not, has `X-FF-Queued-Ms`: how long the call waited inside the runtime, for the load and for its turn. The first such answer also says what the start took: `X-FF-Started-At`, when the process started, in milliseconds since 1970; `X-FF-Boot-Ms`, from then to the server listening; `X-FF-Load-Ms`, from listening to the code loaded, or to its load's failure. The first call's `REPORT` line ends with their sum (see [Logs](#logs)).
+**Response headers:** `X-FF-Request-Id`, `X-FF-Duration-Ms`, `X-FF-Max-Memory-Used-Mb`, `X-FF-Log-Result` when the call's log was asked for, and `X-FF-Function-Error: Unhandled` on function errors, with `X-FF-Load-Failed: true` too when the error is a load's that failed: the call never ran, and the backend counts a cold start that failed rather than the function's error. Every answer to a call the runtime took, run or not, has `X-FF-Queued-Ms`: how long the call waited inside the runtime, for the load and for its turn. The first such answer also says what the start took: `X-FF-Started-At`, when the process started, in milliseconds since 1970; `X-FF-Boot-Ms`, from then to the server listening; `X-FF-Load-Ms`, from listening to the code loaded, or to its load's failure. The first call's `REPORT` line ends with their sum (see [Logs](#logs)).
 
 **Error responses** (body `{"errorType","errorMessage"}`):
 
@@ -59,7 +59,7 @@ Loading the code must fit in the start-up limit, 10 s (or the function's timeout
 | 500 | `Runtime.ExitError` | User code exited or crashed the worker; recycled |
 | 500 | `Runtime.MarshalError` | The return value has no JSON form: a function, a symbol, a `BigInt`, or a cycle. `Unable to marshal response: …`, as the Python runtime says |
 | 500 | `Function.ResponseSizeTooLarge` | Return value above 6 MB |
-| 500 | `Runtime.ImportModuleError`, `Runtime.UserCodeSyntaxError`, `Runtime.HandlerNotFound`, `Runtime.MalformedHandlerName`, `Runtime.CallbackHandlerDeprecated`, `Sandbox.Timedout` (init) | User code can't be loaded; `/readyz` stays 503, so Kubernetes never routes to the pod |
+| 500 | `Runtime.ImportModuleError`, `Runtime.UserCodeSyntaxError`, `Runtime.HandlerNotFound`, `Runtime.MalformedHandlerName`, `Runtime.CallbackHandlerDeprecated`, `Sandbox.Timedout` (init) | User code can't be loaded; `/readyz` stays 503, so Kubernetes never routes to the pod. The calls held for the load, and any that reach the pod after, get the load's error, with `X-FF-Load-Failed: true` |
 | 400 | `InvalidRequestContentException` | Body is not JSON; or `X-FF-Client-Context` is not the base64 of a JSON object: `Client context must be a valid Base64-encoded JSON object.`, as Lambda says |
 | 413 | `RequestEntityTooLargeException` | Body above 6 MB |
 | 429 | `TooManyRequestsException` | More than `FF_MAX_QUEUE` invocations waiting behind the one running, or held for the load: `Rate exceeded`; or one waited longer than `FF_MAX_QUEUE_WAIT_MS` for its turn, counted from when the code had loaded: `Rate exceeded: no instance was free within X.XX seconds` |
@@ -188,6 +188,7 @@ Protocol v4 (2026-12-22, [ADR 0019](../../docs/adr/0019-cold-starts.md)) is for 
 | The start's order | the worker, then the server | the server listens, then the worker loads the code: the boot ends where the load begins |
 | What the start took | in the log lines' times only | `X-FF-Started-At`, `X-FF-Boot-Ms` and `X-FF-Load-Ms` on the first answer and in the `function initialized` line; `Init Duration` at the end of the first call's `REPORT` |
 | How long a call waited | not said | `X-FF-Queued-Ms` on every answer to a call the runtime took |
+| A failed load's answer | `X-FF-Function-Error: Unhandled`, as the function's own error | `X-FF-Load-Failed: true` too |
 | The startup line | `"protocol": 3` | `"protocol": 4` |
 
 The process's start is Node.js's own clock origin, `performance.timeOrigin`, so the boot includes Node.js's own start.

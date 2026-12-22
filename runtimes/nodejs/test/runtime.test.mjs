@@ -386,6 +386,8 @@ describe('function errors', () => {
     assert.equal(res.status, 500);
     assert.deepEqual(res.json, { errorType: 'TypeError', errorMessage: 'bad input' });
     assert.equal(res.headers.get('x-ff-function-error'), 'Unhandled');
+    // Only the error of a load that failed says so, which the backend tells from the function's own.
+    assert.equal(res.headers.get('x-ff-load-failed'), null);
     await rt.stop();
   });
 
@@ -564,6 +566,7 @@ describe('initialization failures keep the pod unready', () => {
       assert.match(ready.body.error.errorMessage, message);
       assert.equal(res.status, 500);
       assert.equal(res.json.errorType, errorType);
+      assert.deepEqual([res.headers.get('x-ff-function-error'), res.headers.get('x-ff-load-failed')], ['Unhandled', 'true']);
       // A first load that fails is the code's fault: the runtime stays up and reports it.
       assert.equal(await rt.exitCode(300), 'running');
       await rt.stop();
@@ -701,6 +704,7 @@ describe('calls that arrive while the code loads', () => {
     for (const res of results) {
       assert.equal(res.status, 500);
       assert.deepEqual(res.json, failed.body.error);
+      assert.deepEqual([res.headers.get('x-ff-function-error'), res.headers.get('x-ff-load-failed')], ['Unhandled', 'true']);
       assert.ok(Number(res.headers.get('x-ff-queued-ms')) >= 500, `waited ${res.headers.get('x-ff-queued-ms')} ms for the load`);
     }
     // The first answer tells the start, its load up to the failure.
@@ -721,6 +725,7 @@ describe('calls that arrive while the code loads', () => {
 
     assert.equal(res.status, 500);
     assert.deepEqual(res.json, { errorType: 'Sandbox.Timedout', errorMessage: 'Init phase timed out after 0.50 seconds' });
+    assert.equal(res.headers.get('x-ff-load-failed'), 'true');
     await rt.stop();
   });
 });
