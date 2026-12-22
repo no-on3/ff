@@ -16,6 +16,7 @@ import { LABELS, functionResourceName, accountNamespace } from './naming';
 import { TENANT_QUOTA_NAME } from './manifests';
 import { PodView } from './pod-view';
 import { FunctionWorkload } from '../orchestrator.types';
+import { runtimeProtocolOf } from '../runtime-protocol';
 import { inlineCodeImage } from '../../functions/test-fixtures';
 import { settings, tenant as limits, workload } from './test-fixtures';
 
@@ -25,6 +26,10 @@ const sandboxClass = process.env.K8S_IT_RUNTIME_CLASS;
 const itSandboxed = sandboxClass ? it : it.skip;
 // Set by hack/k8s/test-it.sh when the host reaches the internet, through which the cluster's pods do.
 const itOnline = process.env.K8S_IT_INTERNET === '1' ? it : it.skip;
+// Set by hack/k8s/test-it.sh to the last release's Node.js runtime, when it has the image: a runtime of the protocol
+// before this one's, which pods started before an upgrade keep running.
+const previousNodejs = process.env.K8S_IT_PREVIOUS_NODEJS;
+const itBesidePrevious = previousNodejs ? it : it.skip;
 // Set by hack/k8s/test-it.sh when the development server of customers' databases runs (hack/k8s/data-db-up.sh): its
 // address, and the CA of its certificate.
 const dataDbAddress = process.env.K8S_IT_DATA_DB;
@@ -390,13 +395,15 @@ export async function handler() {
     }
   });
 
-  it("labels each pod with its runtime's protocol, which the view keeps: one on -v3 beside one on -v4, each served from zero; the -v4's cold start alone says its boot and its load", async () => {
+  itBesidePrevious("labels each pod with its runtime's protocol, which the view keeps: one on the last release's -v3 beside one on -v4, each served from zero; the -v4's cold start alone says its boot and its load", async () => {
+    // A release whose runtime speaks this checkout's protocol would leave nothing older to test beside it.
+    expect([runtimeProtocolOf(previousNodejs as string), runtimeProtocolOf(s.runtimeImages.nodejs)]).toEqual([3, 4]);
     const view = new PodView(client, s.namespacePrefix);
     view.start();
     const told: Record<string, ColdStartStages[]> = { v3: [], v4: [] };
     const driver = (runtimeImages: Record<string, string>, stages: ColdStartStages[]) =>
       new KubernetesOrchestrator({ ...s, runtimeImages }, client, { view, coldStartStages: (seen) => stages.push(seen) });
-    const onV3 = driver({ ...s.runtimeImages, nodejs: 'ff-runtime-nodejs:24-v3' }, told.v3);
+    const onV3 = driver({ ...s.runtimeImages, nodejs: previousNodejs as string }, told.v3);
     const onV4 = driver(s.runtimeImages, told.v4);
     const older = await imaged({ id: randomUUID(), accountId: tenant, name: 'it-protocol-3', code: greeter(1), memory: 128, timeout: 5 });
     const newer = await imaged({ id: randomUUID(), accountId: tenant, name: 'it-protocol-4', code: greeter(1), memory: 128, timeout: 5 });

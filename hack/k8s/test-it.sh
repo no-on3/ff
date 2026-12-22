@@ -25,6 +25,17 @@ if curl -s -m 5 -o /dev/null https://1.1.1.1; then
 else
   echo "no internet: the egress case is skipped"
 fi
+# The protocols' case runs a pod on the last release's Node.js runtime beside one on this checkout's, as during an
+# upgrade: the release's public image, which the cluster's node pulls itself, with no credentials, as it pulls any
+# image a pod lacks; pulled before the case, so that its wait for a ready pod doesn't include the download. Its tag
+# says its protocol, which the case checks.
+previous_nodejs=ghcr.io/no-on3/ff-runtime-nodejs:24-v3-ff-0.1.0
+if docker exec "k3d-$FF_CLUSTER_NAME-server-0" crictl pull "$previous_nodejs" >/dev/null; then
+  export K8S_IT_PREVIOUS_NODEJS="$previous_nodejs"
+  echo "the last release's Node.js runtime on the node: the protocols' case runs"
+else
+  echo "the node couldn't pull the last release's Node.js runtime, $previous_nodejs: the protocols' case is skipped"
+fi
 # Customers' database server's case runs where the development one runs (hack/k8s/data-db-up.sh), the node joined.
 data_db="$(docker compose --project-directory "$FF_REPO_ROOT" -f "$FF_REPO_ROOT/docker-compose.yml" --profile data ps -q data-db 2>/dev/null || true)"
 if [ -n "$data_db" ] && [ -f "$FF_REPO_ROOT/hack/.data-db/ca.crt" ]; then

@@ -75,6 +75,7 @@ hack/k8s/test-it.sh functions.lifecycle    # only the suites whose path matches
 - deploy and invoke;
 - a code rollout;
 - scale to zero and cold start, the call sent to its pod as the pod starts: answered before the kubelet's probe says the pod is ready (its first check put a minute off); three calls at once, all answered from the one pod they start, each held for its load; and code that fails to load, its error answered by the runtime at once, not read from the log store;
+- a pod on the last release's Node.js runtime, of the protocol before this one's, beside one on this checkout's, as during an upgrade: each labelled with its protocol, each served from zero, and only the newer one telling its start (only where the cluster's node can pull the release's image, `ghcr.io/no-on3/ff-runtime-nodejs:24-v3-ff-0.1.0`, which it does with no credentials);
 - the tenant network policy (DNS allowed, the API server blocked);
 - internet egress per account: a function can't reach the internet until its account's egress is on, can then, and can't again once it is off, the API server blocked throughout (only where this machine reaches the internet: `test-it.sh` checks first);
 - init-failure diagnostics, and a missing RuntimeClass explained;
