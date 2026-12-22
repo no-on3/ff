@@ -213,6 +213,8 @@ body.blog {
   border-bottom: 1px solid var(--line);
   text-align: left;
   vertical-align: top;
+  /* A column of figures lines up digit under digit; a post aligns it to the right with "---:". */
+  font-variant-numeric: tabular-nums;
 }
 .prose th {
   color: var(--ink);

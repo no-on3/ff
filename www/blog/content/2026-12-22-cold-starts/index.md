@@ -77,3 +77,40 @@ The machine drifts. With nothing changed in the runtime, TypeScript's code loade
 The stages need access to the cluster's clocks and logs. Against a deployed FF, such as our server, the script goes through the public API, as a customer would, and gets each call's whole wait without its stages.
 
 The stages in this post were measured on a laptop: an Intel Core i5-1135G7 with 8 threads and 15 GB of memory. It runs k3s v1.37.1, a small Kubernetes, as one node limited to 2 GB of memory, and gVisor's release of 28 September 2026. It is a slow machine. We use it to compare a before with an after.
+
+## Where the 7 seconds went
+
+We ran the benchmark on 21 December, before changing anything: 20 cold starts of the TypeScript function and 20 of the Python one, at 128 MB. This first run is the baseline. Every later change is compared with it.
+
+| | asked | placed | booted | loaded | seen | Whole wait |
+|---|---:|---:|---:|---:|---:|---:|
+| TypeScript | 5 | 2,035 | 1,412 | 2,651 | 939 | 7,057 |
+| Python | 5 | 1,916 | 2,400 | 898 | 1,188 | 7,045 |
+
+All figures are in milliseconds, and each one is the median of its column over the 20 calls. That is why the five stages do not add up exactly to the whole wait: Python's come to 6.4 seconds.
+
+{{ <figure file="baseline-stages.svg" caption="Each stage's median over 20 cold starts at 128 MB, and the part of this post that deals with it. The first stage, asked, takes 5 ms and is too short to draw." /> }}
+
+"Asked" takes 5 ms, and there is nothing to gain there.
+
+"Placed" takes about 2 seconds for both languages. Neither FF's runtime nor the customer's code runs in this stage yet. Kubernetes chooses a server for the pod, gVisor builds the sandbox, the pod gets its network address, and the function's code is attached to it. We had expected 1 to 1.5 seconds here.
+
+"Booted" is the runtime's own start: 1.4 seconds for Node.js and 2.4 for Python.
+
+"Loaded" is the function's code: 0.9 seconds for Python and 2.7 for TypeScript. The difference is the TypeScript compiler. FF's Node.js runtime turned the TypeScript into JavaScript inside the pod, at every start. A function written in JavaScript loaded in 0.9 seconds.
+
+"Booted" and "loaded" are work done on a tenth of a CPU. The same two functions with 1,024 MB of memory, which comes with a little over half a CPU, answered in 3.0 seconds (5 calls each).
+
+"Seen" takes about 1 second, and nothing happens in it. The code is loaded, the function could answer, and the call has not been sent yet.
+
+The baseline also showed three things we had not expected.
+
+The first is a function that never started. boto3 is AWS's library for Python. A Python function that reads a file from a bucket or sends a message to a queue imports it, on Lambda and on FF, whose buckets and queues speak AWS's APIs. On Lambda it is part of the Python runtime. On FF it travels inside the function's package: 16.9 MB in 2,205 files. We added a test function that imports it. At 128 MB the import did not finish within the 10 seconds a function is given to start, in any of 10 tries, with the sandbox or without it. Each caller waited 18 seconds and got an error.
+
+The second is about the sandbox. We had expected gVisor to cost a large part of the 7 seconds, so we ran the same functions without it, 5 calls each. The TypeScript function took 7.1 seconds inside the sandbox and 8.1 outside. That is a difference of one whole second, which 5 calls cannot tell from chance. Python did pay: 8.1 seconds inside and 6.1 outside, and the stages put about 1.5 seconds of that in the interpreter's start. A JavaScript function that loads AWS's library for S3 paid most, 12.1 seconds inside and 8.1 outside. Its load took 5.5 seconds inside and 3.7 outside: the library is many files, and each file a function opens goes through the sandbox. So the sandbox's cost depends on what a function does at its start. We saw none for the small TypeScript function, and seconds for one that opens many files.
+
+The third is in the next drawing, which has one line for each of the 40 cold starts.
+
+{{ <figure file="baseline-calls.svg" caption="The 40 cold starts of the baseline, one line each, cut into stages and sorted by length. Whatever its stages took, each call ends just after a whole second." /> }}
+
+The stages differ from one call to the next, and still every call ends between 22 and 214 ms after a whole second. Counting every run of that day, 124 cold starts of 125 ended within 300 ms after a whole second. Work does not finish on whole seconds by itself. Somewhere FF was waiting for a clock, and the next section finds where.

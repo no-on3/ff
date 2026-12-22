@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 291" width="540" height="393" class="csb" role="img" aria-labelledby="csb-title csb-desc">
+  <title id="csb-title">Where a cold start's time went, by stage, before any change</title>
+  <desc id="csb-desc">Each stage's median over 20 cold starts at 128 MB. TypeScript: placed 2.0 seconds, booted 1.4 seconds, loaded 2.7 seconds, seen 0.9 seconds. Python: placed 1.9 seconds, booted 2.4 seconds, loaded 0.9 seconds, seen 1.2 seconds. What goes after each stage: for "placed", gVisor's settings, tried and not kept; for "booted", a whole CPU while the pod starts; for "loaded", the code compiled before the pod starts; for "seen", the timers.</desc>
+  <style>
+    /* One color per stage, the same in every drawing of the post; the names stay in the text's ink. */
+    .csb text{font-family:var(--font-sans,ui-sans-serif,system-ui,sans-serif);font-size:12px;fill:#111a4a}
+    .csb .csb-case{font-weight:600}
+    .csb .csb-stage{font-size:11px;fill:#575a64}
+    .csb .csb-value{font-weight:600;font-variant-numeric:tabular-nums}
+    .csb .csb-note{font-size:11px;fill:#6b6e77}
+    .csb .csb-fix{fill:#232730}
+    .csb-axis{fill:none;stroke:#cfd1d7}
+    .csb-asked{fill:#a4a7af}
+    .csb-placed{fill:#4575cd}
+    .csb-booted{fill:#00a888}
+    .csb-loaded{fill:#6a4ce2}
+    .csb-seen{fill:#ec652b}
+  </style>
+  <text class="csb-case" x="8" y="14">TypeScript</text>
+  <rect class="csb-placed" x="8.2" y="22" width="93.6" height="20" rx="3"/>
+  <text class="csb-stage" x="55.1" y="56" text-anchor="middle">placed</text>
+  <text class="csb-value" x="55.1" y="70" text-anchor="middle">2.0 s</text>
+  <rect class="csb-booted" x="103.9" y="22" width="64.4" height="20" rx="3"/>
+  <text class="csb-stage" x="136.1" y="56" text-anchor="middle">booted</text>
+  <text class="csb-value" x="136.1" y="70" text-anchor="middle">1.4 s</text>
+  <rect class="csb-loaded" x="170.2" y="22" width="122.6" height="20" rx="3"/>
+  <text class="csb-stage" x="231.5" y="56" text-anchor="middle">loaded</text>
+  <text class="csb-value" x="231.5" y="70" text-anchor="middle">2.7 s</text>
+  <rect class="csb-seen" x="294.8" y="22" width="44.1" height="20" rx="3"/>
+  <text class="csb-stage" x="316.9" y="56" text-anchor="middle">seen</text>
+  <text class="csb-value" x="316.9" y="70" text-anchor="middle">0.9 s</text>
+  <text class="csb-case" x="8" y="92">Python</text>
+  <rect class="csb-placed" x="8.2" y="100" width="88.1" height="20" rx="3"/>
+  <text class="csb-stage" x="52.3" y="134" text-anchor="middle">placed</text>
+  <text class="csb-value" x="52.3" y="148" text-anchor="middle">1.9 s</text>
+  <rect class="csb-booted" x="98.3" y="100" width="110.8" height="20" rx="3"/>
+  <text class="csb-stage" x="153.7" y="134" text-anchor="middle">booted</text>
+  <text class="csb-value" x="153.7" y="148" text-anchor="middle">2.4 s</text>
+  <rect class="csb-loaded" x="211.1" y="100" width="40.2" height="20" rx="3"/>
+  <text class="csb-stage" x="231.2" y="134" text-anchor="middle">loaded</text>
+  <text class="csb-value" x="231.2" y="148" text-anchor="middle">0.9 s</text>
+  <rect class="csb-seen" x="253.3" y="100" width="55.8" height="20" rx="3"/>
+  <text class="csb-stage" x="281.2" y="134" text-anchor="middle">seen</text>
+  <text class="csb-value" x="281.2" y="148" text-anchor="middle">1.2 s</text>
+  <path class="csb-axis" d="M8 160H384M8 160v4M55 160v4M102 160v4M149 160v4M196 160v4M243 160v4M290 160v4M337 160v4M384 160v4"/>
+  <text class="csb-note" x="8" y="177" text-anchor="middle">0</text>
+  <text class="csb-note" x="55" y="177" text-anchor="middle">1</text>
+  <text class="csb-note" x="102" y="177" text-anchor="middle">2</text>
+  <text class="csb-note" x="149" y="177" text-anchor="middle">3</text>
+  <text class="csb-note" x="196" y="177" text-anchor="middle">4</text>
+  <text class="csb-note" x="243" y="177" text-anchor="middle">5</text>
+  <text class="csb-note" x="290" y="177" text-anchor="middle">6</text>
+  <text class="csb-note" x="337" y="177" text-anchor="middle">7</text>
+  <text class="csb-note" x="384" y="177" text-anchor="middle">8 s</text>
+  <text class="csb-note" x="8" y="204">What goes after each stage, in the sections that follow</text>
+  <rect class="csb-placed" x="8" y="214.5" width="10" height="10" rx="2"/>
+  <text class="csb-case" x="25" y="224">placed</text>
+  <text class="csb-fix" x="74" y="224">gVisor's settings: tried, none kept</text>
+  <rect class="csb-booted" x="8" y="233.5" width="10" height="10" rx="2"/>
+  <text class="csb-case" x="25" y="243">booted</text>
+  <text class="csb-fix" x="74" y="243">third fix: a whole CPU while the pod starts</text>
+  <rect class="csb-loaded" x="8" y="252.5" width="10" height="10" rx="2"/>
+  <text class="csb-case" x="25" y="262">loaded</text>
+  <text class="csb-fix" x="74" y="262">second fix: the code compiled before the pod starts</text>
+  <rect class="csb-seen" x="8" y="271.5" width="10" height="10" rx="2"/>
+  <text class="csb-case" x="25" y="281">seen</text>
+  <text class="csb-fix" x="74" y="281">first fix: the timers</text>
+</svg>
