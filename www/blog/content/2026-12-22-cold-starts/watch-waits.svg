@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 288" width="540" height="389" class="csw" role="img" aria-labelledby="csw-title csw-desc">
+  <title id="csw-title">Each cold start's wait, asking once a second and with the watch</title>
+  <desc id="csw-desc">Each dot is one cold start of 20, placed at the caller's wait in seconds. Asking once a second, the dots pile up just after each whole second. With the watch those piles are gone and most dots lie around 7 seconds. TypeScript, asking once a second: median 7,578 ms. TypeScript, with the watch: median 7,010 ms. Python, asking once a second: median 7,052 ms. Python, with the watch: median 6,907 ms.</desc>
+  <style>
+    .csw text{font-family:var(--font-sans,ui-sans-serif,system-ui,sans-serif);font-size:12px;fill:#111a4a}
+    .csw .csw-run{font-weight:600}
+    .csw .csw-median{font-size:11px;fill:#575a64;font-variant-numeric:tabular-nums}
+    .csw .csw-note{font-size:11px;fill:#6b6e77}
+    .csw-grid{fill:none;stroke:#e3e4e8}
+    .csw-floor{fill:none;stroke:#cfd1d7}
+    .csw-old{fill:#878a93}
+    .csw-new{fill:#111a4a}
+  </style>
+  <path class="csw-grid" d="M14 20V58.8M82 20V58.8M150 20V58.8M218 20V58.8M286 20V58.8M354 20V58.8M14 90.8V116.8M82 90.8V116.8M150 90.8V116.8M218 90.8V116.8M286 90.8V116.8M354 90.8V116.8M14 148.8V206.0M82 148.8V206.0M150 148.8V206.0M218 148.8V206.0M286 148.8V206.0M354 148.8V206.0M14 238.0V264.0M82 238.0V264.0M150 238.0V264.0M218 238.0V264.0M286 238.0V264.0M354 238.0V264.0"/>
+  <path class="csw-floor" d="M14 58.8H388.0M14 116.8H388.0M14 206.0H388.0M14 264.0H388.0"/>
+  <text class="csw-run" x="14" y="13">TypeScript, asking once a second</text>
+  <text class="csw-median" x="386" y="13" text-anchor="end">median 7,578 ms</text>
+  <circle class="csw-old" cx="152.3" cy="55.8" r="2"><title>7,038 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="51.2" r="2"><title>7,042 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="46.6" r="2"><title>7,044 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="42" r="2"><title>7,052 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="37.4" r="2"><title>7,052 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="32.8" r="2"><title>7,056 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="28.2" r="2"><title>7,058 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="23.6" r="2"><title>7,066 ms</title></circle>
+  <circle class="csw-old" cx="156.8" cy="55.8" r="2"><title>7,068 ms</title></circle>
+  <circle class="csw-old" cx="156.8" cy="51.2" r="2"><title>7,121 ms</title></circle>
+  <circle class="csw-old" cx="220.3" cy="55.8" r="2"><title>8,035 ms</title></circle>
+  <circle class="csw-old" cx="220.3" cy="51.2" r="2"><title>8,053 ms</title></circle>
+  <circle class="csw-old" cx="220.3" cy="46.6" r="2"><title>8,059 ms</title></circle>
+  <circle class="csw-old" cx="220.3" cy="42" r="2"><title>8,063 ms</title></circle>
+  <circle class="csw-old" cx="224.8" cy="55.8" r="2"><title>8,068 ms</title></circle>
+  <circle class="csw-old" cx="224.8" cy="51.2" r="2"><title>8,094 ms</title></circle>
+  <circle class="csw-old" cx="288.3" cy="55.8" r="2"><title>9,050 ms</title></circle>
+  <circle class="csw-old" cx="288.3" cy="51.2" r="2"><title>9,059 ms</title></circle>
+  <circle class="csw-old" cx="292.8" cy="55.8" r="2"><title>9,071 ms</title></circle>
+  <circle class="csw-old" cx="360.8" cy="55.8" r="2"><title>10,086 ms</title></circle>
+  <text class="csw-run" x="14" y="83.8">TypeScript, with the watch</text>
+  <text class="csw-median" x="386" y="83.8" text-anchor="end">median 7,010 ms</text>
+  <circle class="csw-new" cx="75.2" cy="113.8" r="2"><title>5,901 ms</title></circle>
+  <circle class="csw-new" cx="125.1" cy="113.8" r="2"><title>6,638 ms</title></circle>
+  <circle class="csw-new" cx="143.2" cy="113.8" r="2"><title>6,869 ms</title></circle>
+  <circle class="csw-new" cx="143.2" cy="109.2" r="2"><title>6,880 ms</title></circle>
+  <circle class="csw-new" cx="143.2" cy="104.6" r="2"><title>6,884 ms</title></circle>
+  <circle class="csw-new" cx="147.7" cy="113.8" r="2"><title>6,965 ms</title></circle>
+  <circle class="csw-new" cx="147.7" cy="109.2" r="2"><title>6,974 ms</title></circle>
+  <circle class="csw-new" cx="147.7" cy="104.6" r="2"><title>6,987 ms</title></circle>
+  <circle class="csw-new" cx="147.7" cy="100" r="2"><title>6,988 ms</title></circle>
+  <circle class="csw-new" cx="152.3" cy="113.8" r="2"><title>7,007 ms</title></circle>
+  <circle class="csw-new" cx="152.3" cy="109.2" r="2"><title>7,013 ms</title></circle>
+  <circle class="csw-new" cx="152.3" cy="104.6" r="2"><title>7,015 ms</title></circle>
+  <circle class="csw-new" cx="156.8" cy="113.8" r="2"><title>7,096 ms</title></circle>
+  <circle class="csw-new" cx="156.8" cy="109.2" r="2"><title>7,117 ms</title></circle>
+  <circle class="csw-new" cx="165.9" cy="113.8" r="2"><title>7,205 ms</title></circle>
+  <circle class="csw-new" cx="184" cy="113.8" r="2"><title>7,498 ms</title></circle>
+  <circle class="csw-new" cx="211.2" cy="113.8" r="2"><title>7,876 ms</title></circle>
+  <circle class="csw-new" cx="279.2" cy="113.8" r="2"><title>8,919 ms</title></circle>
+  <circle class="csw-new" cx="292.8" cy="113.8" r="2"><title>9,082 ms</title></circle>
+  <circle class="csw-new" cx="292.8" cy="109.2" r="2"><title>9,131 ms</title></circle>
+  <text class="csw-run" x="14" y="141.8">Python, asking once a second</text>
+  <text class="csw-median" x="386" y="141.8" text-anchor="end">median 7,052 ms</text>
+  <circle class="csw-old" cx="16.3" cy="203" r="2"><title>5,026 ms</title></circle>
+  <circle class="csw-old" cx="16.3" cy="198.4" r="2"><title>5,039 ms</title></circle>
+  <circle class="csw-old" cx="16.3" cy="193.8" r="2"><title>5,041 ms</title></circle>
+  <circle class="csw-old" cx="16.3" cy="189.2" r="2"><title>5,042 ms</title></circle>
+  <circle class="csw-old" cx="84.3" cy="203" r="2"><title>6,040 ms</title></circle>
+  <circle class="csw-old" cx="84.3" cy="198.4" r="2"><title>6,046 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="203" r="2"><title>7,033 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="198.4" r="2"><title>7,036 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="193.8" r="2"><title>7,037 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="189.2" r="2"><title>7,050 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="184.6" r="2"><title>7,054 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="180" r="2"><title>7,056 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="175.4" r="2"><title>7,058 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="170.8" r="2"><title>7,061 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="166.2" r="2"><title>7,063 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="161.6" r="2"><title>7,063 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="157" r="2"><title>7,064 ms</title></circle>
+  <circle class="csw-old" cx="152.3" cy="152.4" r="2"><title>7,066 ms</title></circle>
+  <circle class="csw-old" cx="220.3" cy="203" r="2"><title>8,052 ms</title></circle>
+  <circle class="csw-old" cx="220.3" cy="198.4" r="2"><title>8,065 ms</title></circle>
+  <text class="csw-run" x="14" y="231.0">Python, with the watch</text>
+  <text class="csw-median" x="386" y="231.0" text-anchor="end">median 6,907 ms</text>
+  <circle class="csw-new" cx="75.2" cy="261" r="2"><title>5,885 ms</title></circle>
+  <circle class="csw-new" cx="84.3" cy="261" r="2"><title>6,014 ms</title></circle>
+  <circle class="csw-new" cx="88.8" cy="261" r="2"><title>6,115 ms</title></circle>
+  <circle class="csw-new" cx="116" cy="261" r="2"><title>6,488 ms</title></circle>
+  <circle class="csw-new" cx="138.7" cy="261" r="2"><title>6,816 ms</title></circle>
+  <circle class="csw-new" cx="138.7" cy="256.4" r="2"><title>6,853 ms</title></circle>
+  <circle class="csw-new" cx="143.2" cy="261" r="2"><title>6,874 ms</title></circle>
+  <circle class="csw-new" cx="143.2" cy="256.4" r="2"><title>6,884 ms</title></circle>
+  <circle class="csw-new" cx="143.2" cy="251.8" r="2"><title>6,885 ms</title></circle>
+  <circle class="csw-new" cx="143.2" cy="247.2" r="2"><title>6,885 ms</title></circle>
+  <circle class="csw-new" cx="143.2" cy="242.6" r="2"><title>6,929 ms</title></circle>
+  <circle class="csw-new" cx="147.7" cy="261" r="2"><title>6,954 ms</title></circle>
+  <circle class="csw-new" cx="147.7" cy="256.4" r="2"><title>6,985 ms</title></circle>
+  <circle class="csw-new" cx="147.7" cy="251.8" r="2"><title>6,985 ms</title></circle>
+  <circle class="csw-new" cx="152.3" cy="261" r="2"><title>7,001 ms</title></circle>
+  <circle class="csw-new" cx="156.8" cy="261" r="2"><title>7,089 ms</title></circle>
+  <circle class="csw-new" cx="156.8" cy="256.4" r="2"><title>7,092 ms</title></circle>
+  <circle class="csw-new" cx="156.8" cy="251.8" r="2"><title>7,104 ms</title></circle>
+  <circle class="csw-new" cx="156.8" cy="247.2" r="2"><title>7,119 ms</title></circle>
+  <circle class="csw-new" cx="197.6" cy="261" r="2"><title>7,704 ms</title></circle>
+  <text class="csw-note" x="14" y="282.0" text-anchor="middle">5</text>
+  <text class="csw-note" x="82" y="282.0" text-anchor="middle">6</text>
+  <text class="csw-note" x="150" y="282.0" text-anchor="middle">7</text>
+  <text class="csw-note" x="218" y="282.0" text-anchor="middle">8</text>
+  <text class="csw-note" x="286" y="282.0" text-anchor="middle">9</text>
+  <text class="csw-note" x="354" y="282.0" text-anchor="middle">10 s</text>
+</svg>

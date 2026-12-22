@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 222" width="540" height="300" class="csp" role="img" aria-labelledby="csp-title csp-desc">
+  <title id="csp-title">How the backend learns that a pod is ready, by asking once a second and by a watch</title>
+  <desc id="csp-desc">An example. The pod is ready 6.3 seconds after the call arrived. Before, the backend asks Kubernetes once a second: at 5 and at 6 seconds the answer is "not ready", at 7 seconds it is "ready" and the call is sent, 0.7 seconds after the pod was ready. After, one connection stays open, Kubernetes tells the backend at 6.3 seconds, and the call is sent then.</desc>
+  <style>
+    /* At rest, and for a reader who asked for less motion, the drawing shows the whole story; the animation plays it at a third of its speed. */
+    .csp text{font-family:var(--font-sans,ui-sans-serif,system-ui,sans-serif);font-size:11.5px;fill:#111a4a}
+    .csp .csp-lane{font-size:12px;font-weight:600}
+    .csp .csp-said{font-size:11px;fill:#575a64}
+    .csp .csp-note{font-size:11px;fill:#6b6e77}
+    .csp .csp-wait,.csp .csp-sent{font-weight:600}
+    .csp-line,.csp-axis{fill:none;stroke:#cfd1d7}
+    .csp-open{fill:none;stroke:#111a4a;stroke-width:1.5}
+    .csp-mark{fill:none;stroke:#111a4a;stroke-width:1.5}
+    .csp-no{fill:#fff;stroke:#6b6e77;stroke-width:1.5}
+    .csp-yes{fill:#111a4a}
+    .csp-lost{fill:#ec652b;transform-box:fill-box;transform-origin:left center;animation:csp-lost 16s linear infinite}
+    .csp-clock{fill:none;stroke:#111a4a;stroke-dasharray:2 3;opacity:0;animation:csp-clock 16s linear infinite}
+    .csp-at5{animation:csp-at5 16s ease infinite}
+    .csp-at6{animation:csp-at6 16s ease infinite}
+    .csp-ready{animation:csp-ready 16s ease infinite}
+    .csp-noticed{animation:csp-noticed 16s ease infinite}
+    @keyframes csp-at5{0%,6.25%{opacity:0}8.12%,96.88%{opacity:1}100%{opacity:0}}
+    @keyframes csp-at6{0%,25%{opacity:0}26.88%,96.88%{opacity:1}100%{opacity:0}}
+    @keyframes csp-ready{0%,30.62%{opacity:0}32.5%,96.88%{opacity:1}100%{opacity:0}}
+    @keyframes csp-noticed{0%,43.75%{opacity:0}45.62%,96.88%{opacity:1}100%{opacity:0}}
+    @keyframes csp-clock{0%,4.38%{opacity:0;transform:translateX(0)}6.25%{opacity:1;transform:translateX(0)}62.5%{opacity:1;transform:translateX(345px)}65.62%,100%{opacity:0;transform:translateX(345px)}}
+    @keyframes csp-lost{0%,30.62%{opacity:1;transform:scaleX(0)}43.75%,96.88%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+  </style>
+  <text class="csp-lane" x="8" y="16">Before: the backend asks once a second</text>
+  <path class="csp-line" d="M28 58H373"/>
+  <rect class="csp-lost" x="177.5" y="54" width="80.5" height="8" rx="2"/>
+  <g class="csp-at5"><circle class="csp-no" cx="28" cy="58" r="4.5"/><text class="csp-said" x="8" y="79">not ready</text></g>
+  <g class="csp-at6"><circle class="csp-no" cx="143" cy="58" r="4.5"/><text class="csp-said" x="143" y="79" text-anchor="middle">not ready</text></g>
+  <g class="csp-ready"><path class="csp-mark" d="M177.5 45V58"/><text x="172.5" y="42" text-anchor="end">the pod is ready</text></g>
+  <g class="csp-noticed"><circle class="csp-yes" cx="258" cy="58" r="4.5"/><text class="csp-said" x="258" y="79" text-anchor="middle">ready</text><text class="csp-wait" x="217.8" y="42" text-anchor="middle">0.7 s lost</text><text class="csp-sent" x="254" y="42">call sent at 7.0 s</text></g>
+  <text class="csp-lane" x="8" y="112">After: Kubernetes tells the backend at once</text>
+  <path class="csp-open" d="M28 154H373"/>
+  <text class="csp-said" x="28" y="173">one connection, kept open</text>
+  <g class="csp-ready"><path class="csp-mark" d="M177.5 141V154"/><circle class="csp-yes" cx="177.5" cy="154" r="4.5"/><text x="172.5" y="138" text-anchor="end">the pod is ready</text><text class="csp-sent" x="182.5" y="138">call sent at 6.3 s</text></g>
+  <path class="csp-clock" d="M28 26V162"/>
+  <path class="csp-axis" d="M28 182v4M143 182v4M258 182v4M373 182v4"/>
+  <text class="csp-note" x="28" y="199" text-anchor="middle">5 s</text>
+  <text class="csp-note" x="143" y="199" text-anchor="middle">6 s</text>
+  <text class="csp-note" x="258" y="199" text-anchor="middle">7 s</text>
+  <text class="csp-note" x="373" y="199" text-anchor="middle">8 s</text>
+  <text class="csp-note" x="200" y="215" text-anchor="middle">since the call arrived</text>
+</svg>

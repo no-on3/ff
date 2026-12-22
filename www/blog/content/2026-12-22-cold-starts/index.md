@@ -114,3 +114,50 @@ The third is in the next drawing, which has one line for each of the 40 cold sta
 {{ <figure file="baseline-calls.svg" caption="The 40 cold starts of the baseline, one line each, cut into stages and sorted by length. Whatever its stages took, each call ends just after a whole second." /> }}
 
 The stages differ from one call to the next, and still every call ends between 22 and 214 ms after a whole second. Counting every run of that day, 124 cold starts of 125 ended within 300 ms after a whole second. Work does not finish on whole seconds by itself. Somewhere FF was waiting for a clock, and the next section finds where.
+
+## First fix: the timers
+
+The whole seconds came from our own code. After the backend asked Kubernetes for a pod, it asked again once a second whether the pod was ready. This is called polling. A pod that was ready at 6.3 seconds was noticed at 7.0, and the caller waited 0.7 seconds for nothing. On average, asking once a second costs half a second.
+
+Kubernetes has a way to avoid that, called a watch. The backend opens one connection and keeps it open, and Kubernetes sends a line on it each time a pod changes. We gave the backend a list of every function's pod, which this one watch keeps up to date. A call that waits for a pod is now woken at the moment its pod turns ready. If the connection breaks, the backend goes back to asking once a second until the watch is restored. We test the watch against a stand-in for Kubernetes that plays a pod's life line by line, a cut connection included.
+
+{{ <figure file="poll-or-watch.svg" animated={true} caption="An example, played at a third of its speed. The pod is ready 6.3 seconds after the call arrived. Asking once a second, the backend learns it at 7.0. With a watch, Kubernetes tells it at 6.3." /> }}
+
+Before writing the change we looked for what could go wrong when the backend learns of a pod sooner, and found one case. The backend now knows that a pod is ready a moment before the cluster's routing lists the pod. On the development cluster, a call sent in that moment is refused with "no endpoints available for service". The old code did not try again after this answer, and one of its tests even required that. The new code tries again, because a call refused this way never reached the function.
+
+To measure the change we gave the benchmark a switch, `--view off`, that brings the once-a-second check back. The two runs use the same code on the same machine, one right after the other:
+
+```bash
+hack/k8s/cold-start-benchmark.sh --case inline-ts,inline-python --calls 20 --view off
+hack/k8s/cold-start-benchmark.sh --case inline-ts,inline-python --calls 20
+```
+
+| Median wait, in ms | Asking once a second | With the watch |
+|---|---:|---:|
+| TypeScript | 7,578 | 7,010 |
+| Python | 7,052 | 6,907 |
+
+TypeScript gained 568 ms, about the half second we expected. Python gained 145 ms.
+
+{{ <figure file="watch-waits.svg" caption="Each dot is one cold start, placed at the caller's wait, 20 in each row. Asking once a second, the dots pile up just after each whole second. With the watch those piles are gone, and most dots lie around 7 seconds." /> }}
+
+The drawing shows why. The piles after each whole second are gone: 15 calls of 40 ended within 300 ms after a whole second, where all 40 had before. But 27 of the 40 calls now ended within 200 ms of 7 seconds. A second clock was waiting behind the first.
+
+This clock belongs to Kubernetes. Kubernetes cannot know by itself when a pod is able to take a call, so it asks. On each server runs the kubelet, the Kubernetes program that starts that server's pods, and the kubelet sends each pod a small request at a fixed interval. This request is the readiness probe. FF's runtime answers "not yet" until the function's code is loaded, and only after a "yes" does Kubernetes mark the pod ready. Our interval was 2 seconds. A function whose code finished loading just after a probe waited almost 2 seconds for the next one. In this run the "seen" stage took between 0.2 and 1.9 seconds.
+
+We read the kubelet's source code to learn when the probes fire (`pkg/kubelet/prober/worker.go`). A pod's probe timer starts when the kubelet first sees the pod, and starts again when the container begins to run. Nothing ties it to the moment the function's code is loaded. Removing our timer had mostly handed the wait to the next timer in line.
+
+A probe every second would halve that wait and keep it. So we tried another idea in an experiment: do not wait for "ready" at all. The watch gives the backend a pod's address as soon as its container runs. The backend can send the call to the pod at that moment, try again every 50 ms while the runtime is not listening yet, and let the runtime hold the call until the code is loaded.
+
+The experiment ran 20 cold starts each way and timed one thing: from the moment the function's code is loaded to the moment the call is answered.
+
+| From code loaded to answer, median, in ms | Probe every 2 seconds | Probe every second | Call sent early |
+|---|---:|---:|---:|
+| Python | 976 | 412 | 4 |
+| TypeScript | 593 | 590 | 196 |
+
+With the call sent early, Python answered 4 ms after its code was loaded. TypeScript kept about 200 ms in every trial: its handler ran in 106 ms there, against 3 ms for a later call. We suspect the pod's CPU allowance, which the load has just used up, and the third fix puts that to the test.
+
+We timed this gap because the whole wait hides it. The time to load the code changes by more than a second from one cold start to the next, and next to that a gain of a few hundred milliseconds does not show in a median.
+
+Before the experiment we had set a bar: the early call is worth building only if the answer comes 300 ms or more sooner than with a probe every second. Python's answer came 628 ms sooner, and TypeScript's 253 ms.
