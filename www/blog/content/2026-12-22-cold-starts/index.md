@@ -161,3 +161,44 @@ With the call sent early, Python answered 4 ms after its code was loaded. TypeSc
 We timed this gap because the whole wait hides it. The time to load the code changes by more than a second from one cold start to the next, and next to that a gain of a few hundred milliseconds does not show in a median.
 
 Before the experiment we had set a bar: the early call is worth building only if the answer comes 300 ms or more sooner than with a probe every second. Python's answer came 628 ms sooner, and TypeScript's 253 ms.
+
+## Second fix: the code compiled before the pod starts
+
+In the baseline the TypeScript function took 2.7 seconds to load its code, and a JavaScript one 0.9. TypeScript is JavaScript with types added, and a compiler has to turn it into JavaScript before it runs. FF's Node.js runtime did that inside the pod, at every cold start. The function is three lines long. Most of the time went into loading the compiler itself, about 9 MB of JavaScript, on a tenth of a CPU.
+
+Python has the same problem in another form. Before Python runs a file of code, it compiles the file into bytecode, a compact form that its interpreter executes. It normally saves the bytecode in a `.pyc` file beside the source, so that the next start skips the compiling. On FF a function's code is read-only. Nothing is saved, and every cold start compiles again each file the function imports. The package with boto3 holds 197 Python files.
+
+The fix is the same for both languages: compile once, before any pod starts, and put the result in the function's package. For TypeScript the result is a `.js` file beside each `.ts` file. For Python it is the `.pyc` files.
+
+We tried both in an experiment before building either. A script made eight packages, three of the TypeScript function and five of the Python function that imports boto3, and started each one from nothing 20 times with the benchmark:
+
+```bash
+hack/spikes/prepared-code/run.sh --calls 20
+```
+
+For TypeScript the result was simple. With a `.js` file in the package, the runtime takes it first and never loads the compiler. The load went from 2,902 ms to 953 ms, and the caller's wait from 7.1 seconds to 5.0.
+
+{{ <figure file="prepared-code.svg" animated={true} caption="The load of the TypeScript function's code on a tenth of a CPU, drawn from the medians of 20 cold starts and played at a third of its speed. With the JavaScript already in the package, the runtime never loads the compiler." /> }}
+
+The same test answered two more questions. When a function fails, FF's log names the line of code where it failed, and a compiled file has other line numbers than the file the customer wrote. A source map solves that: a table, stored at the end of the `.js` file, that leads from each of its lines back to the TypeScript. With the map, an error was reported on line 10 of `function.ts`, where it was. Without the map it was reported on line 6 of `function.js`, a file the customer never wrote. The map cost nothing we could measure, so it stays. The other question was memory. With the compiler loaded, the function's first call used 105 MB of its 128. With the `.js` file it used 72 MB.
+
+Python was less simple. A `.pyc` file comes in three kinds, which differ in how Python decides that the file still matches its source. We tried each.
+
+{{ <figure file="bytecode-kinds.svg" caption="Each dot is one cold start of the Python function that imports boto3, on a tenth of a CPU, placed at the time its code took to load. A start that passed the 10 second limit is drawn as a ring, to the right of the limit." /> }}
+
+The usual kind is checked by date. The `.pyc` file records the date and the size of its source, and Python compares them at each import. This is what the standard command, `python -m compileall`, produces. On FF it changed nothing. With no bytecode all 20 starts had failed, and with this bytecode 13 of 14 failed (a crash of our test cluster cut the run at 14). The cause is the way FF stores code. It packs a function's code into an image, the archive a pod reads its code from, and dates every file in it 1 January 1970, so that the same code always makes the same image, byte for byte. The date that a `.pyc` recorded never matches that one. Python judges every `.pyc` out of date and compiles everything again. When we dated the sources 1970 first and compiled them after, Python took the bytecode, and 17 starts of 20 worked.
+
+The second kind is checked by hash. The `.pyc` records a hash of its source, a number computed from the source's content, and at each import Python reads the source and computes the number again. All that reading made it slower than the dates: half of the starts failed.
+
+The third kind records the hash, and Python never checks it. It reads the `.pyc` and nothing else. This kind was the fastest, with 18 starts of 20, and it is the one we chose. Leaving the check out is safe on FF, because the code of a deployed version cannot change: new code makes a new image.
+
+Even so, boto3 did not fit. With the bytecode never checked, its load still took 8.1 seconds at the median, and 2 starts of 20 passed the 10 second limit. So we ran the eight packages once more, with a whole CPU in place of a tenth, 10 starts each.
+
+| The code's load, median, in ms | A tenth of a CPU | A whole CPU |
+|---|---:|---:|
+| TypeScript, compiled in the pod | 2,902 | 184 |
+| TypeScript, compiled before | 953 | 71 |
+| Python with boto3, no bytecode | over the limit | 852 |
+| Python with boto3, bytecode never checked | 8,147 | 542 |
+
+With a whole CPU, boto3 loaded in under a second with no bytecode at all, and every call was answered. The bytecode then took another 310 ms off. The compiled TypeScript saved 2 seconds on a tenth of a CPU and 0.1 seconds on a whole one. What compiling ahead is worth depends on how much CPU a pod has while it starts. The third fix is about that CPU.

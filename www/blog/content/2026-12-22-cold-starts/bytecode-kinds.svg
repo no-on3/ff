@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 318" width="540" height="429" class="csy" role="img" aria-labelledby="csy-title csy-desc">
+  <title id="csy-title">Each start of the Python function that imports boto3, by the bytecode in its package</title>
+  <desc id="csy-desc">Each dot is one cold start at 128 MB, on a tenth of a CPU, placed at the time its code took to load. A start whose load passed the 10 second limit is a ring to the right of the limit. No bytecode: 20 of 20 did not start. Checked by date: 13 of 14 did not start. Checked by date, sources dated 1970: 3 of 20 did not start, the median load 9,297 ms. Checked by hash: 10 of 20 did not start. Never checked, the kind we chose: 2 of 20 did not start, the median load 8,147 ms.</desc>
+  <style>
+    .csy text{font-family:var(--font-sans,ui-sans-serif,system-ui,sans-serif);font-size:12px;fill:#111a4a}
+    .csy .csy-kind{font-weight:600}
+    .csy .csy-count{font-size:11px;fill:#575a64;font-variant-numeric:tabular-nums}
+    .csy .csy-note{font-size:11px;fill:#6b6e77}
+    .csy-grid{fill:none;stroke:#e3e4e8}
+    .csy-floor{fill:none;stroke:#cfd1d7}
+    .csy-limit{fill:none;stroke:#111a4a;stroke-dasharray:3 3}
+    .csy-load{fill:#6a4ce2}
+    .csy-none{fill:#fff;stroke:#878a93;stroke-width:1.2}
+  </style>
+  <path class="csy-grid" d="M14 20V46M76 20V46M138 20V46M200 20V46M14 78V104M76 78V104M138 78V104M200 78V104M14 136V162M76 136V162M138 136V162M200 136V162M14 194V220M76 194V220M138 194V220M200 194V220M14 252V278M76 252V278M138 252V278M200 252V278"/>
+  <path class="csy-floor" d="M14 46H386M14 104H386M14 162H386M14 220H386M14 278H386"/>
+  <path class="csy-limit" d="M262 16V46M262 74V104M262 132V162M262 190V220M262 248V278"/>
+  <text class="csy-kind" x="14" y="13">No bytecode</text>
+  <text class="csy-count" x="386" y="13" text-anchor="end">20 of 20 did not start</text>
+  <circle class="csy-none" cx="276" cy="43" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="276" cy="38.4" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="276" cy="33.8" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="276" cy="29.2" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="276" cy="24.6" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="282" cy="43" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="282" cy="38.4" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="282" cy="33.8" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="282" cy="29.2" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="282" cy="24.6" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="288" cy="43" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="288" cy="38.4" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="288" cy="33.8" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="288" cy="29.2" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="288" cy="24.6" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="294" cy="43" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="294" cy="38.4" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="294" cy="33.8" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="294" cy="29.2" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="294" cy="24.6" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <text class="csy-kind" x="14" y="71">Checked by date</text>
+  <text class="csy-count" x="386" y="71" text-anchor="end">13 of 14 did not start</text>
+  <circle class="csy-load" cx="252.7" cy="101" r="2"><title>code loaded in 9,802 ms</title></circle>
+  <circle class="csy-none" cx="276" cy="101" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="276" cy="96.4" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="276" cy="91.8" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="276" cy="87.2" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="276" cy="82.6" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="282" cy="101" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="282" cy="96.4" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="282" cy="91.8" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="282" cy="87.2" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="282" cy="82.6" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="288" cy="101" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="288" cy="96.4" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="288" cy="91.8" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <text class="csy-kind" x="14" y="129">Checked by date, sources dated 1970</text>
+  <text class="csy-count" x="386" y="129" text-anchor="end">3 of 20 did not start</text>
+  <circle class="csy-load" cx="41.9" cy="159" r="2"><title>code loaded in 6,499 ms</title></circle>
+  <circle class="csy-load" cx="103.9" cy="159" r="2"><title>code loaded in 7,404 ms</title></circle>
+  <circle class="csy-load" cx="122.5" cy="159" r="2"><title>code loaded in 7,794 ms</title></circle>
+  <circle class="csy-load" cx="172.1" cy="159" r="2"><title>code loaded in 8,502 ms</title></circle>
+  <circle class="csy-load" cx="172.1" cy="154.4" r="2"><title>code loaded in 8,599 ms</title></circle>
+  <circle class="csy-load" cx="190.7" cy="159" r="2"><title>code loaded in 8,893 ms</title></circle>
+  <circle class="csy-load" cx="203.1" cy="159" r="2"><title>code loaded in 9,001 ms</title></circle>
+  <circle class="csy-load" cx="209.3" cy="159" r="2"><title>code loaded in 9,101 ms</title></circle>
+  <circle class="csy-load" cx="209.3" cy="154.4" r="2"><title>code loaded in 9,102 ms</title></circle>
+  <circle class="csy-load" cx="209.3" cy="149.8" r="2"><title>code loaded in 9,198 ms</title></circle>
+  <circle class="csy-load" cx="221.7" cy="159" r="2"><title>code loaded in 9,396 ms</title></circle>
+  <circle class="csy-load" cx="227.9" cy="159" r="2"><title>code loaded in 9,400 ms</title></circle>
+  <circle class="csy-load" cx="246.5" cy="159" r="2"><title>code loaded in 9,799 ms</title></circle>
+  <circle class="csy-load" cx="252.7" cy="159" r="2"><title>code loaded in 9,807 ms</title></circle>
+  <circle class="csy-load" cx="252.7" cy="154.4" r="2"><title>code loaded in 9,897 ms</title></circle>
+  <circle class="csy-load" cx="258.9" cy="159" r="2"><title>code loaded in 9,904 ms</title></circle>
+  <circle class="csy-load" cx="258.9" cy="154.4" r="2"><title>code loaded in 9,996 ms</title></circle>
+  <circle class="csy-none" cx="276" cy="159" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="276" cy="154.4" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="276" cy="149.8" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <text class="csy-kind" x="14" y="187">Checked by hash</text>
+  <text class="csy-count" x="386" y="187" text-anchor="end">10 of 20 did not start</text>
+  <circle class="csy-load" cx="128.7" cy="217" r="2"><title>code loaded in 7,805 ms</title></circle>
+  <circle class="csy-load" cx="141.1" cy="217" r="2"><title>code loaded in 8,097 ms</title></circle>
+  <circle class="csy-load" cx="159.7" cy="217" r="2"><title>code loaded in 8,302 ms</title></circle>
+  <circle class="csy-load" cx="172.1" cy="217" r="2"><title>code loaded in 8,500 ms</title></circle>
+  <circle class="csy-load" cx="203.1" cy="217" r="2"><title>code loaded in 9,004 ms</title></circle>
+  <circle class="csy-load" cx="215.5" cy="217" r="2"><title>code loaded in 9,204 ms</title></circle>
+  <circle class="csy-load" cx="215.5" cy="212.4" r="2"><title>code loaded in 9,299 ms</title></circle>
+  <circle class="csy-load" cx="246.5" cy="217" r="2"><title>code loaded in 9,701 ms</title></circle>
+  <circle class="csy-load" cx="246.5" cy="212.4" r="2"><title>code loaded in 9,796 ms</title></circle>
+  <circle class="csy-load" cx="252.7" cy="217" r="2"><title>code loaded in 9,808 ms</title></circle>
+  <circle class="csy-none" cx="276" cy="217" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="276" cy="212.4" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="276" cy="207.8" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="276" cy="203.2" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="276" cy="198.6" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="282" cy="217" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="282" cy="212.4" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="282" cy="207.8" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="282" cy="203.2" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="282" cy="198.6" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <text class="csy-kind" x="14" y="245">Never checked, the kind we chose</text>
+  <text class="csy-count" x="386" y="245" text-anchor="end">2 of 20 did not start</text>
+  <circle class="csy-load" cx="60.5" cy="275" r="2"><title>code loaded in 6,705 ms</title></circle>
+  <circle class="csy-load" cx="60.5" cy="270.4" r="2"><title>code loaded in 6,799 ms</title></circle>
+  <circle class="csy-load" cx="79.1" cy="275" r="2"><title>code loaded in 7,099 ms</title></circle>
+  <circle class="csy-load" cx="91.5" cy="275" r="2"><title>code loaded in 7,203 ms</title></circle>
+  <circle class="csy-load" cx="91.5" cy="270.4" r="2"><title>code loaded in 7,295 ms</title></circle>
+  <circle class="csy-load" cx="91.5" cy="265.8" r="2"><title>code loaded in 7,299 ms</title></circle>
+  <circle class="csy-load" cx="97.7" cy="275" r="2"><title>code loaded in 7,301 ms</title></circle>
+  <circle class="csy-load" cx="97.7" cy="270.4" r="2"><title>code loaded in 7,398 ms</title></circle>
+  <circle class="csy-load" cx="116.3" cy="275" r="2"><title>code loaded in 7,698 ms</title></circle>
+  <circle class="csy-load" cx="134.9" cy="275" r="2"><title>code loaded in 7,995 ms</title></circle>
+  <circle class="csy-load" cx="153.5" cy="275" r="2"><title>code loaded in 8,298 ms</title></circle>
+  <circle class="csy-load" cx="159.7" cy="275" r="2"><title>code loaded in 8,306 ms</title></circle>
+  <circle class="csy-load" cx="165.9" cy="275" r="2"><title>code loaded in 8,494 ms</title></circle>
+  <circle class="csy-load" cx="196.9" cy="275" r="2"><title>code loaded in 8,903 ms</title></circle>
+  <circle class="csy-load" cx="196.9" cy="270.4" r="2"><title>code loaded in 8,904 ms</title></circle>
+  <circle class="csy-load" cx="196.9" cy="265.8" r="2"><title>code loaded in 8,998 ms</title></circle>
+  <circle class="csy-load" cx="203.1" cy="275" r="2"><title>code loaded in 9,004 ms</title></circle>
+  <circle class="csy-load" cx="227.9" cy="275" r="2"><title>code loaded in 9,400 ms</title></circle>
+  <circle class="csy-none" cx="276" cy="275" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csy-none" cx="276" cy="270.4" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <text class="csy-note" x="14" y="296" text-anchor="middle">6</text>
+  <text class="csy-note" x="76" y="296" text-anchor="middle">7</text>
+  <text class="csy-note" x="138" y="296" text-anchor="middle">8</text>
+  <text class="csy-note" x="200" y="296" text-anchor="middle">9</text>
+  <text class="csy-note" x="255" y="296">10 s, the limit</text>
+  <text class="csy-note" x="14" y="312">the time the code took to load, in seconds</text>
+</svg>
