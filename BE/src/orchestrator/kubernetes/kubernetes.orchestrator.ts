@@ -14,7 +14,7 @@ import { describeError } from '../../common/describe-error';
 import { REQUEST_ID_HEADER } from '../../common/request-context';
 import { FunctionLogLine, FunctionLogsPage, FunctionRef, FunctionWorkload, InvokeOptions, InvokeResult, LogsFilter, LogsQuery, Orchestrator, PublishedVersion, TenantLimits, WorkloadInstances } from '../orchestrator.types';
 import { ColdStartMoments, ColdStartStages, stagesOf } from './cold-start-stages';
-import { KubeApi, KubeRequestTimeoutError, KubeResponse, paths } from './kube-client';
+import { KubeApi, KubeRequestTimeoutError, KubeResponse, isConflict, paths } from './kube-client';
 import { KubernetesSettings } from './kubernetes.settings';
 import { LogStore, namespaceFilter, pageQuery, quoted, tailQuery, toLine, toPage } from './log-store';
 import { PodWatch } from './pod-view';
@@ -64,7 +64,7 @@ interface PodTemplate {
 }
 
 interface Deployment extends K8sObject {
-  metadata: K8sObject['metadata'] & { generation?: number };
+  metadata: K8sObject['metadata'] & { generation?: number; resourceVersion?: string };
   spec?: {
     replicas?: number;
     template?: PodTemplate;
@@ -78,6 +78,9 @@ interface Deployment extends K8sObject {
     conditions?: Array<{ type: string; status: string; message?: string }>;
   };
 }
+
+/** How many times a cold start writes its raise from zero, each refused because the Deployment changed with its count still at zero. */
+const RAISE_FROM_ZERO_ATTEMPTS = 3;
 
 /** How long closing an account waits for its namespace to go, and for its log lines' deletion (P-45). */
 export const TENANT_REMOVAL_TIMEOUT_MS = 120_000;
@@ -328,24 +331,30 @@ export class KubernetesOrchestrator implements Orchestrator {
 
   /**
    * The workload's environment Secret, then its Deployment with `replicas`: $LATEST's in the Secret its running
-   * version doesn't read, a version's in its own, which its pods read as they start.
+   * version doesn't read, a version's in its own, which its pods read as they start. Given the version of the
+   * Deployment it was read at, the Deployment's write is refused (`isConflict`) when it has changed since.
    */
-  private async applyTemplate(fn: FunctionWorkload, ns: string, hash: string, existing: Deployment | null, replicas: number): Promise<void> {
+  private async applyTemplate(fn: FunctionWorkload, ns: string, hash: string, existing: Deployment | null, replicas: number, resourceVersion?: string): Promise<void> {
     const secret = fn.version === undefined ? await this.applyEnvironment(fn, ns, existing) : await this.applyVersionEnvironment(fn, ns);
-    await this.api.apply(paths.apps(ns, 'deployments', workloadResourceName(fn)), deploymentManifest(fn, ns, hash, this.settings, replicas, secret));
+    const manifest = deploymentManifest(fn, ns, hash, this.settings, replicas, secret);
+    if (resourceVersion !== undefined) manifest.metadata.resourceVersion = resourceVersion;
+    await this.api.apply(paths.apps(ns, 'deployments', workloadResourceName(fn)), manifest);
   }
 
   async renewEnvironment(fn: FunctionWorkload): Promise<boolean> {
     return this.rollEnvironment(fn);
   }
 
-  /** renewEnvironment, its Deployment given `replicas`, or keeping its own: false without one. */
-  private async rollEnvironment(fn: FunctionWorkload, replicas?: number): Promise<boolean> {
+  /**
+   * renewEnvironment, its Deployment given `replicas`, or keeping its own: false without one. Given the version of the
+   * Deployment it was read at, refused (`isConflict`) when the Deployment has changed since.
+   */
+  private async rollEnvironment(fn: FunctionWorkload, replicas?: number, resourceVersion?: string): Promise<boolean> {
     if (!fn.codeImage) throw new OrchestratorError(`Function ${fn.id} has no code image: its code reaches its pods as one (ADR 0003)`);
     const ns = this.namespaceOf(fn);
     const existing = await this.api.get<Deployment>(paths.apps(ns, 'deployments', workloadResourceName(fn)));
     if (!existing) return false;
-    await this.applyTemplate(fn, ns, codeHash(fn.runtime, fn.codeImage), existing, replicas ?? existing.spec?.replicas ?? 0);
+    await this.applyTemplate(fn, ns, codeHash(fn.runtime, fn.codeImage), existing, replicas ?? existing.spec?.replicas ?? 0, resourceVersion);
     return true;
   }
 
@@ -718,10 +727,49 @@ export class KubernetesOrchestrator implements Orchestrator {
     await this.api.scaleDeployment(this.namespaceOf(fn), workloadResourceName(fn), Math.max(0, Math.floor(replicas)));
   }
 
-  /** The Deployment's desired and ready replicas, in one read, and whether it exists; zeros when it doesn't. */
-  private async instances(fn: FunctionWorkload): Promise<{ desired: number; ready: number; exists: boolean }> {
+  /**
+   * The Deployment's desired and ready replicas, in one read, whether it exists, and the version it was read at; zeros
+   * when it doesn't exist.
+   */
+  private async instances(fn: FunctionWorkload): Promise<{ desired: number; ready: number; exists: boolean; resourceVersion?: string }> {
     const deployment = await this.api.get<Deployment>(paths.apps(this.namespaceOf(fn), 'deployments', workloadResourceName(fn)));
-    return { desired: deployment?.spec?.replicas ?? 0, ready: deployment?.status?.readyReplicas ?? 0, exists: deployment !== null };
+    return {
+      desired: deployment?.spec?.replicas ?? 0,
+      ready: deployment?.status?.readyReplicas ?? 0,
+      exists: deployment !== null,
+      resourceVersion: deployment?.metadata.resourceVersion,
+    };
+  }
+
+  /**
+   * Raises $LATEST's Deployment, read at zero at `resourceVersion`, to one instance, by a write that Kubernetes refuses
+   * when the Deployment has changed since that read: an instance asked for meanwhile, by the burst scaler or another
+   * call's cold start, is never taken back. A refused write is followed by a read. A count above zero is left as it is,
+   * the call going on to wait for those instances. A count still at zero, the change having been another field's, such as
+   * the Deployment's status, is raised again from the new read. A key due a renewal is renewed in the same write, while no
+   * pod holds it (ADR 0014, 5), and stays due when another raised the count first.
+   */
+  private async raiseFromZero(fn: FunctionWorkload, resourceVersion: string | undefined, start: InvokeOptions['start']): Promise<void> {
+    const fresh = await start?.();
+    for (let attempt = 1, version = resourceVersion; ; attempt++) {
+      try {
+        if (fresh && (await this.rollEnvironment(fresh, 1, version))) {
+          this.logger.log(`Cold start: starting ${fn.id} from zero with a fresh key`);
+        } else {
+          this.logger.log(`Cold start: scaling ${fn.id} from zero`);
+          await this.api.scaleDeployment(this.namespaceOf(fn), workloadResourceName(fn), 1, version);
+        }
+        return;
+      } catch (error) {
+        if (!isConflict(error) || attempt === RAISE_FROM_ZERO_ATTEMPTS) throw error;
+      }
+      const now = await this.instances(fn);
+      if (now.desired > 0) {
+        this.logger.log(`Cold start: ${fn.id} was raised from zero meanwhile, to ${now.desired}`);
+        return;
+      }
+      version = now.resourceVersion;
+    }
   }
 
   async readyInstances(fn: FunctionWorkload): Promise<number> {
@@ -793,7 +841,7 @@ export class KubernetesOrchestrator implements Orchestrator {
     // A cold start's moments, as the driver sees them; none for a warm call.
     let moments: ColdStartMoments | undefined;
     try {
-      const { desired, ready, exists } = await this.instances(fn);
+      const { desired, ready, exists, resourceVersion } = await this.instances(fn);
       if (ready === 0) {
         moments = { arrived };
         // A cold start: how long it takes is recorded, even when it fails (D7 doesn't bill it).
@@ -807,16 +855,9 @@ export class KubernetesOrchestrator implements Orchestrator {
             await this.deployVersion(workload);
             moments.podAsked = Date.now();
           } else if (desired === 0) {
-            // Only raise from zero: an instance may already be starting, perhaps asked for by the
-            // scaler for a burst of calls, and setting 1 here would take the others away again.
-            // A key due a renewal is renewed now, while no pod holds it (ADR 0014, 5).
-            const fresh = await start?.();
-            if (fresh && (await this.rollEnvironment(fresh, 1))) {
-              this.logger.log(`Cold start: starting ${fn.id} from zero with a fresh key`);
-            } else {
-              this.logger.log(`Cold start: scaling ${fn.id} from zero`);
-              await this.scale(fn, 1);
-            }
+            // Only raise from zero: an instance may already be starting, perhaps asked for by the scaler for a burst of
+            // calls, and setting 1 here would take the others away again.
+            await this.raiseFromZero(fn, resourceVersion, start);
             moments.podAsked = Date.now();
           }
           await this.waitForAnInstance(fn, this.settings.readyTimeoutSeconds * 1000);

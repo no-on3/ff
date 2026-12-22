@@ -16,7 +16,7 @@ import {
   initMsOf,
 } from '../orchestrator.errors';
 import { ColdStartStages } from './cold-start-stages';
-import { KubeApi, KubeRequestTimeoutError, KubeResponse, RequestOptions } from './kube-client';
+import { KubeApi, KubeApiError, KubeRequestTimeoutError, KubeResponse, RequestOptions } from './kube-client';
 import { KubernetesOrchestrator, isRolledOut, loadErrorIn } from './kubernetes.orchestrator';
 import { StoredLine, decodeCursor, pageQuery, tailQuery } from './log-store';
 import { FunctionPod, PodWatch } from './pod-view';
@@ -30,6 +30,14 @@ const rolledOut = (replicas: number) => ({
   spec: { replicas },
   status: { observedGeneration: 1, replicas, updatedReplicas: replicas, readyReplicas: replicas, availableReplicas: replicas },
 });
+
+/** A Deployment read at zero, at the version given. */
+const atZero = (resourceVersion: string) => ({ metadata: { name: 'd', generation: 1, resourceVersion }, spec: { replicas: 0 }, status: { readyReplicas: 0 } });
+/** A Deployment whose `replicas` instances are ready, at the version given. */
+const readyAt = (replicas: number, resourceVersion: string) => ({ ...rolledOut(replicas), metadata: { name: 'd', generation: 1, resourceVersion } });
+/** The API server's refusal of a write made on a version that is no longer the object's. */
+const conflict = () =>
+  new KubeApiError(409, 'Conflict', 'Operation cannot be fulfilled on deployments.apps "d": the object has been modified; please apply your changes to the latest version and try again');
 
 /** Where the log store's queries go through the API server (P-43). */
 const STORE_QUERY = '/api/v1/namespaces/ff-system/services/victoria-logs:9428/proxy/select/logsql/query?';
@@ -61,6 +69,14 @@ class FakeKubeApi implements KubeApi {
   deletedCollections: Array<{ path: string; selector: string }> = [];
   listed: Array<{ path: string; selector: string }> = [];
   scaled: number[] = [];
+  /** The version of the Deployment that each scale, and each apply of a Deployment, was made on, refused or not; undefined for none. */
+  scaledOn: Array<string | undefined> = [];
+  appliedOn: Array<string | undefined> = [];
+  /**
+   * What the next writes of a Deployment, a scale or an apply, do in its place: each throws what it returns, having
+   * changed what it will first, as the API server refuses a write made on a version that is no longer the object's.
+   */
+  refusals: Array<() => Error> = [];
   requests: Array<{ method: string; path: string; options?: RequestOptions }> = [];
   /** What request() answers next; an Error is thrown, as the client would. */
   responses: Array<KubeResponse | Error> = [];
@@ -74,6 +90,11 @@ class FakeKubeApi implements KubeApi {
   storeQueries: string[] = [];
 
   async apply<T>(path: string, manifest: object): Promise<T> {
+    if (path.includes('/deployments/')) {
+      this.appliedOn.push((manifest as any).metadata?.resourceVersion);
+      const refusal = this.refusals.shift();
+      if (refusal) throw refusal();
+    }
     this.applied.push({ path, manifest });
     return manifest as T;
   }
@@ -87,7 +108,10 @@ class FakeKubeApi implements KubeApi {
   async deleteCollection(path: string, selector: string): Promise<void> {
     this.deletedCollections.push({ path, selector });
   }
-  async scaleDeployment(namespace: string, name: string, replicas: number): Promise<void> {
+  async scaleDeployment(namespace: string, name: string, replicas: number, resourceVersion?: string): Promise<void> {
+    this.scaledOn.push(resourceVersion);
+    const refusal = this.refusals.shift();
+    if (refusal) throw refusal();
     this.scaled.push(replicas);
     // Pretend the rollout completes immediately.
     this.objects.set(`/apis/apps/v1/namespaces/${namespace}/deployments/${name}`, rolledOut(replicas));
@@ -482,6 +506,28 @@ describe('KubernetesOrchestrator', () => {
       expect(api.scaled).toEqual([]);
       expect(api.applied.map((a) => a.path)).toEqual([secretPath(1), deploymentPath]);
       expect(api.applied[1].manifest.spec.replicas).toBe(1);
+      expect(api.requests).toHaveLength(1);
+    });
+
+    it("writes the fresh key's template on the version the count was read at, and leaves a count raised meanwhile as it is, the key then due still", async () => {
+      keepApplied();
+      await orchestrator.deploy(withKey('AKFFOLD'), tenant());
+      const template = api.applied.at(-1)!.manifest;
+      api.objects.set(deploymentPath, { ...template, ...atZero('41'), spec: { ...template.spec, replicas: 0 } });
+      api.applied = [];
+      api.appliedOn = [];
+      // The burst scaler asked for two instances between the call's read and its write.
+      api.refusals.push(() => {
+        api.objects.set(deploymentPath, { ...template, ...readyAt(2, '42'), spec: { ...template.spec, replicas: 2 } });
+        return conflict();
+      });
+
+      await orchestrator.invoke(withKey('AKFFOLD'), {}, { start: async () => withKey('AKFFNEW') });
+
+      expect(api.appliedOn).toEqual(['41']);
+      expect(api.applied.map((a) => a.path)).toEqual([secretPath(1)]);
+      expect(api.scaled).toEqual([]);
+      expect(api.objects.get(deploymentPath).spec.replicas).toBe(2);
       expect(api.requests).toHaveLength(1);
     });
 
@@ -1086,6 +1132,65 @@ describe('KubernetesOrchestrator', () => {
 
       expect(api.scaled).toEqual([1]);
       expect(api.requests).toHaveLength(1);
+    });
+
+    it('raises a function from zero by a write made on the version its count was read at', async () => {
+      api.objects.set(deploymentPath, atZero('41'));
+
+      await orchestrator.invoke(fn, {});
+
+      expect(api.scaledOn).toEqual(['41']);
+      expect(api.scaled).toEqual([1]);
+      expect(api.requests).toHaveLength(1);
+    });
+
+    it('leaves instances asked for between its read and its write as they are, and waits for them: the refusal read again', async () => {
+      api.objects.set(deploymentPath, atZero('41'));
+      // The burst scaler, or another call's cold start, asked for three meanwhile.
+      api.refusals.push(() => {
+        api.objects.set(deploymentPath, readyAt(3, '42'));
+        return conflict();
+      });
+
+      await orchestrator.invoke(fn, {});
+
+      expect(api.scaledOn).toEqual(['41']);
+      expect(api.scaled).toEqual([]);
+      expect(api.objects.get(deploymentPath).spec.replicas).toBe(3);
+      expect(api.requests).toHaveLength(1);
+    });
+
+    it("raises it from the new read when another of the Deployment's fields changed, its count still at zero", async () => {
+      api.objects.set(deploymentPath, atZero('41'));
+      api.refusals.push(() => {
+        api.objects.set(deploymentPath, atZero('42'));
+        return conflict();
+      });
+
+      await orchestrator.invoke(fn, {});
+
+      expect(api.scaledOn).toEqual(['41', '42']);
+      expect(api.scaled).toEqual([1]);
+      expect(api.requests).toHaveLength(1);
+    });
+
+    it.each([
+      ['a refusal for another reason, at once', [() => new KubeApiError(403, 'Forbidden', 'deployments.apps "d" is forbidden: the account is suspended')], ['41'], 'the account is suspended'],
+      [
+        'three refusals in a row, its count at zero after each',
+        ['42', '43', '44'].map((version) => () => (api.objects.set(deploymentPath, atZero(version)), conflict())),
+        ['41', '42', '43'],
+        'the object has been modified',
+      ],
+    ])('fails the cold start with %s', async (_case, refusals, versions, message) => {
+      api.objects.set(deploymentPath, atZero('41'));
+      api.refusals.push(...refusals);
+
+      await expect(orchestrator.invoke(fn, {})).rejects.toThrow(message);
+
+      expect(api.scaledOn).toEqual(versions);
+      expect(api.scaled).toEqual([]);
+      expect(api.requests).toHaveLength(0);
     });
 
     it('waits for instances already starting, without scaling them back to one', async () => {

@@ -105,4 +105,18 @@ run('scaling on concurrency against the dev cluster (L3, P-06)', () => {
     expect(await orchestrator.desiredInstances(fn)).toBe(1);
     await eventually(async () => (await orchestrator.readyInstances(fn)) === 1, 90_000);
   });
+
+  it("raises a function at zero to a burst's instances, which the calls' own cold starts don't take back to one", async () => {
+    const fn = functions.byName('it-burst');
+    await orchestrator.scale(fn, 0); // as the idle sweep leaves it
+    await eventually(async () => (await orchestrator.readyInstances(fn)) === 0, 90_000);
+
+    // Four calls at once, each reading the count at zero: each cold start raises it to one unless it changed since its
+    // read, while the burst scaler asks for two as the second call begins.
+    const results = await Promise.allSettled([1, 2, 3, 4].map(() => service.invoke(account, fn.id, { ms: 3000 })));
+
+    expect(results.map((r) => (r.status === 'fulfilled' ? 'ok' : String(r.reason)))).toEqual(['ok', 'ok', 'ok', 'ok']);
+    expect(await orchestrator.desiredInstances(fn)).toBe(2);
+    await eventually(async () => (await orchestrator.readyInstances(fn)) === 2, 90_000);
+  });
 });

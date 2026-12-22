@@ -3,7 +3,7 @@ import * as http from 'node:http';
 import { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { KubeApiError, KubeClient, KubeRequestTimeoutError } from './kube-client';
+import { KubeApiError, KubeClient, KubeRequestTimeoutError, isConflict } from './kube-client';
 
 interface Captured {
   method: string;
@@ -130,6 +130,27 @@ describe('KubeClient', () => {
       body: JSON.stringify({ spec: { replicas: 3 } }),
     });
     expect(server.captured[0].headers['content-type']).toBe('application/merge-patch+json');
+  });
+
+  it("scales on the Deployment's version when given one, a refusal of that version told as a conflict, other refusals not", async () => {
+    const refusal = (code: number, reason: string, message: string) => ({ status: code, body: { kind: 'Status', status: 'Failure', reason, message, code } });
+    const answers = [
+      { status: 200, body: {} },
+      refusal(409, 'Conflict', 'Operation cannot be fulfilled on deployments.apps "fn-1": the object has been modified; please apply your changes to the latest version and try again'),
+      refusal(422, 'Invalid', 'the server rejected our request due to an error in our request'),
+    ];
+    const { server, client } = await setup(() => answers.shift()!);
+
+    await client.scaleDeployment('ff-t-a', 'fn-1', 1, '41');
+    const conflicted = await client.scaleDeployment('ff-t-a', 'fn-1', 1, '41').catch((error: unknown) => error);
+    const invalid = await client.scaleDeployment('ff-t-a', 'fn-1', 1, '41').catch((error: unknown) => error);
+
+    expect(server.captured[0].body).toBe(JSON.stringify({ metadata: { resourceVersion: '41' }, spec: { replicas: 1 } }));
+    expect(conflicted).toBeInstanceOf(KubeApiError);
+    expect(conflicted).toMatchObject({ status: 409, reason: 'Conflict' });
+    expect(isConflict(conflicted)).toBe(true);
+    expect(isConflict(invalid)).toBe(false);
+    expect(isConflict(new Error('connection reset'))).toBe(false);
   });
 
   it('re-reads the token file after its TTL, so rotated ServiceAccount tokens are picked up', async () => {
