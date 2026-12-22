@@ -13,7 +13,7 @@ import {
 import { describeError } from '../../common/describe-error';
 import { REQUEST_ID_HEADER } from '../../common/request-context';
 import { FunctionLogLine, FunctionLogsPage, FunctionRef, FunctionWorkload, InvokeOptions, InvokeResult, LogsFilter, LogsQuery, Orchestrator, PublishedVersion, TenantLimits, WorkloadInstances } from '../orchestrator.types';
-import { ColdStartMoments, ColdStartStages, stagesOf } from './cold-start-stages';
+import { ColdStartMoments, ColdStartStages, RuntimeStart, startMoments, stagesOf } from './cold-start-stages';
 import { KubeApi, KubeRequestTimeoutError, KubeResponse, isConflict, paths } from './kube-client';
 import { KubernetesSettings } from './kubernetes.settings';
 import { LogStore, namespaceFilter, pageQuery, quoted, tailQuery, toLine, toPage } from './log-store';
@@ -160,6 +160,15 @@ const CLIENT_CONTEXT_HEADER = 'x-ff-client-context';
 /** The call's trace, which both runtimes give the function in _X_AMZN_TRACE_ID, as Lambda does, and name in their log lines. */
 const TRACE_ID_HEADER = 'x-ff-trace-id';
 const LOG_RESULT_HEADER = 'x-ff-log-result';
+/** A runtime's account of its start, on its first answer (since protocol 4): its process's start (epoch ms), its boot and its load. */
+const STARTED_AT_HEADER = 'x-ff-started-at';
+const BOOT_MS_HEADER = 'x-ff-boot-ms';
+const LOAD_MS_HEADER = 'x-ff-load-ms';
+/**
+ * A start counts as a call's from a second before the call arrived: Kubernetes gives a container's start in whole
+ * seconds, and a node's clock, by which a runtime tells its start, may be a little apart from the backend's.
+ */
+const START_WINDOW_MS = 1000;
 
 /** The newest of the pods, by creation time; undefined when there are none. */
 function newestOf<T extends Listed>(pods: T[]): T | undefined {
@@ -838,8 +847,9 @@ export class KubernetesOrchestrator implements Orchestrator {
     const { start } = options;
     const arrived = Date.now();
     let initMs: number | undefined;
-    // A cold start's moments, as the driver sees them; none for a warm call.
+    // A cold start's moments, as the driver sees them; none for a warm call. And what the runtime said of its start.
     let moments: ColdStartMoments | undefined;
+    let told: RuntimeStart | undefined;
     try {
       const { desired, ready, exists, resourceVersion } = await this.instances(fn);
       if (ready === 0) {
@@ -866,25 +876,31 @@ export class KubernetesOrchestrator implements Orchestrator {
         }
       }
       const sent = moments ? (at: number) => (moments!.given = at) : undefined;
-      return { ...this.toResult(await this.post(fn, payload, options, sent)), ...(initMs !== undefined ? { initMs } : {}) };
+      const res = await this.post(fn, payload, options, sent);
+      if (moments) told = runtimeStartIn(res.headers);
+      return { ...this.toResult(res), ...(initMs !== undefined ? { initMs } : {}) };
     } catch (error) {
       throw withInitMs(error, initMs);
     } finally {
-      if (moments) this.tellColdStart(fn, moments);
+      if (moments) this.tellColdStart(fn, moments, told);
     }
   }
 
   /**
-   * A cold start's stages, to whoever counts them. The container's start comes from the view: the first of the workload's
-   * pods to start since the call arrived (Kubernetes gives it in whole seconds, so up to one before), told to stop or not.
+   * A cold start's stages, to whoever counts them. The container's start, its listening and its load come from the
+   * runtime, to the millisecond, when the answer was its first and its start began with the call (since protocol 4).
+   * Else the container's start comes from the view: the first of the workload's pods to start since the call arrived,
+   * told to stop or not; then its boot and its load are unknown.
    */
-  private tellColdStart(fn: FunctionWorkload, moments: ColdStartMoments): void {
+  private tellColdStart(fn: FunctionWorkload, moments: ColdStartMoments, told?: RuntimeStart): void {
     if (!this.coldStartStages) return;
-    if (this.view?.current) {
+    if (told && told.startedAt >= moments.arrived - START_WINDOW_MS) {
+      Object.assign(moments, startMoments(told));
+    } else if (this.view?.current) {
       const starts = this.view
         .podsOf(this.namespaceOf(fn), workloadResourceName(fn))
         .map((pod) => pod.startedAt)
-        .filter((at): at is number => at !== undefined && at >= moments.arrived - 1000);
+        .filter((at): at is number => at !== undefined && at >= moments.arrived - START_WINDOW_MS);
       if (starts.length > 0) moments.containerStarted = Math.min(...starts);
     }
     this.coldStartStages(stagesOf(moments));
@@ -1011,6 +1027,14 @@ function noResponseWithin(timeoutMs: number): FunctionTimeoutError {
 
 /** A header's value: its first, when it came twice. */
 const headerValue = (header: string | string[] | undefined): string | undefined => (Array.isArray(header) ? header[0] : header);
+
+/** The start an answer tells of: its runtime's, on the runtime's first answer since protocol 4; none on any other. */
+function runtimeStartIn(headers: http.IncomingHttpHeaders): RuntimeStart | undefined {
+  const startedAt = measure(headers[STARTED_AT_HEADER]);
+  const bootMs = measure(headers[BOOT_MS_HEADER]);
+  const loadMs = measure(headers[LOAD_MS_HEADER]);
+  return startedAt !== undefined && bootMs !== undefined && loadMs !== undefined ? { startedAt, bootMs, loadMs } : undefined;
+}
 
 /** A number the runtime measured, from its answer's header: 0 is a measure; a missing or garbled header is none. */
 function measure(header: string | string[] | undefined): number | undefined {

@@ -4,8 +4,10 @@
  * zero (a version's objects removed, for a version's first call), and called through the driver's invoke. The stages
  * (src/orchestrator/kubernetes/cold-start-stages.ts) come from what the call saw, on this machine's clock: the call's
  * arrival; the driver's write that asked for the pod, which a wrapper of its Kubernetes client notes; the container's
- * start, which Kubernetes gives in whole seconds; the runtime's lines "runtime listening" and "function initialized"
- * and the call's START line, each stamped by the node as it was written. Then one warm call, for the floor.
+ * start, its listening and its code loaded, as a runtime of protocol 4 tells them in its "function initialized" line,
+ * to the millisecond (before it, the container's start as Kubernetes gives it, in whole seconds, and the runtime's lines
+ * "runtime listening" and "function initialized" as the node stamped them); and the call's START line, as the node
+ * stamped it. Then one warm call, for the floor.
  *
  * Each function's code reaches its pods as an image (ADR 0003), pushed to the development registry as the cluster's
  * suites push one; the packaged cases' zips are made by ff package, which hack/k8s/cold-start-benchmark.sh runs. It
@@ -39,7 +41,7 @@ import { EventFormat, Runtime } from '../src/functions/entities/function.entity'
 import { inlineCodeImage, pushToDevRegistry } from '../src/functions/test-fixtures';
 import { initMsOf } from '../src/orchestrator/orchestrator.errors';
 import { FunctionWorkload, TenantLimits } from '../src/orchestrator/orchestrator.types';
-import { ColdStartMoments, ColdStartStages, STAGES, Summary, stagesOf, summarize } from '../src/orchestrator/kubernetes/cold-start-stages';
+import { ColdStartMoments, ColdStartStages, STAGES, Summary, startMoments, stagesOf, summarize } from '../src/orchestrator/kubernetes/cold-start-stages';
 import { KubeApi, KubeClient, KubeResponse, RequestOptions, paths } from '../src/orchestrator/kubernetes/kube-client';
 import { KubernetesOrchestrator } from '../src/orchestrator/kubernetes/kubernetes.orchestrator';
 import { KubernetesSettings } from '../src/orchestrator/kubernetes/kubernetes.settings';
@@ -285,23 +287,29 @@ async function podMoments(api: KubeApi, ns: string, fn: FunctionWorkload, since:
     const found = log.find((line) => test(line.slice(line.indexOf(' ') + 1)));
     return found === undefined ? undefined : stampOf(found);
   };
-  const message = (text: string) => (content: string) => {
+  const entry = (content: string): { msg?: unknown; startedAt?: unknown; bootMs?: unknown; loadMs?: unknown } | undefined => {
     try {
-      return (JSON.parse(content) as { msg?: unknown }).msg === text;
+      return (JSON.parse(content) as { msg?: unknown } | null) ?? undefined;
     } catch {
-      return false; // a line of the function's own
+      return undefined; // a line of the function's own
     }
   };
+  const message = (text: string) => (content: string) => entry(content)?.msg === text;
   let log = lines();
   // The START line reaches the node's log a moment after the call is given: once more, half a second on.
   if (find(log, (content) => content.startsWith(`START RequestId: ${requestId} `)) === undefined) {
     await sleep(500);
     log = lines();
   }
+  // Since protocol 4 the runtime says its start itself, in its "function initialized" line.
+  const initialized = log.map((line) => entry(line.slice(line.indexOf(' ') + 1))).find((content) => content?.msg === 'function initialized');
+  const { startedAt: processStart, bootMs, loadMs } = initialized ?? {};
+  const told = typeof processStart === 'number' && typeof bootMs === 'number' && typeof loadMs === 'number' ? startMoments({ startedAt: processStart, bootMs, loadMs }) : {};
   return {
     containerStarted: startedAt ? Date.parse(startedAt) : undefined,
     listening: find(log, message('runtime listening')),
     loaded: find(log, message('function initialized')),
+    ...told,
     given: find(log, (content) => content.startsWith(`START RequestId: ${requestId} `)),
   };
 }
@@ -537,7 +545,8 @@ async function main(): Promise<void> {
     images: settings.runtimeImages,
     calls: options.calls,
     atOnce: options.atOnce,
-    precision: "milliseconds on this machine's clock, but for the container's start, which Kubernetes gives in whole seconds: placed and booted share up to a second between them",
+    precision:
+      "milliseconds on this machine's clock; the container's start too where the runtime tells it (protocol 4), else as Kubernetes gives it, in whole seconds, and placed and booted then share up to a second between them",
     waits: options.view ? "on a view of the pods, as the backend's" : 'a read of the Deployment each second',
   };
   console.log(`Cold starts, ${meta.date}, commit ${meta.commit}, ${meta.machine}, Kubernetes ${kubernetes}; ${options.calls} call(s), ${options.atOnce} at once; the driver's waits ${meta.waits}. Milliseconds.`);

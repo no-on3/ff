@@ -13,6 +13,7 @@ import * as fs from 'node:fs';
 import { isIP } from 'node:net';
 import { z } from 'zod';
 import { DEVELOPMENT_KEY, EncryptionKey, parseKeyRing } from '../encryption/key-ring';
+import { LAMBDA_EVENT_PROTOCOL, runtimeProtocolOf } from '../orchestrator/runtime-protocol';
 
 /** The configuration is invalid. The message lists each problem, naming its variable. */
 export class ConfigurationError extends Error {
@@ -684,8 +685,8 @@ function appRules(env: AppEnv): string[] {
   // FF tags its runtime images by their protocol: before 3, a runtime hands every function FF's original wrapper as
   // its event, which a function made now, given AWS Lambda's, would misread at every call.
   for (const [name, image] of [['K8S_RUNTIME_IMAGE_NODEJS', env.K8S_RUNTIME_IMAGE_NODEJS], ['K8S_RUNTIME_IMAGE_PYTHON', env.K8S_RUNTIME_IMAGE_PYTHON]] as const) {
-    const protocol = /:[^/:]*-v([12])$/.exec(image)?.[1];
-    if (protocol) {
+    const protocol = runtimeProtocolOf(image);
+    if (protocol !== undefined && protocol < LAMBDA_EVENT_PROTOCOL) {
       problems.push(
         `${name} names a runtime of protocol ${protocol} (${image}), which gives functions FF's original event: they now get AWS Lambda's, which takes protocol 3 or later (-v3, -v4)`,
       );

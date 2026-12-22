@@ -24,6 +24,25 @@ export interface ColdStartMoments {
   given?: number;
 }
 
+/**
+ * What a runtime says its start took, since protocol 4, in its first answer's headers and its "function initialized"
+ * line: when its process started, in milliseconds since the epoch; its boot, to listening; and its load, to the code
+ * loaded.
+ */
+export interface RuntimeStart {
+  startedAt: number;
+  bootMs: number;
+  loadMs: number;
+}
+
+/**
+ * The moments a runtime's own account of its start gives: its container's start, which its process's is, to the
+ * millisecond where Kubernetes gives it in whole seconds; its listening; and its code loaded.
+ */
+export function startMoments({ startedAt, bootMs, loadMs }: RuntimeStart): Pick<ColdStartMoments, 'containerStarted' | 'listening' | 'loaded'> {
+  return { containerStarted: startedAt, listening: startedAt + bootMs, loaded: startedAt + bootMs + loadMs };
+}
+
 /** Each stage's milliseconds, and the whole wait's; undefined where a moment at either end is missing. */
 export type ColdStartStages = Record<Stage | 'total', number | undefined>;
 

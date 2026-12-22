@@ -21,6 +21,8 @@ export interface FunctionPod {
   ready: boolean;
   /** The CPU limit its container runs with: the one the kubelet reports once a resize has taken, else its spec's. */
   cpuLimit?: string;
+  /** The protocol its runtime speaks, from its label; none for a pod whose image's tag didn't say, or made before the label. */
+  protocol?: number;
   /** Whether it has been told to stop: it may answer a little longer, and takes no new call. */
   stopping: boolean;
   /** When the view learned of it as it is, on the backend's clock. */
@@ -65,6 +67,12 @@ const time = (stamp: string | undefined): number | undefined => {
 
 const condition = (pod: K8sPod, type: string) => pod.status?.conditions?.find((c) => c.type === type && c.status === 'True');
 
+/** The protocol a pod's label says its runtime speaks, as an entry's field; none without a label, or with one that isn't a number. */
+function protocolOf(labels: Record<string, string> | undefined): Pick<FunctionPod, 'protocol'> {
+  const protocol = Number(labels?.[LABELS.protocol] ?? NaN);
+  return Number.isInteger(protocol) && protocol > 0 ? { protocol } : {};
+}
+
 /** The workload a pod belongs to, from its labels; none for a pod without FF's function label. */
 export function workloadOf(labels: Record<string, string> | undefined): string | undefined {
   const id = labels?.[LABELS.functionId];
@@ -89,6 +97,7 @@ export function functionPod(pod: K8sPod, namespacePrefix: string, now = Date.now
     startedAt: time(status?.state?.running?.startedAt),
     ready: condition(pod, 'Ready') !== undefined,
     cpuLimit: status?.resources?.limits?.cpu ?? spec?.resources?.limits?.cpu,
+    ...protocolOf(pod.metadata.labels),
     stopping: pod.metadata.deletionTimestamp !== undefined,
     seenAt: now,
   };

@@ -9,6 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Runtime } from '../../functions/entities/function.entity';
 import { FunctionLoadError, OrchestratorError } from '../orchestrator.errors';
+import { ColdStartStages } from './cold-start-stages';
 import { KubeClient, paths } from './kube-client';
 import { KubernetesOrchestrator } from './kubernetes.orchestrator';
 import { LABELS, functionResourceName, accountNamespace } from './naming';
@@ -385,6 +386,54 @@ export async function handler() {
       expect(result.output).toMatchObject({ version: 3 });
       expect({ rollout: rollout < 25_000, coldStart: coldStart < 25_000 }).toEqual({ rollout: true, coldStart: true });
     } finally {
+      await view.stop();
+    }
+  });
+
+  it("labels each pod with its runtime's protocol, which the view keeps: one on -v3 beside one on -v4, each served from zero; the -v4's cold start alone says its boot and its load", async () => {
+    const view = new PodView(client, s.namespacePrefix);
+    view.start();
+    const told: Record<string, ColdStartStages[]> = { v3: [], v4: [] };
+    const driver = (runtimeImages: Record<string, string>, stages: ColdStartStages[]) =>
+      new KubernetesOrchestrator({ ...s, runtimeImages }, client, { view, coldStartStages: (seen) => stages.push(seen) });
+    const onV3 = driver({ ...s.runtimeImages, nodejs: 'ff-runtime-nodejs:24-v3' }, told.v3);
+    const onV4 = driver(s.runtimeImages, told.v4);
+    const older = await imaged({ id: randomUUID(), accountId: tenant, name: 'it-protocol-3', code: greeter(1), memory: 128, timeout: 5 });
+    const newer = await imaged({ id: randomUUID(), accountId: tenant, name: 'it-protocol-4', code: greeter(1), memory: 128, timeout: 5 });
+    const pairs: Array<[KubernetesOrchestrator, FunctionWorkload]> = [
+      [onV3, older],
+      [onV4, newer],
+    ];
+    try {
+      await eventually(async () => view.current, 15_000);
+      for (const [onIt, target] of pairs) {
+        await onIt.deploy(target, limits());
+        await onIt.waitUntilReady(target, 90_000);
+        await onIt.scale(target, 0);
+        await eventually(async () => (await onIt.readyInstances(target)) === 0, 60_000);
+      }
+
+      const results = await Promise.all(pairs.map(([onIt, target]) => onIt.invoke(target, { name: target.name })));
+
+      expect(results.map((result) => result.output)).toEqual([
+        { version: 1, message: 'Hello it-protocol-3' },
+        { version: 1, message: 'Hello it-protocol-4' },
+      ]);
+      const protocols = pairs.map(([, target]) =>
+        view
+          .podsOf(ns, functionResourceName(target.id))
+          .filter((pod) => !pod.stopping)
+          .map((pod) => pod.protocol),
+      );
+      expect(protocols).toEqual([[3], [4]]);
+      expect([told.v3.length, told.v4.length]).toEqual([1, 1]);
+      const [v3, v4] = [told.v3[0], told.v4[0]];
+      expect([v3.booted, v3.loaded]).toEqual([undefined, undefined]);
+      // The runtime's start, after the pod was asked for; its boot and its load, then the call given once it was ready.
+      expect([v4.placed! > 0, v4.booted! > 0, v4.loaded! > 0, v4.seen! >= 0, v4.total! > 0]).toEqual([true, true, true, true, true]);
+      expect(v4.asked! + v4.placed! + v4.booted! + v4.loaded! + v4.seen!).toBeCloseTo(v4.total!, 0);
+    } finally {
+      for (const [onIt, target] of pairs) await onIt.remove(target).catch(() => undefined);
       await view.stop();
     }
   });

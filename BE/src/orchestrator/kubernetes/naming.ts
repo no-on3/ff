@@ -11,6 +11,8 @@ export const LABELS = {
   accountHash: 'ff.dev/account-hash',
   /** The version a function's pods run: its number, or LATEST_VERSION once the function has versions (ADR 0015). */
   version: 'ff.dev/version',
+  /** The protocol its pods' runtime speaks, from the image's tag (runtimeProtocolOf), on the pods alone; none when the tag doesn't say. */
+  protocol: 'ff.dev/runtime-protocol',
 } as const;
 
 /** The version label of $LATEST's pods once their function has a version: a label's value can't hold the "$" of $LATEST. */

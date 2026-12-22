@@ -164,6 +164,14 @@ describe('PodView', () => {
     expect(functionPod(k8sPod('fn-a', { started: '2026-12-21T10:00:03Z', cpu: '1' }), 'ff-t-')?.cpuLimit).toBe('1');
   });
 
+  it('keeps the protocol its label says the runtime speaks; none without the label, or with one that is no number', () => {
+    const labelled = (protocol?: string) =>
+      functionPod(k8sPod('fn-a', { labels: { [LABELS.functionId]: ID, ...(protocol !== undefined ? { [LABELS.protocol]: protocol } : {}) } }), 'ff-t-');
+    expect(labelled('4')?.protocol).toBe(4);
+    expect(labelled('3')?.protocol).toBe(3);
+    expect([labelled(), labelled(''), labelled('four'), labelled('0')].map((pod) => pod && 'protocol' in pod)).toEqual([false, false, false, false]);
+  });
+
   it('is not current while its watch is cut, tells its waiters so, keeps the pods it had, and is current again once the watch resumes', async () => {
     const api = new WatchingApi([listAnswer('10', [k8sPod('fn-a', { phase: 'Running' })])], [{}]);
     let watching: ReturnType<typeof observer>;

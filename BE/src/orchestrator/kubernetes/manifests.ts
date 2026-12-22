@@ -3,6 +3,7 @@
  */
 import { Runtime } from '../../functions/entities/function.entity';
 import { FunctionWorkload, TenantLimits, WorkloadEnvironment } from '../orchestrator.types';
+import { runtimeProtocolOf } from '../runtime-protocol';
 import { KubernetesSettings } from './kubernetes.settings';
 import { ANNOTATIONS, FUNCTION_CONTAINER, LABELS, LATEST_VERSION, MANAGED_BY, accountHash, versionLabel, workloadResourceName } from './naming';
 
@@ -80,6 +81,12 @@ function functionLabels(fn: FunctionWorkload): Record<string, string> {
     [LABELS.runtime]: fn.runtime,
     ...(version !== undefined ? { [LABELS.version]: version } : {}),
   });
+}
+
+/** The label that says which protocol a pod's runtime speaks, which the driver reads in its view of the pods; none when the image's tag doesn't say. */
+function protocolLabel(image: string): Record<string, string> {
+  const protocol = runtimeProtocolOf(image);
+  return protocol === undefined ? {} : { [LABELS.protocol]: String(protocol) };
 }
 
 /**
@@ -305,7 +312,7 @@ export function deploymentManifest(
       strategy: { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } },
       template: {
         metadata: {
-          labels,
+          labels: { ...labels, ...protocolLabel(image) },
           annotations: {
             [ANNOTATIONS.codeSha256]: hash,
             // A new environment is a new version: changing it rolls out, as changing the code does.

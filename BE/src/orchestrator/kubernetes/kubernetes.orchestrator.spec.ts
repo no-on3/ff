@@ -836,6 +836,47 @@ describe('KubernetesOrchestrator', () => {
       expect([stages.booted, stages.loaded, stages.seen]).toEqual([undefined, undefined, undefined]);
     });
 
+    it("takes the container's start, its boot and its load from the runtime's first answer, to the millisecond, before the view's whole second", async () => {
+      api.objects.set(deploymentPath, { ...rolledOut(0), status: { readyReplicas: 0 } });
+      // Its pod becomes ready a while after the scale, its runtime started between the two.
+      api.scaleDeployment = async (_namespace: string, _name: string, replicas: number) => {
+        api.scaled.push(replicas);
+      };
+      const startedAt = Date.now() + 60;
+      api.responses.push({ status: 200, headers: { 'x-ff-started-at': String(startedAt), 'x-ff-boot-ms': '30.50', 'x-ff-load-ms': '50.25', 'x-ff-queued-ms': '0.00' }, body: 'null' });
+      // The view saw its container start in a second of its own, well before the runtime's start.
+      const seen = startedIn(0, { startedAt: startedAt - 900, ready: false });
+      view.change([seen]);
+      setTimeout(() => view.change([{ ...seen, ready: true }]), 250);
+
+      await counting({ view }).invoke(fn, {});
+
+      const [stages] = told;
+      expect([stages.booted, stages.loaded]).toEqual([expect.closeTo(30.5, 2), expect.closeTo(50.25, 2)]);
+      // The driver's part and the placing end at the runtime's start, 60 ms after the call came, and the call is given
+      // once the pod is ready, after the load.
+      expect(stages.asked! + stages.placed!).toBeGreaterThan(30);
+      expect(stages.asked! + stages.placed!).toBeLessThanOrEqual(60);
+      expect(stages.seen).toBeGreaterThan(0);
+    });
+
+    it("leaves the boot and the load unknown when the answer tells of a start before the call's, or garbled, the container's start then the view's", async () => {
+      for (const headers of [
+        { 'x-ff-started-at': String(Date.now() - 5_000), 'x-ff-boot-ms': '30.50', 'x-ff-load-ms': '50.25' },
+        { 'x-ff-started-at': String(Date.now()), 'x-ff-boot-ms': 'soon', 'x-ff-load-ms': '50.25' },
+      ]) {
+        api.objects.set(deploymentPath, { ...rolledOut(0), status: { readyReplicas: 0 } });
+        api.responses.push({ status: 200, headers, body: 'null' });
+        view.change([startedIn(40)]);
+        await counting({ view }).invoke(fn, {});
+      }
+
+      expect(told.map((stages) => [stages.placed !== undefined, stages.booted, stages.loaded])).toEqual([
+        [true, undefined, undefined],
+        [true, undefined, undefined],
+      ]);
+    });
+
     it("takes the container start of the pod started for the call, not of one started before it, as one told to stop; none without a view", async () => {
       api.objects.set(deploymentPath, { ...rolledOut(0), status: { readyReplicas: 0 } });
       // The stand-in's scale makes the Deployment ready at once.

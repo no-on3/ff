@@ -1,7 +1,14 @@
-import { P95_MIN_VALUES, STAGES, stagesOf, summarize } from './cold-start-stages';
+import { P95_MIN_VALUES, STAGES, startMoments, stagesOf, summarize } from './cold-start-stages';
 
 describe('cold start stages', () => {
   const seen = { arrived: 1_000, podAsked: 1_080, containerStarted: 2_000, listening: 2_450, loaded: 2_700, given: 2_760 };
+
+  it("takes the container's start, its listening and its load from the runtime's own account of its start, to the millisecond", () => {
+    const told = startMoments({ startedAt: 1_766_400_000_123, bootMs: 31.5, loadMs: 96.25 });
+    expect(told).toEqual({ containerStarted: 1_766_400_000_123, listening: 1_766_400_000_154.5, loaded: 1_766_400_000_250.75 });
+    const stages = stagesOf({ arrived: 1_766_400_000_000, podAsked: 1_766_400_000_020, ...told, given: 1_766_400_000_260.75 });
+    expect([stages.asked, stages.placed, stages.booted, stages.loaded, stages.seen, stages.total]).toEqual([20, 103, 31.5, 96.25, 10, 260.75]);
+  });
 
   it('times each stage from the moments at its two ends, and the whole wait', () => {
     expect(stagesOf(seen)).toEqual({ asked: 80, placed: 920, booted: 450, loaded: 250, seen: 60, total: 1_760 });
