@@ -16,6 +16,9 @@ export const LABELS = {
 /** The version label of $LATEST's pods once their function has a version: a label's value can't hold the "$" of $LATEST. */
 export const LATEST_VERSION = 'latest';
 
+/** The container that runs a function's code, in each of its pods. */
+export const FUNCTION_CONTAINER = 'function';
+
 export const ANNOTATIONS = {
   accountId: 'ff.dev/account-id',
   codeSha256: 'ff.dev/code-sha256',

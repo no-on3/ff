@@ -4,7 +4,7 @@
 import { Runtime } from '../../functions/entities/function.entity';
 import { FunctionWorkload, TenantLimits, WorkloadEnvironment } from '../orchestrator.types';
 import { KubernetesSettings } from './kubernetes.settings';
-import { ANNOTATIONS, LABELS, LATEST_VERSION, MANAGED_BY, accountHash, versionLabel, workloadResourceName } from './naming';
+import { ANNOTATIONS, FUNCTION_CONTAINER, LABELS, LATEST_VERSION, MANAGED_BY, accountHash, versionLabel, workloadResourceName } from './naming';
 
 export interface K8sObject {
   apiVersion: string;
@@ -327,7 +327,7 @@ export function deploymentManifest(
           },
           containers: [
             {
-              name: 'function',
+              name: FUNCTION_CONTAINER,
               image,
               imagePullPolicy: settings.imagePullPolicy,
               ports: [{ name: 'http', containerPort: RUNTIME_PORT, protocol: 'TCP' }],
