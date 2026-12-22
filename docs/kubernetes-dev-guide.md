@@ -266,6 +266,16 @@ A version's first call, at 128 MB in gVisor: TypeScript 10,170 (12,180), Python 
 
 What they show: nearly every wait ends just past a whole second, because the backend reads the Deployment once a second, and *seen* also counts the readiness probe's 2 s period; *placed* is about 2 s at any size; at 128 MB the rest is mostly CPU, a tenth of one, which boto3's import doesn't get through in 10 s with or without the sandbox; gVisor's cost is in starting Python (about 1.5 s more to boot) and in opening many files (the S3 client's load, 5.5 s against 3.7). The Node.js image keeps a V8 code cache of the TypeScript compiler, written at its build after a transpile ([runtimes/nodejs](../runtimes/nodejs/README.md#start-up)): compiling the compiler took most of the start-up limit inside gVisor, and a `.ts` handler's load is still mostly the compiler's.
 
+Measured on the development server on 2026-12-22, through its API with `--api`, before any of the cold start work was installed there (commit `5d53f89`; a KVM virtual machine of 8 vCPUs and 22 GiB, shared with other projects; the same k3s and gVisor), in an account whose plan's idle window was 5 s. 20 calls a cell, at 128 MB in gVisor, from a machine across the internet; *init_ms* is the backend's own measure, from the usage records. The version's first call came from a short script on the same API, as `--api` calls `$LATEST` only.
+
+| At 128 MB, 20 calls | waited, median | 95th percentile | slowest | *init_ms*, median | 95th percentile | the warm call after |
+|---|---|---|---|---|---|---|
+| Inline TypeScript | 9,356 | 19,523 | 27,427 | 8,891 | 15,107 | 579 |
+| Inline Python | 9,341 | 13,623 | 23,607 | 8,056 | 13,093 | 444 |
+| Inline TypeScript, a version's first call | 11,305 | 31,269 | 70,965 | 9,965 | 30,188 | 708 |
+
+The warm call is the path there and back, about half a second, in every call. The `$LATEST` calls' *init_ms* again end just past a whole second, from the once-a-second read of the Deployment; their medians are 1 to 2 s above the dev cluster's waits, and the slow calls much slower, as the server's load varied from 1.4 to 18 on its 8 CPUs during the runs, with I/O wait up to 69%.
+
 ## The log pipeline
 
 Fluent Bit reads every function container's log on the node, and VictoriaLogs keeps the lines for 31 days ([ADR 0005](adr/0005-log-pipeline.md), client-readiness plan P-42). `GET /functions/:id/logs` reads it, and so does the diagnosis of a deploy that fails, for the load error the runtime logged (P-43): the backend no longer reads pod logs. `cluster-up.sh` installs it, unless `--no-logging`; without it, the logs API answers 503 and a failed deploy doesn't name its load error.
