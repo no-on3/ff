@@ -42,7 +42,12 @@ Commit `40be606`, k3s v1.37.1, gVisor `20260928.0`, 8 CPUs (i5-1135G7), 128 MB i
    - With a probe every 2 s, the wait is 976 ms for Python and 593 ms for TypeScript.
    - The totals differ less than the waits do because the load's own time varies by more than a second between its 10th and 90th percentiles: 6.1 to 7.3 s for TypeScript, 4.6 to 5.7 s for Python.
 3. **A TypeScript call sent early is answered about 200 ms after the code loads,** from inside the cluster and through the proxy alike (196 and 197 ms at the median, 201 and 202 ms at the 90th percentile). The runtime dispatches a waiting call at once once the code is loaded (`runtimes/nodejs/src/main.ts`). The handler itself then takes 106 ms from inside and 152 ms through the proxy (the medians), against 3 ms when the call arrives later. The likely cause, not checked yet: just after the load, the pod has used up its CPU share, a tenth of a CPU, and each piece of work waits for the next 100 ms period. The CPU boost while a pod starts is expected to remove it, and its measurements are to check that.
-4. **The probe's ticks fall at the same place in each second after the scale's write.** 119 of the 160 trials turned Ready between 0.85 s and 1 s past a whole second, with the probe each second or every 2 s. The probe's grid is fixed when the pod is made, not when its runtime listens, so a load that ends just after a tick waits a whole period. The cause, from memory of the kubelet's code and still to be checked against its source: the kubelet starts the probe's ticker when it takes the pod in.
+4. **The probe's ticks fall at the same place in each second after the scale's write.** 119 of the 160 trials turned Ready between 0.85 s and 1 s past a whole second, with the probe each second or every 2 s.
+   - The kubelet's prober (`pkg/kubelet/prober/worker.go` and `prober_manager.go`, read on Kubernetes' main branch) makes a probe's worker, and starts its ticker, on the first sync that sees the pod, before the container runs.
+   - Its ticks probe nothing until the container has started.
+   - When the kubelet's status update sees the container running and not yet ready, it probes at once and restarts the ticker from there.
+   - Either way, the grid is set before the runtime listens, so a load that ends just after a tick waits up to a whole period.
+   - Why the fractions cluster where they do isn't explained by those two files.
 5. **The kubelet reports a pod soon enough for an early call.**
    - The watch sees a pod 7 ms after the scale's write (the median), and its address and its container running in the same event.
    - The runtime then listens 0.5 to 2.2 s later, which is the sandbox's and the runtime's boot, with the container's start in whole seconds.
