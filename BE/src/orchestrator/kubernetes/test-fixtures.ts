@@ -1,6 +1,8 @@
 // Shared fixtures for the Kubernetes driver specs (not part of the build output's runtime paths).
+import { Readable } from 'node:stream';
 import { EventFormat, Runtime } from '../../functions/entities/function.entity';
 import { FunctionWorkload, TenantLimits } from '../orchestrator.types';
+import { KubeApi, KubeResponse } from './kube-client';
 import { KubernetesSettings } from './kubernetes.settings';
 
 export const settings = (overrides: Partial<KubernetesSettings> = {}): KubernetesSettings => ({
@@ -45,3 +47,77 @@ export const workload = (overrides: Partial<FunctionWorkload> = {}): FunctionWor
   codeImage: CODE_IMAGE,
   ...overrides,
 });
+
+/** One line of a watch, as Kubernetes sends it. */
+export const watchLine = (type: string, object: object) => `${JSON.stringify({ type, object })}\n`;
+
+/** A list's answer: its objects, and the version a watch resumes from. */
+export const listAnswer = (version: string, items: object[]): KubeResponse => ({
+  status: 200,
+  headers: {},
+  body: JSON.stringify({ metadata: { resourceVersion: version }, items }),
+});
+
+/** A connection the stand-in gives a watch: its status, and what Kubernetes sends on it; one that sends nothing stays open. */
+export interface WatchConnection {
+  status?: number;
+  play?(body: Readable): void;
+}
+
+/**
+ * The API server, as far as a watch goes: each list answered from `lists`, the last one again once they run out, and
+ * each watch from `connections`, then by a connection that stays open and silent until it is closed. `send` writes
+ * to the watch open last, for a test that plays its lines as it goes.
+ */
+export class WatchingApi implements Pick<KubeApi, 'request' | 'stream'> {
+  requests: Array<{ path: string; at: number }> = [];
+  bodies: Readable[] = [];
+  constructor(
+    private readonly lists: KubeResponse[],
+    private readonly connections: WatchConnection[] = [],
+  ) {}
+
+  request(method: string, path: string): Promise<KubeResponse> {
+    this.requests.push({ path: `${method} ${path}`, at: Date.now() });
+    return Promise.resolve(this.lists.length > 1 ? this.lists.shift()! : this.lists[0]);
+  }
+
+  stream(path: string, signal: AbortSignal): Promise<{ status: number; body: Readable }> {
+    this.requests.push({ path: `WATCH ${path}`, at: Date.now() });
+    const connection = this.connections.shift() ?? {};
+    const body = new Readable({ read() {} });
+    this.bodies.push(body);
+    // As node's own request does when its signal ends it.
+    signal.addEventListener('abort', () => body.destroy(new Error('The operation was aborted')), { once: true });
+    setImmediate(() => connection.play?.(body));
+    return Promise.resolve({ status: connection.status ?? 200, body });
+  }
+
+  send(...lines: string[]): void {
+    this.bodies[this.bodies.length - 1].push(lines.join(''));
+  }
+
+  /** The watches' queries, each as a map of its parameters. */
+  get watches(): Array<Record<string, string>> {
+    return this.requests
+      .filter((request) => request.path.startsWith('WATCH '))
+      .map((request) => Object.fromEntries(new URLSearchParams(request.path.split('?')[1])));
+  }
+
+  get listings(): number {
+    return this.requests.filter((request) => request.path.startsWith('GET ')).length;
+  }
+
+  get asApi(): KubeApi {
+    return this as unknown as KubeApi;
+  }
+}
+
+/** Waits for `check` to hold, a few milliseconds at a time, for two seconds at most. */
+export async function until(check: () => boolean, what: string, ms = 2_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`still waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
