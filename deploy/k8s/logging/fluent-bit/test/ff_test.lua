@@ -103,6 +103,16 @@ local function main()
     }), "- r1 r1 r1 r1 r1 - r2 r2", "request IDs")
   end)
 
+  test("ends a call at a REPORT that the start's Init Duration ends, as a pod's first call's does", function()
+    eq(tags("ff-t-a", "fn-2b-abc", "f-2b", 30, {
+      "START RequestId: first Version: $LATEST",
+      "hello",
+      "END RequestId: first",
+      "REPORT RequestId: first\tDuration: 1.00 ms\tBilled Duration: 1 ms\tMemory Size: 128 MB\tMax Memory Used: 60 MB\tInit Duration: 812.40 ms",
+      "between calls",
+    }), "first first first first -", "request IDs")
+  end)
+
   test("keeps each pod's call apart", function()
     send("ff-t-a", "fn-3-one", "f-3", 40.1, "START RequestId: one Version: $LATEST")
     send("ff-t-a", "fn-3-two", "f-3", 41.1, "START RequestId: two Version: $LATEST")

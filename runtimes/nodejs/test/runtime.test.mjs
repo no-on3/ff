@@ -638,23 +638,57 @@ describe('calls that arrive while the code loads', () => {
     await rt.stop();
   });
 
-  it("counts the load in a waiting call's limit, from its arrival: 429 when the load outlasts FF_MAX_QUEUE_WAIT_MS", async () => {
+  it("starts a waiting call's limit once the code has loaded: calls held for a load longer than FF_MAX_QUEUE_WAIT_MS all run", async () => {
     const rt = await loading({ FF_MAX_QUEUE_WAIT_MS: '300' });
 
-    const res = await invoke(rt, { n: 1 });
+    const results = await Promise.all([1, 2].map((n) => invoke(rt, { n })));
 
-    assert.equal(res.status, 429);
-    assert.deepEqual(res.json, { errorType: 'TooManyRequestsException', errorMessage: 'Rate exceeded: no instance was free within 0.30 seconds' });
+    assert.deepEqual(
+      results.map((r) => [r.status, r.json.event?.n]),
+      [
+        [200, 1],
+        [200, 2],
+      ],
+    );
     await rt.stop();
   });
 
-  it('queues calls up to FF_MAX_QUEUE while the code loads, and answers 429 past it', async () => {
+  it('holds one call for the load and queues FF_MAX_QUEUE more behind it, as while a call runs, and answers 429 past them', async () => {
     const rt = await loading({ FF_MAX_QUEUE: '2', FF_MAX_QUEUE_WAIT_MS: '5000' });
 
-    const results = await Promise.all([1, 2, 3].map((n) => invoke(rt, { n })));
+    const results = await Promise.all([1, 2, 3, 4].map((n) => invoke(rt, { n })));
 
-    assert.deepEqual(results.map((r) => r.status).sort(), [200, 200, 429]);
+    assert.deepEqual(results.map((r) => r.status).sort(), [200, 200, 200, 429]);
     assert.deepEqual(results.find((r) => r.status === 429).json, { errorType: 'TooManyRequestsException', errorMessage: 'Rate exceeded' });
+    await rt.stop();
+  });
+
+  it('tells on its first answer what its start took, and on every answer how long the call waited in it', async () => {
+    const before = Date.now();
+    const rt = await loading({ FF_MAX_QUEUE_WAIT_MS: '5000' });
+
+    const first = await invoke(rt, { n: 1 });
+    const second = await invoke(rt, { n: 2 });
+
+    const startedAt = Number(first.headers.get('x-ff-started-at'));
+    const bootMs = Number(first.headers.get('x-ff-boot-ms'));
+    const loadMs = Number(first.headers.get('x-ff-load-ms'));
+    assert.ok(Number.isInteger(startedAt) && startedAt <= before + 1000 && startedAt > before - 10_000, `started at ${startedAt}`);
+    assert.ok(bootMs > 0 && bootMs < 10_000, `boot ${bootMs}`);
+    assert.ok(loadMs >= 790 && loadMs < 10_000, `load ${loadMs}`); // the code's 800 ms, the worker's own start before them
+    assert.ok(Number(first.headers.get('x-ff-queued-ms')) >= 500, `the first call waited ${first.headers.get('x-ff-queued-ms')} ms for the load`);
+    assert.equal(second.headers.get('x-ff-started-at'), null);
+    assert.ok(Number(second.headers.get('x-ff-queued-ms')) < 250, `the second call waited ${second.headers.get('x-ff-queued-ms')} ms`);
+
+    // The same times in the start's log line; their sum at the end of the first call's REPORT, as Lambda's Init Duration.
+    assert.deepEqual(logLines(rt, 'runtime listening').map((l) => l.protocol), [4]);
+    const [initialized] = logLines(rt, 'function initialized');
+    assert.deepEqual([initialized.startedAt, initialized.bootMs, initialized.loadMs], [startedAt, bootMs, loadMs]);
+    const reports = rt.logs().split('\n').filter((l) => l.startsWith('REPORT RequestId: '));
+    assert.equal(reports.length, 2);
+    const init = Number(/\tMax Memory Used: \d+ MB\tInit Duration: ([\d.]+) ms$/.exec(reports[0])?.[1]);
+    assert.ok(Math.abs(init - (bootMs + loadMs)) <= 0.02, `${reports[0]}: boot ${bootMs} and load ${loadMs}`);
+    assert.match(reports[1], /\tMax Memory Used: \d+ MB$/);
     await rt.stop();
   });
 
@@ -667,7 +701,14 @@ describe('calls that arrive while the code loads', () => {
     for (const res of results) {
       assert.equal(res.status, 500);
       assert.deepEqual(res.json, failed.body.error);
+      assert.ok(Number(res.headers.get('x-ff-queued-ms')) >= 500, `waited ${res.headers.get('x-ff-queued-ms')} ms for the load`);
     }
+    // The first answer tells the start, its load up to the failure.
+    assert.deepEqual(
+      results.map((r) => r.headers.get('x-ff-load-ms') !== null),
+      [true, false],
+    );
+    assert.ok(Number(results[0].headers.get('x-ff-load-ms')) >= 790);
     assert.equal(failed.body.error.errorType, 'Runtime.ImportModuleError');
     assert.match(failed.body.error.errorMessage, /boom after loading a while/);
     await rt.stop();
@@ -726,10 +767,12 @@ describe('request validation and limits', () => {
     const results = await Promise.all([invoke(rt, { n: 1 }), invoke(rt, { n: 2 })]);
 
     assert.deepEqual(results.map((r) => r.status).sort(), [200, 429]);
-    assert.deepEqual(results.find((r) => r.status === 429).json, {
+    const throttled = results.find((r) => r.status === 429);
+    assert.deepEqual(throttled.json, {
       errorType: 'TooManyRequestsException',
       errorMessage: 'Rate exceeded: no instance was free within 0.10 seconds',
     });
+    assert.ok(Number(throttled.headers.get('x-ff-queued-ms')) >= 95, `waited ${throttled.headers.get('x-ff-queued-ms')} ms`);
     await rt.stop();
   });
 
@@ -861,7 +904,8 @@ describe("what a caller of Lambda's Invoke asks for: the call's log's tail, its 
     // Each stream's lines come whole, in either stream's order, forwarded apart; the line left open last.
     assert.deepEqual(lines.slice(1, 4).sort(), ['req-tail: error 1', 'req-tail: line 1', 'req-tail: line 2']);
     assert.deepEqual(lines.slice(4, 6), ['req-tail: left open', 'END RequestId: req-tail']);
-    assert.match(lines[6], /^REPORT RequestId: req-tail\tDuration: [\d.]+ ms\t.*\tMax Memory Used: \d+ MB$/);
+    // The runtime's first call: its REPORT ends with the start's Init Duration.
+    assert.match(lines[6], /^REPORT RequestId: req-tail\tDuration: [\d.]+ ms\t.*\tMax Memory Used: \d+ MB\tInit Duration: [\d.]+ ms$/);
     assert.deepEqual(lines.slice(7), ['']);
     assert.equal(notAsked.headers.get('x-ff-log-result'), null);
     await rt.stop();

@@ -45,7 +45,7 @@ e2e_base_env=(
   K8S_TOKEN_FILE="$FF_SA_TOKEN_FILE" K8S_CA_FILE="$FF_CA_FILE" K8S_LOG_STORE_DELETE_KEY_FILE="$FF_LOG_STORE_DELETE_KEY_FILE"
   K8S_RUNTIME_CLASS="${K8S_RUNTIME_CLASS:-}"
   # The images this stack builds and imports, whatever a developer's BE/.env names: ConfigModule reads that file too.
-  K8S_RUNTIME_IMAGE_NODEJS=ff-runtime-nodejs:24-v3 K8S_RUNTIME_IMAGE_PYTHON=ff-runtime-python:3.13-v3
+  K8S_RUNTIME_IMAGE_NODEJS=ff-runtime-nodejs:24-v4 K8S_RUNTIME_IMAGE_PYTHON=ff-runtime-python:3.13-v4
   # No operator's metrics port: the development backend may hold the default one. A test that reads them gives a free port.
   FF_METRICS_PORT=0
   # Nor a function URL gateway, for the same reason: a test that calls URLs gives it a free port, and the base to match.
@@ -332,12 +332,12 @@ e2e_cluster() {
   "$FF_REPO_ROOT/hack/k8s/log-store-key.sh" >/dev/null
   # Every function's code runs as a code image (ADR 0003): a cluster made before its registry gets it now.
   "$FF_REPO_ROOT/hack/k8s/registry-up.sh" >/dev/null
-  docker image inspect ff-runtime-nodejs:24-v3 >/dev/null 2>&1 ||
-    docker build -q -t ff-runtime-nodejs:24-v3 "$FF_REPO_ROOT/runtimes/nodejs" >/dev/null
-  docker image inspect ff-runtime-python:3.13-v3 >/dev/null 2>&1 ||
-    docker build -q -t ff-runtime-python:3.13-v3 "$FF_REPO_ROOT/runtimes/python" >/dev/null
+  docker image inspect ff-runtime-nodejs:24-v4 >/dev/null 2>&1 ||
+    docker build -q -t ff-runtime-nodejs:24-v4 "$FF_REPO_ROOT/runtimes/nodejs" >/dev/null
+  docker image inspect ff-runtime-python:3.13-v4 >/dev/null 2>&1 ||
+    docker build -q -t ff-runtime-python:3.13-v4 "$FF_REPO_ROOT/runtimes/python" >/dev/null
   # Imported unless the node holds these very builds; what failed, on the script's error output.
-  "$FF_REPO_ROOT/hack/k8s/load-images.sh" ff-runtime-nodejs:24-v3 ff-runtime-python:3.13-v3 >/dev/null ||
+  "$FF_REPO_ROOT/hack/k8s/load-images.sh" ff-runtime-nodejs:24-v4 ff-runtime-python:3.13-v4 >/dev/null ||
     fail "the runtime images could not be imported into $FF_CLUSTER_NAME's node"
   echo "  $FF_CLUSTER_NAME ready, runtime images imported"
 }

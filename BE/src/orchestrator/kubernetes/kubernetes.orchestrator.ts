@@ -154,7 +154,7 @@ const functionConnections = new http.Agent({ keepAlive: true, timeout: 5_000 });
 
 /** The runtimes' mark on a call they refused before running it, as they do while they stop: another instance may take it. */
 const NOT_RUN_HEADER = 'x-ff-not-run';
-/** What a call asks of both runtimes, as Lambda's LogType and ClientContext, and the log they give back (their protocol 3). */
+/** What a call asks of both runtimes, as Lambda's LogType and ClientContext, and the log they give back (since their protocol 3). */
 const LOG_TYPE_HEADER = 'x-ff-log-type';
 const CLIENT_CONTEXT_HEADER = 'x-ff-client-context';
 /** The call's trace, which both runtimes give the function in _X_AMZN_TRACE_ID, as Lambda does, and name in their log lines. */

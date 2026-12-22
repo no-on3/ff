@@ -6,7 +6,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
-image="${IMAGE:-ff-runtime-python:3.13-v3}"
+image="${IMAGE:-ff-runtime-python:3.13-v4}"
 prefix="ff-runtime-smoke-$$"
 
 "$repo/hack/check-resources.sh"
@@ -42,8 +42,11 @@ check() { # <description> <expected> <actual>
 port="$(start hello hello)"
 wait_ready "$port" || true
 check "readyz" 200 "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/readyz")"
-check "invoke returns the greeting" "Hello container" \
-  "$(curl -s -X POST -H 'content-type: application/json' -d '{"name":"container"}' "http://127.0.0.1:$port/invoke" | jq -r .message)"
+# The first call: its answer tells the start too, the interpreter's own start read from /proc.
+first="$(curl -s -D - -X POST -H 'content-type: application/json' -d '{"name":"container"}' "http://127.0.0.1:$port/invoke" | tr -d '\r')"
+check "invoke returns the greeting" "Hello container" "$(sed '1,/^$/d' <<<"$first" | jq -r .message)"
+check "the first answer tells the start: when the process started, its boot and its load" 3 \
+  "$(grep -c -i -E '^x-ff-(started-at: [0-9]{13}|boot-ms: [0-9]+\.[0-9]{2}|load-ms: [0-9]+\.[0-9]{2})$' <<<"$first" || true)"
 check "runs as uid 10001" 10001 "$(docker exec "$prefix-hello" id -u)"
 check "has no pip: removed, with the packages it vendors" "none" \
   "$(docker exec "$prefix-hello" sh -c 'command -v pip pip3; python -c "import pip" 2>/dev/null && echo importable; ls /usr/local/lib/python3.13/ensurepip 2>/dev/null' | paste -sd, - | sed 's/^$/none/')"
@@ -52,7 +55,9 @@ check "root filesystem is read-only" denied \
 check "/tmp is writable" ok "$(docker exec "$prefix-hello" sh -c 'touch /tmp/probe && echo ok')"
 check "user output reaches the container log" 1 "$(docker logs "$prefix-hello" 2>&1 | grep -c 'hello from user code' || true)"
 check "no install at start (no pip activity in logs)" 0 "$(docker logs "$prefix-hello" 2>&1 | grep -ci 'pip' || true)"
-check "speaks runtime protocol 3" 1 "$(docker logs "$prefix-hello" 2>&1 | grep -c '"protocol": 3' || true)"
+check "speaks runtime protocol 4" 1 "$(docker logs "$prefix-hello" 2>&1 | grep -c '"protocol": 4' || true)"
+check "the first call's REPORT ends with the start's Init Duration" 1 \
+  "$(docker logs "$prefix-hello" 2>&1 | grep -c -E $'^REPORT RequestId: .*\tInit Duration: [0-9]+\\.[0-9]{2} ms$' || true)"
 check "gives back the call's log when asked, from its START to its END" 2 \
   "$(curl -s -o /dev/null -D - -X POST -H 'x-ff-log-type: Tail' -H 'x-ff-request-id: smoke-tail' -d '{}' "http://127.0.0.1:$port/invoke" |
     tr -d '\r' | sed -n 's/^x-ff-log-result: //Ip' | base64 -d | grep -c -e '^START RequestId: smoke-tail ' -e '^END RequestId: smoke-tail$' || true)"

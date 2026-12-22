@@ -26,7 +26,7 @@ FF deploys and runs Node.js (TypeScript or JavaScript) and Python functions with
   - each tenant gets its own namespace with a quota, container limits, and a default-deny network policy: its functions reach the internet only once you turn the account's egress on, and never FF's own network, but for the server of customers' databases, on its port, whatever the account's internet access ([ADR 0008](docs/adr/0008-customer-databases.md));
   - the backend uses a least-privilege ServiceAccount, confined to tenant namespaces by an admission policy;
   - every function's code runs as an image in the cluster's registry, which its pods mount read-only at `/var/task` ([ADR 0003](docs/adr/0003-code-delivery.md)): a package's, a zip with its libraries as AWS Lambda takes one (50 MB, 250 MB unpacked), checked entry by entry when it is uploaded; and inline code's, one file of up to 3 MiB, as AWS Lambda's console takes, which the backend makes a one-file package of. An invocation's input may have 6 MB as JSON, as on AWS Lambda.
-- **Runtimes** `ff-runtime-nodejs:24-v3` and `ff-runtime-python:3.13-v3`, runtime protocol 3 ([Node.js](runtimes/nodejs/README.md), [Python](runtimes/python/README.md)):
+- **Runtimes** `ff-runtime-nodejs:24-v4` and `ff-runtime-python:3.13-v4`, runtime protocol 4 ([Node.js](runtimes/nodejs/README.md), [Python](runtimes/python/README.md)):
   - Lambda's `handler(event, context)`, error names, and log lines, with the code's directory as the working directory and the peak memory as `Max Memory Used`;
   - real timeouts;
   - out-of-memory and crashes are handled per invocation, without restarting the container; a replacement that can't load the code again restarts it;
@@ -57,7 +57,7 @@ Nomad is no longer used; its development VM was removed.
 | `BE/` | Backend: functions API, metrics, scaling, and the orchestrator (`src/orchestrator/kubernetes`) |
 | `FE/` | Console (React, Vite, Tailwind) |
 | `admin/` | Admin dashboard for FF's operators (React, Vite, Tailwind): a separate app, behind its own login (P-70) |
-| `runtimes/` | Function runtime images, `nodejs/` and `python/`, runtime protocol 3 |
+| `runtimes/` | Function runtime images, `nodejs/` and `python/`, runtime protocol 4 |
 | `cli/` | The `ff` command (Rust): one binary that works through the API only |
 | `deploy/dev-server/` | FF on its development server, as production runs it, on one machine that other sites share, behind its own proxy, under `dev.ffunc.cloud`: one command installs and updates it |
 | `deploy/data-db/` | The server of customers' databases: PostgreSQL 18 with WAL-G, TLS and SCRAM only, who may log in where, and how to install it ([ADR 0008](docs/adr/0008-customer-databases.md)) |
@@ -78,8 +78,8 @@ You need Docker 24+, Node.js 24.15 or newer, Python 3.11+ (for the Python runtim
 docker compose up -d --wait                 # PostgreSQL (127.0.0.1:5432) + SeaweedFS S3 (127.0.0.1:9003)
 # hack/k8s/data-db-up.sh                    # optional: the server of customers' databases, PostgreSQL 18
 hack/k8s/cluster-up.sh                      # k3d cluster (k3s v1.37.1), RBAC, admission policy, credentials
-runtimes/nodejs/test/container-smoke.sh     # builds ff-runtime-nodejs:24-v3 and checks it
-runtimes/python/tests/container-smoke.sh    # builds ff-runtime-python:3.13-v3 and checks it
+runtimes/nodejs/test/container-smoke.sh     # builds ff-runtime-nodejs:24-v4 and checks it
+runtimes/python/tests/container-smoke.sh    # builds ff-runtime-python:3.13-v4 and checks it
 hack/k8s/load-images.sh                     # imports the runtime images into the cluster
 cp BE/.env.example BE/.env                  # first time only; the defaults match the steps above
 cd BE && npm install && npm run migration:run   # the database schema comes from migrations

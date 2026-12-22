@@ -510,8 +510,8 @@ async function main(): Promise<void> {
     namespacePrefix: 'ff-t-',
     // Another image can be measured against the current one, as the backend would be set.
     runtimeImages: {
-      nodejs: process.env.K8S_RUNTIME_IMAGE_NODEJS ?? 'ff-runtime-nodejs:24-v3',
-      python: process.env.K8S_RUNTIME_IMAGE_PYTHON ?? 'ff-runtime-python:3.13-v3',
+      nodejs: process.env.K8S_RUNTIME_IMAGE_NODEJS ?? 'ff-runtime-nodejs:24-v4',
+      python: process.env.K8S_RUNTIME_IMAGE_PYTHON ?? 'ff-runtime-python:3.13-v4',
     },
     imagePullPolicy: 'IfNotPresent',
     runtimeClass: '',

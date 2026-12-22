@@ -1,5 +1,5 @@
 /**
- * FF Node.js runtime, protocol v3. The main thread serves HTTP and supervises
+ * FF Node.js runtime, protocol v4. The main thread serves HTTP and supervises
  * one worker thread that runs user code (worker.ts):
  *
  *   GET  /healthz   liveness: the main thread is responsive
@@ -9,6 +9,13 @@
  *                   goes in FF's original wrapper (wrapped), for older functions.
  *                   X-FF-Log-Type: Tail asks for the call's last 4 KB of log, answered
  *                   in X-FF-Log-Result; X-FF-Client-Context carries Lambda's ClientContext.
+ *                   A call that comes while the code loads is held until it has loaded.
+ *
+ * The server listens, then the worker loads the code. Every answer to a call the runtime
+ * took says how long the call waited inside it (X-FF-Queued-Ms), and the first says what the
+ * start took: when the process started (X-FF-Started-At, epoch ms), its boot, to listening
+ * (X-FF-Boot-Ms), and its load, from listening to the code loaded (X-FF-Load-Ms). The first
+ * call's REPORT line ends with their sum, as Lambda's "Init Duration".
  *
  * A timeout, out-of-memory, or crash terminates the worker and starts a fresh
  * one, so even CPU-bound infinite loops are stopped and probes keep answering.
@@ -128,7 +135,9 @@ interface Invocation {
   /** The worker's streams whose end-of-call marker came: END waits for both, OUTPUT_WAIT_MS at most. */
   outputEnded?: Set<'stdout' | 'stderr'>;
   outputTimer?: NodeJS.Timeout;
-  /** Answers 429 if the call is still queued after maxQueueWaitMs. */
+  /** When the runtime took it, on performance.now()'s clock. */
+  arrivedAt: number;
+  /** Answers 429 if the call is still queued maxQueueWaitMs after the code loaded, or after it came if later. */
   queueTimer?: NodeJS.Timeout;
   /** The call's log, kept while it runs when the caller asked for its tail. */
   tail?: LogTail;
@@ -150,6 +159,22 @@ let nextId = 1;
 let shuttingDown = false;
 /** The current worker's stdout, forwarded by this thread: the runtime's own lines start a line of their own. */
 let stdoutRelay: OutputRelay | undefined;
+
+/**
+ * The runtime's start, on performance.now()'s clock, which starts with this process (performance.timeOrigin): when the
+ * server listened, and when the code's first load ended, loaded or failed. The first answer to a call tells them, and
+ * the first call's REPORT their sum.
+ */
+const start: { listeningAt?: number; loadEndedAt?: number; told: boolean; reported: boolean } = { told: false, reported: false };
+
+/** The start's times once its first load has ended: the process's start, its boot (to listening) and its load (from listening). */
+function startTimes(): { startedAt: number; bootMs: number; loadMs: number } | undefined {
+  if (start.listeningAt === undefined || start.loadEndedAt === undefined) return undefined;
+  return { startedAt: Math.round(performance.timeOrigin), bootMs: start.listeningAt, loadMs: Math.max(0, start.loadEndedAt - start.listeningAt) };
+}
+
+/** As the headers write it, so that the log line and the answer agree. */
+const twoDecimals = (ms: number): number => Number(ms.toFixed(2));
 
 /** One of the runtime's own lines, after any line the user's output left open; the call running's log keeps it. */
 function line(text: string): void {
@@ -190,8 +215,20 @@ function sendJson(res: http.ServerResponse, status: number, value: unknown, head
   send(res, status, JSON.stringify(value), headers);
 }
 
+/** What every answer to a call the runtime took says: how long it waited inside the runtime; the first one, the start's times. */
+function waitHeaders(inv: Invocation): Record<string, string> {
+  const waitedMs = (inv.startedAt ?? performance.now()) - inv.arrivedAt;
+  const times = start.told ? undefined : startTimes();
+  if (times) start.told = true;
+  return {
+    'x-ff-queued-ms': waitedMs.toFixed(2),
+    ...(times ? { 'x-ff-started-at': String(times.startedAt), 'x-ff-boot-ms': times.bootMs.toFixed(2), 'x-ff-load-ms': times.loadMs.toFixed(2) } : {}),
+  };
+}
+
 function invocationHeaders(inv: Invocation): Record<string, string> {
   return {
+    ...waitHeaders(inv),
     'x-ff-request-id': inv.requestId,
     'x-ff-duration-ms': (inv.durationMs ?? 0).toFixed(2),
     'x-ff-max-memory-used-mb': String(maxMemoryUsedMb()),
@@ -204,8 +241,8 @@ function respondError(inv: Invocation, status: number, error: FunctionError): vo
 }
 
 /** A call refused before it ran, as the header says, so that the caller may send it to another instance: the backend does. */
-function refuseNotRun(res: http.ServerResponse): void {
-  sendJson(res, 503, { errorType: 'ServiceUnavailableException', errorMessage: 'Runtime is shutting down' }, { 'x-ff-not-run': 'shutting-down' });
+function refuseNotRun(res: http.ServerResponse, headers: Record<string, string> = {}): void {
+  sendJson(res, 503, { errorType: 'ServiceUnavailableException', errorMessage: 'Runtime is shutting down' }, { ...headers, 'x-ff-not-run': 'shutting-down' });
 }
 
 function startWorker(): void {
@@ -265,6 +302,7 @@ function replaceWorker(): void {
  */
 function fail(error: FunctionError): void {
   clearTimeout(initTimer);
+  if (!everReady) start.loadEndedAt ??= performance.now();
   state = 'failed';
   initError = error;
   log({ level: 'error', msg: 'function initialization failed', ...error });
@@ -287,9 +325,19 @@ function fail(error: FunctionError): void {
 function onMessage(message: WorkerMessage): void {
   if (message.type === 'ready') {
     clearTimeout(initTimer);
+    const first = !everReady;
+    if (first) start.loadEndedAt = performance.now();
     state = 'ready';
     everReady = true;
-    log({ level: 'info', msg: 'function initialized', handler: workerConfig.handler });
+    const times = first ? startTimes() : undefined;
+    log({
+      level: 'info',
+      msg: 'function initialized',
+      handler: workerConfig.handler,
+      ...(times ? { startedAt: times.startedAt, bootMs: twoDecimals(times.bootMs), loadMs: twoDecimals(times.loadMs) } : {}),
+    });
+    // The calls that came during the load: their wait for their turn starts now.
+    for (const waiting of queue) waiting.queueTimer ??= queueClock(waiting);
     dispatch();
   } else if (message.type === 'init_error') {
     fail({ errorType: message.errorType, errorMessage: message.errorMessage });
@@ -374,11 +422,15 @@ function finish(inv: Invocation): void {
   if (inv.timer) clearTimeout(inv.timer);
   clearTimeout(inv.outputTimer);
   inv.durationMs = inv.startedAt === undefined ? 0 : (inv.endedAt ?? performance.now()) - inv.startedAt;
+  // The first call to run reports the start too, as Lambda's first call after its init phase: the process's start to the code loaded.
+  const init = start.reported ? undefined : startTimes();
+  if (init) start.reported = true;
   line(`END RequestId: ${inv.requestId}`);
   line(
     `REPORT RequestId: ${inv.requestId}\tDuration: ${inv.durationMs.toFixed(2)} ms\t` +
       `Billed Duration: ${Math.ceil(inv.durationMs)} ms\tMemory Size: ${memoryLimitMb} MB\t` +
-      `Max Memory Used: ${maxMemoryUsedMb()} MB`,
+      `Max Memory Used: ${maxMemoryUsedMb()} MB` +
+      (init ? `\tInit Duration: ${(init.bootMs + init.loadMs).toFixed(2)} ms` : ''),
   );
   // Its log ends with its REPORT: what comes after is no call's, or the next one's.
   if (current === inv) current = undefined;
@@ -495,12 +547,14 @@ async function acceptInvocation(req: http.IncomingMessage, res: http.ServerRespo
     refuseNotRun(res);
     return;
   }
-  if (queue.length >= maxQueue) {
+  // One call running, or held for the load, and maxQueue waiting behind it.
+  if (queue.length + (current ? 1 : 0) > maxQueue) {
     sendJson(res, 429, { errorType: 'TooManyRequestsException', errorMessage: 'Rate exceeded' });
     return;
   }
   const inv: Invocation = {
     id: nextId++,
+    arrivedAt: performance.now(),
     requestId: headerOf(req.headers['x-ff-request-id']) || randomUUID(),
     traceId: traceIdOf(headerOf(req.headers['x-ff-trace-id'])),
     res,
@@ -511,9 +565,15 @@ async function acceptInvocation(req: http.IncomingMessage, res: http.ServerRespo
         ? { body, headers: flattenHeaders(req.headers), method: req.method ?? 'POST', query: Object.fromEntries(url.searchParams), path: url.pathname }
         : body,
   };
-  inv.queueTimer = setTimeout(() => expireQueued(inv), maxQueueWaitMs);
   queue.push(inv);
+  // A call that comes while the code loads is held for the load: its wait for its turn starts once the code has loaded.
+  if (state === 'ready') inv.queueTimer = queueClock(inv);
   dispatch();
+}
+
+/** The wait for its turn a call is allowed: maxQueueWaitMs, from now. */
+function queueClock(inv: Invocation): NodeJS.Timeout {
+  return setTimeout(() => expireQueued(inv), maxQueueWaitMs);
 }
 
 /** A call that waited maxQueueWaitMs without the instance becoming free: 429, as on Lambda. */
@@ -521,10 +581,12 @@ function expireQueued(inv: Invocation): void {
   const index = queue.indexOf(inv);
   if (index === -1) return; // it started, or was answered
   queue.splice(index, 1);
-  sendJson(inv.res, 429, {
-    errorType: 'TooManyRequestsException',
-    errorMessage: `Rate exceeded: no instance was free within ${(maxQueueWaitMs / 1000).toFixed(2)} seconds`,
-  });
+  sendJson(
+    inv.res,
+    429,
+    { errorType: 'TooManyRequestsException', errorMessage: `Rate exceeded: no instance was free within ${(maxQueueWaitMs / 1000).toFixed(2)} seconds` },
+    waitHeaders(inv),
+  );
 }
 
 const server = http.createServer((req, res) => {
@@ -577,7 +639,7 @@ function shutdown(signal: string): void {
   log({ level: 'info', msg: 'shutting down; draining invocations', signal, inFlight: Number(Boolean(current)), queued: queue.length });
   for (const inv of queue.splice(0)) {
     clearTimeout(inv.queueTimer);
-    refuseNotRun(inv.res);
+    refuseNotRun(inv.res, waitHeaders(inv));
   }
   // net.Server's close, which stops accepting connections: http.Server's would also close those that are idle.
   net.Server.prototype.close.call(server);
@@ -593,8 +655,9 @@ function exitIfDrained(): void {
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
 
-startWorker();
+// The server listens, then the worker loads the code: the start's boot ends where its load begins.
 server.listen(port, () => {
+  start.listeningAt = performance.now();
   log({
     level: 'info',
     msg: 'runtime listening',
@@ -604,7 +667,8 @@ server.listen(port, () => {
     memoryLimitMb,
     heapLimitMb: heapLimits.maxOldGenerationSizeMb + heapLimits.maxYoungGenerationSizeMb,
     handler: workerConfig.handler,
-    protocol: 3,
+    protocol: 4,
     eventFormat,
   });
+  startWorker();
 });

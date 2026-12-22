@@ -145,7 +145,7 @@ async function reachesTheStoreFrom(labels: Record<string, string>): Promise<bool
       containers: [
         {
           name: 'probe',
-          image: 'ff-runtime-nodejs:24-v3',
+          image: 'ff-runtime-nodejs:24-v4',
           imagePullPolicy: 'IfNotPresent',
           command: ['node', '-e', storeProbe],
           resources: { requests: { cpu: '10m', memory: '32Mi' }, limits: { memory: '64Mi' } },

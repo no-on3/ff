@@ -1,6 +1,6 @@
 /**
  * Messages between the HTTP main thread (main.ts) and the worker thread that
- * hosts user code (worker.ts). Runtime protocol v3.
+ * hosts user code (worker.ts). Runtime protocol v4.
  */
 
 /**

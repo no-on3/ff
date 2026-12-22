@@ -459,7 +459,7 @@
 <section id="runtime">
   <div class="wrap">
     <h2>Inside the runtime</h2>
-    <p class="lead">Every function pod runs one of two images, <code>ff-runtime-nodejs:24-v3</code> or <code>ff-runtime-python:3.13-v3</code>, which speak the same protocol (version 2). Your code never runs in the main process: Node.js uses a worker thread with V8 heap limits, and Python a separate worker process with a memory budget. The main process therefore keeps answering probes, enforces the timeout, and replaces the worker after a timeout, an out-of-memory error, or a crash, without restarting the container. If that replacement can't load code that loaded before, the environment is broken, so the runtime exits and Kubernetes restarts the container. Your code runs in <code>/var/task</code>, as on Lambda.</p>
+    <p class="lead">Every function pod runs one of two images, <code>ff-runtime-nodejs:24-v4</code> or <code>ff-runtime-python:3.13-v4</code>, which speak the same protocol (version 4). Your code never runs in the main process: Node.js uses a worker thread with V8 heap limits, and Python a separate worker process with a memory budget. The main process therefore keeps answering probes, enforces the timeout, and replaces the worker after a timeout, an out-of-memory error, or a crash, without restarting the container. If that replacement can't load code that loaded before, the environment is broken, so the runtime exits and Kubernetes restarts the container. Your code runs in <code>/var/task</code>, as on Lambda.</p>
     <div class="grid2">
       <div class="card pad scrollx"><div id="runtimeDiagram"></div></div>
       <div class="card pad">
@@ -673,7 +673,7 @@ const mDeployment = (p, replicas) => ({ apiVersion: 'apps/v1', kind: 'Deployment
     template: { metadata: { labels: FN_LABELS, annotations: { 'ff.dev/code-sha256': p.codeHash } },
       spec: { automountServiceAccountToken: false, enableServiceLinks: false, terminationGracePeriodSeconds: 15,
         securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: { type: 'RuntimeDefault' } },
-        containers: [{ name: 'function', image: 'ff-runtime-nodejs:24-v3', imagePullPolicy: 'IfNotPresent', ports: [{ name: 'http', containerPort: 8080, protocol: 'TCP' }],
+        containers: [{ name: 'function', image: 'ff-runtime-nodejs:24-v4', imagePullPolicy: 'IfNotPresent', ports: [{ name: 'http', containerPort: 8080, protocol: 'TCP' }],
           env: [{ name: 'FUNCTION_NAME', value: 'hello' }, { name: 'FUNCTION_VERSION', value: '$LATEST' }, { name: 'FUNCTION_MEMORY_LIMIT', value: '128' }, { name: 'FUNCTION_TIMEOUT', value: '5000' }, { name: 'FF_MAX_QUEUE_WAIT_MS', value: '5000' }, { name: 'LAMBDA_TASK_ROOT', value: '/var/task' }, { name: 'FF_HANDLER', value: 'function.handler' }, { name: 'FF_EVENT_FORMAT', value: 'lambda' }, { name: 'PORT', value: '8080' }, { name: 'TZ', value: 'UTC' }],
           resources: { requests: { cpu: '100m', memory: '128Mi' }, limits: { cpu: '100m', memory: '128Mi' } },
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ['ALL'] } },
@@ -863,7 +863,7 @@ const SCENARIOS = [
         code: 'Kubernetes controllers and kubelet', hl: ['pod-box'],
         set: { [K + '.Pod']: 'ContainerCreating' } },
       { from: 'node', to: 'reg', kind: 'req', label: 'pull ' + REPO + '@' + shortDigest(PKG_V1), title: 'The node pulls the code image, once',
-        text: 'containerd pulls it by digest from ff-dev-registry:5000, over the node\'s own network, which no tenant policy covers: the manifest, the configuration, and the ' + PKG_V1.layer + '-byte layer. Its pull policy is IfNotPresent, so the node keeps the image: the next pods of this version there, a cold start\'s among them, don\'t pull it again. kubelet mounts it read-only at /var/task, in the container whose root is the runtime\'s image, ff-runtime-nodejs:24-v3; /tmp stays the only place the pod can write.',
+        text: 'containerd pulls it by digest from ff-dev-registry:5000, over the node\'s own network, which no tenant policy covers: the manifest, the configuration, and the ' + PKG_V1.layer + '-byte layer. Its pull policy is IfNotPresent, so the node keeps the image: the next pods of this version there, a cold start\'s among them, don\'t pull it again. kubelet mounts it read-only at /var/task, in the container whose root is the runtime\'s image, ff-runtime-nodejs:24-v4; /tmp stays the only place the pod can write.',
         code: 'containerd and kubelet · manifests.ts deploymentManifest() (the code volume)', hl: ['pod-box'],
         msg: [{ kind: 'http', first: 'GET /v2/' + REPO + '/manifests/' + PKG_V1.digest + ' HTTP/1.1', headers: { host: 'ff-dev-registry:5000', accept: 'application/vnd.oci.image.manifest.v1+json, …' } },
           { kind: 'http', first: 'HTTP/1.1 200 OK', headers: { 'content-type': 'application/vnd.oci.image.manifest.v1+json', 'docker-content-digest': PKG_V1.digest }, body: IMAGE_MANIFEST(PKG_V1) },

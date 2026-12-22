@@ -6,6 +6,7 @@ Run from runtimes/python:  python3 -m unittest discover -s tests -v
 import base64
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -493,18 +494,40 @@ class CallsDuringTheLoad(RuntimeTest):
         output = rt.logs()
         self.assertLess(output.index("function initialized"), output.index("START RequestId:"), output)
 
-    def test_counts_the_load_in_the_limit_of_a_call_waiting_behind_the_first_from_its_arrival(self):
+    def test_starts_the_limit_of_a_call_waiting_behind_the_first_once_the_code_has_loaded(self):
         rt = self.loading(FF_MAX_QUEUE_WAIT_MS="300")
 
         with ThreadPoolExecutor(2) as pool:
             results = list(pool.map(lambda n: rt.invoke({"n": n}), [1, 2]))
 
-        self.assertEqual(sorted(r.status for r in results), [200, 429])
-        throttled = next(r for r in results if r.status == 429)
-        self.assertEqual(
-            throttled.json,
-            {"errorType": "TooManyRequestsException", "errorMessage": "Rate exceeded: no instance was free within 0.30 seconds"},
-        )
+        self.assertEqual(sorted((r.status, r.json["event"]["n"]) for r in results), [(200, 1), (200, 2)])
+
+    def test_tells_on_its_first_answer_what_its_start_took_and_on_every_answer_how_long_the_call_waited_in_it(self):
+        before = time.time() * 1000
+        rt = self.loading(FF_MAX_QUEUE_WAIT_MS="5000")
+
+        first = rt.invoke({"n": 1})
+        second = rt.invoke({"n": 2})
+
+        started_at = int(first.headers["x-ff-started-at"])
+        boot_ms, load_ms = float(first.headers["x-ff-boot-ms"]), float(first.headers["x-ff-load-ms"])
+        self.assertTrue(before - 10_000 < started_at <= before + 1000, started_at)
+        self.assertTrue(0 < boot_ms < 10_000, boot_ms)
+        self.assertTrue(790 <= load_ms < 10_000, load_ms)  # the code's 800 ms, the worker's own start before them
+        self.assertGreaterEqual(float(first.headers["x-ff-queued-ms"]), 500)  # it waited for the load
+        self.assertNotIn("x-ff-started-at", second.headers)
+        self.assertLess(float(second.headers["x-ff-queued-ms"]), 250)
+
+        # The same times in the start's log line; their sum at the end of the first call's REPORT, as Lambda's Init Duration.
+        self.assertEqual([line["protocol"] for line in rt.log_lines("runtime listening")], [4])
+        [initialized] = rt.log_lines("function initialized")
+        self.assertEqual([initialized["startedAt"], initialized["bootMs"], initialized["loadMs"]], [started_at, boot_ms, load_ms])
+        reports = [line for line in rt.logs().splitlines() if line.startswith("REPORT RequestId: ")]
+        self.assertEqual(len(reports), 2)
+        init = re.search(r"\tMax Memory Used: \d+ MB\tInit Duration: ([\d.]+) ms$", reports[0])
+        self.assertIsNotNone(init, reports[0])
+        self.assertAlmostEqual(float(init[1]), boot_ms + load_ms, delta=0.02)
+        self.assertRegex(reports[1], r"\tMax Memory Used: \d+ MB$")
 
     def test_admits_one_call_and_ff_max_queue_waiting_while_the_code_loads_and_answers_429_past_them(self):
         rt = self.loading(FF_MAX_QUEUE="2", FF_MAX_QUEUE_WAIT_MS="5000")
@@ -526,6 +549,11 @@ class CallsDuringTheLoad(RuntimeTest):
         for res in results:
             self.assertFunctionError(res, 500, "Runtime.ImportModuleError", r"^Unable to import module 'function': boom after loading a while$")
             self.assertEqual(res.json, failed.json["error"])
+            self.assertGreaterEqual(float(res.headers["x-ff-queued-ms"]), 500)  # it waited for the load
+        # One answer tells the start, its load up to the failure.
+        told = [res for res in results if "x-ff-load-ms" in res.headers]
+        self.assertEqual(len(told), 1)
+        self.assertGreaterEqual(float(told[0].headers["x-ff-load-ms"]), 790)
 
     def test_answers_a_call_waiting_for_a_load_that_outlasts_the_start_up_limit_with_sandbox_timedout(self):
         rt = self.loading(FF_TEST_INIT_MS="3000", FF_INIT_TIMEOUT_MS="500", FF_MAX_QUEUE_WAIT_MS="5000")
@@ -578,6 +606,7 @@ class RequestValidation(RuntimeTest):
             throttled.json,
             {"errorType": "TooManyRequestsException", "errorMessage": "Rate exceeded: no instance was free within 0.10 seconds"},
         )
+        self.assertGreaterEqual(float(throttled.headers["x-ff-queued-ms"]), 95)
 
     def test_lets_a_call_wait_at_most_one_function_timeout_by_default(self):
         rt = self.start("slow-echo", FUNCTION_TIMEOUT="300")  # each call takes 200 ms
@@ -791,7 +820,8 @@ class WhatLambdasCallerAsksFor(RuntimeTest):
         # Each stream's lines come whole, in either stream's order, through pipes of their own; the line left open last.
         self.assertEqual(sorted(lines[1:4]), ["req-tail: error 1", "req-tail: line 1", "req-tail: line 2"])
         self.assertEqual(lines[4:6], ["req-tail: left open", "END RequestId: req-tail"])
-        self.assertRegex(lines[6], r"^REPORT RequestId: req-tail\tDuration: [\d.]+ ms\t.*\tMax Memory Used: \d+ MB$")
+        # The runtime's first call: its REPORT ends with the start's Init Duration.
+        self.assertRegex(lines[6], r"^REPORT RequestId: req-tail\tDuration: [\d.]+ ms\t.*\tMax Memory Used: \d+ MB\tInit Duration: [\d.]+ ms$")
         self.assertEqual(lines[7:], [""])
         self.assertNotIn("x-ff-log-result", not_asked.headers)
 

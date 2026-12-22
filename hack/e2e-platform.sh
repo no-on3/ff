@@ -77,7 +77,7 @@ for app in console:FE admin:admin; do
     --build-arg VITE_OIDC_AUTHORITY="https://login.ff.test:$https_port/realms/ff" "$FF_REPO_ROOT/${app#*:}" >/dev/null
 done
 docker build -q -t ff-edge:e2e "$FF_REPO_ROOT/deploy/edge" >/dev/null
-docker image inspect ff-runtime-nodejs:24-v3 >/dev/null 2>&1 || docker build -q -t ff-runtime-nodejs:24-v3 "$FF_REPO_ROOT/runtimes/nodejs" >/dev/null
+docker image inspect ff-runtime-nodejs:24-v4 >/dev/null 2>&1 || docker build -q -t ff-runtime-nodejs:24-v4 "$FF_REPO_ROOT/runtimes/nodejs" >/dev/null
 # The code registry's image, as the platform pins it; from ghcr.io, without the caller's Docker logins, which it may refuse.
 zot_image="$(sed -n 's/^ *image: \(.*zot.*\)$/\1/p' "$FF_REPO_ROOT/deploy/k8s/platform/70-code-registry.yaml")"
 mkdir -p "$work/docker" && echo '{}' >"$work/docker/config.json"
@@ -118,7 +118,7 @@ kubectl -n kube-system rollout status deployment/coredns --timeout=180s >/dev/nu
 # Imported, then asked for on the node: k3d's import can fail a node's and exit 0 all the same, and the migrations'
 # pod would then wait on an image no registry has. What failed, on load-images.sh's error output.
 FF_CLUSTER_NAME="$cluster" "$FF_REPO_ROOT/hack/k8s/load-images.sh" ff-backend:e2e ff-console:e2e ff-admin:e2e \
-  ff-edge:e2e ff-runtime-nodejs:24-v3 "$zot_image" >/dev/null || fail "the images could not be imported into $cluster's node"
+  ff-edge:e2e ff-runtime-nodejs:24-v4 "$zot_image" >/dev/null || fail "the images could not be imported into $cluster's node"
 echo "  $cluster: k3s ${FF_K3S_IMAGE#*:}, the images imported"
 
 section "outside the cluster: PostgreSQL, S3, Mailpit"
@@ -486,7 +486,7 @@ check "the domain reaches the site over HTTPS through the edge, its certificate 
 
 section "who reaches whom inside the cluster"
 kubectl create namespace e2e-probe >/dev/null
-kubectl -n e2e-probe run probe --image=ff-runtime-nodejs:24-v3 --image-pull-policy=Never --restart=Never --command -- node -e '
+kubectl -n e2e-probe run probe --image=ff-runtime-nodejs:24-v4 --image-pull-policy=Never --restart=Never --command -- node -e '
 const net = require("node:net");
 const targets = { edge: ["ff-edge.ff-edge.svc", 443], backend: ["ff-backend.ff-system.svc", 80], urls: ["ff-backend.ff-system.svc", 3001], keycloak: ["keycloak.ff-system.svc", 8080],
   console: ["ff-console.ff-system.svc", 80], registry: ["ff-code-registry.ff-system.svc", 5000], buckets: ["10.43.0.251", 3002], queues: ["10.43.0.251", 3003],

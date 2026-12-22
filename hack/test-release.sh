@@ -60,9 +60,9 @@ check "the password never printed" false "$(grep -F "$password" "$work/out" >/de
 
 section "with the runtime images' archives"
 # A manifest as hack/runtime-images.sh writes it, its archives stand-ins.
-archive="images/ff-runtime-python-3.13-v3-ff-$version.tar.gz"
+archive="images/ff-runtime-python-3.13-v4-ff-$version.tar.gz"
 manifest="$(jq -cn --arg archive "$archive" \
-  '{python: {image: "ghcr.io/ff/ff-runtime-python", tag: "3.13-v3-ff-0", digest: "sha256:\("0" * 64)", archive: $archive}}')"
+  '{python: {image: "ghcr.io/ff/ff-runtime-python", tag: "3.13-v4-ff-0", digest: "sha256:\("0" * 64)", archive: $archive}}')"
 images() { builds && mkdir "$work/dist/images" && printf 'stand-in for an image\n' >"$work/dist/$archive"; }
 images
 check "the archive signed with the builds" \

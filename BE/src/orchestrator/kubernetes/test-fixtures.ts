@@ -11,7 +11,7 @@ export const settings = (overrides: Partial<KubernetesSettings> = {}): Kubernete
   caFile: '',
   invokeMode: 'proxy',
   namespacePrefix: 'ff-t-',
-  runtimeImages: { nodejs: 'ff-runtime-nodejs:24-v3', python: 'ff-runtime-python:3.13-v3' },
+  runtimeImages: { nodejs: 'ff-runtime-nodejs:24-v4', python: 'ff-runtime-python:3.13-v4' },
   imagePullPolicy: 'IfNotPresent',
   runtimeClass: '',
   readyTimeoutSeconds: 5,

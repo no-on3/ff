@@ -1,11 +1,11 @@
-# FF function runtime for Python (runtime protocol v3).
-# Build:  docker build -t ff-runtime-python:3.13-v3 runtimes/python
+# FF function runtime for Python (runtime protocol v4).
+# Build:  docker build -t ff-runtime-python:3.13-v4 runtimes/python
 # The runtime uses only the standard library, and nothing is installed when a
 # function starts: functions ship their dependencies in their package, as on
 # AWS Lambda. Debian (glibc), so manylinux wheels built for Lambda work.
 FROM python:3.13-slim
 LABEL org.opencontainers.image.title="ff-runtime-python" \
-      org.opencontainers.image.description="FF function runtime for Python, protocol v3"
+      org.opencontainers.image.description="FF function runtime for Python, protocol v4"
 # Debian's fixes published since the image: every package upgraded from Debian's archive at each build, which the
 # image scan (hack/ci.sh) checks.
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -qq && rm -rf /var/lib/apt/lists/*

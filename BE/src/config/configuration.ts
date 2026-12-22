@@ -453,8 +453,8 @@ const appShape = {
   K8S_CA_FILE: text(`${IN_CLUSTER_SECRETS}/ca.crt`),
   K8S_INVOKE_MODE: z.preprocess(prepare(undefined), oneOf(['direct', 'proxy']).optional()),
   K8S_NAMESPACE_PREFIX: text('ff-t-', namespacePrefix),
-  K8S_RUNTIME_IMAGE_NODEJS: text('ff-runtime-nodejs:24-v3', imageReference),
-  K8S_RUNTIME_IMAGE_PYTHON: text('ff-runtime-python:3.13-v3', imageReference),
+  K8S_RUNTIME_IMAGE_NODEJS: text('ff-runtime-nodejs:24-v4', imageReference),
+  K8S_RUNTIME_IMAGE_PYTHON: text('ff-runtime-python:3.13-v4', imageReference),
   K8S_IMAGE_PULL_POLICY: oneOf(['IfNotPresent', 'Always', 'Never'], 'IfNotPresent'),
   // The sandbox customers' code runs in (gvisor); production requires one, unless K8S_ALLOW_UNSANDBOXED says otherwise.
   K8S_RUNTIME_CLASS: optionalText(dnsSubdomain),
@@ -687,7 +687,7 @@ function appRules(env: AppEnv): string[] {
     const protocol = /:[^/:]*-v([12])$/.exec(image)?.[1];
     if (protocol) {
       problems.push(
-        `${name} names a runtime of protocol ${protocol} (${image}), which gives functions FF's original event: they now get AWS Lambda's, which takes protocol 3 (-v3)`,
+        `${name} names a runtime of protocol ${protocol} (${image}), which gives functions FF's original event: they now get AWS Lambda's, which takes protocol 3 or later (-v3, -v4)`,
       );
     }
   }

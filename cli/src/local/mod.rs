@@ -37,8 +37,8 @@ use crate::error::{Error, Kind};
 
 /// The repository's runtime images, as `docker build` tags them from `runtimes/`: those a build without a release's
 /// manifest runs (`images`), the protocol this CLI speaks theirs.
-pub const NODEJS_IMAGE: &str = "ff-runtime-nodejs:24-v3";
-pub const PYTHON_IMAGE: &str = "ff-runtime-python:3.13-v3";
+pub const NODEJS_IMAGE: &str = "ff-runtime-nodejs:24-v4";
+pub const PYTHON_IMAGE: &str = "ff-runtime-python:3.13-v4";
 /// The runtime's port inside its container.
 const RUNTIME_PORT: u16 = 8080;
 /// The runtime's uid in production, which owns nothing in the image.
@@ -515,7 +515,7 @@ mod tests {
              --publish 127.0.0.1::8080 --env FUNCTION_NAME=hello --env FUNCTION_VERSION=$LATEST --env FUNCTION_MEMORY_LIMIT=128 \
              --env FUNCTION_TIMEOUT=5000 --env FF_MAX_QUEUE_WAIT_MS=5000 --env LAMBDA_TASK_ROOT=/var/task \
              --env FF_HANDLER=function.handler --env FF_EVENT_FORMAT=lambda --env PORT=8080 --env TZ=UTC \
-             --volume /home/me/hello.py:/var/task/function.py:ro ff-runtime-python:3.13-v3"
+             --volume /home/me/hello.py:/var/task/function.py:ro ff-runtime-python:3.13-v4"
         );
     }
 

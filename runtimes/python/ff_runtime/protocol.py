@@ -1,5 +1,5 @@
 """Shared by main.py and worker.py: settings, limits, logging, and the messages
-between the two processes. Runtime protocol v3.
+between the two processes. Runtime protocol v4.
 
 Messages are JSON arrays sent over a socket pair, each prefixed by its length
 as a 4-byte big-endian integer:
@@ -92,6 +92,20 @@ def lambda_trace_header(trace_id):
     """_X_AMZN_TRACE_ID for a call in the trace, as Lambda sets it for a call X-Ray doesn't sample: the trace's Root, a
     Parent of the call's own, and Sampled=0. The AWS SDKs pass the whole of it on in X-Amzn-Trace-Id."""
     return f"Root={trace_id};Parent={secrets.token_hex(8)};Sampled=0"
+
+
+def process_age_s():
+    """How long ago this process started, from its start in /proc/self/stat, in clock ticks since the boot, against the
+    clock since the boot now: the interpreter's own start included, which a clock read in this module would miss. In a
+    pod that is the container's start, under gVisor too, which counts both from its sandbox's start. None where /proc
+    says nothing."""
+    try:
+        with open("/proc/self/stat", encoding="ascii") as stat:
+            # Field 22, starttime; the name in brackets, field 2, may hold spaces, so the count starts after it, at field 3.
+            ticks = int(stat.read().rsplit(")", 1)[1].split()[19])
+        return max(0.0, time.clock_gettime(time.CLOCK_BOOTTIME) - ticks / os.sysconf("SC_CLK_TCK"))
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 def proc_status_kb(field, pid="self"):
