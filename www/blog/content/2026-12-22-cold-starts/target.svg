@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 138" class="cst" role="img" aria-labelledby="cst-title cst-desc">
+  <title id="cst-title">The target against the first measurements</title>
+  <desc id="cst-desc">At the median, a cold start took 7.1 seconds and the target is under 2 seconds. At the 95th percentile it took 8.1 seconds and the target is under 3 seconds. Five seconds have to go in both cases.</desc>
+  <style>
+    .cst text{font-family:var(--font-sans,ui-sans-serif,system-ui,sans-serif);font-size:12.5px;fill:#111a4a}
+    .cst .cst-note{font-size:11px;fill:#6b6e77}
+    .cst .cst-value{font-weight:600;font-variant-numeric:tabular-nums}
+    .cst .cst-goal{font-size:12px;font-weight:600;fill:#167e6c}
+    .cst-grid{fill:none;stroke:#eeeff2}
+    .cst-axis{fill:none;stroke:#cfd1d7}
+    .cst-band{fill:#e2f2ec}
+    .cst-gap{fill:none;stroke:#6b6e77;stroke-width:1.25}
+    .cst-head{fill:#6b6e77}
+    .cst-dot{fill:#ec652b}
+  </style>
+  <path class="cst-grid" d="M139 22V110M170 22V110M201 22V110M232 22V110M263 22V110M294 22V110M325 22V110M356 22V110"/>
+  <path class="cst-axis" d="M108 22V110H372"/>
+  <text class="cst-note" x="108" y="14">Target</text>
+  <text class="cst-note" x="396" y="14" text-anchor="end">When we started</text>
+  <text x="4" y="48.5">Median</text>
+  <rect class="cst-band" x="108.5" y="33" width="61.5" height="22" rx="4"/>
+  <text class="cst-goal" x="139.5" y="48.2" text-anchor="middle">under 2 s</text>
+  <path class="cst-gap" d="M317 44H179"/><path class="cst-head" d="M173 44l7-3.5v7z"/>
+  <text class="cst-note" x="245" y="38" text-anchor="middle">5 s to remove</text>
+  <circle class="cst-dot" cx="326.8" cy="44" r="5"/>
+  <text class="cst-value" x="336" y="48.5">7.1 s</text>
+  <text x="4" y="92.5">95th percentile</text>
+  <rect class="cst-band" x="108.5" y="77" width="92.5" height="22" rx="4"/>
+  <text class="cst-goal" x="155" y="92.2" text-anchor="middle">under 3 s</text>
+  <path class="cst-gap" d="M348 88H210"/><path class="cst-head" d="M204 88l7-3.5v7z"/>
+  <text class="cst-note" x="276" y="82" text-anchor="middle">5 s to remove</text>
+  <circle class="cst-dot" cx="358.2" cy="88" r="5"/>
+  <text class="cst-value" x="367.5" y="92.5">8.1 s</text>
+  <text class="cst-note" x="108" y="126" text-anchor="middle">0</text>
+  <text class="cst-note" x="139" y="126" text-anchor="middle">1</text>
+  <text class="cst-note" x="170" y="126" text-anchor="middle">2</text>
+  <text class="cst-note" x="201" y="126" text-anchor="middle">3</text>
+  <text class="cst-note" x="232" y="126" text-anchor="middle">4</text>
+  <text class="cst-note" x="263" y="126" text-anchor="middle">5</text>
+  <text class="cst-note" x="294" y="126" text-anchor="middle">6</text>
+  <text class="cst-note" x="325" y="126" text-anchor="middle">7</text>
+  <text class="cst-note" x="356" y="126" text-anchor="middle">8 s</text>
+</svg>
