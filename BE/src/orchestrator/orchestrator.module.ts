@@ -48,8 +48,9 @@ const KUBE_API = Symbol('KUBE_API');
     },
     {
       provide: ORCHESTRATOR,
-      inject: [KUBERNETES_SETTINGS, KUBE_API],
-      useFactory: (settings: KubernetesSettings, api: KubeApi): Orchestrator => new KubernetesOrchestrator(settings, api),
+      inject: [KUBERNETES_SETTINGS, KUBE_API, PodView],
+      // Its waits end as the view sees the pods get there, and fall back to reading the Deployment while it can't.
+      useFactory: (settings: KubernetesSettings, api: KubeApi, view: PodView): Orchestrator => new KubernetesOrchestrator(settings, api, { view }),
     },
   ],
   exports: [ORCHESTRATOR],

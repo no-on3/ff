@@ -128,6 +128,37 @@ describe('PodView', () => {
     expect(versionTold).toBe(false);
   });
 
+  it("marks each change to a workload's pods, tells a wait at once of a change since the mark it gives, and says whether it was told or its time ran out", async () => {
+    const api = new WatchingApi([listAnswer('10', [k8sPod('fn-a')])]);
+    ({ view } = await started(api));
+    const before = view.mark(NS, LATEST);
+    const otherBefore = view.mark(NS, V3);
+
+    api.send(watchLine('MODIFIED', k8sPod('fn-a', { phase: 'Running' })));
+    await until(() => view!.podsOf(NS, LATEST)[0]?.phase === 'Running', 'the change');
+
+    expect(view.mark(NS, LATEST)).toBeGreaterThan(before);
+    expect(view.mark(NS, V3)).toBe(otherBefore);
+    // A change since the mark: told at once, however long it would wait.
+    const at = Date.now();
+    expect(await view.nextChange(NS, LATEST, 10_000, { since: before })).toBe(true);
+    expect(Date.now() - at).toBeLessThan(100);
+    // None since: its time runs out.
+    expect(await view.nextChange(NS, LATEST, 30, { since: view.mark(NS, LATEST) })).toBe(false);
+  });
+
+  it("gives every workload a newer mark when its watch is cut, as their pods may have changed unseen", async () => {
+    const api = new WatchingApi([listAnswer('10', [k8sPod('fn-a')])], [{}]);
+    ({ view } = await started(api, { retryMs: { first: 50, max: 50 } }));
+    const [latest, version] = [view.mark(NS, LATEST), view.mark(NS, V3)];
+
+    api.bodies[0].destroy(new Error('socket hang up'));
+    await until(() => !view!.current, 'the cut');
+
+    expect(view.mark(NS, LATEST)).toBeGreaterThan(latest);
+    expect(view.mark(NS, V3)).toBeGreaterThan(version);
+  });
+
   it("gives the CPU limit the kubelet reports once a resize has taken, else the spec's", () => {
     expect(functionPod(k8sPod('fn-a', { started: '2026-12-21T10:00:03Z', cpu: '1', runningCpu: '100m' }), 'ff-t-')?.cpuLimit).toBe('100m');
     expect(functionPod(k8sPod('fn-a', { started: '2026-12-21T10:00:03Z', cpu: '1' }), 'ff-t-')?.cpuLimit).toBe('1');

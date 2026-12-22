@@ -13,6 +13,7 @@ import { KubeClient, paths } from './kube-client';
 import { KubernetesOrchestrator } from './kubernetes.orchestrator';
 import { LABELS, functionResourceName, accountNamespace } from './naming';
 import { TENANT_QUOTA_NAME } from './manifests';
+import { PodView } from './pod-view';
 import { FunctionWorkload } from '../orchestrator.types';
 import { inlineCodeImage } from '../../functions/test-fixtures';
 import { settings, tenant as limits, workload } from './test-fixtures';
@@ -360,6 +361,32 @@ export async function handler() {
 
     expect(result.output).toMatchObject({ version: 2 });
     expect(await orchestrator.readyInstances(fn)).toBeGreaterThanOrEqual(1);
+  });
+
+  it("ends a rollout's wait and a cold start's as the view of the pods sees them done, not at the Deployment's next read", async () => {
+    const view = new PodView(client, s.namespacePrefix);
+    view.start();
+    try {
+      await eventually(async () => view.current, 15_000);
+      // The Deployment read every 30 s: a wait that needed a second read would take that long.
+      const watching = new KubernetesOrchestrator(s, client, { pollIntervalMs: 30_000, view });
+      await withCode(fn, greeter(3));
+      await watching.update(fn, limits());
+      let started = Date.now();
+      await watching.waitUntilReady(fn, 90_000);
+      const rollout = Date.now() - started;
+
+      await watching.scale(fn, 0);
+      await eventually(async () => (await watching.readyInstances(fn)) === 0, 60_000);
+      started = Date.now();
+      const result = await watching.invoke(fn, {});
+      const coldStart = Date.now() - started;
+
+      expect(result.output).toMatchObject({ version: 3 });
+      expect({ rollout: rollout < 25_000, coldStart: coldStart < 25_000 }).toEqual({ rollout: true, coldStart: true });
+    } finally {
+      await view.stop();
+    }
   });
 
   it('enforces the tenant NetworkPolicy: DNS allowed, cluster-internal addresses blocked', async () => {

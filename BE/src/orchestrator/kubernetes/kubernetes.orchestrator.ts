@@ -16,6 +16,7 @@ import { FunctionLogLine, FunctionLogsPage, FunctionRef, FunctionWorkload, Invok
 import { KubeApi, KubeRequestTimeoutError, KubeResponse, paths } from './kube-client';
 import { KubernetesSettings } from './kubernetes.settings';
 import { LogStore, namespaceFilter, pageQuery, quoted, tailQuery, toLine, toPage } from './log-store';
+import { PodWatch } from './pod-view';
 import {
   K8sObject,
   DATA_DB_CA_SECRET,
@@ -107,14 +108,37 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * Asks `check` until it gives a value, `intervalMs` apart, and gives that value back. A check that gives none past
  * `timeoutMs` ends the wait with the error `late` makes, after the check: a wait always looks once more at its end.
  */
-async function pollUntil<T>(timeoutMs: number, intervalMs: number, check: () => Promise<T | undefined>, late: () => Error | Promise<Error>): Promise<T> {
+async function pollUntil<T>(timeoutMs: number, pause: () => Promise<unknown>, check: () => Promise<T | undefined>, late: () => Error | Promise<Error>): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const value = await check();
     if (value !== undefined) return value;
     if (Date.now() >= deadline) throw await late();
-    await sleep(intervalMs);
+    await pause();
   }
+}
+
+/**
+ * How soon a wait woken by a change to the pods reads the Deployment again, doubling up to the driver's poll: its status
+ * follows the pods a moment later, and no change to them may come after.
+ */
+const FIRST_READ_AFTER_A_CHANGE_MS = 50;
+
+/**
+ * The API server's own answer that its proxy reached no pod of the Service, so that the call never ran: none ready
+ * behind it yet, as for a moment after a pod becomes ready, or the pod refused the connection, as a direct call's
+ * ECONNREFUSED. Its other 503s, such as a connection broken once the call was sent, may follow a call that ran.
+ */
+function proxyReachedNoPod(res: KubeResponse): boolean {
+  if (res.status !== 503 || res.headers[NOT_RUN_HEADER] !== undefined) return false;
+  let answer: { kind?: unknown; message?: unknown };
+  try {
+    answer = JSON.parse(res.body) as typeof answer;
+  } catch {
+    return false;
+  }
+  if (answer?.kind !== 'Status' || typeof answer.message !== 'string') return false;
+  return answer.message.startsWith('no endpoints available for service') || answer.message.includes('connect: connection refused');
 }
 
 /**
@@ -177,7 +201,7 @@ export function isRolledOut(deployment: Deployment): boolean {
   );
 }
 
-/** How the driver paces its waits and retries: its defaults in production, shorter in tests. */
+/** How the driver paces its waits and retries, its defaults in production and shorter in tests, and where it sees pods. */
 export interface DriverOptions {
   /** How often a wait reads the Deployment. */
   pollIntervalMs?: number;
@@ -190,6 +214,11 @@ export interface DriverOptions {
    * and a second for the kubelet, which runs the pod's stop, to learn of it.
    */
   stopAnsweringMs?: number;
+  /**
+   * Where it sees the functions' pods change, so that a wait ends as its pods get there rather than at its next read:
+   * without one, or while its watch is down, a wait reads the Deployment every `pollIntervalMs`.
+   */
+  view?: PodWatch;
 }
 
 /**
@@ -205,6 +234,7 @@ export class KubernetesOrchestrator implements Orchestrator {
   private readonly loadCheckIntervalMs: number;
   private readonly refusedRetryMs: number;
   private readonly stopAnsweringMs: number;
+  private readonly view?: PodWatch;
 
   constructor(
     private readonly settings: KubernetesSettings,
@@ -215,6 +245,7 @@ export class KubernetesOrchestrator implements Orchestrator {
     this.loadCheckIntervalMs = options.loadCheckIntervalMs ?? 3000;
     this.refusedRetryMs = options.refusedRetryMs ?? 5000;
     this.stopAnsweringMs = options.stopAnsweringMs ?? (STOP_DELAY_SECONDS + 1) * 1000;
+    this.view = options.view;
     this.logStore = new LogStore(settings.invokeMode, api);
   }
 
@@ -447,7 +478,7 @@ export class KubernetesOrchestrator implements Orchestrator {
     if (current.status?.phase !== 'Terminating') await this.api.delete(paths.namespace(ns));
     await pollUntil(
       timeoutMs,
-      this.pollIntervalMs,
+      () => sleep(this.pollIntervalMs),
       async () => ((await this.api.get(paths.namespace(ns))) ? undefined : true),
       () => new OrchestratorError(`Namespace ${ns} is still being deleted after ${Math.round(timeoutMs / 1000)} s`),
     );
@@ -467,7 +498,7 @@ export class KubernetesOrchestrator implements Orchestrator {
     const taskId = running?.task_id ?? (await this.logStore.startDeletion(filter, key));
     await pollUntil(
       timeoutMs,
-      this.pollIntervalMs,
+      () => sleep(this.pollIntervalMs),
       async () => ((await this.logStore.activeDeletions(key)).some((task) => task.task_id === taskId) ? undefined : true),
       () => new OrchestratorError(`Deleting the log lines of ${ns} is still running after ${Math.round(timeoutMs / 1000)} s (task ${taskId})`),
     );
@@ -510,22 +541,42 @@ export class KubernetesOrchestrator implements Orchestrator {
     if (answering) await sleep(this.stopAnsweringMs);
   }
 
-  /** For a cold start: one ready instance is enough to serve the call. */
+  /**
+   * For a cold start: one ready instance is enough to serve the call. The view sees it ready before the Deployment's
+   * status counts it, and post() takes the call again should the Service not list it yet.
+   */
   private async waitForAnInstance(fn: FunctionWorkload, timeoutMs: number): Promise<void> {
-    await this.waitFor(fn, timeoutMs, (deployment) => (deployment.status?.readyReplicas ?? 0) >= 1);
+    const ns = this.namespaceOf(fn);
+    const name = workloadResourceName(fn);
+    const seenReady = () => this.view?.current === true && this.view.podsOf(ns, name).some((pod) => pod.ready && !pod.stopping);
+    await this.waitFor(fn, timeoutMs, (deployment) => seenReady() || (deployment.status?.readyReplicas ?? 0) >= 1);
   }
 
-  /** Waits until `done` holds for the function's Deployment, and returns it as it was then. */
+  /**
+   * Waits until `done` holds for the function's Deployment, and returns it as it was then. Between two reads it waits for
+   * the next change to the workload's pods, if the view is current, else `pollIntervalMs`.
+   */
   private async waitFor(fn: FunctionWorkload, timeoutMs: number, done: (deployment: Deployment) => boolean): Promise<Deployment> {
     const ns = this.namespaceOf(fn);
     const name = workloadResourceName(fn);
     const deadline = Date.now() + timeoutMs;
     let nextLoadCheck = Date.now() + this.loadCheckIntervalMs;
     let last!: Deployment;
+    // The view's mark as the last read began, so that a change while it ran ends the pause at once; and the pause,
+    // short after a change, as long as the poll's when none came.
+    let mark = 0;
+    let readAfter = this.pollIntervalMs;
+    const pause = async () => {
+      const view = this.view;
+      if (!view?.current) return sleep(this.pollIntervalMs);
+      const told = await view.nextChange(ns, name, Math.min(readAfter, this.pollIntervalMs), { since: mark });
+      readAfter = told ? FIRST_READ_AFTER_A_CHANGE_MS : 2 * readAfter;
+    };
     return pollUntil(
       timeoutMs,
-      this.pollIntervalMs,
+      pause,
       async () => {
+        mark = this.view?.mark(ns, name) ?? 0;
         const deployment = await this.api.get<Deployment>(paths.apps(ns, 'deployments', name));
         if (!deployment) throw new OrchestratorError(`Deployment ${ns}/${name} does not exist`);
         last = deployment;
@@ -798,7 +849,7 @@ export class KubernetesOrchestrator implements Orchestrator {
         failure = error;
       }
       const refused = res
-        ? res.status === 503 && res.headers[NOT_RUN_HEADER] !== undefined
+        ? (res.status === 503 && res.headers[NOT_RUN_HEADER] !== undefined) || (!direct && proxyReachedNoPod(res))
         : direct && (failure as NodeJS.ErrnoException).code === 'ECONNREFUSED';
       deadline ??= Date.now() + this.refusedRetryMs;
       if (!refused || Date.now() + wait > deadline) {

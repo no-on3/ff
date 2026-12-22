@@ -15,11 +15,13 @@
  * cluster and the registry up; K8S_RUNTIME_IMAGE_NODEJS and K8S_RUNTIME_IMAGE_PYTHON measure other images.
  *   hack/k8s/cold-start-benchmark.sh [--case inline-ts,inline-python|all] [--memory 128,512,1024]
  *     [--sandbox gvisor,none] [--target latest,version] [--calls 5] [--at-once 1] [--out hack/.cold-start]
- *     [--cpu 100m,250m,500m,1,2]
+ *     [--cpu 100m,250m,500m,1,2] [--view on|off]
  * --cpu sets $LATEST's pods to each CPU given, its request and its limit, in place of its size's share, for the curve of
  * a start's time by CPU; the size's memory stays.
  * --package <zip>:<nodejs|python>:<handler>[,...] times a zip of your own, a case named after its file; alone unless
  * --case is given too.
+ * The driver's waits follow a view of the pods, as the backend's do; --view off times them as they were before it, a
+ * read of the Deployment each second.
  * With --api, through an FF's API instead (scripts/cold-start-api.ts): one inline case at 128 MB, its calls' whole wait.
  *   hack/k8s/cold-start-benchmark.sh --api https://api.example --key-file <file> [--case inline-ts] [--calls 20]
  *     [--idle-wait 150]
@@ -41,6 +43,7 @@ import { ColdStartMoments, ColdStartStages, STAGES, Summary, stagesOf, summarize
 import { KubeApi, KubeClient, KubeResponse, RequestOptions, paths } from '../src/orchestrator/kubernetes/kube-client';
 import { KubernetesOrchestrator } from '../src/orchestrator/kubernetes/kubernetes.orchestrator';
 import { KubernetesSettings } from '../src/orchestrator/kubernetes/kubernetes.settings';
+import { PodView, PodWatch } from '../src/orchestrator/kubernetes/pod-view';
 import { LABELS, accountNamespace, isVersionLabelled, workloadResourceName } from '../src/orchestrator/kubernetes/naming';
 
 const REPO = path.resolve(__dirname, '../..');
@@ -97,6 +100,8 @@ interface Options {
   keyFile?: string;
   devAccount?: string;
   idleWaitSeconds: number;
+  /** Whether the driver's waits follow a view of the pods, as the backend's do. */
+  view: boolean;
 }
 
 function parseArgs(args: string[]): Options {
@@ -112,6 +117,7 @@ function parseArgs(args: string[]): Options {
     packages: path.join(REPO, 'hack/.cold-start/packages'),
     out: path.join(REPO, 'hack/.cold-start'),
     idleWaitSeconds: 150,
+    view: true,
   };
   const list = (value: string) => value.split(',').filter((item) => item !== '');
   const bad = (name: string, value: string) => new Error(`Unknown or bad argument ${name} ${value}: see the usage at the top of scripts/cold-start-benchmark.ts`);
@@ -152,6 +158,7 @@ function parseArgs(args: string[]): Options {
     else if (name === '--key-file' && value) options.keyFile = path.resolve(CALLER, value);
     else if (name === '--dev-account' && value) options.devAccount = value;
     else if (name === '--idle-wait' && Number.isInteger(Number(value)) && Number(value) >= 0) options.idleWaitSeconds = Number(value);
+    else if (name === '--view' && (value === 'on' || value === 'off')) options.view = value === 'on';
     else throw bad(name, value);
   }
   if (options.ownPackages.length > 0 && !casesGiven) options.cases = [];
@@ -322,9 +329,9 @@ interface Cell {
   target: Target;
 }
 
-async function measure(cell: Cell, spec: Case, options: Options, settings: KubernetesSettings, client: KubeClient, accountId: string, codeImage: string): Promise<Call[]> {
+async function measure(cell: Cell, spec: Case, options: Options, settings: KubernetesSettings, client: KubeClient, accountId: string, codeImage: string, view?: PodWatch): Promise<Call[]> {
   const api = new NotingApi(client);
-  const orchestrator = new KubernetesOrchestrator({ ...settings, runtimeClass: cell.sandbox }, api);
+  const orchestrator = new KubernetesOrchestrator({ ...settings, runtimeClass: cell.sandbox }, api, { view });
   const ns = accountNamespace(settings.namespacePrefix, accountId);
   const tenant: TenantLimits = { quota: { pods: 10, cpu: '8', memory: '8Gi' }, internetEgress: false };
   const latest: FunctionWorkload[] = Array.from({ length: options.atOnce }, (_, i) => ({
@@ -531,13 +538,17 @@ async function main(): Promise<void> {
     calls: options.calls,
     atOnce: options.atOnce,
     precision: "milliseconds on this machine's clock, but for the container's start, which Kubernetes gives in whole seconds: placed and booted share up to a second between them",
+    waits: options.view ? "on a view of the pods, as the backend's" : 'a read of the Deployment each second',
   };
-  console.log(`Cold starts, ${meta.date}, commit ${meta.commit}, ${meta.machine}, Kubernetes ${kubernetes}; ${options.calls} call(s), ${options.atOnce} at once. Milliseconds.`);
+  console.log(`Cold starts, ${meta.date}, commit ${meta.commit}, ${meta.machine}, Kubernetes ${kubernetes}; ${options.calls} call(s), ${options.atOnce} at once; the driver's waits ${meta.waits}. Milliseconds.`);
   const accountId = `cold-start-${randomUUID()}`;
   const ns = accountNamespace(settings.namespacePrefix, accountId);
   const all: Call[] = [];
-  const markdown: string[] = [`# Cold starts, ${meta.date}`, '', `Commit ${meta.commit}; ${meta.machine}; Kubernetes ${kubernetes}; images ${Object.values(settings.runtimeImages).join(', ')}; ${options.calls} call(s) a cell, ${options.atOnce} at once. ${meta.precision}.`, ''];
+  const markdown: string[] = [`# Cold starts, ${meta.date}`, '', `Commit ${meta.commit}; ${meta.machine}; Kubernetes ${kubernetes}; images ${Object.values(settings.runtimeImages).join(', ')}; ${options.calls} call(s) a cell, ${options.atOnce} at once; the driver's waits ${meta.waits}. ${meta.precision}.`, ''];
+  // On the plain client: the view's reads are not the driver's writes, which the stages note.
+  const view = options.view ? new PodView(client, settings.namespacePrefix) : undefined;
   try {
+    if (view) await watching(view);
     for (const spec of cases) {
       const name = spec.name;
       const codeImage = spec.inline ? await inlineCodeImage(spec.inline, spec.runtime, accountId) : await zipImage(accountId, spec.zip!);
@@ -547,7 +558,7 @@ async function main(): Promise<void> {
             for (const cpu of options.cpus.length > 0 ? options.cpus : [undefined]) {
               const cell: Cell = { case: name, memory, sandbox, target, ...(cpu ? { cpu } : {}) };
               console.log(`\n${cellTitle(cell)}\n${HEADER.join('\n')}`);
-              const calls = await measure(cell, spec, options, settings, client, accountId, codeImage);
+              const calls = await measure(cell, spec, options, settings, client, accountId, codeImage, view);
               all.push(...calls);
               const summary = summaryRows(summaries(calls));
               console.log(summary.join('\n'));
@@ -558,11 +569,22 @@ async function main(): Promise<void> {
       }
     }
   } finally {
+    await view?.stop();
     await client.delete(paths.namespace(ns)).catch(() => undefined);
     if (all.length > 0) write(options.out, meta.date, { meta, calls: all }, markdown);
   }
   const failed = all.filter((call) => call.error);
   if (failed.length > 0) throw new Error(`${failed.length} of ${all.length} cold call(s) failed: ${failed[0].error}`);
+}
+
+/** Starts the view, and waits until it holds the cluster's pods. */
+async function watching(view: PodView): Promise<void> {
+  view.start();
+  const deadline = Date.now() + 15_000;
+  while (!view.current) {
+    if (Date.now() > deadline) throw new Error("The view of the functions' pods didn't start within 15 s: see the backend's token's rights");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
 }
 
 main().catch((error: unknown) => {

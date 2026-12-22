@@ -33,6 +33,20 @@ export interface PodViewObserver {
   restarted(relist: boolean, failed: boolean): void;
 }
 
+/** What a wait needs of the view: the driver's side of it, which tests stand in for. */
+export interface PodWatch {
+  /** Whether it holds the pods as Kubernetes last said them; while not, waits read Kubernetes themselves. */
+  readonly current: boolean;
+  podsOf(namespace: string, workload: string): FunctionPod[];
+  /** A number that grows with each change to the workload's pods, and with each time the view stops being current. */
+  mark(namespace: string, workload: string): number;
+  /**
+   * Resolves true when the workload's pods next change, or have changed since `since` (a mark), or the view stops
+   * being current; false after `ms`.
+   */
+  nextChange(namespace: string, workload: string, ms: number, options?: { since?: number; signal?: AbortSignal }): Promise<boolean>;
+}
+
 interface K8sPod {
   metadata: { name: string; namespace?: string; resourceVersion?: string; labels?: Record<string, string>; deletionTimestamp?: string };
   spec?: { containers?: Array<{ name: string; resources?: { limits?: { cpu?: string } } }> };
@@ -88,10 +102,14 @@ const key = (namespace: string, workload: string) => `${namespace}/${workload}`;
  * is not current: `current` says so, and waits fall back to reading Kubernetes. Started with the backend, and stopped
  * as it closes.
  */
-export class PodView implements OnModuleInit, OnModuleDestroy {
+export class PodView implements PodWatch, OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PodView.name);
   private readonly workloads = new Map<string, Map<string, FunctionPod>>();
   private readonly waiters = new Map<string, Set<() => void>>();
+  /** Each workload's mark at its last change, and every workload's at the view's last stop or list. */
+  private readonly changedAt = new Map<string, number>();
+  private allChangedAt = 0;
+  private changes = 0;
   private controller?: AbortController;
   private running?: Promise<void>;
   private listedOnce = false;
@@ -158,23 +176,26 @@ export class PodView implements OnModuleInit, OnModuleDestroy {
     return [...(this.workloads.get(key(namespace, workload))?.values() ?? [])];
   }
 
-  /**
-   * Resolves when the workload's pods next change, when the view stops being current, or after `ms`, whichever comes
-   * first; `signal` ends the wait too.
-   */
-  nextChange(namespace: string, workload: string, ms: number, signal?: AbortSignal): Promise<void> {
+  mark(namespace: string, workload: string): number {
+    return Math.max(this.changedAt.get(key(namespace, workload)) ?? 0, this.allChangedAt);
+  }
+
+  /** As PodWatch says; `signal` ends the wait too, as a change would. */
+  nextChange(namespace: string, workload: string, ms: number, { since, signal }: { since?: number; signal?: AbortSignal } = {}): Promise<boolean> {
+    if (since !== undefined && this.mark(namespace, workload) > since) return Promise.resolve(true);
     return new Promise((resolve) => {
       const id = key(namespace, workload);
       const set = this.waiters.get(id) ?? new Set();
       this.waiters.set(id, set);
-      const done = () => {
+      const end = (told: boolean) => {
         clearTimeout(timer);
         signal?.removeEventListener('abort', done);
         set.delete(done);
         if (set.size === 0 && this.waiters.get(id) === set) this.waiters.delete(id);
-        resolve();
+        resolve(told);
       };
-      const timer = setTimeout(done, ms);
+      const done = () => end(true);
+      const timer = setTimeout(() => end(false), ms);
       signal?.addEventListener('abort', done, { once: true });
       set.add(done);
       if (signal?.aborted) done();
@@ -183,6 +204,8 @@ export class PodView implements OnModuleInit, OnModuleDestroy {
 
   private listed(items: K8sPod[]): void {
     this.workloads.clear();
+    // tellAll() below gives every workload a newer mark than any of these.
+    this.changedAt.clear();
     const now = Date.now();
     for (const item of items) {
       const pod = functionPod(item, this.namespacePrefix, now);
@@ -215,10 +238,16 @@ export class PodView implements OnModuleInit, OnModuleDestroy {
   }
 
   private tell(id: string): void {
-    for (const done of [...(this.waiters.get(id) ?? [])]) done();
+    this.changedAt.set(id, ++this.changes);
+    this.wake(id);
   }
 
   private tellAll(): void {
-    for (const id of [...this.waiters.keys()]) this.tell(id);
+    this.allChangedAt = ++this.changes;
+    for (const id of [...this.waiters.keys()]) this.wake(id);
+  }
+
+  private wake(id: string): void {
+    for (const done of [...(this.waiters.get(id) ?? [])]) done();
   }
 }
