@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 262" class="csf" role="img" aria-labelledby="csf-title csf-desc">
+  <title id="csf-title">A first call and a second call to a function on FF</title>
+  <desc id="csf-desc">A call arrives at FF's backend. The function has no pod, so the backend asks Kubernetes for one. Kubernetes starts the pod: a gVisor sandbox, the runtime, then the function's code. The backend then sends the call to the pod. The caller waits 7 seconds. A second call goes straight to the running pod and is answered in 5 milliseconds.</desc>
+  <style>
+    /* One loop of 16 s: the idle pod removed, the first call, the second call. Without animation, as a reader who
+       asked for less motion sees it, the drawing rests on its last picture: the pod running, both waits drawn. */
+    .csf text{font-family:var(--font-sans,ui-sans-serif,system-ui,sans-serif);font-size:13px;fill:#111a4a}
+    .csf .csf-name{font-weight:600}
+    .csf .csf-small{font-size:12px}
+    .csf .csf-quiet{fill:#6b6e77}
+    .csf .csf-note{font-size:11px;fill:#6b6e77}
+    .csf .csf-num{font-size:10.5px;font-weight:600}
+    .csf .csf-value{font-size:12.5px;font-weight:600;font-variant-numeric:tabular-nums}
+    .csf-box{fill:#fff;stroke:#cfd1d7}
+    .csf-pod{fill:#eef4fb;stroke:#a2c1ed}
+    .csf-chip{fill:#fff;stroke:#c4d6f2}
+    .csf-nopod{fill:none;stroke:#a4a7af;stroke-dasharray:4 4}
+    .csf-track{fill:#eeeff2}
+    .csf-step{color:#6b6e77}
+    .csf-on{color:#111a4a;opacity:0}
+    .csf-line{fill:none;stroke:currentColor;stroke-width:1.5}
+    .csf-head{fill:currentColor}
+    .csf-badge{fill:#fff;stroke:currentColor}
+    .csf-step .csf-num{fill:currentColor}
+    .csf-on .csf-badge{fill:currentColor}
+    .csf-on .csf-num{fill:#fff}
+    .csf-call{fill:#ec652b;transform:translate(88px,64px);opacity:0}
+    .csf-wait{opacity:0}
+    .csf-ring{fill:none;stroke:#ec652b;stroke-width:1.5;transform-box:fill-box;transform-origin:center}
+    .csf-ask{fill:#4575cd;transform:translate(190px,88px);opacity:0}
+    .csf-off,.csf-idle{opacity:0}
+    .csf-bar1{fill:#ec652b;transform-box:fill-box;transform-origin:left center}
+    .csf-bar2{fill:#167e6c}
+    .csf-call,.csf-wait,.csf-ask,.csf-on,.csf-off,.csf-live,.csf-idle,.csf-runtime,.csf-code,.csf-bar1,.csf-bar2,.csf-val1,.csf-val2{animation-duration:16s;animation-iteration-count:infinite;animation-timing-function:linear}
+    .csf-call{animation-name:csf-call;animation-timing-function:ease-in-out}
+    .csf-wait{animation-name:csf-wait}
+    .csf-ring{animation:csf-ring 1.6s ease-out infinite}
+    .csf-ask{animation-name:csf-ask}
+    .csf-s1{animation-name:csf-s1}
+    .csf-s2{animation-name:csf-s2}
+    .csf-s3{animation-name:csf-s3}
+    .csf-s4{animation-name:csf-s4}
+    .csf-live{animation-name:csf-live}
+    .csf-off{animation-name:csf-off}
+    .csf-idle{animation-name:csf-idle}
+    .csf-runtime{animation-name:csf-runtime}
+    .csf-code{animation-name:csf-code}
+    .csf-bar1{animation-name:csf-bar1}
+    .csf-bar2{animation-name:csf-bar2}
+    .csf-val1{animation-name:csf-val1}
+    .csf-val2{animation-name:csf-val2}
+    @keyframes csf-call{
+      0%,9%{transform:translate(88px,64px);opacity:0}
+      10%{transform:translate(88px,64px);opacity:1}
+      12.5%,53.75%{transform:translate(147px,64px);opacity:1}
+      56.25%,58%{transform:translate(292px,64px);opacity:1}
+      60%,62%{transform:translate(88px,64px);opacity:1}
+      63%,69%{transform:translate(88px,64px);opacity:0}
+      70%{transform:translate(88px,64px);opacity:1}
+      73%,73.6%{transform:translate(292px,64px);opacity:1}
+      74.4%,76%{transform:translate(88px,64px);opacity:1}
+      77%,100%{transform:translate(88px,64px);opacity:0}}
+    @keyframes csf-wait{0%,12.5%{opacity:0}13.5%,53%{opacity:1}53.75%,100%{opacity:0}}
+    @keyframes csf-ring{0%{transform:scale(1);opacity:.8}100%{transform:scale(2.8);opacity:0}}
+    @keyframes csf-ask{
+      0%,12.9%{transform:translate(190px,88px);opacity:0}
+      13%{transform:translate(190px,88px);opacity:1}
+      16.5%{transform:translate(190px,142px);opacity:1}
+      16.6%{transform:translate(190px,142px);opacity:0}
+      16.9%{transform:translate(246px,166px);opacity:0}
+      17%{transform:translate(246px,166px);opacity:1}
+      20%{transform:translate(344px,166px);opacity:1}
+      22%{transform:translate(344px,104px);opacity:1}
+      22.5%,100%{transform:translate(344px,104px);opacity:0}}
+    @keyframes csf-s1{0%,9.5%{opacity:0}10%,13%{opacity:1}13.5%,69.5%{opacity:0}70%,71.5%{opacity:1}72%,100%{opacity:0}}
+    @keyframes csf-s2{0%,12.9%{opacity:0}13.4%,16.6%{opacity:1}17.1%,100%{opacity:0}}
+    @keyframes csf-s3{0%,16.6%{opacity:0}17.1%,48%{opacity:1}49%,100%{opacity:0}}
+    @keyframes csf-s4{0%,53.25%{opacity:0}53.75%,60%{opacity:1}60.5%,71%{opacity:0}71.5%,74.4%{opacity:1}75%,100%{opacity:0}}
+    @keyframes csf-live{0%,2.5%{opacity:1}7.5%,22%{opacity:0}24%,100%{opacity:1}}
+    @keyframes csf-off{0%,2.5%{opacity:0}7.5%,22%{opacity:1}24%,100%{opacity:0}}
+    @keyframes csf-idle{0%,2.5%{opacity:0}6%,9%{opacity:1}10.5%,100%{opacity:0}}
+    @keyframes csf-runtime{0%,7.5%{opacity:1}7.6%,33%{opacity:0}35%,100%{opacity:1}}
+    @keyframes csf-code{0%,7.5%{opacity:1}7.6%,46%{opacity:0}48%,100%{opacity:1}}
+    @keyframes csf-bar1{0%,2.5%{transform:scaleX(1)}5%,10%{transform:scaleX(0)}60%,100%{transform:scaleX(1)}}
+    @keyframes csf-bar2{0%,2.5%{opacity:1}5%,74.3%{opacity:0}74.4%,100%{opacity:1}}
+    @keyframes csf-val1{0%,2.5%{opacity:1}5%,59.5%{opacity:.3}60%,100%{opacity:1}}
+    @keyframes csf-val2{0%,2.5%{opacity:1}5%,74.3%{opacity:.3}74.4%,100%{opacity:1}}
+    @media (prefers-reduced-motion:reduce){.csf *{animation:none!important}}
+  </style>
+  <defs>
+    <g id="csf-a1"><path class="csf-line" d="M88 64H129"/><path class="csf-head" d="M134 64l-7-3.5v7z"/></g>
+    <g id="csf-a2"><path class="csf-line" d="M190 88V137"/><path class="csf-head" d="M190 142l-3.5-7h7z"/></g>
+    <g id="csf-a3"><path class="csf-line" d="M246 166H344V109"/><path class="csf-head" d="M344 104l-3.5 7h7z"/></g>
+    <g id="csf-a4"><path class="csf-line" d="M246 64H287"/><path class="csf-head" d="M292 64l-7-3.5v7z"/></g>
+    <clipPath id="csf-clip"><rect x="88" y="226" width="264" height="8" rx="4"/></clipPath>
+  </defs>
+  <g class="csf-step">
+    <use href="#csf-a1"/><circle class="csf-badge" cx="111" cy="49" r="8"/><text class="csf-num" x="111" y="52.7" text-anchor="middle">1</text>
+    <use href="#csf-a2"/><circle class="csf-badge" cx="175" cy="115" r="8"/><text class="csf-num" x="175" y="118.7" text-anchor="middle">2</text>
+    <use href="#csf-a3"/><circle class="csf-badge" cx="295" cy="152" r="8"/><text class="csf-num" x="295" y="155.7" text-anchor="middle">3</text>
+    <use href="#csf-a4"/><circle class="csf-badge" cx="269" cy="49" r="8"/><text class="csf-num" x="269" y="52.7" text-anchor="middle">4</text>
+  </g>
+  <g class="csf-on csf-s1" opacity="0"><use href="#csf-a1"/><circle class="csf-badge" cx="111" cy="49" r="8"/><text class="csf-num" x="111" y="52.7" text-anchor="middle">1</text></g>
+  <g class="csf-on csf-s2" opacity="0"><use href="#csf-a2"/><circle class="csf-badge" cx="175" cy="115" r="8"/><text class="csf-num" x="175" y="118.7" text-anchor="middle">2</text></g>
+  <g class="csf-on csf-s3" opacity="0"><use href="#csf-a3"/><circle class="csf-badge" cx="295" cy="152" r="8"/><text class="csf-num" x="295" y="155.7" text-anchor="middle">3</text></g>
+  <g class="csf-on csf-s4" opacity="0"><use href="#csf-a4"/><circle class="csf-badge" cx="269" cy="49" r="8"/><text class="csf-num" x="269" y="52.7" text-anchor="middle">4</text></g>
+  <rect class="csf-box" x="4" y="40" width="84" height="48" rx="8"/>
+  <text class="csf-name" x="46" y="68.5" text-anchor="middle">Caller</text>
+  <rect class="csf-box" x="134" y="40" width="112" height="48" rx="8"/>
+  <text class="csf-name" x="197" y="68.5" text-anchor="middle">FF backend</text>
+  <rect class="csf-box" x="134" y="142" width="112" height="48" rx="8"/>
+  <text class="csf-name" x="190" y="170.5" text-anchor="middle">Kubernetes</text>
+  <text class="csf-note csf-idle" x="396" y="14" text-anchor="end" opacity="0">no call for 15 minutes</text>
+  <g class="csf-off" opacity="0">
+    <rect class="csf-nopod" x="292" y="24" width="104" height="80" rx="8"/>
+    <text class="csf-quiet" x="344" y="68.5" text-anchor="middle">no pod</text>
+  </g>
+  <g class="csf-live">
+    <rect class="csf-pod" x="292" y="24" width="104" height="80" rx="8"/>
+    <text x="302" y="42"><tspan class="csf-name">Pod</tspan><tspan class="csf-small csf-quiet"> in gVisor</tspan></text>
+    <g class="csf-runtime"><rect class="csf-chip" x="302" y="50" width="84" height="20" rx="5"/><text class="csf-small" x="344" y="64" text-anchor="middle">runtime</text></g>
+    <g class="csf-code"><rect class="csf-chip" x="302" y="76" width="84" height="20" rx="5"/><text class="csf-small" x="344" y="90" text-anchor="middle">your code</text></g>
+  </g>
+  <g class="csf-wait" opacity="0"><circle class="csf-ring" cx="147" cy="64" r="5"/></g>
+  <circle class="csf-ask" r="3.5" opacity="0"/>
+  <circle class="csf-call" r="5" opacity="0"/>
+  <text class="csf-note" x="4" y="212">The caller waits</text>
+  <text class="csf-small" x="4" y="234">First call</text>
+  <rect class="csf-track" x="88" y="226" width="264" height="8" rx="4"/>
+  <g clip-path="url(#csf-clip)"><rect class="csf-bar1" x="88" y="226" width="264" height="8"/></g>
+  <text class="csf-value csf-val1" x="396" y="234" text-anchor="end">7 s</text>
+  <text class="csf-small" x="4" y="254">Second call</text>
+  <rect class="csf-track" x="88" y="246" width="264" height="8" rx="4"/>
+  <rect class="csf-bar2" x="88" y="246" width="3" height="8" rx="1.5"/>
+  <text class="csf-value csf-val2" x="396" y="254" text-anchor="end">5 ms</text>
+</svg>
