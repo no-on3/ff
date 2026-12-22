@@ -30,6 +30,7 @@ import {
   dataDbCaSecretManifest,
   deploymentManifest,
   environmentSecretManifest,
+  RUNTIME_CALLS_AT_ONCE,
   hasEnvironment,
   initLimitMs,
   limitRangeManifest,
@@ -192,7 +193,7 @@ const CLIENT_CONTEXT_HEADER = 'x-ff-client-context';
 /** The call's trace, which both runtimes give the function in _X_AMZN_TRACE_ID, as Lambda does, and name in their log lines. */
 const TRACE_ID_HEADER = 'x-ff-trace-id';
 const LOG_RESULT_HEADER = 'x-ff-log-result';
-/** A runtime's account of its start, on its first answer (since protocol 4): its process's start (epoch ms), its boot and its load. */
+/** A runtime's account of its start (since protocol 4), on its first answer and on that of every call held for its load: its process's start (epoch ms), its boot and its load. */
 const STARTED_AT_HEADER = 'x-ff-started-at';
 const BOOT_MS_HEADER = 'x-ff-boot-ms';
 const LOAD_MS_HEADER = 'x-ff-load-ms';
@@ -267,7 +268,7 @@ export interface DriverOptions {
   /**
    * Told each cold start's stages (cold-start-stages.ts), once, as the call is answered or fails: those whose two
    * moments the driver saw: the call's arrival, its write that asks for a pod, the call sent, and the container's start,
-   * the runtime's listening and its load as the runtime's first answer says them (protocol 4); else the container's
+   * the runtime's listening and its load as the runtime's answer says them (protocol 4); else the container's
    * start in the view, in whole seconds, the boot and the load unknown.
    */
   coldStartStages?: (stages: ColdStartStages) => void;
@@ -288,6 +289,11 @@ export class KubernetesOrchestrator implements Orchestrator {
   private readonly stopAnsweringMs: number;
   private readonly view?: PodWatch;
   private readonly coldStartStages?: (stages: ColdStartStages) => void;
+  /**
+   * The cold starts' calls sent to each pod as it started that wait for its answer, by namespace and pod: the next goes
+   * to the starting pod with the fewest, up to what its runtime takes at once.
+   */
+  private readonly heldByPod = new Map<string, number>();
 
   constructor(
     private readonly settings: KubernetesSettings,
@@ -1013,8 +1019,24 @@ export class KubernetesOrchestrator implements Orchestrator {
     sent: (at: number) => void,
   ): Promise<{ res: KubeResponse; sentAt: number } | undefined> {
     if (!this.settings.earlyCall || !this.view) return undefined;
-    const pod = await this.startingPod(fn, deadline);
+    const pod = await this.takeStartingPod(fn, deadline);
     if (!pod) return undefined;
+    try {
+      return await this.sendAsItStarts(fn, pod, payload, options, deadline, sent);
+    } finally {
+      this.hold(pod, -1);
+    }
+  }
+
+  /** callAsItStarts's sending, to the pod it took. */
+  private async sendAsItStarts(
+    fn: FunctionWorkload,
+    pod: FunctionPod,
+    payload: unknown,
+    options: InvokeOptions,
+    deadline: number,
+    sent: (at: number) => void,
+  ): Promise<{ res: KubeResponse; sentAt: number } | undefined> {
     const ns = this.namespaceOf(fn);
     const body = JSON.stringify(payload);
     const headers = callHeaders(options);
@@ -1048,11 +1070,14 @@ export class KubernetesOrchestrator implements Orchestrator {
   }
 
   /**
-   * Waits for a pod that can take a cold start's call as it starts (callAsItStarts): undefined as soon as the view can't
-   * say, an instance is ready, the workload's pods all run an older protocol, or the time left before `deadline` is
-   * less than the start-up limit, which the runtime may hold the call for.
+   * Waits for a pod that can take a cold start's call as it starts (callAsItStarts), and counts the call as its: of
+   * those starting, the one that holds the fewest of these calls, the first the view lists if several do, so that the
+   * calls of a burst at zero spread over the pods it starts. Undefined as soon as the view can't say, an instance is
+   * ready, the workload's pods all run an older protocol, every starting pod holds what its runtime takes at once, or
+   * the time left before `deadline` is less than the start-up limit, which the runtime may hold the call for. The pod
+   * is taken as it is chosen, so that two calls woken by one change to the view count each other.
    */
-  private async startingPod(fn: FunctionWorkload, deadline: number): Promise<FunctionPod | undefined> {
+  private async takeStartingPod(fn: FunctionWorkload, deadline: number): Promise<FunctionPod | undefined> {
     const view = this.view!;
     const ns = this.namespaceOf(fn);
     const name = workloadResourceName(fn);
@@ -1062,11 +1087,29 @@ export class KubernetesOrchestrator implements Orchestrator {
       const mark = view.mark(ns, name);
       const pods = view.podsOf(ns, name).filter((pod) => !pod.stopping);
       if (pods.some((pod) => pod.ready)) return undefined;
-      const starting = pods.find((pod) => pod.address !== undefined && (pod.protocol ?? 0) >= EARLY_CALL_PROTOCOL);
-      if (starting) return starting;
+      const starting = pods.filter((pod) => pod.address !== undefined && (pod.protocol ?? 0) >= EARLY_CALL_PROTOCOL);
+      if (starting.length > 0) {
+        const fewest = starting.reduce((chosen, pod) => (this.held(pod) < this.held(chosen) ? pod : chosen));
+        if (this.held(fewest) >= RUNTIME_CALLS_AT_ONCE) return undefined;
+        this.hold(fewest, 1);
+        return fewest;
+      }
       if (pods.length > 0 && pods.every((pod) => (pod.protocol ?? 0) < EARLY_CALL_PROTOCOL)) return undefined;
       await view.nextChange(ns, name, Math.min(deadline - holdMs - Date.now(), this.pollIntervalMs), { since: mark });
     }
+  }
+
+  /** How many cold starts' calls sent to the pod as it started wait for its answer. */
+  private held(pod: FunctionPod): number {
+    return this.heldByPod.get(`${pod.namespace}/${pod.name}`) ?? 0;
+  }
+
+  /** Counts a call more, or less, as the pod's. */
+  private hold(pod: FunctionPod, change: 1 | -1): void {
+    const key = `${pod.namespace}/${pod.name}`;
+    const count = (this.heldByPod.get(key) ?? 0) + change;
+    if (count > 0) this.heldByPod.set(key, count);
+    else this.heldByPod.delete(key);
   }
 
   /** Whether the view still shows the pod, not told to stop: a call it refused may be tried on it again. */
@@ -1183,7 +1226,7 @@ function callTimeoutMs(fn: FunctionWorkload): number {
   return maxQueueWaitMs(fn) + fn.timeout * 1000 + 2000;
 }
 
-/** The start an answer tells of: its runtime's, on the runtime's first answer since protocol 4; none on any other. */
+/** The start an answer tells of: its runtime's, on the runtime's first answer and on that of a call held for its load, since protocol 4; none on any other. */
 function runtimeStartIn(headers: http.IncomingHttpHeaders): RuntimeStart | undefined {
   const startedAt = measure(headers[STARTED_AT_HEADER]);
   const bootMs = measure(headers[BOOT_MS_HEADER]);

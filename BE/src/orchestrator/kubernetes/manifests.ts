@@ -71,6 +71,12 @@ export function initLimitMs(fn: Pick<FunctionWorkload, 'timeout'>): number {
   return Math.max(10_000, fn.timeout * 1000);
 }
 
+/**
+ * The calls a runtime takes at once: one running, or held while its code loads, and 32 waiting behind it, the runtimes'
+ * own FF_MAX_QUEUE, which the pods leave as it is; it answers 429 to more.
+ */
+export const RUNTIME_CALLS_AT_ONCE = 1 + 32;
+
 /** Lambda-like proportional CPU: 1,769 MB ≈ 1 vCPU, never below 100m. */
 export function cpuMillicores(memoryMb: number): number {
   return Math.max(100, Math.round((memoryMb / 1769) * 1000));

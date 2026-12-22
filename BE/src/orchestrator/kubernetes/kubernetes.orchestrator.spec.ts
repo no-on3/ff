@@ -1183,12 +1183,12 @@ describe('KubernetesOrchestrator', () => {
         }),
       };
       // At zero; the stand-in's scale makes its Deployment ready at once, which the wait for a ready instance would see.
-      const atZero = () => api.objects.set(deploymentPath, { ...rolledOut(0), status: { readyReplicas: 0 } });
+      const fromZero = () => api.objects.set(deploymentPath, atZero('1'));
       const paths = () => api.requests.map((request) => request.path);
       beforeEach(() => {
         view = new HandView();
         told = [];
-        atZero();
+        fromZero();
       });
 
       it("sends it to the pod as soon as the view shows the pod's address, before the pod is ready, and takes the runtime's answer", async () => {
@@ -1239,7 +1239,7 @@ describe('KubernetesOrchestrator', () => {
         api.responses.push(failure({ 'x-ff-load-failed': 'true' }));
 
         const loadError = await early().invoke(fn, {}).catch((error) => error);
-        atZero();
+        fromZero();
         view.change([starting({ name: 'pod-2' })]);
         api.responses.push(failure({}));
         const ownError = await early().invoke(fn, {}).catch((error) => error);
@@ -1265,7 +1265,7 @@ describe('KubernetesOrchestrator', () => {
           body: refusedByPod.body.replace('connect: connection refused', 'connect: no route to host'),
         };
         for (const answer of [gone, stopping, outOfReach]) {
-          atZero();
+          fromZero();
           view.change([starting()]);
           api.requests = [];
           api.responses.push(answer, { status: 200, headers: {}, body: '"answered"' });
@@ -1295,7 +1295,7 @@ describe('KubernetesOrchestrator', () => {
           [{}, { readyTimeoutSeconds: 5 }],
         ];
         for (const [pod, over] of cases) {
-          atZero();
+          fromZero();
           view.change([starting(pod)]);
           api.requests = [];
 
@@ -1303,6 +1303,59 @@ describe('KubernetesOrchestrator', () => {
 
           expect(paths()).toEqual([servicePath]);
         }
+      });
+
+      /** Calls to the starting pods that wait for their answer, as a runtime holds them for its load, each answered when told. */
+      const holding = () => {
+        const held: Array<{ path: string; answer: () => void }> = [];
+        jest.spyOn(api, 'request').mockImplementation(
+          (_method: string, path: string) => new Promise<KubeResponse>((resolve) => held.push({ path, answer: () => resolve({ status: 200, headers: {}, body: '"answered"' }) })),
+        );
+        // Kept at zero, as Kubernetes leaves it until a pod is ready: each call of the burst finds no instance ready.
+        jest.spyOn(api, 'scaleDeployment').mockResolvedValue(undefined);
+        const sentToPods = async (count: number) => {
+          for (let tries = 0; held.length < count && tries < 200; tries++) await new Promise((resolve) => setTimeout(resolve, 5));
+          return held.map((call) => call.path);
+        };
+        return { held, sentToPods };
+      };
+
+      it('spreads the calls of a burst at zero over the pods it starts, each to the one that holds the fewest, and counts a call done once answered', async () => {
+        view.change([starting({ name: 'pod-1' }), starting({ name: 'pod-2', address: '10.42.0.10' })]);
+        const { held, sentToPods } = holding();
+        const driver = early();
+
+        const burst = [driver.invoke(fn, {}), driver.invoke(fn, {}), driver.invoke(fn, {})];
+
+        expect(await sentToPods(3)).toEqual([podPath('pod-1'), podPath('pod-2'), podPath('pod-1')]);
+        // pod-1's two calls answered: it holds none, pod-2 one, and the next call goes to pod-1.
+        held[0].answer();
+        held[2].answer();
+        await Promise.all([burst[0], burst[2]]);
+        const next = driver.invoke(fn, {});
+        expect(await sentToPods(4)).toEqual([podPath('pod-1'), podPath('pod-2'), podPath('pod-1'), podPath('pod-1')]);
+        for (const call of held) call.answer();
+        expect((await Promise.all([...burst, next])).map((result) => result.output)).toEqual(['answered', 'answered', 'answered', 'answered']);
+      });
+
+      it('sends no more to a starting pod than its runtime takes at once, one held and 32 behind it: the next waits for a ready pod', async () => {
+        view.change([starting()]);
+        const { held, sentToPods } = holding();
+        const driver = early();
+
+        const taken = Array.from({ length: 33 }, () => driver.invoke(fn, {}));
+        expect(new Set(await sentToPods(33))).toEqual(new Set([podPath('pod-1')]));
+        const beyond = driver.invoke(fn, {});
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(held).toHaveLength(33);
+        // Once the pod is ready, the call goes through the Service.
+        api.objects.set(deploymentPath, rolledOut(1));
+        view.change([starting({ ready: true })]);
+
+        expect(await sentToPods(34)).toHaveLength(34);
+        expect(held[33].path).toBe(servicePath);
+        for (const call of held) call.answer();
+        await Promise.all([...taken, beyond]);
       });
 
       it("calls the pod at its address in the cluster, production's way, a refused connection tried again", async () => {

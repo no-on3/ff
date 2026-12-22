@@ -429,11 +429,45 @@ export async function handler() {
       expect([told.v3.length, told.v4.length]).toEqual([1, 1]);
       const [v3, v4] = [told.v3[0], told.v4[0]];
       expect([v3.booted, v3.loaded]).toEqual([undefined, undefined]);
-      // The runtime's start, after the pod was asked for; its boot and its load, then the call given once it was ready.
+      // The runtime's start, after the pod was asked for; its boot and its load, then the call given as the code had loaded.
       expect([v4.placed! > 0, v4.booted! > 0, v4.loaded! > 0, v4.seen! >= 0, v4.total! > 0]).toEqual([true, true, true, true, true]);
       expect(v4.asked! + v4.placed! + v4.booted! + v4.loaded! + v4.seen!).toBeCloseTo(v4.total!, 0);
     } finally {
       for (const [onIt, target] of pairs) await onIt.remove(target).catch(() => undefined);
+      await view.stop();
+    }
+  });
+
+  it('answers three calls at once to a function at zero from the one pod it starts, each sent to the pod as it starts and held for its load, each a cold start to the code loaded', async () => {
+    const view = new PodView(client, s.namespacePrefix);
+    view.start();
+    const told: ColdStartStages[] = [];
+    const driver = new KubernetesOrchestrator(s, client, { view, coldStartStages: (seen) => told.push(seen) });
+    const burst = await imaged({ id: randomUUID(), accountId: tenant, name: 'it-burst-at-zero', code: greeter(1), memory: 128, timeout: 5 });
+    const podsOfIt = () => view.podsOf(ns, functionResourceName(burst.id));
+    try {
+      await eventually(async () => view.current, 15_000);
+      await driver.deploy(burst, limits());
+      await driver.waitUntilReady(burst, 90_000);
+      await driver.scale(burst, 0);
+      await eventually(async () => podsOfIt().length === 0 && (await driver.readyInstances(burst)) === 0, 60_000);
+
+      const results = await Promise.all([1, 2, 3].map((n) => driver.invoke(burst, { name: `call ${n}` })));
+
+      expect(results.map((result) => result.output)).toEqual([1, 2, 3].map((n) => ({ version: 1, message: `Hello call ${n}` })));
+      // One pod, the one the first call asked for: the driver adds none for a burst, which the scaler would.
+      expect(podsOfIt().filter((pod) => !pod.stopping)).toHaveLength(1);
+      // Each answer tells the runtime's start, which only a call that came during the load gets: each was held for it,
+      // given to the function as the code had loaded, and waited the same cold start.
+      expect(told.map((stages) => [stages.loaded! > 0, stages.seen])).toEqual([
+        [true, 0],
+        [true, 0],
+        [true, 0],
+      ]);
+      const inits = results.map((result) => result.initMs!);
+      expect(Math.max(...inits) - Math.min(...inits)).toBeLessThan(500);
+    } finally {
+      await driver.remove(burst).catch(() => undefined);
       await view.stop();
     }
   });
