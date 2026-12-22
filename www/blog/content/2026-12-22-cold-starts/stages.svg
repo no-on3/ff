@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 262" width="486" height="354" class="css" role="img" aria-labelledby="css-title css-desc">
+  <title id="css-title">The six moments of a cold start and the five stages between them</title>
+  <desc id="css-desc">The call arrives. Stage "asked": the backend asks Kubernetes for a pod, until the request for a pod is accepted. Stage "placed": scheduling, the sandbox, the network and the code mounted, until the container starts. Stage "booted": Node.js or Python starts in the sandbox, until the runtime logs "runtime listening". Stage "loaded": the runtime loads the function's code, until the runtime logs "function initialized". Stage "seen": the pod is marked ready and gets the call, until the runtime logs "START RequestId".</desc>
+  <style>
+    /* One color per stage, the same in every drawing of the post; the names stay in the text's ink. */
+    .css text{font-family:var(--font-sans,ui-sans-serif,system-ui,sans-serif);font-size:12px;fill:#111a4a}
+    .css .css-name{font-weight:600}
+    .css .css-moment{font-weight:500}
+    .css .css-what{font-size:11px;fill:#575a64}
+    .css-dot{fill:#fff;stroke:#111a4a;stroke-width:1.5}
+    .css-asked{fill:#a4a7af}
+    .css-placed{fill:#4575cd}
+    .css-booted{fill:#00a888}
+    .css-loaded{fill:#6a4ce2}
+    .css-seen{fill:#ec652b}
+  </style>
+  <rect class="css-asked" x="88" y="24" width="6" height="30" rx="3"/>
+  <rect class="css-placed" x="88" y="70" width="6" height="30" rx="3"/>
+  <rect class="css-booted" x="88" y="116" width="6" height="30" rx="3"/>
+  <rect class="css-loaded" x="88" y="162" width="6" height="30" rx="3"/>
+  <rect class="css-seen" x="88" y="208" width="6" height="30" rx="3"/>
+  <circle class="css-dot" cx="91" cy="16" r="4.5"/>
+  <text class="css-moment" x="108" y="20.2">The call arrives</text>
+  <text class="css-name" x="78" y="43.2" text-anchor="end">asked</text>
+  <text class="css-what" x="108" y="43">the backend asks Kubernetes for a pod</text>
+  <circle class="css-dot" cx="91" cy="62" r="4.5"/>
+  <text class="css-moment" x="108" y="66.2">The request for a pod is accepted</text>
+  <text class="css-name" x="78" y="89.2" text-anchor="end">placed</text>
+  <text class="css-what" x="108" y="89">scheduling, sandbox, network, code mounted</text>
+  <circle class="css-dot" cx="91" cy="108" r="4.5"/>
+  <text class="css-moment" x="108" y="112.2">The container starts</text>
+  <text class="css-name" x="78" y="135.2" text-anchor="end">booted</text>
+  <text class="css-what" x="108" y="135">Node.js or Python starts in the sandbox</text>
+  <circle class="css-dot" cx="91" cy="154" r="4.5"/>
+  <text class="css-moment" x="108" y="158.2">The runtime logs "runtime listening"</text>
+  <text class="css-name" x="78" y="181.2" text-anchor="end">loaded</text>
+  <text class="css-what" x="108" y="181">the runtime loads the function's code</text>
+  <circle class="css-dot" cx="91" cy="200" r="4.5"/>
+  <text class="css-moment" x="108" y="204.2">The runtime logs "function initialized"</text>
+  <text class="css-name" x="78" y="227.2" text-anchor="end">seen</text>
+  <text class="css-what" x="108" y="227">the pod is marked ready and gets the call</text>
+  <circle class="css-dot" cx="91" cy="246" r="4.5"/>
+  <text class="css-moment" x="108" y="250.2">The runtime logs "START RequestId"</text>
+</svg>
