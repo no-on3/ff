@@ -133,7 +133,7 @@ describe('KubernetesOrchestrator', () => {
 
   beforeEach(() => {
     api = new FakeKubeApi();
-    orchestrator = new KubernetesOrchestrator(settings(), api, 5);
+    orchestrator = new KubernetesOrchestrator(settings(), api, { pollIntervalMs: 5 });
   });
 
   describe('deploy', () => {
@@ -214,7 +214,7 @@ describe('KubernetesOrchestrator', () => {
     const caPath = `/api/v1/namespaces/${ns}/secrets/${DATA_DB_CA_SECRET}`;
 
     it("writes the CA of the server's certificate into the tenant namespace before the Deployment, which mounts it", async () => {
-      orchestrator = new KubernetesOrchestrator(settings({ dataDbCa: pem }), api, 5);
+      orchestrator = new KubernetesOrchestrator(settings({ dataDbCa: pem }), api, { pollIntervalMs: 5 });
       await orchestrator.deploy(fn, tenant());
 
       expect(api.applied.map((a) => a.manifest.kind)).toEqual(['Namespace', 'ResourceQuota', 'LimitRange', 'NetworkPolicy', 'Secret', 'Service', 'Deployment']);
@@ -223,7 +223,7 @@ describe('KubernetesOrchestrator', () => {
     });
 
     it('writes it again with a plan or egress change, for the namespaces that exist', async () => {
-      orchestrator = new KubernetesOrchestrator(settings({ dataDbCa: pem }), api, 5);
+      orchestrator = new KubernetesOrchestrator(settings({ dataDbCa: pem }), api, { pollIntervalMs: 5 });
       api.objects.set(`/api/v1/namespaces/${ns}`, { metadata: { name: ns } });
       await orchestrator.applyTenantLimits(fn.accountId, tenant());
 
@@ -564,7 +564,7 @@ describe('KubernetesOrchestrator', () => {
     });
 
     it("leaves $LATEST's Service as it was, and makes nothing of the version, when $LATEST can't roll out", async () => {
-      orchestrator = new KubernetesOrchestrator(settings({ readyTimeoutSeconds: 0.05 }), api, 5);
+      orchestrator = new KubernetesOrchestrator(settings({ readyTimeoutSeconds: 0.05 }), api, { pollIntervalMs: 5 });
       latestRunning(false, { ...rolledOut(1), metadata: { name, generation: 2 } });
 
       await expect(orchestrator.deployVersion(version())).rejects.toThrow('did not become ready');
@@ -650,7 +650,7 @@ describe('KubernetesOrchestrator', () => {
         status: { phase },
       });
       /** An orchestrator that takes a pod told to stop as answering for `stopAnsweringMs` from when it sees it told. */
-      const stoppingIn = (stopAnsweringMs: number) => new KubernetesOrchestrator(settings(), api, 5, 3000, 5000, stopAnsweringMs);
+      const stoppingIn = (stopAnsweringMs: number) => new KubernetesOrchestrator(settings(), api, { pollIntervalMs: 5, stopAnsweringMs });
 
       it('waits until one told to stop no longer answers: a call after an update runs what it made', async () => {
         orchestrator = stoppingIn(200);
@@ -775,7 +775,7 @@ describe('KubernetesOrchestrator', () => {
       });
 
       it('fails as soon as the log store has the load error, long before the timeout', async () => {
-        orchestrator = new KubernetesOrchestrator(settings(), api, 5, 20);
+        orchestrator = new KubernetesOrchestrator(settings(), api, { pollIntervalMs: 5, loadCheckIntervalMs: 20 });
         api.objects.set(deploymentPath, rollingOut('v2'));
         api.lists.set(podsPath, [runningPod('fn-v2', '2026-10-21T00:00:01Z', 'v2')]);
 
@@ -789,7 +789,7 @@ describe('KubernetesOrchestrator', () => {
       });
 
       it("keeps waiting when only pods of another version logged one, as a rollback's wait must", async () => {
-        orchestrator = new KubernetesOrchestrator(settings(), api, 5, 5);
+        orchestrator = new KubernetesOrchestrator(settings(), api, { pollIntervalMs: 5, loadCheckIntervalMs: 5 });
         // Rolling back to v1: the failed v2 pod, and one with v1's code on another runtime, are newer than v1's.
         api.objects.set(deploymentPath, rollingOut('v1'));
         api.lists.set(podsPath, [
@@ -808,7 +808,7 @@ describe('KubernetesOrchestrator', () => {
       it("doesn't warn at every look while the log store can't answer: once, at the deadline", async () => {
         const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
         try {
-          orchestrator = new KubernetesOrchestrator(settings(), api, 5, 5);
+          orchestrator = new KubernetesOrchestrator(settings(), api, { pollIntervalMs: 5, loadCheckIntervalMs: 5 });
           api.objects.set(deploymentPath, rollingOut('v2'));
           api.lists.set(podsPath, [runningPod('fn-v2', '2026-10-21T00:00:01Z', 'v2')]);
           api.storeRows = new Error('connect ECONNREFUSED');
@@ -830,7 +830,7 @@ describe('KubernetesOrchestrator', () => {
     /** A direct call's address: the function's Service. */
     const serviceUrl = `http://${name}.${ns}.svc:${RUNTIME_PORT}/invoke`;
     /** An orchestrator that calls functions' Services directly, as production does, trying a refused call again for `refusedRetryMs`. */
-    const directly = (refusedRetryMs = 5000) => new KubernetesOrchestrator(settings({ invokeMode: 'direct' }), api, 5, 3000, refusedRetryMs);
+    const directly = (refusedRetryMs = 5000) => new KubernetesOrchestrator(settings({ invokeMode: 'direct' }), api, { pollIntervalMs: 5, refusedRetryMs });
 
     /** A local server standing in for a function's pod: `answer` gets each request once its body is read. */
     const podAnswering = async (answer: (req: http.IncomingMessage, res: http.ServerResponse, body: string) => void) => {
@@ -1094,7 +1094,7 @@ describe('KubernetesOrchestrator', () => {
       });
 
       it('marks a cold start that never became ready with how long it waited, and never calls the function', async () => {
-        const impatient = new KubernetesOrchestrator(settings({ readyTimeoutSeconds: 0.05 }), api, 5);
+        const impatient = new KubernetesOrchestrator(settings({ readyTimeoutSeconds: 0.05 }), api, { pollIntervalMs: 5 });
         api.objects.set(deploymentPath, { ...rolledOut(2), status: { readyReplicas: 0 } }); // stays so
 
         const error = await impatient.invoke(fn, {}).catch((failure: unknown) => failure);
@@ -1287,7 +1287,7 @@ describe('KubernetesOrchestrator', () => {
     const asked = () => api.requests.map(({ method, path, options }) => [method, path.replace(STORE, ''), Object.fromEntries(new URLSearchParams(options?.body ?? ''))]);
 
     beforeEach(() => {
-      orchestrator = new KubernetesOrchestrator(settings({ logStoreDeleteKeyFile: keyFile('the-key\n') }), api, 5);
+      orchestrator = new KubernetesOrchestrator(settings({ logStoreDeleteKeyFile: keyFile('the-key\n') }), api, { pollIntervalMs: 5 });
       api.storeRows = [];
     });
 
@@ -1315,7 +1315,7 @@ describe('KubernetesOrchestrator', () => {
 
     it('reads the key again each time, so that a new one needs no restart', async () => {
       const file = keyFile('first');
-      orchestrator = new KubernetesOrchestrator(settings({ logStoreDeleteKeyFile: file }), api, 5);
+      orchestrator = new KubernetesOrchestrator(settings({ logStoreDeleteKeyFile: file }), api, { pollIntervalMs: 5 });
       api.responses = [ok([]), ok({ task_id: 't-1' }), ok([])];
       await orchestrator.deleteLogs(fn.accountId);
       writeFileSync(file, 'second');
@@ -1338,8 +1338,8 @@ describe('KubernetesOrchestrator', () => {
     });
 
     it("fails, naming the file, when the key can't be read or is empty, and then asks the store nothing", async () => {
-      const missing = new KubernetesOrchestrator(settings({ logStoreDeleteKeyFile: '/nonexistent/key' }), api, 5);
-      const empty = new KubernetesOrchestrator(settings({ logStoreDeleteKeyFile: keyFile(' \n') }), api, 5);
+      const missing = new KubernetesOrchestrator(settings({ logStoreDeleteKeyFile: '/nonexistent/key' }), api, { pollIntervalMs: 5 });
+      const empty = new KubernetesOrchestrator(settings({ logStoreDeleteKeyFile: keyFile(' \n') }), api, { pollIntervalMs: 5 });
 
       await expect(missing.deleteLogs(fn.accountId)).rejects.toThrow(/^The log store's delete key can't be read from \/nonexistent\/key: .*ENOENT/);
       await expect(empty.deleteLogs(fn.accountId)).rejects.toThrow(/^The log store's delete key file .* is empty$/);

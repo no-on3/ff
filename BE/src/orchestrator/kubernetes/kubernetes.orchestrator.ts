@@ -177,6 +177,21 @@ export function isRolledOut(deployment: Deployment): boolean {
   );
 }
 
+/** How the driver paces its waits and retries: its defaults in production, shorter in tests. */
+export interface DriverOptions {
+  /** How often a wait reads the Deployment. */
+  pollIntervalMs?: number;
+  /** How often a wait for instances looks in the log store for the runtime's load error, which reaches it a few seconds after the runtime writes it. */
+  loadCheckIntervalMs?: number;
+  /** How long a call the function never got keeps being tried, from its first refusal (post()). */
+  refusedRetryMs?: number;
+  /**
+   * How long a pod told to stop may still answer, from when the backend sees it told: the time it goes on answering,
+   * and a second for the kubelet, which runs the pod's stop, to learn of it.
+   */
+  stopAnsweringMs?: number;
+}
+
 /**
  * Runs each function as a Deployment in its account's namespace (one namespace
  * per user), its code's image mounted (ADR 0003), and a ClusterIP Service in
@@ -186,24 +201,20 @@ export class KubernetesOrchestrator implements Orchestrator {
   private readonly logger = new Logger(KubernetesOrchestrator.name);
   private readonly logStore: LogStore;
 
-  /**
-   * `loadCheckIntervalMs`: how often a wait for instances looks in the log store
-   * for the runtime's load error, which reaches it a few seconds after the
-   * runtime writes it.
-   */
+  private readonly pollIntervalMs: number;
+  private readonly loadCheckIntervalMs: number;
+  private readonly refusedRetryMs: number;
+  private readonly stopAnsweringMs: number;
+
   constructor(
     private readonly settings: KubernetesSettings,
     private readonly api: KubeApi,
-    private readonly pollIntervalMs = 1000,
-    private readonly loadCheckIntervalMs = 3000,
-    /** How long a call the function never got keeps being tried, from its first refusal (post()). */
-    private readonly refusedRetryMs = 5000,
-    /**
-     * How long a pod told to stop may still answer, from when the backend sees it told: the time it goes on answering,
-     * and a second for the kubelet, which runs the pod's stop, to learn of it.
-     */
-    private readonly stopAnsweringMs = (STOP_DELAY_SECONDS + 1) * 1000,
+    options: DriverOptions = {},
   ) {
+    this.pollIntervalMs = options.pollIntervalMs ?? 1000;
+    this.loadCheckIntervalMs = options.loadCheckIntervalMs ?? 3000;
+    this.refusedRetryMs = options.refusedRetryMs ?? 5000;
+    this.stopAnsweringMs = options.stopAnsweringMs ?? (STOP_DELAY_SECONDS + 1) * 1000;
     this.logStore = new LogStore(settings.invokeMode, api);
   }
 
