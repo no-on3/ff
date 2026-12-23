@@ -11,11 +11,15 @@ LABEL org.opencontainers.image.title="ff-runtime-python" \
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -qq && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/ff
 COPY ff_runtime ./ff_runtime
-# The root filesystem is read-only at run time, so compile the runtime now.
-RUN python -m compileall -q ff_runtime
 # pip, which nothing here runs: functions ship their dependencies in their package, and nothing can be installed
 # on a read-only root. The packages pip vendors carry advisories that the image scan reports (hack/ci.sh).
 RUN python -m pip uninstall -y -q pip && rm -rf /usr/local/lib/python3.13/ensurepip
+# The root filesystem is read-only at run time, and Python keeps nothing it compiles there: the runtime's code and
+# Python's own library compiled now, as the base image holds none of the library's bytecode, and each start would
+# compile the modules of it that the runtime and a function import: at 128 MB in gVisor, the runtime's own start is
+# 370 ms shorter, and boto3 loads within the 10 s limit 19 times of 20 against 8. Hash-based and unchecked, as
+# `ff package` compiles a package: what the image holds never changes.
+RUN python -m compileall -q -j 0 --invalidation-mode unchecked-hash ff_runtime /usr/local/lib/python3.13
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/opt/ff \

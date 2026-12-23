@@ -5,7 +5,7 @@ Messages are JSON arrays sent over a socket pair, each prefixed by its length
 as a 4-byte big-endian integer:
 
   main -> worker: ["invoke", request_id, event, deadline_ms, client_context, trace_id]
-  worker -> main: ["ready"] | ["init_error", type, message]
+  worker -> main: ["ready", {"modulesCompiled": n, "bytecodeIgnored": n}] | ["init_error", type, message]
                   | ["result", json_text] | ["error", type, message]
 
 The worker's stdout and stderr are pipes that main.py reads and forwards

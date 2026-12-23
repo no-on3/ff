@@ -6,7 +6,7 @@ The image that runs every Python function on FF. It speaks the same HTTP protoco
 |---|---|
 | Image | `ff-runtime-python:3.13-v4` (`3.13` = Python 3.13, as in Lambda's `python3.13`; `v4` = runtime protocol, see [What changed in v4](#what-changed-in-v4)) |
 | Base | `python:3.13-slim` (Debian, glibc 2.41). First built 2026-10-16 from `sha256:70729b46c69b4f1e97c4822c1af3df53a1476cf5ddc6c087c0c10bc3a5678c2f` (Python 3.13.16); `3.13-v2` was built on 2026-10-17, and last rebuilt on 2026-10-20 (pip removed), still on Python 3.13.16; `3.13-v4` on 2026-10-21, on the same base, and rebuilt the same day to refuse a built-in module as the handler's, as Lambda does. The tag is deliberately not pinned to a digest, so rebuilds pick up security patches; rebuild regularly. Since 2026-12-17 each build also upgrades the base's packages from Debian's archive, with the fixes Debian published after the base image was made. |
-| Size | about 122 MB. pip is removed: functions ship their dependencies, nothing can be installed on a read-only root, and the packages pip vendors had advisories |
+| Size | about 160 MB. pip is removed: functions ship their dependencies, nothing can be installed on a read-only root, and the packages pip vendors had advisories. Python's own library is compiled in it, 8 MB of bytecode that its base image hasn't: [Bytecode](#bytecode) |
 | User | `10001:10001` (numeric, so Kubernetes `runAsNonRoot` can verify it) |
 | Dependencies | None: the runtime uses only the standard library |
 | Footprint | About 22 MB resident for the main process and 15 MB for an idle worker |
@@ -94,6 +94,13 @@ A function made from a package, a zip as AWS Lambda takes one (`ff deploy <folde
 - **Compiled extensions** load when built for CPython 3.13 on Linux x86_64, glibc 2.41 or older (`*.cpython-313-x86_64-linux-gnu.so`): manylinux wheels, as Lambda's are; numpy's `manylinux_2_28` wheels import and compute (`hack/cli-e2e.sh` checks it).
 - **Read-only:** a function writes to `/tmp`, 512 MiB, as on Lambda.
 
+### Bytecode
+
+The root filesystem and `/var/task` are read-only, and `PYTHONDONTWRITEBYTECODE` is set, so Python keeps nothing it compiles: a module without bytecode it can take is compiled at every start, at a tenth of a CPU for 128 MB.
+- **Python's own library** is compiled in the image, with the runtime's code, as its base image holds none of its bytecode. At 128 MB in gVisor, a tenth of a CPU, that took 370 ms off the runtime's own start (median 1,652 ms against 2,021 and 2,025), and boto3's package, with its own bytecode, loaded within the 10 s limit in 19 calls of 20, against 8 of 20 in the two runs around it without the library's: the 24 modules of it that boto3 imports compiled at each start. Under Docker, at the same CPU, its load was 1.5 s shorter.
+- **A package's modules** are compiled by `ff package`, with Python 3.13, as unchecked hash-based bytecode (PEP 552), which Python takes without reading the source: a code image dates every file at 1970-01-01, where a time-stamped `.pyc` would never match its source.
+- **The start's log line says what it compiled:** `modulesCompiled`, the modules compiled from source while the handler's module loaded, and of them `bytecodeIgnored`, those whose `__pycache__` held a `.pyc` that Python didn't take, another Python's, or one time-stamped from a source whose date changed: `ff package --container` makes the bytecode this runtime takes. Inline code compiles its one module, `function.py`.
+
 ### Buckets, with boto3
 
 A function's pods get a key to its account's buckets in their environment, as AWS Lambda gives a function its role's credentials: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` and `AWS_DEFAULT_REGION`, and `AWS_ENDPOINT_URL_S3`, FF's S3 endpoint inside the cluster, an IP address. boto3 reads all of them, so `boto3.client("s3")` reaches the account's buckets as it is, path-style, as boto3 addresses an IP address by itself ([ADR 0009](../../docs/adr/0009-buckets.md)). The key is the function's own, made at its first deploy (an older function gets its own the next time an update rolls it out) and revoked when it is deleted; it reaches every bucket of the account, read-write, and its requests are checked as any key's. FF sets these names: a function's own variables can't.
@@ -149,7 +156,7 @@ END RequestId: <id>
 REPORT RequestId: <id>	Duration: 12.34 ms	Billed Duration: 13 ms	Memory Size: 128 MB	Max Memory Used: 38 MB
 ```
 
-The first call to run also reports what the start took, as Lambda's first call after its init phase does: its `REPORT` ends with `Init Duration: 812.40 ms`, from the process's start to the code loaded, the sum of `X-FF-Boot-Ms` and `X-FF-Load-Ms`. The start's log line, `function initialized`, carries the same three times: `startedAt`, `bootMs` and `loadMs`.
+The first call to run also reports what the start took, as Lambda's first call after its init phase does: its `REPORT` ends with `Init Duration: 812.40 ms`, from the process's start to the code loaded, the sum of `X-FF-Boot-Ms` and `X-FF-Load-Ms`. The start's log line, `function initialized`, carries the same three times: `startedAt`, `bootMs` and `loadMs`; and what the load compiled, `modulesCompiled` and `bytecodeIgnored` ([Bytecode](#bytecode)).
 
 `Max Memory Used` is the peak resident memory of the main process plus the worker. Platform events (start, initialization, timeouts, restarts) are one-line JSON, written by `json.dumps`, so with a space after each `:` and `,`. An exception from the handler is also logged as one JSON line, the same as the Node.js runtime writes:
 
@@ -198,7 +205,7 @@ Protocol v2 (2026-10-17, client-readiness plan P-04) keeps v1's HTTP interface, 
 
 ```bash
 cd runtimes/python
-python3 -m unittest discover -s tests -v   # L1: 31 protocol tests on real processes, ~10 s, no Docker, no packages
+python3 -m unittest discover -s tests -v   # L1: 57 protocol tests on real processes, ~25 s, no Docker, no packages
 tests/container-smoke.sh                   # L2: builds the image and runs it hardened (read-only, uid 10001, no capabilities)
 ```
 

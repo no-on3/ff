@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import traceback
+from importlib.machinery import SourceFileLoader
 
 from ff_runtime import protocol
 from ff_runtime.protocol import FUNCTION_NAME, FUNCTION_VERSION, HANDLER, MAX_PAYLOAD_BYTES, MEMORY_MB, TASK_ROOT
@@ -152,6 +153,46 @@ def limit_memory():
         pass
 
 
+def counting_compiles():
+    """Counts the modules Python compiles from their source, until the function it returns is called, which says the
+    counts, as the start's log line does: `modulesCompiled`, and of them `bytecodeIgnored`, those whose __pycache__
+    held a .pyc of theirs that Python didn't take, another Python's, or one time-stamped from a source whose date
+    changed. A package `ff package` made holds bytecode this Python takes (`--container` makes it with its version),
+    so a start that compiles is one whose package doesn't, and each module compiled costs its time at every start:
+    the root filesystem and /var/task are read-only, so Python keeps nothing it compiles."""
+    compiled = []
+    own = vars(SourceFileLoader).get("source_to_code")
+    source_to_code = SourceFileLoader.source_to_code
+
+    def counted(self, data, path, *args, **kwargs):
+        compiled.append(path)
+        return source_to_code(self, data, path, *args, **kwargs)
+
+    SourceFileLoader.source_to_code = counted
+
+    def counts():
+        # Python's own back, unless the function's code put its own in place while it loaded.
+        if vars(SourceFileLoader).get("source_to_code") is counted:
+            if own is None:
+                del SourceFileLoader.source_to_code
+            else:
+                SourceFileLoader.source_to_code = own
+        folders = {}
+        ignored = 0
+        for path in compiled:
+            folder, file = os.path.split(path)
+            if folder not in folders:
+                try:
+                    folders[folder] = os.listdir(os.path.join(folder, "__pycache__"))
+                except OSError:
+                    folders[folder] = []
+            module = os.path.splitext(file)[0] + "."
+            ignored += any(name.startswith(module) and name.endswith(".pyc") for name in folders[folder])
+        return {"modulesCompiled": len(compiled), "bytecodeIgnored": ignored}
+
+    return counts
+
+
 def load_handler():
     module_name, separator, attribute = HANDLER.rpartition(".")
     if not separator or not module_name or not attribute:
@@ -262,13 +303,16 @@ def main():
         os.chdir(TASK_ROOT)  # as on AWS Lambda, relative paths resolve against the task root
     except OSError:
         pass
+    counts = counting_compiles()
     try:
         handler = load_handler()
     except InitError as error:
         protocol.send(sock, "init_error", error.error_type, str(error))
         return
+    finally:
+        compiles = counts()
     limit_memory()
-    protocol.send(sock, "ready")
+    protocol.send(sock, "ready", compiles)
     serve(sock, handler)
 
 

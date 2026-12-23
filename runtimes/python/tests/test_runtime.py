@@ -4,9 +4,11 @@ against one fixture on a free port. No Docker needed.
 Run from runtimes/python:  python3 -m unittest discover -s tests -v
 """
 import base64
+import compileall
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -18,6 +20,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from pathlib import Path
+from py_compile import PycInvalidationMode
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -292,6 +295,66 @@ class Traces(RuntimeTest):
             self.assertRegex(made, lambda_value(r"1-[0-9a-f]{8}-[0-9a-f]{24}"))
             self.assertLessEqual(abs(int(root[2:10], 16) - seconds), 5, made)
         self.assertNotEqual(none[:40], malformed[:40])
+
+
+class Bytecode(RuntimeTest):
+    """The modules a start compiles, which its log line counts: none from a package's bytecode as `ff package`
+    compiles it, unchecked hash-based, whatever its sources' dates; each one without it, or with bytecode this Python
+    doesn't take, which the line says apart."""
+
+    MODULES = ["function.py", "lib/__init__.py", "lib/greet.py"]
+
+    def package(self, invalidation_mode=None):
+        """The fixture `modules` copied, compiled by this Python as `invalidation_mode` says, if it says."""
+        folder = tempfile.TemporaryDirectory(prefix="ff-rt-")
+        self.addCleanup(folder.cleanup)
+        shutil.copytree(FIXTURES / "modules", folder.name, dirs_exist_ok=True)
+        if invalidation_mode is not None:
+            self.assertTrue(compileall.compile_dir(folder.name, quiet=1, invalidation_mode=invalidation_mode))
+        return Path(folder.name)
+
+    def compiles(self, folder):
+        rt = self.start("modules", LAMBDA_TASK_ROOT=str(folder))
+        self.assertEqual(rt.invoke({"name": "FF"}).json, {"message": "Hello FF"})
+        [initialized] = rt.log_lines("function initialized")
+        return [initialized["modulesCompiled"], initialized["bytecodeIgnored"]]
+
+    def dated(self, folder, seconds):
+        for module in self.MODULES:
+            os.utime(folder / module, (seconds, seconds))
+
+    def test_takes_a_packages_unchecked_bytecode_whatever_its_sources_dates_say(self):
+        package = self.package(PycInvalidationMode.UNCHECKED_HASH)
+        self.dated(package, time.time() + 3600)
+        self.assertEqual(self.compiles(package), [0, 0])
+
+        # As a code image dates its files.
+        self.dated(package, 0)
+        self.assertEqual(self.compiles(package), [0, 0])
+
+    def test_compiles_each_module_of_a_package_without_bytecode(self):
+        self.assertEqual(self.compiles(self.package()), [3, 0])
+
+    def test_says_which_bytecode_it_didnt_take_another_pythons_or_one_dated_from_a_source_that_changed(self):
+        other = self.package(PycInvalidationMode.UNCHECKED_HASH)
+        tag = sys.implementation.cache_tag
+        for pyc in other.rglob(f"*.{tag}.pyc"):
+            pyc.rename(pyc.with_name(pyc.name.replace(tag, "cpython-312")))
+        self.assertEqual(self.compiles(other), [3, 3])
+
+        stamped = self.package(PycInvalidationMode.TIMESTAMP)
+        self.dated(stamped, 0)
+        self.assertEqual(self.compiles(stamped), [3, 3])
+
+        # One module's bytecode left: the others compiled, said as compiled alone.
+        one = self.package(PycInvalidationMode.UNCHECKED_HASH)
+        for pyc in (one / "lib" / "__pycache__").glob("*.pyc"):
+            pyc.unlink()
+        self.assertEqual(self.compiles(one), [2, 0])
+
+    def test_leaves_a_hook_the_functions_code_put_on_pythons_loader_as_it_loaded(self):
+        rt = self.start("import-hook")
+        self.assertEqual(rt.invoke({}).json, {"kept": True})
 
 
 class FunctionErrors(RuntimeTest):

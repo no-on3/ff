@@ -237,7 +237,8 @@ class Supervisor:
                 self.lock.notify_all()
             times = START.times() if first else None
             started = {} if times is None else {"startedAt": times[0], "bootMs": round(times[1], 2), "loadMs": round(times[2], 2)}
-            log(level="info", msg="function initialized", handler=HANDLER, **started)
+            # What the load compiled from source, which the worker counted (worker.counting_compiles).
+            log(level="info", msg="function initialized", handler=HANDLER, **started, **message[1])
             return
         code = self.stop_worker(process, sock, grace_s=0 if message[0] == "init_timeout" else 2)
         if message[0] == "init_error":

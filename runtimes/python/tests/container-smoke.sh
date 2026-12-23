@@ -13,16 +13,19 @@ prefix="ff-runtime-smoke-$$"
 docker build -q -t "$image" "$here/.." >/dev/null
 echo "built $image ($(docker image inspect "$image" --format '{{.Size}}' | awk '{ printf "%d MB", $1 / 1e6 }'))"
 
-trap 'docker rm -f "$prefix-hello" "$prefix-oom" >/dev/null 2>&1 || true' EXIT
-start() { # <name> <fixture> [docker args...]: prints the published port
-  local name="$prefix-$1" fixture="$2"
+# A function importing what boto3 imports of Python's own library, in a folder of its own.
+imports="$(mktemp -d)"
+trap 'docker rm -f "$prefix-hello" "$prefix-oom" "$prefix-imports" "$prefix-compiled" >/dev/null 2>&1 || true; rm -rf "$imports"' EXIT
+start() { # <name> <fixture, or a folder's absolute path> [docker args...]: prints the published port
+  local name="$prefix-$1" folder="$2"
   shift 2
+  [[ $folder = /* ]] || folder="$here/fixtures/$folder"
   docker run -d --name "$name" \
     --read-only --tmpfs /tmp:rw,size=64m \
     --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges \
     --memory 256m --cpus 0.5 \
-    -e FUNCTION_NAME="$fixture" -e FUNCTION_TIMEOUT=10000 -e FUNCTION_MEMORY_LIMIT=128 "$@" \
-    -v "$here/fixtures/$fixture:/var/task:ro" \
+    -e FUNCTION_NAME="$(basename "$folder")" -e FUNCTION_TIMEOUT=10000 -e FUNCTION_MEMORY_LIMIT=128 "$@" \
+    -v "$folder:/var/task:ro" \
     -p 127.0.0.1::8080 "$image" >/dev/null
   docker port "$name" 8080/tcp | head -1 | sed 's/.*://'
 }
@@ -61,6 +64,34 @@ check "the first call's REPORT ends with the start's Init Duration" 1 \
 check "gives back the call's log when asked, from its START to its END" 2 \
   "$(curl -s -o /dev/null -D - -X POST -H 'x-ff-log-type: Tail' -H 'x-ff-request-id: smoke-tail' -d '{}' "http://127.0.0.1:$port/invoke" |
     tr -d '\r' | sed -n 's/^x-ff-log-result: //Ip' | base64 -d | grep -c -e '^START RequestId: smoke-tail ' -e '^END RequestId: smoke-tail$' || true)"
+compiled() { # <container>: the modules its start compiled from source, and of them those beside bytecode it didn't take
+  docker logs "$1" 2>&1 | grep '"msg": "function initialized"' | jq -r '"\(.modulesCompiled) \(.bytecodeIgnored)"'
+}
+check "the start's log line says what it compiled: hello's one module" "1 0" "$(compiled "$prefix-hello")"
+
+# The image holds the bytecode of Python's own library, which its base hasn't: the function's module alone compiles.
+cat >"$imports/function.py" <<'PYTHON'
+import concurrent.futures, datetime, decimal, email.parser, hashlib, http.client, logging.handlers, ssl, urllib.request, uuid
+import xml.etree.ElementTree
+
+
+def handler(event, context):
+    return {"message": "imported"}
+PYTHON
+chmod 755 "$imports" && chmod 644 "$imports/function.py"
+port="$(start imports "$imports")"
+wait_ready "$port" || true
+check "Python's own library is compiled in the image: a function importing boto3's modules of it compiles itself alone" \
+  "1 0" "$(compiled "$prefix-imports")"
+# Its bytecode, made by the image's Python as ff package makes a package's, is taken.
+docker run --rm --user "$(id -u):$(id -g)" -v "$imports:/build" -w /build "$image" \
+  python -I -m compileall -q --invalidation-mode unchecked-hash -d /var/task . >/dev/null
+chmod -R a+rX "$imports"
+port="$(start compiled "$imports")"
+wait_ready "$port" || true
+check "a package's bytecode, as ff package compiles it, is taken: nothing compiled" "0 0" "$(compiled "$prefix-compiled")"
+check "and the function runs" imported \
+  "$(curl -s -X POST -d '{}' "http://127.0.0.1:$port/invoke" | jq -r .message)"
 
 # Inside the container's 256 MB limit, a function that hoards memory gets
 # Runtime.OutOfMemory from the runtime's own limit, and the container survives.
