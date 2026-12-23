@@ -1,14 +1,14 @@
 +++
 title = "How we made FF's cold starts faster"
-description = "A function with no instance running took 7 seconds to answer on FF. How we measured a cold start, what we changed, and what we tried and dropped."
+description = "A function with no instance running took about 9 seconds to answer on FF. How we measured a cold start, what we changed, and what we tried and dropped."
 draft = true
 +++
 
 FF is a serverless platform that works like AWS Lambda. You deploy a function, which is a small program in Node.js or Python, and FF runs it each time a call arrives: a web request, a message from a queue, a schedule. It uses Lambda's handler and Lambda's events, so a function written for one can run on the other.
 
-A function that nobody is calling does not keep running. FF stops it after 15 minutes, so that it takes no memory on our servers. The next caller pays for that: they wait while the function starts again. This wait is called a cold start, and AWS Lambda has it too. Ours took 7 seconds, which is too long for a web page or an API.
+A function that nobody is calling does not keep running. FF stops it after 15 minutes, so that it takes no memory on our servers. The next caller pays for that: they wait while the function starts again. This wait is called a cold start, and AWS Lambda has it too. On our server ours took about 9 seconds, which is too long for a web page or an API.
 
-This post tells how we measured those 7 seconds, where they went, and what we changed.
+This post tells how we measured that wait, where the time went, and what we changed.
 
 ## What a cold start is on FF
 
@@ -20,9 +20,9 @@ Calls do not go to a pod directly. They arrive at FF's backend, the program that
 
 When a call arrives for a function that has no pod, the backend has to get one first. It asks Kubernetes for a pod, waits until the pod is ready, and only then sends the call. A pod is ready after three things have happened: the gVisor sandbox has started, the runtime has started inside it, and the runtime has loaded the function's code.
 
-All of that waiting is the cold start. When we began this work it took about 7 seconds. The next call finds the pod running and is answered in about 5 ms; that is called a warm call.
+All of that waiting is the cold start. When we began this work it took about 9 seconds on our server, and about 7 on the laptop where we did most of the measuring. The next call finds the pod running and is answered in milliseconds; that is called a warm call.
 
-{{ <figure file="cold-call.svg" animated={true} caption="A call arrives (1). The function has no pod, so the backend asks Kubernetes for one (2). Kubernetes starts the pod, and the runtime loads the code (3). The backend sends the call (4). A second call needs only steps 1 and 4." /> }}
+{{ <figure file="cold-call.svg" animated={true} caption="A call arrives (1). The function has no pod, so the backend asks Kubernetes for one (2). Kubernetes starts the pod, and the runtime loads the code (3). The backend sends the call (4). A second call needs only steps 1 and 4. The two waits shown are the laptop's." /> }}
 
 One more fact explains most of what follows. On FF, as on AWS Lambda, you choose how much memory a function gets, and its CPU follows its memory. By Lambda's rule 1,769 MB comes with a whole CPU core, so our smallest size, 128 MB, comes with a tenth of one. The numbers in this post are for 128 MB unless we say otherwise.
 
@@ -32,7 +32,7 @@ We wrote the plan before the first run of the benchmark (the script that times a
 
 The target was already written down as one of FF's service levels, the speeds we want FF to hold when it leaves its beta: a call to a function with no pod is answered in under 3 seconds at the 95th percentile. That means 95 calls out of 100 are answered faster than 3 seconds. We added a median under 2 seconds, which means half of the calls are faster than that. Both are for a 128 MB function inside gVisor, the kind you get when you create a function in FF's web console, in TypeScript or in Python.
 
-{{ <figure file="target.svg" caption="The target and the first measurements of the TypeScript function at 128 MB. Python's were 7.0 s at the median and 7.1 s at the 95th percentile." /> }}
+{{ <figure file="target.svg" caption="The target and the first measurements of the TypeScript function at 128 MB, taken on a laptop. Python's were 7.0 s at the median and 7.1 s at the 95th percentile. The server's first figures come with the baseline, two sections down." /> }}
 
 We set three rules for the work:
 
@@ -78,9 +78,13 @@ The stages need access to the cluster's clocks and logs. Against a deployed FF, 
 
 The stages in this post were measured on a laptop: an Intel Core i5-1135G7 with 8 threads and 15 GB of memory. It runs k3s v1.37.1, a small Kubernetes, as one node limited to 2 GB of memory, and gVisor's release of 28 September 2026. It is a slow machine. We use it to compare a before with an after.
 
-## Where the 7 seconds went
+The figures we publish come from our server, the machine that runs FF's beta: a rented virtual machine with 8 virtual CPUs and 22 GB of memory, with the same k3s and the same gVisor. Other programs run on it beside FF, so its speed changes with what they are doing.
 
-We ran the benchmark on 21 December, before changing anything: 20 cold starts of the TypeScript function and 20 of the Python one, at 128 MB. This first run is the baseline. Every later change is compared with it.
+On the server we have two figures for each cold start. The first is the caller's wait, timed at our desk, with the trip across the internet in it. The second is the backend's own count: from the call's arrival at the backend to the moment the function begins to run it. FF keeps this count for every cold start, on the server's clock, and we read it from the server's records. It is the start time that is recorded and never charged.
+
+## Where the time went
+
+We ran the benchmark on the laptop on 21 December, before changing anything: 20 cold starts of the TypeScript function and 20 of the Python one, at 128 MB. This first run is the baseline. Every later change is compared with it.
 
 | | asked | placed | booted | loaded | seen | Whole wait |
 |---|---:|---:|---:|---:|---:|---:|
@@ -113,7 +117,24 @@ The third is in the next drawing, which has one line for each of the 40 cold sta
 
 {{ <figure file="baseline-calls.svg" caption="The 40 cold starts of the baseline, one line each, cut into stages and sorted by length. Whatever its stages took, each call ends just after a whole second." /> }}
 
-The stages differ from one call to the next, and still every call ends between 22 and 214 ms after a whole second. Counting every run of that day, 124 cold starts of 125 ended within 300 ms after a whole second. Work does not finish on whole seconds by itself. Somewhere FF was waiting for a clock, and the next section finds where.
+The stages differ from one call to the next, and still every call ends between 22 and 214 ms after a whole second. Counting every run of that day, 124 cold starts of 125 ended within 300 ms after a whole second.
+
+The next evening we ran the same two functions on the server, which had none of our changes yet: 20 cold starts each, through the public API.
+
+| The server before any change, in ms | Median | 95th percentile | Slowest |
+|---|---:|---:|---:|
+| TypeScript | 8,891 | 15,107 | 27,170 |
+| Python | 8,056 | 13,093 | 23,168 |
+
+These are the backend's counts. The caller, at our desk, waited 9.4 seconds at the median for TypeScript and 9.3 for Python. About half a second of that is the trip to the server and back: a call to a running pod took 579 and 444 ms.
+
+The server's medians are 1 to 2 seconds above the laptop's, and its slow calls are much slower. The laptop's slowest cold start took 8.2 seconds, the server's 27. Against the target of 3 seconds at the 95th percentile, the server stood at 15.1 and 13.1.
+
+The server is shared, and it was busy. A machine's load is the number of programs that want a CPU at the same moment. During this run the server's load went from 1.4 to 9.2 for its 8 CPUs, and in a third of our samples those CPUs spent a tenth of their time or more waiting for the disk. We do not control what else runs there, so we note the load beside each run.
+
+The whole seconds are on the server too, and plainer: 33 of the 40 counts end between 35 and 114 ms after a whole second (6,035, 7,053, 8,050, 9,060).
+
+Work does not finish on whole seconds by itself. Somewhere FF was waiting for a clock, and the next section finds where.
 
 ## First fix: the timers
 
@@ -198,7 +219,30 @@ TypeScript's 200 ms are still there. Its handler answers 200 ms after it gets th
 
 The totals carry some noise. Between the two runs the "placed" stage, which the early call has no reason to change, grew by 179 ms for TypeScript and shrank by 96 ms for Python. The gap after the load is the cleaner figure.
 
-After this fix, a cold start on our development cluster takes 6.6 seconds for TypeScript and 5.5 for Python at the median. What is left is the pod's own start and the load of the code. The second fix is about the load.
+After this fix, a cold start on our development cluster takes 6.6 seconds for TypeScript and 5.5 for Python at the median.
+
+Then the fix went to the server. We merged the watch, the early call and the probe every second, the server's nightly update installed them, and in the early morning of 23 December we ran the baseline's commands again.
+
+| The server, the backend's count, in ms | Before | After the first fix |
+|---|---:|---:|
+| TypeScript: median | 8,891 | 6,911 |
+| Python: median | 8,056 | 6,693 |
+| TypeScript: 95th percentile | 15,107 | 13,881 |
+| Python: 95th percentile | 13,093 | 16,344 |
+
+At the median, a cold start is 2.0 seconds shorter for TypeScript and 1.4 for Python. The server's load was about the same in the two runs, 3.5 at the median before and 3.8 after.
+
+{{ <figure file="server-after.svg" caption="Each dot is one cold start on the server, placed at the backend's count, 20 in each row. The triangle under a row marks its median. Before the fix the dots stand in piles just after each whole second. After it they lie between the seconds, and most of them further left. One call in each row took longer than 17 seconds and is drawn past the end of the axis with its time." /> }}
+
+The whole seconds are gone: 6 of the 40 counts end between 35 and 114 ms after a whole second, where 33 did.
+
+The slow calls did not follow. TypeScript's 95th percentile fell by 1.2 seconds and Python's rose by 3.3. With 20 calls the 95th percentile is the second slowest call, and on a shared server the slowest calls can depend on what else is running. The timers cost a second or two. A cold start of 20 seconds has another cause, and we have not found it.
+
+The table gives the backend's count for a reason we met that morning. The connection between our desk and the server was slow: a call to a running pod took about 1 second, against half a second the evening before, and in one cold start 4.2 seconds of the caller's wait were spent outside the server. So the caller's waits of the two runs cannot be compared. The backend's counts can, because both runs are read from the server's records, on the server's clock.
+
+TypeScript's 200 ms came along to the server. Before the fix its first call ran for 3 to 5 ms. After it, 12 of the 20 first calls ran for about 100 ms and 7 for about 200. That fits our suspicion without proving it: a pod's CPU limit is counted in periods of 100 ms, and a pod that has used its share of one period waits for the next.
+
+What is left is the pod's own start and the load of the code. The second fix is about the load.
 
 ## Second fix: the code compiled before the pod starts
 

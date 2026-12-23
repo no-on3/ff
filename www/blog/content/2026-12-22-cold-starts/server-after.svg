@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 256" width="540" height="346" class="csv" role="img" aria-labelledby="csv-title csv-desc">
+  <title id="csv-title">Each cold start on the server, before and after the first fix</title>
+  <desc id="csv-desc">Each dot is one cold start of 20 on the server, placed at the backend's count of its start, in seconds. Before the fix the dots stand in piles just after each whole second. After it they are spread, and each row's median, marked by a triangle, is lower. One call of each row took longer than 17 seconds and is drawn at the right with its time. TypeScript, before: median 8,891 ms, slowest 27,170 ms. TypeScript, after the first fix: median 6,911 ms, slowest 19,259 ms. Python, before: median 8,056 ms, slowest 23,168 ms. Python, after the first fix: median 6,693 ms, slowest 23,710 ms.</desc>
+  <style>
+    .csv text{font-family:var(--font-sans,ui-sans-serif,system-ui,sans-serif);font-size:12px;fill:#111a4a}
+    .csv .csv-run{font-weight:600}
+    .csv .csv-median{font-size:11px;fill:#575a64;font-variant-numeric:tabular-nums}
+    .csv .csv-note{font-size:11px;fill:#6b6e77}
+    .csv .csv-far{font-size:11px;fill:#575a64;font-variant-numeric:tabular-nums}
+    .csv-grid{fill:none;stroke:#e3e4e8}
+    .csv-floor{fill:none;stroke:#cfd1d7}
+    .csv-cut{fill:none;stroke:#6b6e77}
+    .csv-old{fill:#878a93}
+    .csv-new{fill:#111a4a}
+  </style>
+  <path class="csv-grid" d="M14 20V46M41 20V46M68 20V46M95 20V46M122 20V46M149 20V46M176 20V46M203 20V46M230 20V46M257 20V46M284 20V46M311 20V46M338 20V46M14 80V106M41 80V106M68 80V106M95 80V106M122 80V106M149 80V106M176 80V106M203 80V106M230 80V106M257 80V106M284 80V106M311 80V106M338 80V106M14 140V169.6M41 140V169.6M68 140V169.6M95 140V169.6M122 140V169.6M149 140V169.6M176 140V169.6M203 140V169.6M230 140V169.6M257 140V169.6M284 140V169.6M311 140V169.6M338 140V169.6M14 203.6V229.6M41 203.6V229.6M68 203.6V229.6M95 203.6V229.6M122 203.6V229.6M149 203.6V229.6M176 203.6V229.6M203 203.6V229.6M230 203.6V229.6M257 203.6V229.6M284 203.6V229.6M311 203.6V229.6M338 203.6V229.6"/>
+  <path class="csv-floor" d="M14 46H338M354 46H382M14 106H338M354 106H382M14 169.6H338M354 169.6H382M14 229.6H338M354 229.6H382"/>
+  <path class="csv-cut" d="M342 50l4 -8M347 50l4 -8M342 110l4 -8M347 110l4 -8M342 173.6l4 -8M347 173.6l4 -8M342 233.6l4 -8M347 233.6l4 -8"/>
+  <text class="csv-run" x="14" y="13">TypeScript, before</text>
+  <text class="csv-median" x="386" y="13" text-anchor="end">median 8,891 ms</text>
+  <circle class="csv-old" cx="70.2" cy="43" r="2"><title>7,053 ms</title></circle>
+  <circle class="csv-old" cx="70.2" cy="38.4" r="2"><title>7,053 ms</title></circle>
+  <circle class="csv-old" cx="70.2" cy="33.8" r="2"><title>7,055 ms</title></circle>
+  <circle class="csv-old" cx="70.2" cy="29.2" r="2"><title>7,055 ms</title></circle>
+  <circle class="csv-old" cx="97.2" cy="43" r="2"><title>8,050 ms</title></circle>
+  <circle class="csv-old" cx="97.2" cy="38.4" r="2"><title>8,052 ms</title></circle>
+  <circle class="csv-old" cx="97.2" cy="33.8" r="2"><title>8,057 ms</title></circle>
+  <circle class="csv-old" cx="97.2" cy="29.2" r="2"><title>8,057 ms</title></circle>
+  <circle class="csv-old" cx="97.2" cy="24.6" r="2"><title>8,077 ms</title></circle>
+  <circle class="csv-old" cx="115.2" cy="43" r="2"><title>8,723 ms</title></circle>
+  <circle class="csv-old" cx="124.2" cy="43" r="2"><title>9,058 ms</title></circle>
+  <circle class="csv-old" cx="124.2" cy="38.4" r="2"><title>9,061 ms</title></circle>
+  <circle class="csv-old" cx="124.2" cy="33.8" r="2"><title>9,064 ms</title></circle>
+  <circle class="csv-old" cx="124.2" cy="29.2" r="2"><title>9,068 ms</title></circle>
+  <circle class="csv-old" cx="124.2" cy="24.6" r="2"><title>9,073 ms</title></circle>
+  <circle class="csv-old" cx="151.2" cy="43" r="2"><title>10,088 ms</title></circle>
+  <circle class="csv-old" cx="236.8" cy="43" r="2"><title>13,209 ms</title></circle>
+  <circle class="csv-old" cx="259.2" cy="43" r="2"><title>14,114 ms</title></circle>
+  <circle class="csv-old" cx="286.2" cy="43" r="2"><title>15,107 ms</title></circle>
+  <circle class="csv-old" cx="368" cy="43" r="2"><title>27,170 ms</title></circle>
+  <text class="csv-far" x="368" y="36" text-anchor="middle">27.2 s</text>
+  <path class="csv-old" d="M119.1 47.5l-3.2 5h6.4z"><title>median 8,891 ms</title></path>
+  <text class="csv-run" x="14" y="73">TypeScript, after the first fix</text>
+  <text class="csv-median" x="386" y="73" text-anchor="end">median 6,911 ms</text>
+  <circle class="csv-new" cx="47.8" cy="103" r="2"><title>6,281 ms</title></circle>
+  <circle class="csv-new" cx="47.8" cy="98.4" r="2"><title>6,297 ms</title></circle>
+  <circle class="csv-new" cx="47.8" cy="93.8" r="2"><title>6,298 ms</title></circle>
+  <circle class="csv-new" cx="52.2" cy="103" r="2"><title>6,349 ms</title></circle>
+  <circle class="csv-new" cx="52.2" cy="98.4" r="2"><title>6,442 ms</title></circle>
+  <circle class="csv-new" cx="56.8" cy="103" r="2"><title>6,662 ms</title></circle>
+  <circle class="csv-new" cx="61.2" cy="103" r="2"><title>6,668 ms</title></circle>
+  <circle class="csv-new" cx="61.2" cy="98.4" r="2"><title>6,702 ms</title></circle>
+  <circle class="csv-new" cx="65.8" cy="103" r="2"><title>6,838 ms</title></circle>
+  <circle class="csv-new" cx="65.8" cy="98.4" r="2"><title>6,879 ms</title></circle>
+  <circle class="csv-new" cx="65.8" cy="93.8" r="2"><title>6,942 ms</title></circle>
+  <circle class="csv-new" cx="70.2" cy="103" r="2"><title>7,057 ms</title></circle>
+  <circle class="csv-new" cx="70.2" cy="98.4" r="2"><title>7,091 ms</title></circle>
+  <circle class="csv-new" cx="70.2" cy="93.8" r="2"><title>7,123 ms</title></circle>
+  <circle class="csv-new" cx="119.8" cy="103" r="2"><title>8,861 ms</title></circle>
+  <circle class="csv-new" cx="128.8" cy="103" r="2"><title>9,286 ms</title></circle>
+  <circle class="csv-new" cx="155.8" cy="103" r="2"><title>10,243 ms</title></circle>
+  <circle class="csv-new" cx="191.8" cy="103" r="2"><title>11,652 ms</title></circle>
+  <circle class="csv-new" cx="254.8" cy="103" r="2"><title>13,881 ms</title></circle>
+  <circle class="csv-new" cx="368" cy="103" r="2"><title>19,259 ms</title></circle>
+  <text class="csv-far" x="368" y="96" text-anchor="middle">19.3 s</text>
+  <path class="csv-new" d="M65.6 107.5l-3.2 5h6.4z"><title>median 6,911 ms</title></path>
+  <text class="csv-run" x="14" y="133">Python, before</text>
+  <text class="csv-median" x="386" y="133" text-anchor="end">median 8,056 ms</text>
+  <circle class="csv-old" cx="43.2" cy="166.6" r="2"><title>6,035 ms</title></circle>
+  <circle class="csv-old" cx="43.2" cy="162" r="2"><title>6,037 ms</title></circle>
+  <circle class="csv-old" cx="43.2" cy="157.4" r="2"><title>6,043 ms</title></circle>
+  <circle class="csv-old" cx="70.2" cy="166.6" r="2"><title>7,047 ms</title></circle>
+  <circle class="csv-old" cx="70.2" cy="162" r="2"><title>7,048 ms</title></circle>
+  <circle class="csv-old" cx="70.2" cy="157.4" r="2"><title>7,054 ms</title></circle>
+  <circle class="csv-old" cx="97.2" cy="166.6" r="2"><title>8,045 ms</title></circle>
+  <circle class="csv-old" cx="97.2" cy="162" r="2"><title>8,051 ms</title></circle>
+  <circle class="csv-old" cx="97.2" cy="157.4" r="2"><title>8,052 ms</title></circle>
+  <circle class="csv-old" cx="97.2" cy="152.8" r="2"><title>8,055 ms</title></circle>
+  <circle class="csv-old" cx="97.2" cy="148.2" r="2"><title>8,056 ms</title></circle>
+  <circle class="csv-old" cx="97.2" cy="143.6" r="2"><title>8,061 ms</title></circle>
+  <circle class="csv-old" cx="101.8" cy="166.6" r="2"><title>8,173 ms</title></circle>
+  <circle class="csv-old" cx="124.2" cy="166.6" r="2"><title>9,060 ms</title></circle>
+  <circle class="csv-old" cx="124.2" cy="162" r="2"><title>9,060 ms</title></circle>
+  <circle class="csv-old" cx="133.2" cy="166.6" r="2"><title>9,474 ms</title></circle>
+  <circle class="csv-old" cx="151.2" cy="166.6" r="2"><title>10,065 ms</title></circle>
+  <circle class="csv-old" cx="200.8" cy="166.6" r="2"><title>11,960 ms</title></circle>
+  <circle class="csv-old" cx="232.2" cy="166.6" r="2"><title>13,093 ms</title></circle>
+  <circle class="csv-old" cx="368" cy="166.6" r="2"><title>23,168 ms</title></circle>
+  <text class="csv-far" x="368" y="159.6" text-anchor="middle">23.2 s</text>
+  <path class="csv-old" d="M96.5 171.1l-3.2 5h6.4z"><title>median 8,056 ms</title></path>
+  <text class="csv-run" x="14" y="196.6">Python, after the first fix</text>
+  <text class="csv-median" x="386" y="196.6" text-anchor="end">median 6,693 ms</text>
+  <circle class="csv-new" cx="29.8" cy="226.6" r="2"><title>5,538 ms</title></circle>
+  <circle class="csv-new" cx="29.8" cy="222" r="2"><title>5,633 ms</title></circle>
+  <circle class="csv-new" cx="29.8" cy="217.4" r="2"><title>5,662 ms</title></circle>
+  <circle class="csv-new" cx="29.8" cy="212.8" r="2"><title>5,662 ms</title></circle>
+  <circle class="csv-new" cx="34.2" cy="226.6" r="2"><title>5,682 ms</title></circle>
+  <circle class="csv-new" cx="34.2" cy="222" r="2"><title>5,690 ms</title></circle>
+  <circle class="csv-new" cx="43.2" cy="226.6" r="2"><title>6,038 ms</title></circle>
+  <circle class="csv-new" cx="47.8" cy="226.6" r="2"><title>6,278 ms</title></circle>
+  <circle class="csv-new" cx="47.8" cy="222" r="2"><title>6,312 ms</title></circle>
+  <circle class="csv-new" cx="52.2" cy="226.6" r="2"><title>6,471 ms</title></circle>
+  <circle class="csv-new" cx="65.8" cy="226.6" r="2"><title>6,914 ms</title></circle>
+  <circle class="csv-new" cx="70.2" cy="226.6" r="2"><title>7,030 ms</title></circle>
+  <circle class="csv-new" cx="70.2" cy="222" r="2"><title>7,045 ms</title></circle>
+  <circle class="csv-new" cx="70.2" cy="217.4" r="2"><title>7,100 ms</title></circle>
+  <circle class="csv-new" cx="124.2" cy="226.6" r="2"><title>9,048 ms</title></circle>
+  <circle class="csv-new" cx="137.8" cy="226.6" r="2"><title>9,656 ms</title></circle>
+  <circle class="csv-new" cx="164.8" cy="226.6" r="2"><title>10,621 ms</title></circle>
+  <circle class="csv-new" cx="191.8" cy="226.6" r="2"><title>11,599 ms</title></circle>
+  <circle class="csv-new" cx="322.2" cy="226.6" r="2"><title>16,344 ms</title></circle>
+  <circle class="csv-new" cx="368" cy="226.6" r="2"><title>23,710 ms</title></circle>
+  <text class="csv-far" x="368" y="219.6" text-anchor="middle">23.7 s</text>
+  <path class="csv-new" d="M59.7 231.1l-3.2 5h6.4z"><title>median 6,693 ms</title></path>
+  <text class="csv-note" x="14" y="249.6" text-anchor="middle">5</text>
+  <text class="csv-note" x="41" y="249.6" text-anchor="middle">6</text>
+  <text class="csv-note" x="68" y="249.6" text-anchor="middle">7</text>
+  <text class="csv-note" x="95" y="249.6" text-anchor="middle">8</text>
+  <text class="csv-note" x="122" y="249.6" text-anchor="middle">9</text>
+  <text class="csv-note" x="149" y="249.6" text-anchor="middle">10</text>
+  <text class="csv-note" x="176" y="249.6" text-anchor="middle">11</text>
+  <text class="csv-note" x="203" y="249.6" text-anchor="middle">12</text>
+  <text class="csv-note" x="230" y="249.6" text-anchor="middle">13</text>
+  <text class="csv-note" x="257" y="249.6" text-anchor="middle">14</text>
+  <text class="csv-note" x="284" y="249.6" text-anchor="middle">15</text>
+  <text class="csv-note" x="311" y="249.6" text-anchor="middle">16</text>
+  <text class="csv-note" x="338" y="249.6" text-anchor="middle">17 s</text>
+</svg>
