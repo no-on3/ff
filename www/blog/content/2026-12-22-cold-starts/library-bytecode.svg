@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 202" width="540" height="273" class="csl" role="img" aria-labelledby="csl-title csl-desc">
+  <title id="csl-title">Each start of the Python function that imports boto3, with the old runtime image, the new one, and the old one again</title>
+  <desc id="csl-desc">Each dot is one cold start at 128 MB, on a tenth of a CPU, placed at the time its code took to load. A start whose load passed the 10 second limit is a ring to the right of the limit. The three runs were made one after the other. The old image: 8 of 20 starts were answered, the loads of those from 7,588 to 10,001 ms. The new image, Python's library compiled: 19 of 20 starts were answered, the loads of those from 8,196 to 9,997 ms. The old image again: 8 of 20 starts were answered, the loads of those from 9,196 to 10,095 ms.</desc>
+  <style>
+    .csl text{font-family:var(--font-sans,ui-sans-serif,system-ui,sans-serif);font-size:12px;fill:#111a4a}
+    .csl .csl-run{font-weight:600}
+    .csl .csl-count{font-size:11px;fill:#575a64;font-variant-numeric:tabular-nums}
+    .csl .csl-note{font-size:11px;fill:#6b6e77}
+    .csl-grid{fill:none;stroke:#e3e4e8}
+    .csl-floor{fill:none;stroke:#cfd1d7}
+    .csl-limit{fill:none;stroke:#111a4a;stroke-dasharray:3 3}
+    .csl-load{fill:#6a4ce2}
+    .csl-none{fill:#fff;stroke:#878a93;stroke-width:1.2}
+  </style>
+  <path class="csl-grid" d="M14 20V46M76 20V46M138 20V46M200 20V46M14 78V104M76 78V104M138 78V104M200 78V104M14 136V162M76 136V162M138 136V162M200 136V162"/>
+  <path class="csl-floor" d="M14 46H386M14 104H386M14 162H386"/>
+  <path class="csl-limit" d="M262 16V46M262 74V104M262 132V162"/>
+  <text class="csl-run" x="14" y="13">The old image</text>
+  <text class="csl-count" x="386" y="13" text-anchor="end">12 of 20 did not start</text>
+  <circle class="csl-load" cx="110.1" cy="43" r="2"><title>code loaded in 7,588 ms</title></circle>
+  <circle class="csl-load" cx="190.7" cy="43" r="2"><title>code loaded in 8,803 ms</title></circle>
+  <circle class="csl-load" cx="190.7" cy="38.4" r="2"><title>code loaded in 8,899 ms</title></circle>
+  <circle class="csl-load" cx="209.3" cy="43" r="2"><title>code loaded in 9,102 ms</title></circle>
+  <circle class="csl-load" cx="221.7" cy="43" r="2"><title>code loaded in 9,308 ms</title></circle>
+  <circle class="csl-load" cx="227.9" cy="43" r="2"><title>code loaded in 9,498 ms</title></circle>
+  <circle class="csl-load" cx="234.1" cy="43" r="2"><title>code loaded in 9,506 ms</title></circle>
+  <circle class="csl-load" cx="265.1" cy="43" r="2"><title>code loaded in 10,001 ms</title></circle>
+  <circle class="csl-none" cx="284" cy="43" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="284" cy="38.4" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="284" cy="33.8" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="284" cy="29.2" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="284" cy="24.6" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="290" cy="43" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="290" cy="38.4" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="290" cy="33.8" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="290" cy="29.2" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="290" cy="24.6" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="296" cy="43" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="296" cy="38.4" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <text class="csl-run" x="14" y="71">The new image, Python's library compiled</text>
+  <text class="csl-count" x="386" y="71" text-anchor="end">1 of 20 did not start</text>
+  <circle class="csl-load" cx="147.3" cy="101" r="2"><title>code loaded in 8,196 ms</title></circle>
+  <circle class="csl-load" cx="153.5" cy="101" r="2"><title>code loaded in 8,294 ms</title></circle>
+  <circle class="csl-load" cx="165.9" cy="101" r="2"><title>code loaded in 8,495 ms</title></circle>
+  <circle class="csl-load" cx="172.1" cy="101" r="2"><title>code loaded in 8,599 ms</title></circle>
+  <circle class="csl-load" cx="178.3" cy="101" r="2"><title>code loaded in 8,603 ms</title></circle>
+  <circle class="csl-load" cx="190.7" cy="101" r="2"><title>code loaded in 8,803 ms</title></circle>
+  <circle class="csl-load" cx="203.1" cy="101" r="2"><title>code loaded in 9,002 ms</title></circle>
+  <circle class="csl-load" cx="203.1" cy="96.4" r="2"><title>code loaded in 9,003 ms</title></circle>
+  <circle class="csl-load" cx="203.1" cy="91.8" r="2"><title>code loaded in 9,005 ms</title></circle>
+  <circle class="csl-load" cx="209.3" cy="101" r="2"><title>code loaded in 9,103 ms</title></circle>
+  <circle class="csl-load" cx="209.3" cy="96.4" r="2"><title>code loaded in 9,106 ms</title></circle>
+  <circle class="csl-load" cx="209.3" cy="91.8" r="2"><title>code loaded in 9,197 ms</title></circle>
+  <circle class="csl-load" cx="215.5" cy="101" r="2"><title>code loaded in 9,202 ms</title></circle>
+  <circle class="csl-load" cx="227.9" cy="101" r="2"><title>code loaded in 9,403 ms</title></circle>
+  <circle class="csl-load" cx="234.1" cy="101" r="2"><title>code loaded in 9,597 ms</title></circle>
+  <circle class="csl-load" cx="240.3" cy="101" r="2"><title>code loaded in 9,602 ms</title></circle>
+  <circle class="csl-load" cx="252.7" cy="101" r="2"><title>code loaded in 9,800 ms</title></circle>
+  <circle class="csl-load" cx="258.9" cy="101" r="2"><title>code loaded in 9,900 ms</title></circle>
+  <circle class="csl-load" cx="258.9" cy="96.4" r="2"><title>code loaded in 9,997 ms</title></circle>
+  <circle class="csl-none" cx="284" cy="101" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <text class="csl-run" x="14" y="129">The old image again</text>
+  <text class="csl-count" x="386" y="129" text-anchor="end">12 of 20 did not start</text>
+  <circle class="csl-load" cx="209.3" cy="159" r="2"><title>code loaded in 9,196 ms</title></circle>
+  <circle class="csl-load" cx="215.5" cy="159" r="2"><title>code loaded in 9,297 ms</title></circle>
+  <circle class="csl-load" cx="227.9" cy="159" r="2"><title>code loaded in 9,407 ms</title></circle>
+  <circle class="csl-load" cx="240.3" cy="159" r="2"><title>code loaded in 9,600 ms</title></circle>
+  <circle class="csl-load" cx="246.5" cy="159" r="2"><title>code loaded in 9,795 ms</title></circle>
+  <circle class="csl-load" cx="246.5" cy="154.4" r="2"><title>code loaded in 9,798 ms</title></circle>
+  <circle class="csl-load" cx="258.9" cy="159" r="2"><title>code loaded in 9,999 ms</title></circle>
+  <circle class="csl-load" cx="265.1" cy="159" r="2"><title>code loaded in 10,095 ms</title></circle>
+  <circle class="csl-none" cx="284" cy="159" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="284" cy="154.4" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="284" cy="149.8" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="284" cy="145.2" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="284" cy="140.6" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="290" cy="159" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="290" cy="154.4" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="290" cy="149.8" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="290" cy="145.2" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="290" cy="140.6" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="296" cy="159" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <circle class="csl-none" cx="296" cy="154.4" r="1.6"><title>did not start: the load passed 10 s</title></circle>
+  <text class="csl-note" x="14" y="180" text-anchor="middle">6</text>
+  <text class="csl-note" x="76" y="180" text-anchor="middle">7</text>
+  <text class="csl-note" x="138" y="180" text-anchor="middle">8</text>
+  <text class="csl-note" x="200" y="180" text-anchor="middle">9</text>
+  <text class="csl-note" x="255" y="180">10 s, the limit</text>
+  <text class="csl-note" x="14" y="196">the time the code took to load, in seconds</text>
+</svg>

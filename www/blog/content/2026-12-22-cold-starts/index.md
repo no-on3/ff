@@ -283,7 +283,63 @@ Even so, boto3 did not fit. With the bytecode never checked, its load still took
 | Python with boto3, no bytecode | over the limit | 852 |
 | Python with boto3, bytecode never checked | 8,147 | 542 |
 
-With a whole CPU, boto3 loaded in under a second with no bytecode at all, and every call was answered. The bytecode then took another 310 ms off. The compiled TypeScript saved 2 seconds on a tenth of a CPU and 0.1 seconds on a whole one. What compiling ahead is worth depends on how much CPU a pod has while it starts. The third fix is about that CPU.
+With a whole CPU, boto3 loaded in under a second with no bytecode at all, and every call was answered. The bytecode then took another 310 ms off. The compiled TypeScript saved 2 seconds on a tenth of a CPU and 0.1 seconds on a whole one. What compiling ahead is worth depends on how much CPU a pod has while it starts.
+
+We built both. Even on a whole CPU, bytecode takes 310 ms off the start of a function that imports boto3, and the first call of a TypeScript function that never loads the compiler uses a third less memory.
+
+For TypeScript the work is done by FF's backend, when a function is deployed. The backend packs the function's code into its image. An image is a stack of layers, each layer a set of files, and a pod sees the stack as one folder. Until now a function's image had one layer, the customer's files. The backend now adds a second layer of its own, with a `.js` file for each `.ts` file, compiled once, with its source map. The customer's layer is not touched: FF reports the size and the hash of the uploaded code, as Lambda does, and both stay what they were.
+
+{{ <figure file="code-layers.svg" caption="The image of a TypeScript function after the change, and the runtime's search for the file named function. The search now stops at the second name. Before, it went on to the fifth, function.ts, which only FF's own loader can read, with the compiler." /> }}
+
+The runtime needed no change. It looks for a function's file under several names in a fixed order, and `function.js` comes before `function.ts`. That order is also where the change could do harm, because a file that FF adds must never change which file a function loads. So the backend adds a `.js` file only where the search would have ended at the `.ts` file. If the package already holds a name that is tried earlier, the backend adds nothing.
+
+One case surprised us. JavaScript has two kinds of module. FF's runtime loads a function as the older kind, CommonJS, which does not allow `await` outside a function: such a file fails at its start, with an error that names the `await`. The compiler keeps the `await` in the `.js` file it writes. Node.js takes it there as a sign of the newer kind of module, loads the file that way, and fails with another error. The function is broken either way, but somebody may be reading that error to fix their code, and it would have changed. So the backend asks Node.js to compile each `.js` file it has made as CommonJS, and leaves out a file that fails. The runtime then does what it did before. A file with a syntax error is left out in the same way.
+
+For a small function the compiling takes 0.6 seconds, the compiler's load included. It is the same work as before, done once at the deploy, where every cold start used to pay for it on a tenth of a CPU.
+
+One more thing had to hold: the backend must write the same JavaScript, byte for byte, as the runtime would have. At first it did not. The backend carried version 6.0.3 of the TypeScript compiler and the runtime 5.7.3. For a file that has no `import` and no `export`, version 6 adds a line, `"use strict"`, that changes how the code runs. The backend now compiles with the runtime's version, and a test fails if the two ever differ.
+
+Python's bytecode is made earlier still, on the developer's machine. `ff` is FF's command-line tool, and `ff package` builds a function's package: it installs the libraries the function needs and zips them with its code. It now also compiles every Python file in the package, into bytecode of the kind that is never checked. The backend cannot do this part: it is a Node.js program with no Python in it, and bytecode has to be made by the version of Python that will read it. FF's runtime is Python 3.13, so `ff package --container` builds inside a container that has that version. With its bytecode, the boto3 package grew from 16.9 MB to 18.2 MB. The kind we chose has a price: a `.py` file changed by hand inside the zip after the build goes on running its old bytecode.
+
+To check this change we gave the Python runtime a counter: at each start it writes in its log how many files it had to compile. For the boto3 function, packaged with all its bytecode, we expected 0. The log said 24.
+
+None of the 24 was in the package. They were parts of Python's own library, such as `email`, `xml` and `http.client`, which boto3 imports. A pod's runtime comes from an image too, and ours is built on Python's official image, which holds no bytecode at all for Python's library. On a developer's machine nobody notices, because Python compiles a file once and saves the result. In an FF pod nothing can be saved, so every Python function compiled those files at every cold start.
+
+The fix is one line in the file that builds the runtime's image:
+
+```dockerfile
+RUN python -m compileall -q -j 0 --invalidation-mode unchecked-hash \
+    ff_runtime /usr/local/lib/python3.13
+```
+
+It compiles Python's library and the runtime's own code when the image is built (`unchecked-hash` is Python's name for the kind that is never checked). The image grew by 8 MB, to 160 MB.
+
+We measured the fix with three runs of the benchmark on the laptop, one after the other: 20 cold starts of the boto3 function with the old image, 20 with the new one, and 20 with the old one again.
+
+```bash
+K8S_RUNTIME_IMAGE_PYTHON=ff-runtime-python:3.13-v4 \
+  hack/k8s/cold-start-benchmark.sh \
+  --package boto3.zip:python:app.handler \
+  --memory 128 --sandbox gvisor --calls 20
+```
+
+The third run separates the image's effect from the machine's. If the laptop had only become faster during that hour, the old image would have done better the second time.
+
+{{ <figure file="library-bytecode.svg" caption="Each dot is one cold start of the Python function that imports boto3, on a tenth of a CPU, placed at the time its code took to load. A ring is a start that passed the 10 second limit. Two starts show a load just over 10 seconds and were answered: the runtime begins its own count a moment after this stage begins." /> }}
+
+With the old image, 8 starts of 20 were answered, in both runs. With the new image, 19 were. The gain reaches further than boto3. The "booted" stage, the runtime's own start before it reads any of the function's code, took 2,025 ms at the median with the old image, 1,652 with the new one, and 2,021 with the old one again. The runtime imports parts of Python's library for itself, and had been compiling them at every start. So about 370 ms come off every Python cold start, also for a function that imports nothing.
+
+These runs also correct a figure from the experiment. On 22 December, with the bytecode never checked, 2 starts of 20 passed the 10 second limit. A day later, with the same function, the same kind of bytecode and the same image, 12 of 20 passed it, in both runs. We have not found what changed between the two days. On a tenth of a CPU boto3's load sits so close to the limit that a small change in the machine moves many starts across it. That is why we made the three runs one after the other, and compare a run only with the runs beside it.
+
+Code is now compiled in three places, each before a pod starts:
+
+| What is compiled | By what | When |
+|---|---|---|
+| A function's TypeScript | FF's backend | At each deploy |
+| A function's Python files and libraries | `ff package`, on the developer's machine | When the package is built |
+| Python's own library | The build of FF's runtime image | When we release the runtime |
+
+The third fix is about the CPU a pod has while it starts.
 
 ## What we tried and did not keep
 

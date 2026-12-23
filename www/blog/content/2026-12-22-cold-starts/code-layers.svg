@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 150" width="540" height="203" class="csi" role="img" aria-labelledby="csi-title csi-desc">
+  <title id="csi-title">The two layers of a function's code image, and the order in which the runtime looks for the function's file</title>
+  <desc id="csi-desc">On the left, the code's image as a stack of two layers. The lower one holds the customer's files, here function.ts. The upper one is new and is FF's: it holds function.js. The pod sees the two layers as one folder. On the right, the five names the runtime tries for the function's file, in order: function, which is not there; function.js, which is found and run; then function.mjs, function.cjs and function.ts, which are not reached any more. Before, the search ended at function.ts.</desc>
+  <style>
+    .csi text{font-family:var(--font-sans,ui-sans-serif,system-ui,sans-serif);font-size:12px;fill:#111a4a}
+    .csi .csi-head{font-weight:600}
+    .csi .csi-file{font-weight:600}
+    .csi .csi-note{font-size:11px;fill:#6b6e77}
+    .csi .csi-step{font-size:11px;fill:#6b6e77;font-variant-numeric:tabular-nums}
+    .csi .csi-said{font-size:11px;fill:#575a64}
+    .csi .csi-past{fill:#6b6e77}
+    .csi-ours{fill:#f1eefd;stroke:#6a4ce2}
+    .csi-theirs{fill:#fff;stroke:#cfd1d7}
+    .csi-found{fill:#f1eefd}
+    .csi-mark{fill:#6a4ce2}
+    .csi-arrow{fill:none;stroke:#878a93;stroke-width:1.2;stroke-linecap:round;stroke-linejoin:round}
+    .csi-rule{fill:none;stroke:#e3e4e8}
+  </style>
+  <text class="csi-head" x="14" y="14">The code's image</text>
+  <rect class="csi-ours" x="14.5" y="24.5" width="150" height="42" rx="4"/>
+  <text class="csi-note" x="24" y="40">FF's layer, new</text>
+  <text class="csi-file" x="24" y="57">function.js</text>
+  <rect class="csi-theirs" x="14.5" y="70.5" width="150" height="42" rx="4"/>
+  <text class="csi-note" x="24" y="86">The customer's files</text>
+  <text class="csi-file" x="24" y="103">function.ts</text>
+  <text class="csi-note" x="14" y="130">The pod sees the two layers</text>
+  <text class="csi-note" x="14" y="145">as one folder.</text>
+  <path class="csi-arrow" d="M170 68.5H192M187.5 64L192 68.5L187.5 73"/>
+  <text class="csi-head" x="204" y="14">The search for function</text>
+  <path class="csi-rule" d="M204 46.5H386M204 66.5H386M204 86.5H386M204 106.5H386"/>
+  <rect class="csi-found" x="198" y="47" width="188" height="19"/>
+  <rect class="csi-mark" x="198" y="47" width="3" height="19"/>
+  <text class="csi-step" x="206" y="40">1</text>
+  <text x="220" y="40">function</text>
+  <text class="csi-said" x="306" y="40">not there</text>
+  <text class="csi-step" x="206" y="60">2</text>
+  <text class="csi-file" x="220" y="60">function.js</text>
+  <text class="csi-said" x="306" y="60">found, and run</text>
+  <text class="csi-step" x="206" y="80">3</text>
+  <text class="csi-past" x="220" y="80">function.mjs</text>
+  <text class="csi-note" x="306" y="80">not reached</text>
+  <text class="csi-step" x="206" y="100">4</text>
+  <text class="csi-past" x="220" y="100">function.cjs</text>
+  <text class="csi-note" x="306" y="100">not reached</text>
+  <text class="csi-step" x="206" y="120">5</text>
+  <text class="csi-past" x="220" y="120">function.ts</text>
+  <text class="csi-note" x="306" y="120">not reached</text>
+  <text class="csi-note" x="204" y="144">Before, the search ended at step 5.</text>
+</svg>
