@@ -229,7 +229,8 @@ Optional in development, required in production (see "Platform").
 | `apps/deployments` (+ `deployments/scale`: get, patch, update) | get, list, watch, create, patch, update, delete | One Deployment per function; scaling, including to zero; once a minute, one list across the tenant namespaces for the capacity samples (client-readiness plan, P-21) |
 | `networking.k8s.io/networkpolicies` | get, list, watch, create, patch, update, delete | Default-deny policy per tenant |
 | `secrets` | create, patch, update, delete: **never get, list or watch** | A function's variables and secrets, which its pods read through `envFrom` ("Functions' environments", below) |
-| `pods` | get, list, watch | Readiness checks and failure diagnostics. `pods/log` went in P-43 (client-readiness plan): the logs, and the load error a failed deploy names, come from the log store |
+| `pods` | get, list, watch | Readiness checks and failure diagnostics. `pods/log` is not granted: the logs, and the load error a failed deploy names, come from the log store |
+| `pods/resize` | get, patch | A pod's CPU limit raised while it starts and lowered to its size's once its code has loaded, in place; the admission policy allows a change of the CPU limit alone. Its get, which kubectl makes before a patch, reads the pod, as `pods`' get does |
 | `services/proxy`, `pods/proxy` | get, create | **Development only,** in `dev/`: invoking functions through the API server, and a pod still starting, which the runtime holds the call for until its code has loaded |
 
 **Not granted:** reading secrets (get, list, watch), `pods/log`, creating pods directly, `pods/exec`/`attach`/`portforward`, roles and bindings, nodes, `impersonate`, `escalate`, `bind`, and, in production, `services/proxy` and `pods/proxy`.
@@ -242,7 +243,9 @@ RBAC cannot scope permissions by namespace label, so the rules above apply clust
 
 The namespace must be named `ff-t-*` and labelled `app.kubernetes.io/managed-by=ff-controller`. As a result, a compromised backend cannot touch `kube-system`, `ff-system`, `default`, or any namespace it did not create. It also cannot remove its own label to escape the check. Other users are unaffected.
 
-The policy also checks calls through a Service's or a pod's proxy, which reach admission as `CONNECT`: with the development overlay, the backend can proxy into its tenants' Services and pods, and into one more Service: the log store's, `ff-system/victoria-logs`, by that name and port 9428 only, which the development backend queries this way (P-43). Production grants no proxy at all, so this allows nothing there. The prefix is fixed: the backend's configuration accepts no `K8S_NAMESPACE_PREFIX` but `ff-t-`, since any other would make every deploy fail here.
+The policy also checks calls through a Service's or a pod's proxy, which reach admission as `CONNECT`: with the development overlay, the backend can proxy into its tenants' Services and pods, and into one more Service: the log store's, `ff-system/victoria-logs`, by that name and port 9428 only, which the development backend queries this way. Production grants no proxy at all, so this allows nothing there.
+
+A pod's resize, which reaches admission as an `UPDATE` of `pods/resize`, may change a container's CPU limit and nothing else: each container is the one it was, by name, its requests and its other limits the same, and its CPU limit still set, so that a resize can neither make a pod's CPU unlimited nor give it memory. The account's quota, its `limits.cpu`, caps what all its pods may have at once, a resize included. The prefix is fixed: the backend's configuration accepts no `K8S_NAMESPACE_PREFIX` but `ff-t-`, since any other would make every deploy fail here.
 
 ## Cluster-wide reads (decided 2026-10-17, reviewed 2026-10-20)
 

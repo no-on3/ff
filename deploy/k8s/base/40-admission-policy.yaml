@@ -6,7 +6,11 @@
 #   - a namespaced object inside such a namespace.
 # One proxy call outside them is allowed: to the log store's Service,
 # ff-system/victoria-logs, port 9428, which the development backend queries
-# that way (client-readiness plan P-43). Production grants no proxy at all.
+# that way. Production grants no proxy at all.
+# A pod's resize, which raises its CPU while it starts, may change a
+# container's CPU limit alone, which stays set: its requests, its memory
+# limit and the containers stay as they are. The account's quota caps the
+# CPU its pods may have in all.
 # Anything else (kube-system, default, ff-system, unlabelled namespaces) is
 # denied, even though RBAC alone would allow it. Requests from other users
 # are not affected (matchConditions).
@@ -32,6 +36,11 @@ spec:
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["networkpolicies"]
+      # A resize reaches admission as an UPDATE of the pod.
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods/resize"]
       # Proxy calls reach admission as CONNECT. Only deploy/k8s/dev grants them.
       - apiGroups: [""]
         apiVersions: ["v1"]
@@ -54,6 +63,9 @@ spec:
         request.operation == 'CONNECT' &&
         request.resource.resource == 'services' && request.subResource == 'proxy' &&
         request.namespace == 'ff-system' && request.name == 'victoria-logs:9428'
+    # A pod's resize.
+    - name: resize
+      expression: "request.resource.resource == 'pods' && request.subResource == 'resize'"
   validations:
     - expression: >-
         variables.logStore ||
@@ -66,6 +78,20 @@ spec:
         ff-controller may only manage ff-t-* namespaces labelled
         app.kubernetes.io/managed-by=ff-controller, and objects inside them,
         and query the log store
+      reason: Forbidden
+    # Each container as it was, by name, but for its CPU limit, which stays set.
+    - expression: >-
+        !variables.resize ||
+        size(object.spec.containers) == size(oldObject.spec.containers) &&
+        object.spec.containers.all(c, oldObject.spec.containers.exists(o, o.name == c.name &&
+          has(c.resources.limits) && 'cpu' in c.resources.limits &&
+          has(o.resources.limits) && 'cpu' in o.resources.limits &&
+          c.resources.limits.all(k, k == 'cpu' || k in o.resources.limits && o.resources.limits[k] == c.resources.limits[k]) &&
+          o.resources.limits.all(k, k in c.resources.limits) &&
+          has(c.resources.requests) == has(o.resources.requests) &&
+          (!has(c.resources.requests) || c.resources.requests == o.resources.requests)))
+      message: >-
+        ff-controller may only resize a pod's CPU limit, which stays set
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

@@ -31,6 +31,12 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch"]
+  # A pod's CPU limit raised while it starts and lowered to its size's once its code has loaded, in place, through
+  # the resize subresource; the admission policy holds it to tenant namespaces and to the CPU limit alone. Its get,
+  # which kubectl makes before a patch, reads the pod, as pods' get does already.
+  - apiGroups: [""]
+    resources: ["pods/resize"]
+    verbs: ["get", "patch"]
   - apiGroups: ["apps"]
     resources: ["deployments"]
     verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
