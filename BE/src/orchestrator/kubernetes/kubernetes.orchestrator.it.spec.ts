@@ -18,6 +18,7 @@ import { PodView } from './pod-view';
 import { FunctionWorkload } from '../orchestrator.types';
 import { runtimeProtocolOf } from '../runtime-protocol';
 import { inlineCodeImage } from '../../functions/test-fixtures';
+import { TRANSPILE_CASES } from '../../packages/test-fixtures';
 import { settings, tenant as limits, workload } from './test-fixtures';
 
 const run = process.env.K8S_IT === '1' ? describe : describe.skip;
@@ -593,6 +594,46 @@ export async function handler() {
       expect(failure).toMatchObject({ errorType: 'Runtime.ImportModuleError', message: 'Error: boom at init' });
       // The pod starts in seconds and the log store has its lines about 5 s later; the timeout is 90 s.
       expect(Date.now() - started).toBeLessThan(30_000);
+    } finally {
+      await orchestrator.remove(broken);
+    }
+  });
+
+  // A code image holds the JavaScript of inline TypeScript beside it, as the runtime would transpile it, its map inline.
+  it("starts a function written in the console from the JavaScript its image holds, never loading the compiler, its stack naming the TypeScript's lines", async () => {
+    const code = [
+      'interface Event { name?: string }',
+      'export async function handler(event: Event): Promise<{ message: string; typescriptLoaded: boolean; at: string }> {',
+      "  const where = new Error('where').stack ?? '';",
+      '  return {',
+      '    message: `Hello ${event.name ?? "world"}`,',
+      "    typescriptLoaded: Object.keys(require.cache).some((file) => file.includes('/node_modules/typescript/')),",
+      "    at: where.split('\\n')[1].trim(),",
+      '  };',
+      '}',
+    ].join('\n');
+    const prepared = await imaged({ id: randomUUID(), accountId: tenant, name: 'it-javascript', code, timeout: 5 });
+    try {
+      await orchestrator.deploy(prepared, limits());
+      await orchestrator.waitUntilReady(prepared, 90_000);
+
+      const { output } = await orchestrator.invoke(prepared, { name: 'L3' });
+
+      expect(output).toEqual({ message: 'Hello L3', typescriptLoaded: false, at: expect.stringMatching(/^at handler \(\/var\/task\/function\.ts:3:\d+\)$/) });
+    } finally {
+      await orchestrator.remove(prepared);
+    }
+  });
+
+  it("reports a function whose TypeScript doesn't transpile as before: no JavaScript made of it, the runtime's own error, its type and words", async () => {
+    const syntaxError = TRANSPILE_CASES.find((c) => c.name.startsWith('a syntax error'))!;
+    const broken = await imaged({ id: randomUUID(), accountId: tenant, name: 'it-syntax-error', code: syntaxError.source.join('\n'), timeout: 3 });
+    try {
+      await orchestrator.deploy(broken, limits());
+      const failure = await orchestrator.waitUntilReady(broken, 90_000).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(FunctionLoadError);
+      expect(failure).toMatchObject({ errorType: 'Runtime.UserCodeSyntaxError', message: `SyntaxError: ${syntaxError.error}` });
     } finally {
       await orchestrator.remove(broken);
     }

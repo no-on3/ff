@@ -21,7 +21,7 @@ ff deploy ./orders                     # a folder: packed with its libraries
 ff deploy template.yaml                # a whole app, as a SAM template
 ```
 
-- **One file** is the quickest: `.ts`, `.js` or `.cjs` for Node.js, `.py` for Python. FF runs TypeScript as it is.
+- **One file** is the quickest: `.ts`, `.js` or `.cjs` for Node.js, `.py` for Python. FF runs TypeScript as it is. It turns each `.ts` file into JavaScript once, when you deploy, not at each start, so a cold start doesn't wait for the TypeScript compiler. An error's trace still names the line of the `.ts` file, and `__filename` ends in `.js`, as on Lambda.
 - **A folder** is how a function gets libraries. `ff` reads its runtime from `package.json`, `requirements.txt` or `pyproject.toml`, installs the libraries in a copy of the folder, and packs a zip as Lambda takes one. You need npm or pip on your machine; `--container` installs them in Docker instead, which libraries with native code need on macOS and Windows.
 - **A template** deploys several functions with their queues, buckets and schedules: see [SAM templates](aws-tools.md#sam-templates).
 
