@@ -43,8 +43,11 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
   private metricsWindows: Map<string, MetricsWindow> = new Map();
   private readonly windowSize = 60 * 1000; // 1 minute window
   private aggregationTimer?: NodeJS.Timeout;
-  /** Epoch ms of each workload's last call seen by this process, by workloadKey. */
-  private readonly lastInvokedAt = new Map<string, number>();
+  /**
+   * Epoch ms of each workload's last call seen by this process, by workloadKey: its start, then its end, from which the
+   * idle sweeps count, so that a call longer than the idle window isn't followed at once by its pods' removal.
+   */
+  private readonly lastActiveAt = new Map<string, number>();
   private readonly startedAt = Date.now();
   /** Calls in flight, by function ID for the function's minute, and by workloadKey for what runs them. */
   private readonly concurrency = new ConcurrencyTracker();
@@ -78,15 +81,17 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
     const key = workloadKey(workload);
     this.concurrency.begin(running.id);
     const inFlight = this.concurrency.begin(key);
-    this.lastInvokedAt.set(key, Date.now());
+    this.lastActiveAt.set(key, Date.now());
     this.called.set(key, workload);
     if (inFlight > 1) void this.scaleForBurst(running, key, inFlight);
   }
 
-  /** The call ended, whatever the outcome. */
+  /** The call ended, whatever the outcome: its workload's idle window starts again now. */
   invocationFinished(running: Running): void {
+    const key = workloadKey(running);
     this.concurrency.end(running.id);
-    this.concurrency.end(workloadKey(running));
+    this.concurrency.end(key);
+    this.lastActiveAt.set(key, Date.now());
   }
 
   /** How many calls the function has in flight now, its versions' and its $LATEST's. */
@@ -247,7 +252,7 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
       const key = workloadKey(function_);
       if (this.concurrency.current(key) > 0) continue; // a call is running
       // Without a recorded invocation (e.g. after a restart), count from boot or the last change.
-      const lastActivityMs = Math.max(this.lastInvokedAt.get(key) ?? 0, this.startedAt, function_.updatedAt?.getTime() ?? 0);
+      const lastActivityMs = Math.max(this.lastActiveAt.get(key) ?? 0, this.startedAt, function_.updatedAt?.getTime() ?? 0);
       if (nowMs - lastActivityMs < idleSeconds * 1000) continue; // not idle: skip the API call
       try {
         const readyInstances = await this.orchestrator.readyInstances(function_);
@@ -293,12 +298,12 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
       const stopped = function_.account !== undefined && STOPPED.includes(function_.account.status);
       const idleSeconds = plans.get(function_.accountId)?.limits.idleSeconds;
       // Without a recorded call (e.g. after a restart), count from boot.
-      const lastActivityMs = Math.max(this.lastInvokedAt.get(key) ?? 0, this.startedAt);
+      const lastActivityMs = Math.max(this.lastActiveAt.get(key) ?? 0, this.startedAt);
       if (!stopped && (idleSeconds === undefined || nowMs - lastActivityMs < idleSeconds * 1000)) continue;
       try {
         await this.orchestrator.removeVersion({ id: functionId, accountId: function_.accountId, version });
         this.scaledUp.delete(key);
-        this.lastInvokedAt.delete(key);
+        this.lastActiveAt.delete(key);
         const why = stopped ? 'its account is suspended or closed' : `no invocations for ${idleSeconds} s`;
         this.logger.log(`Removed the pods of version ${version} of function ${functionId} (${why}): its next call makes them again`);
       } catch (error) {

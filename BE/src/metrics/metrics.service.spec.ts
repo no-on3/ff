@@ -40,6 +40,18 @@ describe('MetricsService', () => {
   let versions: Map<number, number>;
   /** fn-1's version, as the call path gives it to run. */
   const version = (number: number, overrides: Partial<Function> = {}) => ({ ...fn(overrides), version: number, minInstances: 0 });
+  /** A call to the function or its version that began at `startMs` and ended at `endMs`, by the service's clock. */
+  const callFrom = (startMs: number, endMs: number, running: Function | ReturnType<typeof version>) => {
+    const clock = jest.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(startMs);
+      service.invocationStarted(running);
+      clock.mockReturnValue(endMs);
+      service.invocationFinished(running);
+    } finally {
+      clock.mockRestore();
+    }
+  };
   /** Each account's plan; an account not listed has the beta plan. */
   let plans: Map<string, PlanView>;
   let forAccounts: jest.Mock;
@@ -355,6 +367,17 @@ describe('MetricsService', () => {
       expect(orchestrator.scale).not.toHaveBeenCalled();
     });
 
+    it("counts a function's idleness from its last call's end: a call longer than the window that ended a minute ago leaves its instances alone", async () => {
+      functionRepository.find.mockResolvedValue([fn()]);
+      callFrom(now, now + 899_000, fn());
+
+      await service.sweepIdleFunctions(now + 959_000);
+      expect(orchestrator.scale).not.toHaveBeenCalled();
+
+      await service.sweepIdleFunctions(now + 1_800_000);
+      expect(orchestrator.scale).toHaveBeenCalledWith(expect.objectContaining({ id: 'fn-1' }), 0);
+    });
+
     it("never scales a function to zero while a change of it rolls out, which would pass at zero without trying its code", async () => {
       functionRepository.find.mockResolvedValue([fn({ updateStatus: UpdateStatus.IN_PROGRESS })]);
 
@@ -451,6 +474,18 @@ describe('MetricsService', () => {
       service.invocationFinished(version(2));
       await service.sweepIdleVersions(Date.now() + 899_000);
       expect(removed()).toEqual([]);
+    });
+
+    it("counts a version's idleness from its last call's end: a call longer than the window that ended a minute ago keeps the version's objects", async () => {
+      versions.set(2, 1);
+      functionRepository.find.mockResolvedValue([fn()]);
+      callFrom(now, now + 899_000, version(2));
+
+      await service.sweepIdleVersions(now + 959_000);
+      expect(removed()).toEqual([]);
+
+      await service.sweepIdleVersions(now + 1_800_000);
+      expect(removed()).toEqual(['fn-1:2']);
     });
 
     it("uses each account's plan: idle for 61 s removes a version on a 60 s plan", async () => {
