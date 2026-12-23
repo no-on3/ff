@@ -466,9 +466,9 @@ const appShape = {
   // for the pod to be ready, as before.
   K8S_EARLY_CALL: flag(true),
   // The CPU a function's pod starts with, in millicores, where its size's is less: its CPU limit until its code has
-  // loaded, or K8S_START_CPU_SECONDS after its container started, then its size's, in place. 0 starts every pod at its
-  // size's CPU, as before.
-  K8S_START_CPU_MILLICORES: integer(0, 0, 4000),
+  // loaded, or K8S_START_CPU_SECONDS after its container started, then its size's, in place (Kubernetes 1.33 or later).
+  // 0 starts every pod at its size's CPU.
+  K8S_START_CPU_MILLICORES: integer(1000, 0, 4000),
   K8S_START_CPU_SECONDS: integer(10, 1, 60),
   // Each account's own setting decides whether its functions reach the internet (off until the operator turns it
   // on); false cuts every account off, whatever its setting.

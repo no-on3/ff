@@ -1,10 +1,11 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { observeColdStartStages, podWatchObserver } from '../monitoring/operator-metrics';
+import { observeColdStartStages, podWatchObserver, startCpuObserver } from '../monitoring/operator-metrics';
 import { KubeApi, KubeClient } from './kubernetes/kube-client';
 import { KubernetesOrchestrator } from './kubernetes/kubernetes.orchestrator';
 import { KubernetesSettings, resolveKubernetesSettings } from './kubernetes/kubernetes.settings';
 import { PodView } from './kubernetes/pod-view';
+import { StartCpu } from './kubernetes/start-cpu';
 import { ORCHESTRATOR, Orchestrator } from './orchestrator.types';
 
 export const SUPPORTED_DRIVERS = ['kubernetes'] as const;
@@ -17,7 +18,8 @@ const KUBE_API = Symbol('KUBE_API');
  * (docs/adr/0001-orchestrator-kubernetes.md); the token and the Orchestrator
  * interface keep callers independent of it. Unknown drivers fail at boot.
  * One client of the cluster's API serves the driver and the view of the
- * functions' pods, whose watch runs from the backend's start to its close.
+ * functions' pods, whose watch runs from the backend's start to its close;
+ * the view tells the end of the CPU a pod starts with of each pod.
  */
 @Module({
   imports: [ConfigModule],
@@ -45,6 +47,12 @@ const KUBE_API = Symbol('KUBE_API');
       provide: PodView,
       inject: [KUBERNETES_SETTINGS, KUBE_API],
       useFactory: (settings: KubernetesSettings, api: KubeApi) => new PodView(api, settings.namespacePrefix, podWatchObserver),
+    },
+    {
+      // Pods made with more CPU than their size's, while the setting was on, are lowered even once it is off.
+      provide: StartCpu,
+      inject: [KUBERNETES_SETTINGS, KUBE_API, PodView],
+      useFactory: (settings: KubernetesSettings, api: KubeApi, view: PodView) => new StartCpu(api, view, settings.startCpu.seconds, startCpuObserver),
     },
     {
       provide: ORCHESTRATOR,

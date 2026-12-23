@@ -97,10 +97,10 @@ export function cpuQuantityMillicores(quantity: string): number {
  * pod's class is fixed when it is made, and Kubernetes refuses a resize that would make its requests equal its limits:
  * so a pod that starts with more CPU is Burstable for life, and asks the node for no more CPU than before.
  */
-export function containerCpu(memoryMb: number, startMillicores: number): { request: string; limit: string } {
+export function containerCpu(memoryMb: number, startMillicores: number): { request: string; limit: string; afterStart?: string } {
   const size = cpuMillicores(memoryMb);
   if (startMillicores <= size) return { request: `${size}m`, limit: `${size}m` };
-  return { request: `${size - 1}m`, limit: `${startMillicores}m` };
+  return { request: `${size - 1}m`, limit: `${startMillicores}m`, afterStart: `${size}m` };
 }
 
 function managedLabels(extra: Record<string, string> = {}): Record<string, string> {
@@ -358,6 +358,8 @@ export function deploymentManifest(
             [ANNOTATIONS.codeSha256]: hash,
             // A new environment is a new version: changing it rolls out, as changing the code does.
             ...(environment ? { [ANNOTATIONS.environmentRevision]: environment.revision } : {}),
+            // The CPU limit the backend lowers the pod to once its code has loaded (StartCpu).
+            ...(cpu.afterStart ? { [ANNOTATIONS.cpuAfterStart]: cpu.afterStart } : {}),
           },
         },
         spec: {

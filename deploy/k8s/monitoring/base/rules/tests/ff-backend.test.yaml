@@ -83,6 +83,27 @@ tests:
         alertname: FFPlatformErrors
         exp_alerts: []
 
+  # Pods left on the CPU they started with: two backends each count the same two pods, an alert after 5 minutes, of 2.
+  - interval: 1m
+    input_series:
+      - series: 'ff_start_cpu_overdue_pods{pod="a"}'
+        values: '0x5 2x15'
+      - series: 'ff_start_cpu_overdue_pods{pod="b"}'
+        values: '0x5 2x15'
+    alert_rule_test:
+      - eval_time: 9m
+        groupname: ff-backend
+        alertname: FFStartCpuNotLowered
+        exp_alerts: []
+      - eval_time: 12m
+        groupname: ff-backend
+        alertname: FFStartCpuNotLowered
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: Pods keep the CPU they started with
+              description: '2 function pod(s) still run on the CPU they started with, a minute or more after their container started. The backend logs "Could not lower pod" with why; ff_start_cpu_resizes_total{result="failed"} counts the resizes refused.'
+
   # The rating: 1.5 hours behind is normal, 4 hours isn't.
   - interval: 1m
     input_series:

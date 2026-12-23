@@ -47,9 +47,9 @@ describe('Kubernetes manifests', () => {
 
   describe('the CPU a pod starts with', () => {
     it.each([
-      [128, { request: '99m', limit: '1000m' }],
-      [512, { request: '288m', limit: '1000m' }],
-      [1768, { request: '998m', limit: '1000m' }],
+      [128, { request: '99m', limit: '1000m', afterStart: '100m' }],
+      [512, { request: '288m', limit: '1000m', afterStart: '289m' }],
+      [1768, { request: '998m', limit: '1000m', afterStart: '999m' }],
       // A size of a CPU or more starts with its own.
       [1769, { request: '1000m', limit: '1000m' }],
       [10240, { request: '5789m', limit: '5789m' }],
@@ -131,11 +131,15 @@ describe('Kubernetes manifests', () => {
       });
     });
 
-    it('starts a pod with the CPU the settings give, its memory requested in full', () => {
-      expect(container(build({}, settings({ startCpu: { millicores: 1000, seconds: 10 } }))).resources).toEqual({
+    it('starts a pod with the CPU the settings give, its memory requested in full, and says the CPU it is lowered to', () => {
+      const deployment = build({}, settings({ startCpu: { millicores: 1000, seconds: 10 } }));
+
+      expect(container(deployment).resources).toEqual({
         requests: { cpu: '288m', memory: '512Mi' },
         limits: { cpu: '1000m', memory: '512Mi' },
       });
+      expect(deployment.spec.template.metadata.annotations['ff.dev/cpu-after-start']).toBe('289m');
+      expect(build().spec.template.metadata.annotations).not.toHaveProperty('ff.dev/cpu-after-start');
     });
 
     it('passes the runtime contract through the environment', () => {

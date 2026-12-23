@@ -1,7 +1,7 @@
 import { Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { KubeApi } from './kube-client';
 import { watch, WatchEventType } from './kube-watch';
-import { FUNCTION_CONTAINER, LABELS, isVersionLabelled, workloadResourceName } from './naming';
+import { ANNOTATIONS, FUNCTION_CONTAINER, LABELS, isVersionLabelled, workloadResourceName } from './naming';
 
 /** A function's pod, as the view holds it: what a wait for an instance, and a start's stages, need of it. */
 export interface FunctionPod {
@@ -21,6 +21,10 @@ export interface FunctionPod {
   ready: boolean;
   /** The CPU limit its container runs with: the one the kubelet reports once a resize has taken, else its spec's. */
   cpuLimit?: string;
+  /** The CPU limit its spec asks for, the last one written, which the kubelet may not have applied yet. */
+  cpuLimitSet?: string;
+  /** On a pod that starts with more CPU than its size's: its size's, the limit it is lowered to once started. */
+  cpuAfterStart?: string;
   /** The protocol its runtime speaks, from its label; none for a pod whose image's tag didn't say, or made before the label. */
   protocol?: number;
   /** Whether it has been told to stop: it may answer a little longer, and takes no new call. */
@@ -50,7 +54,14 @@ export interface PodWatch {
 }
 
 interface K8sPod {
-  metadata: { name: string; namespace?: string; resourceVersion?: string; labels?: Record<string, string>; deletionTimestamp?: string };
+  metadata: {
+    name: string;
+    namespace?: string;
+    resourceVersion?: string;
+    labels?: Record<string, string>;
+    annotations?: Record<string, string>;
+    deletionTimestamp?: string;
+  };
   spec?: { containers?: Array<{ name: string; resources?: { limits?: { cpu?: string } } }> };
   status?: {
     phase?: string;
@@ -97,6 +108,8 @@ export function functionPod(pod: K8sPod, namespacePrefix: string, now = Date.now
     startedAt: time(status?.state?.running?.startedAt),
     ready: condition(pod, 'Ready') !== undefined,
     cpuLimit: status?.resources?.limits?.cpu ?? spec?.resources?.limits?.cpu,
+    cpuLimitSet: spec?.resources?.limits?.cpu,
+    ...(pod.metadata.annotations?.[ANNOTATIONS.cpuAfterStart] ? { cpuAfterStart: pod.metadata.annotations[ANNOTATIONS.cpuAfterStart] } : {}),
     ...protocolOf(pod.metadata.labels),
     stopping: pod.metadata.deletionTimestamp !== undefined,
     seenAt: now,
@@ -115,6 +128,7 @@ export class PodView implements PodWatch, OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PodView.name);
   private readonly workloads = new Map<string, Map<string, FunctionPod>>();
   private readonly waiters = new Map<string, Set<() => void>>();
+  private readonly listeners: Array<(pod: FunctionPod, gone: boolean) => void> = [];
   /** Each workload's mark at its last change, and every workload's at the view's last stop or list. */
   private readonly changedAt = new Map<string, number>();
   private allChangedAt = 0;
@@ -185,6 +199,16 @@ export class PodView implements PodWatch, OnModuleInit, OnModuleDestroy {
     return [...(this.workloads.get(key(namespace, workload))?.values() ?? [])];
   }
 
+  /** Every function's pods, as last seen. */
+  allPods(): FunctionPod[] {
+    return [...this.workloads.values()].flatMap((pods) => [...pods.values()]);
+  }
+
+  /** `listener` told of each pod as the view learns of it, listed or changed, and of each pod gone. */
+  onPod(listener: (pod: FunctionPod, gone: boolean) => void): void {
+    this.listeners.push(listener);
+  }
+
   mark(namespace: string, workload: string): number {
     return Math.max(this.changedAt.get(key(namespace, workload)) ?? 0, this.allChangedAt);
   }
@@ -223,6 +247,7 @@ export class PodView implements PodWatch, OnModuleInit, OnModuleDestroy {
     this.listedOnce = true;
     this.up = true;
     this.tellAll();
+    for (const pod of this.allPods()) this.told(pod, false);
   }
 
   private update(type: WatchEventType, item: K8sPod): void {
@@ -237,6 +262,18 @@ export class PodView implements PodWatch, OnModuleInit, OnModuleDestroy {
       this.hold(pod);
     }
     this.tell(id);
+    this.told(pod, type === 'DELETED');
+  }
+
+  /** A listener's failure is its own: the view goes on. */
+  private told(pod: FunctionPod, gone: boolean): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(pod, gone);
+      } catch (error) {
+        this.logger.error(`A listener of the functions' pods failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
   }
 
   private hold(pod: FunctionPod): void {

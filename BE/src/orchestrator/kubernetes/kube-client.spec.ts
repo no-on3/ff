@@ -132,6 +132,19 @@ describe('KubeClient', () => {
     expect(server.captured[0].headers['content-type']).toBe('application/merge-patch+json');
   });
 
+  it("resizes a pod's container's CPU limit through its resize subresource, with a strategic merge patch that merges containers by name", async () => {
+    const { server, client } = await setup(() => ({ status: 200, body: {} }));
+
+    await client.resizeCpu('ff-t-a', 'fn-1-abc', 'function', '100m');
+
+    expect(server.captured[0]).toMatchObject({
+      method: 'PATCH',
+      url: '/api/v1/namespaces/ff-t-a/pods/fn-1-abc/resize?fieldManager=ff-start-cpu',
+      body: JSON.stringify({ spec: { containers: [{ name: 'function', resources: { limits: { cpu: '100m' } } }] } }),
+    });
+    expect(server.captured[0].headers['content-type']).toBe('application/strategic-merge-patch+json');
+  });
+
   it("scales on the Deployment's version when given one, a refusal of that version told as a conflict, other refusals not", async () => {
     const refusal = (code: number, reason: string, message: string) => ({ status: code, body: { kind: 'Status', status: 'Failure', reason, message, code } });
     const answers = [

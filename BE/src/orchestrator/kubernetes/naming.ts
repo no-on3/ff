@@ -28,6 +28,8 @@ export const ANNOTATIONS = {
   accountId: 'ff.dev/account-id',
   codeSha256: 'ff.dev/code-sha256',
   environmentRevision: 'ff.dev/environment-revision',
+  /** On a pod that starts with more CPU than its size's: its size's, the CPU limit it is lowered to once started. */
+  cpuAfterStart: 'ff.dev/cpu-after-start',
 } as const;
 
 const FUNCTION_ID = /^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$/;

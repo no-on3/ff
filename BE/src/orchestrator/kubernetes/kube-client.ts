@@ -84,6 +84,8 @@ export interface KubeApi {
   scaleDeployment(namespace: string, name: string, replicas: number, resourceVersion?: string): Promise<void>;
   /** A JSON merge patch of the fields given, under a field manager of its own, so that server-side applies keep them. */
   mergePatch(path: string, patch: object): Promise<void>;
+  /** A pod's container's CPU limit set in place, through the pod's resize subresource, without a restart. */
+  resizeCpu(namespace: string, pod: string, container: string, limit: string): Promise<void>;
   list<T>(path: string, labelSelector: string): Promise<T[]>;
   /** A GET whose answer is read as it comes, for as long as it lasts: no timeout, but `signal` ends it. */
   stream(path: string, signal: AbortSignal): Promise<{ status: number; body: Readable }>;
@@ -242,6 +244,14 @@ export class KubeClient implements KubeApi {
 
   async mergePatch(path: string, patch: object): Promise<void> {
     await this.json('PATCH', `${path}?fieldManager=${PATCH_MANAGER}`, { body: JSON.stringify(patch), contentType: 'application/merge-patch+json' });
+  }
+
+  async resizeCpu(namespace: string, pod: string, container: string, limit: string): Promise<void> {
+    // A strategic merge patch merges containers by name, where a JSON merge patch would replace the list.
+    await this.json('PATCH', `${paths.core(namespace, 'pods', pod)}/resize?fieldManager=ff-start-cpu`, {
+      body: JSON.stringify({ spec: { containers: [{ name: container, resources: { limits: { cpu: limit } } }] } }),
+      contentType: 'application/strategic-merge-patch+json',
+    });
   }
 
   async list<T>(path: string, labelSelector: string): Promise<T[]> {

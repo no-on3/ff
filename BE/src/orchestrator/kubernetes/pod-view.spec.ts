@@ -1,4 +1,4 @@
-import { FUNCTION_CONTAINER, LABELS, LATEST_VERSION, functionResourceName, versionResourceName } from './naming';
+import { ANNOTATIONS, FUNCTION_CONTAINER, LABELS, LATEST_VERSION, functionResourceName, versionResourceName } from './naming';
 import { FunctionPod, PodView, functionPod } from './pod-view';
 import { WatchingApi, listAnswer, until, watchLine } from './test-fixtures';
 
@@ -18,6 +18,7 @@ interface Life {
   ready?: boolean;
   cpu?: string;
   runningCpu?: string;
+  cpuAfterStart?: string;
   stopping?: boolean;
 }
 
@@ -33,6 +34,7 @@ function k8sPod(name: string, life: Life = {}) {
       namespace: life.namespace ?? NS,
       resourceVersion: '1',
       labels: life.labels ?? { [LABELS.functionId]: ID, ...(life.version ? { [LABELS.version]: life.version } : {}) },
+      ...(life.cpuAfterStart ? { annotations: { [ANNOTATIONS.cpuAfterStart]: life.cpuAfterStart } } : {}),
       ...(life.stopping ? { deletionTimestamp: '2026-12-21T10:00:30Z' } : {}),
     },
     spec: { containers: [{ name: FUNCTION_CONTAINER, resources: { limits: { cpu: life.cpu ?? '100m' } } }] },
@@ -159,9 +161,33 @@ describe('PodView', () => {
     expect(view.mark(NS, V3)).toBeGreaterThan(version);
   });
 
-  it("gives the CPU limit the kubelet reports once a resize has taken, else the spec's", () => {
-    expect(functionPod(k8sPod('fn-a', { started: '2026-12-21T10:00:03Z', cpu: '1', runningCpu: '100m' }), 'ff-t-')?.cpuLimit).toBe('100m');
+  it("gives the CPU limit the kubelet reports once a resize has taken, else the spec's, the spec's apart, and the CPU it is lowered to", () => {
+    expect(functionPod(k8sPod('fn-a', { started: '2026-12-21T10:00:03Z', cpu: '1', runningCpu: '100m' }), 'ff-t-')).toMatchObject({ cpuLimit: '100m', cpuLimitSet: '1' });
+    expect(functionPod(k8sPod('fn-a', { started: '2026-12-21T10:00:03Z', cpu: '100m', runningCpu: '1' }), 'ff-t-')).toMatchObject({ cpuLimit: '1', cpuLimitSet: '100m' });
     expect(functionPod(k8sPod('fn-a', { started: '2026-12-21T10:00:03Z', cpu: '1' }), 'ff-t-')?.cpuLimit).toBe('1');
+    expect(functionPod(k8sPod('fn-a', { cpu: '1', cpuAfterStart: '100m' }), 'ff-t-')?.cpuAfterStart).toBe('100m');
+    expect(functionPod(k8sPod('fn-a'), 'ff-t-')).not.toHaveProperty('cpuAfterStart');
+  });
+
+  it('tells its listeners of each pod listed, changed and gone, a listener that fails leaving the others told', async () => {
+    const api = new WatchingApi([listAnswer('10', [k8sPod('fn-a', { phase: 'Running' })])]);
+    const watching = new PodView(api.asApi, 'ff-t-', undefined, { retryMs: { first: 1, max: 4 } });
+    const told: string[] = [];
+    watching.onPod(() => {
+      throw new Error('a listener of its own');
+    });
+    watching.onPod((pod, gone) => told.push(`${pod.name} ${pod.phase}${gone ? ' gone' : ''}`));
+    view = watching;
+    watching.start();
+    await until(() => watching.current && api.watches.length > 0, 'the view to be current');
+
+    api.send(watchLine('ADDED', k8sPod('fn-b')));
+    api.send(watchLine('MODIFIED', k8sPod('fn-b', { phase: 'Running' })));
+    api.send(watchLine('DELETED', k8sPod('fn-a', { phase: 'Running' })));
+    await until(() => told.length === 4, 'four pods told');
+
+    expect(told).toEqual(['fn-a Running', 'fn-b Pending', 'fn-b Running', 'fn-a Running gone']);
+    expect(watching.allPods().map((pod) => pod.name)).toEqual(['fn-b']);
   });
 
   it('keeps the protocol its label says the runtime speaks; none without the label, or with one that is no number', () => {

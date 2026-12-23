@@ -48,6 +48,17 @@ groups:
           summary: Cold starts are slow
           description: 'The slowest 5 % of cold starts in the last 30 minutes took more than {{ $value | humanize }} s.'
 
+      - alert: FFStartCpuNotLowered
+        # A pod starts with a whole CPU, lowered to its size's once its code has loaded: every backend counts every pod,
+        # so the largest count, not their sum.
+        expr: max(ff_start_cpu_overdue_pods) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Pods keep the CPU they started with
+          description: '{{ $value }} function pod(s) still run on the CPU they started with, a minute or more after their container started. The backend logs "Could not lower pod" with why; ff_start_cpu_resizes_total{result="failed"} counts the resizes refused.'
+
       - alert: FFRatingBehind
         # An hour is rated once it has settled, 33 minutes after its end: the lag is at most about 1.5 hours.
         expr: ff_rating_lag_seconds > 3 * 3600

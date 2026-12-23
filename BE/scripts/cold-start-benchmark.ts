@@ -228,6 +228,9 @@ class NotingApi implements KubeApi {
   mergePatch(target: string, patch: object): Promise<void> {
     return this.noted(target, this.api.mergePatch(target, patch));
   }
+  resizeCpu(namespace: string, pod: string, container: string, limit: string): Promise<void> {
+    return this.api.resizeCpu(namespace, pod, container, limit);
+  }
   list<T>(target: string, labelSelector: string): Promise<T[]> {
     return this.api.list<T>(target, labelSelector);
   }
@@ -531,7 +534,8 @@ async function main(): Promise<void> {
     runtimeClass: '',
     readyTimeoutSeconds: 120,
     earlyCall: options.earlyCall,
-    // Each pod at its size's CPU, as nothing yet lowers a pod's CPU once its code has loaded.
+    // Each pod at its size's CPU: the driver alone lowers no pod's CPU once its code has loaded, the backend does
+    // (StartCpu), and --api measures it.
     startCpu: { millicores: 0, seconds: 10 },
     egressInternet: false,
     ingressAllowCidrs: [],

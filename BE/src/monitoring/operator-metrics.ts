@@ -132,4 +132,23 @@ export const podWatchObserver = {
   restarted: (relist: boolean, failed: boolean) => podWatchRestarts.inc({ reason: relist ? 'relist' : failed ? 'failure' : 'time' }),
 };
 
+/** The CPU a function's pod starts with, lowered to its size's once its code has loaded (StartCpu). */
+export const startCpuResizes = new Counter({
+  name: 'ff_start_cpu_resizes_total',
+  help: "Resizes of a function's pod's CPU limit, from the CPU it started with down to its size's, by result: lowered, failed (tried again)",
+  labelNames: ['result'],
+  registers: [registry],
+});
+export const startCpuOverduePods = new Gauge({
+  name: 'ff_start_cpu_overdue_pods',
+  help: "Functions' pods still running with the CPU they started with a minute after their container started, at the backend's last sweep",
+  registers: [registry],
+});
+
+/** What the end of the start's CPU says, into the two metrics above. */
+export const startCpuObserver = {
+  resized: (lowered: boolean) => startCpuResizes.inc({ result: lowered ? 'lowered' : 'failed' }),
+  overdue: (pods: number) => startCpuOverduePods.set(pods),
+};
+
 export const statusClass = (status: number): string => `${Math.floor(status / 100)}xx`;

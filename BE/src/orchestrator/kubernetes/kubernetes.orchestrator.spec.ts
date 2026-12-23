@@ -128,7 +128,12 @@ class FakeKubeApi implements KubeApi {
     const current = this.objects.get(path);
     if (current) this.objects.set(path, merged(current, patch));
   }
-  /** The store's live tail (P-43): what it sends, and the paths asked for. */
+  /** The CPU resizes asked, in order. */
+  resized: Array<{ namespace: string; pod: string; container: string; limit: string }> = [];
+  async resizeCpu(namespace: string, pod: string, container: string, limit: string): Promise<void> {
+    this.resized.push({ namespace, pod, container, limit });
+  }
+  /** The store's live tail: what it sends, and the paths asked for. */
   tailText = '';
   streamed: string[] = [];
   async stream(path: string): Promise<{ status: number; body: Readable }> {
