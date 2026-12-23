@@ -59,6 +59,8 @@ struct Packaged<'a> {
     code_sha256: &'a str,
     code_size: u64,
     unpacked_size: u64,
+    /// Of the files unpacked, the bytes of the Python bytecode the build compiled.
+    bytecode_size: u64,
     file_count: usize,
 }
 
@@ -70,6 +72,8 @@ pub fn run(args: PackageArgs, context: &Context) -> Result<(), Error> {
         container: args.build.container,
         no_build: args.build.no_build,
         compile: args.compile,
+        no_bytecode: args.build.no_bytecode,
+        python: None,
         leave_out: Some(zip.clone()),
     };
     let package = package::build(&args.folder, &options, context.out)?;
@@ -83,17 +87,22 @@ pub fn run(args: PackageArgs, context: &Context) -> Result<(), Error> {
         code_sha256: &package.code_sha256,
         code_size: package.zip.len() as u64,
         unpacked_size: package.unpacked,
+        bytecode_size: package.bytecode,
         file_count: package.files.len(),
     };
     context.out.result(&packaged, || {
         format!(
-            "packaged {} as {}: {}, {} files, {} ({} unpacked)\nhandler: {}\nSHA-256: {}",
+            "packaged {} as {}: {}, {} files, {} ({} unpacked{})\nhandler: {}\nSHA-256: {}",
             args.folder.display(),
             packaged.zip.display(),
             packaged.runtime,
             packaged.file_count,
             size(packaged.code_size),
             size(packaged.unpacked_size),
+            match packaged.bytecode_size {
+                0 => String::new(),
+                bytes => format!(", {} of it bytecode", size(bytes)),
+            },
             packaged
                 .handler
                 .as_deref()

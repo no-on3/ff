@@ -638,6 +638,8 @@ fn packages(
                         container: args.build.container,
                         no_build: args.build.no_build || at.built,
                         compile: false,
+                        no_bytecode: args.build.no_bytecode,
+                        python: None,
                         leave_out: None,
                     };
                     package::build(&function.code, &options, context.out)?

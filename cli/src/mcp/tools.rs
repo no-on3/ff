@@ -193,6 +193,7 @@ const TOOLS: &[Tool] = &[
             "handler",
             "container",
             "no_build",
+            "no_bytecode",
             "memory",
             "timeout",
             "min_instances",

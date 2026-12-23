@@ -175,8 +175,9 @@ fn package_refuses_what_it_cant_package_before_writing() {
 }
 
 /// A folder of stand-ins for npm and python3 that log how and where they ran to
-/// `$FF_TEST_LOG`, and make what npm and pip would; and the PATH that finds them first. Shell
-/// scripts, which Windows doesn't run: the tests that use them are Unix's.
+/// `$FF_TEST_LOG`, and make what npm, pip and compileall would, python3 answering its version,
+/// the runtime's, when asked; and the PATH that finds them first. Shell scripts, which Windows
+/// doesn't run: the tests that use them are Unix's.
 #[cfg(unix)]
 fn tools() -> (tempfile::TempDir, String) {
     use std::os::unix::fs::PermissionsExt;
@@ -194,7 +195,15 @@ case "$1" in
 esac
 "#;
     let python = r#"#!/bin/sh
+[ "$2" = -c ] && { echo 3.13; exit 0; }
 echo "python3 $* in $(pwd)" >> "$FF_TEST_LOG"
+if [ "$3" = compileall ]; then
+  find . -name '*.py' | while read -r module; do
+    mkdir -p "$(dirname "$module")/__pycache__"
+    : > "$(dirname "$module")/__pycache__/$(basename "$module" .py).cpython-313.pyc"
+  done
+  exit 0
+fi
 [ -f requirements.txt ] && sed 's/^/requirement: /' requirements.txt >> "$FF_TEST_LOG"
 mkdir -p requests && : > requests/__init__.py
 "#;
@@ -275,14 +284,36 @@ fn pip_installs_wheels_for_the_runtimes_platform_and_pyproject_names_them() {
     // Wheels for glibc 2.28 and each older one, down to manylinux2014's: pip widens no platform it is given but that one.
     assert!(ran.starts_with("python3 -m pip install --quiet --disable-pip-version-check --no-compile --target . --platform manylinux_2_28_x86_64 --platform manylinux_2_27_x86_64 "), "{ran}");
     assert!(ran.contains(" --platform manylinux_2_17_x86_64 --platform manylinux2014_x86_64 --implementation cp --python-version 3.13 --only-binary=:all: --upgrade -r requirements.txt in "), "{ran}");
-    assert!(ran.ends_with("requirement: requests>=2\n"), "{ran}");
+    let (install, compile) = ran.split_once("requirement: requests>=2\n").unwrap();
+    // Then the bytecode, as Python 3.13 reads it, in the same copy.
+    assert_eq!(
+        compile,
+        format!(
+            "python3 -I -m compileall -q -f -j 0 --invalidation-mode unchecked-hash -d /var/task . in {}\n",
+            staging_of(install)
+        )
+    );
     let packaged: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(packaged["handler"], "lambda_function.lambda_handler");
     assert_eq!(packaged["runtime"], "python");
     // The requirements ff wrote for pip are no file of the folder's: the package hasn't them.
     let name = project.path().file_name().unwrap().to_str().unwrap();
     let zip = std::fs::read(project.path().join(format!(".ff/{name}.zip"))).unwrap();
-    assert_eq!(names(&zip), ["lambda_function.py", "pyproject.toml", "requests/__init__.py"]);
+    assert_eq!(
+        names(&zip),
+        [
+            "__pycache__/lambda_function.cpython-313.pyc",
+            "lambda_function.py",
+            "pyproject.toml",
+            "requests/__init__.py",
+            "requests/__pycache__/__init__.cpython-313.pyc"
+        ]
+    );
+}
+
+/// The folder a stand-in's logged line ran in: what follows its last " in ".
+fn staging_of(line: &str) -> String {
+    line.trim_end().rsplit_once(" in ").unwrap().1.to_owned()
 }
 
 #[test]

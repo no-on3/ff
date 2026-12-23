@@ -464,6 +464,10 @@ pub struct BuildArgs {
     /// Install nothing: the folder as it is, its node_modules included
     #[arg(long)]
     pub no_build: bool,
+
+    /// Leave out the bytecode ff compiles for a Python package, for one near its size's limit: Python then compiles the modules as the function starts
+    #[arg(long)]
+    pub no_bytecode: bool,
 }
 
 #[derive(Args)]

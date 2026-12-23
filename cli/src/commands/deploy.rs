@@ -376,6 +376,8 @@ fn run_folder(args: &DeployArgs, environment: Option<env::Variables>, context: &
         container: args.build.container,
         no_build: args.build.no_build,
         compile: false,
+        no_bytecode: args.build.no_bytecode,
+        python: None,
         leave_out: None,
     };
     let package = package::build(&args.path, &options, context.out)?;

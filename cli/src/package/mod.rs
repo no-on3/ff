@@ -4,6 +4,7 @@
 //! same way each time, so that the same folder gives the same SHA-256 and a deploy can say "no
 //! changes".
 
+mod bytecode;
 pub mod ignore;
 mod project;
 mod zip;
@@ -42,6 +43,11 @@ pub struct Options {
     pub no_build: bool,
     /// TypeScript compiled by the project's own tsc, its sources left out, for AWS Lambda.
     pub compile: bool,
+    /// No Python bytecode in the package: Python compiles the modules as the function starts.
+    pub no_bytecode: bool,
+    /// The Python a local build runs, for its libraries' install and its bytecode: `python3` on
+    /// the PATH unless one is named.
+    pub python: Option<PathBuf>,
     /// A file of the folder not to package: the zip being written.
     pub leave_out: Option<PathBuf>,
 }
@@ -54,10 +60,12 @@ pub struct Package {
     /// Its files' names, sorted: where a handler is looked for.
     pub files: Vec<String>,
     pub unpacked: u64,
+    /// Of `unpacked`, the bytes of the bytecode the build compiled.
+    pub bytecode: u64,
     pub runtime: Runtime,
 }
 
-fn failed(message: impl Into<String>) -> Error {
+pub(crate) fn failed(message: impl Into<String>) -> Error {
     Error::new(Kind::Failed, message)
 }
 
@@ -172,14 +180,21 @@ impl Copy<'_> {
     }
 }
 
-/// The files of the build's copy, as the zip holds them: '/'-separated names; what the
-/// package's rules leave out left out, and once compiled, the TypeScript sources outside
-/// node_modules; links followed to their files inside the copy, as npm makes them.
+/// What a walk of the build's copy keeps: what the package's rules don't leave out; once
+/// TypeScript is compiled, none of its sources outside node_modules; and the `__pycache__`
+/// folders of the bytecode the build compiled, which the rules leave out of the folder itself.
+struct Kept<'a> {
+    rules: &'a Ignore,
+    typescript_compiled: bool,
+    bytecode: bool,
+}
+
+/// The files of the build's copy, as the zip holds them: '/'-separated names, those `kept` keeps;
+/// links followed to their files inside the copy, as npm makes them.
 fn collect(
     root: &Path,
     at: &Path,
-    rules: &Ignore,
-    compiled: bool,
+    kept: &Kept,
     files: &mut Vec<zip::Entry>,
     links: &mut Vec<String>,
 ) -> io::Result<()> {
@@ -196,17 +211,19 @@ fn collect(
                 }
             }
         } else if file_type.is_dir() {
-            if !rules.excludes(&name, true) {
-                collect(root, &path, rules, compiled, files, links)?;
+            // The copy has no __pycache__ of the folder's own, which its rules leave out: one there now is the build's.
+            let bytecode = kept.bytecode && entry.file_name() == "__pycache__";
+            if bytecode || !kept.rules.excludes(&name, true) {
+                collect(root, &path, kept, files, links)?;
             }
             continue;
         } else {
             path
         };
-        let typescript = compiled
+        let typescript = kept.typescript_compiled
             && !name.starts_with("node_modules/")
             && [".ts", ".mts", ".cts"].iter().any(|extension| name.ends_with(extension));
-        if !rules.excludes(&name, false) && !typescript {
+        if !kept.rules.excludes(&name, false) && !typescript {
             let executable = is_executable(&source)?;
             files.push(zip::Entry { name, source, executable });
         }
@@ -228,7 +245,8 @@ fn unbuilt_entries(root: &Path) -> Result<Vec<zip::Entry>, Error> {
     let unreadable = |error: io::Error| failed(format!("Couldn't read {}: {error}", root.display()));
     let resolved = std::fs::canonicalize(root).map_err(unreadable)?;
     let mut entries = Vec::new();
-    collect(&resolved, &resolved, &Ignore::of(&resolved)?, false, &mut entries, &mut Vec::new()).map_err(unreadable)?;
+    let kept = Kept { rules: &Ignore::of(&resolved)?, typescript_compiled: false, bytecode: false };
+    collect(&resolved, &resolved, &kept, &mut entries, &mut Vec::new()).map_err(unreadable)?;
     entries.retain(|entry| !is_env_file(entry.name.rsplit('/').next().unwrap_or_default()));
     Ok(entries)
 }
@@ -281,7 +299,7 @@ fn check_compile(project: &Project) -> Result<(), Error> {
 }
 
 /// The last lines a failed step wrote, for its error.
-fn tail(output: &[u8]) -> String {
+pub(crate) fn tail(output: &[u8]) -> String {
     let text = String::from_utf8_lossy(output);
     let lines: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
     lines[lines.len().saturating_sub(12)..].join("\n")
@@ -331,39 +349,54 @@ fn skipped_scripts(stderr: &str) -> Option<String> {
     ))
 }
 
-/// Runs the build's steps in the copy: here, or in a container of the runtime's base, the copy
-/// mounted, as this user, so that what it writes stays this user's.
+/// What Docker says it lacks, for a container build.
+const DOCKER_MISSING: &str = "Docker isn't installed here, or isn't on the PATH: --container builds in it";
+
+/// `docker run` of a container of `image`, on the runtimes' platform, the copy mounted as its
+/// working folder, as this user, so that what it writes stays this user's; what it runs follows.
+fn in_container(staging: &Path, image: &str) -> Result<Command, Error> {
+    let mut command = Command::new("docker");
+    command.args(["run", "--rm", "--platform", BUILD_PLATFORM, "-v"]);
+    command.arg(format!("{}:/build", staging.display())).args(["-w", "/build", "-e", "HOME=/tmp"]);
+    // On Unix, as the folder's owner. On Windows, Docker Desktop gives what a container writes in a folder it
+    // mounts to the machine's user, whoever writes it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let owner = std::fs::metadata(staging)
+            .map_err(|error| failed(format!("Couldn't read {}: {error}", staging.display())))?;
+        command.arg("--user").arg(format!("{}:{}", owner.uid(), owner.gid()));
+    }
+    command.arg(image);
+    Ok(command)
+}
+
+/// The Python a local build runs.
+fn local_python(options: &Options) -> &std::ffi::OsStr {
+    options.python.as_deref().map_or("python3".as_ref(), |python| python.as_os_str())
+}
+
+/// Runs the build's steps in the copy: here, or in a container of the runtime's base.
 fn run_steps(
     project: &Project,
     steps: &[Vec<String>],
     staging: &Path,
-    container: bool,
+    options: &Options,
     out: &Output,
 ) -> Result<(), Error> {
-    if container {
+    if options.container {
         let image = match project.runtime {
             Runtime::Nodejs => NODE_BUILD_IMAGE,
             Runtime::Python => PYTHON_BUILD_IMAGE,
         };
         let script = steps.iter().map(|step| step.join(" ")).collect::<Vec<_>>().join(" && ");
-        let mut command = Command::new("docker");
-        command.args(["run", "--rm", "--platform", BUILD_PLATFORM, "-v"]);
-        command.arg(format!("{}:/build", staging.display())).args(["-w", "/build", "-e", "HOME=/tmp"]);
-        // On Unix, as the folder's owner. On Windows, Docker Desktop gives what a container writes in a folder it
-        // mounts to the machine's user, whoever writes it.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let owner = std::fs::metadata(staging)
-                .map_err(|error| failed(format!("Couldn't read {}: {error}", staging.display())))?;
-            command.arg("--user").arg(format!("{}:{}", owner.uid(), owner.gid()));
-        }
-        command.args([image, "sh", "-c", &script]);
-        let missing = "Docker isn't installed here, or isn't on the PATH: --container builds in it";
-        return run(command, &format!("installing the libraries in {image}"), missing, out);
+        let mut command = in_container(staging, image)?;
+        command.args(["sh", "-c", &script]);
+        return run(command, &format!("installing the libraries in {image}"), DOCKER_MISSING, out);
     }
     for step in steps {
-        let mut command = Command::new(&step[0]);
+        let program = if step[0] == "python3" { local_python(options) } else { step[0].as_ref() };
+        let mut command = Command::new(program);
         command.args(&step[1..]).current_dir(staging);
         let missing = match step[0].as_str() {
             "python3" => {
@@ -444,15 +477,21 @@ pub fn build(root: &Path, options: &Options, out: &Output) -> Result<Package, Er
             compile: options.compile,
             container: options.container,
         };
-        run_steps(&project, &project::build_steps(&project, build), &staging.0, options.container, out)?;
+        run_steps(&project, &project::build_steps(&project, build), &staging.0, options, out)?;
         if matches!(project.libraries, Libraries::Pyproject(_)) {
             // pip's list, which the folder hasn't: the package is its files and their libraries.
             let _ = std::fs::remove_file(&requirements);
         }
     }
 
+    let bytecode = project.runtime == Runtime::Python && !options.no_build && !options.no_bytecode;
+    if bytecode {
+        compile_bytecode(&staging.0, options, out)?;
+    }
+
     let mut entries = Vec::new();
-    collect(&staging.0, &staging.0, &rules, options.compile, &mut entries, &mut left_out.links)
+    let kept = Kept { rules: &rules, typescript_compiled: options.compile, bytecode };
+    collect(&staging.0, &staging.0, &kept, &mut entries, &mut left_out.links)
         .map_err(|error| failed(format!("Couldn't read the build's copy: {error}")))?;
     if !left_out.links.is_empty() {
         left_out.links.sort();
@@ -465,9 +504,13 @@ pub fn build(root: &Path, options: &Options, out: &Output) -> Result<Package, Er
     if entries.is_empty() {
         return Err(Error::usage(format!("{} has no file to package", root.display())));
     }
-    let mut unpacked = 0;
+    let (mut unpacked, mut bytecode_bytes) = (0, 0);
     for entry in &entries {
-        unpacked += std::fs::metadata(&entry.source).map(|metadata| metadata.len()).unwrap_or(0);
+        let bytes = std::fs::metadata(&entry.source).map(|metadata| metadata.len()).unwrap_or(0);
+        unpacked += bytes;
+        if entry.name.contains("__pycache__/") {
+            bytecode_bytes += bytes;
+        }
     }
     within_limits(entries.len(), unpacked)?;
     let mut files: Vec<String> = entries.iter().map(|entry| entry.name.clone()).collect();
@@ -478,7 +521,27 @@ pub fn build(root: &Path, options: &Options, out: &Output) -> Result<Package, Er
     let zip = zip.map_err(|error| failed(format!("Couldn't zip the package: {error}")))?;
     zip_within_limit(&zip)?;
     let code_sha256 = STANDARD.encode(ring::digest::digest(&ring::digest::SHA256, &zip));
-    Ok(Package { zip, code_sha256, files, unpacked, runtime: project.runtime })
+    Ok(Package { zip, code_sha256, files, unpacked, bytecode: bytecode_bytes, runtime: project.runtime })
+}
+
+/// The bytecode of the copy's Python modules, after the install (bytecode.rs): in the runtime's
+/// base with --container, else here when this machine's Python is the runtime's, else none, and
+/// a line on stderr says why.
+fn compile_bytecode(staging: &Path, options: &Options, out: &Output) -> Result<(), Error> {
+    let doing = format!("compiling the Python modules for Python {}", bytecode::RUNTIME_PYTHON);
+    if options.container {
+        let mut command = in_container(staging, PYTHON_BUILD_IMAGE)?;
+        command.arg("python3").args(bytecode::COMPILE);
+        return bytecode::compile(command, &doing, DOCKER_MISSING, out);
+    }
+    let python = local_python(options);
+    if let Some(why) = bytecode::not_compiled(bytecode::version(python, staging).as_deref()) {
+        out.warn(&why);
+        return Ok(());
+    }
+    let mut command = Command::new(python);
+    command.args(bytecode::COMPILE).current_dir(staging);
+    bytecode::compile(command, &doing, "python3 isn't on the PATH here", out)
 }
 
 /// A package's files and their size unpacked within what FF and AWS Lambda take.
@@ -519,7 +582,8 @@ pub fn from_zip(path: &Path, runtime: Runtime) -> Result<Package, Error> {
     let mut files: Vec<String> = listed.into_iter().map(|(name, _)| name).collect();
     files.sort();
     let code_sha256 = STANDARD.encode(ring::digest::digest(&ring::digest::SHA256, &zip));
-    Ok(Package { zip, code_sha256, files, unpacked, runtime })
+    // Made elsewhere: ff compiled no bytecode of it.
+    Ok(Package { zip, code_sha256, files, unpacked, bytecode: 0, runtime })
 }
 
 #[cfg(test)]
@@ -536,8 +600,15 @@ mod tests {
         dir
     }
 
-    const AS_IT_IS: Options =
-        Options { runtime: None, container: false, no_build: true, compile: false, leave_out: None };
+    const AS_IT_IS: Options = Options {
+        runtime: None,
+        container: false,
+        no_build: true,
+        compile: false,
+        no_bytecode: false,
+        python: None,
+        leave_out: None,
+    };
 
     #[test]
     fn packages_a_folder_the_same_twice_leaving_out_secrets_version_control_and_what_ffignore_names() {
@@ -685,6 +756,106 @@ mod tests {
             skipped_scripts("npm warn install-scripts some scripts were skipped\n").unwrap(),
             "npm: some scripts were skipped"
         );
+    }
+
+    /// A stand-in for this machine's Python, a shell script answering its version, `3.13` or another, and making
+    /// a `.pyc` beside each module as compileall does, its bytes the module's name: the build runs it as it runs
+    /// python3. With `fails`, it names that module as one compileall couldn't compile, and exits 1, as compileall does.
+    #[cfg(unix)]
+    fn python(dir: &Path, version: &str, fails: Option<&str>) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let failure =
+            fails.map_or(String::new(), |module| format!("echo \"*** Error compiling './{module}'...\"; exit 1"));
+        let script = format!(
+            "#!/bin/sh\n\
+             [ \"$3\" = compileall ] || {{ echo {version}; exit 0; }}\n\
+             find . -name '*.py' | sort | while read -r module; do\n\
+               cache=\"$(dirname \"$module\")/__pycache__\"; mkdir -p \"$cache\"\n\
+               printf %s \"$module\" > \"$cache/$(basename \"$module\" .py).cpython-313.pyc\"\n\
+             done\n\
+             {failure}\n"
+        );
+        let path = dir.join(format!("python-{version}"));
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compiles_a_python_packages_bytecode_when_the_builds_python_is_the_runtimes_and_says_so_when_it_isnt() {
+        let dir = folder(&[
+            ("handler.py", "from lib import util\ndef handler(event, context):\n    return util.greet()\n"),
+            ("lib/util.py", "def greet():\n    return 'Hello'\n"),
+            // The folder's own, from another Python: left out, as before.
+            ("lib/__pycache__/util.cpython-312.pyc", "stale"),
+        ]);
+        let tools = tempfile::TempDir::new().unwrap();
+        let built = |python: &Path, no_bytecode: bool| {
+            let options = Options { no_build: false, no_bytecode, python: Some(python.to_owned()), ..AS_IT_IS };
+            let (out, buffer) = Output::buffered();
+            let package = build(dir.path(), &options, &out).unwrap();
+            (package, buffer.warnings())
+        };
+        let runtimes = python(tools.path(), "3.13", None);
+
+        let (compiled, said) = built(&runtimes, false);
+        let (again, _) = built(&runtimes, false);
+        let (other, other_said) = built(&python(tools.path(), "3.12", None), false);
+        let (left_out, left_out_said) = built(&runtimes, true);
+
+        assert_eq!(
+            compiled.files,
+            [
+                "__pycache__/handler.cpython-313.pyc",
+                "handler.py",
+                "lib/__pycache__/util.cpython-313.pyc",
+                "lib/util.py"
+            ]
+        );
+        assert_eq!(compiled.bytecode, ("./handler.py".len() + "./lib/util.py".len()) as u64);
+        assert!(said.is_empty(), "{said:?}");
+        assert_eq!(compiled.zip, again.zip);
+        assert_eq!(
+            [other.files.clone(), left_out.files.clone()],
+            [["handler.py", "lib/util.py"], ["handler.py", "lib/util.py"]]
+        );
+        assert_eq!([other.bytecode, left_out.bytecode], [0, 0]);
+        assert_eq!(other_said.len(), 1);
+        assert!(
+            other_said[0].starts_with("no bytecode in the package: this machine's Python is 3.12"),
+            "{other_said:?}"
+        );
+        assert!(left_out_said.is_empty(), "{left_out_said:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leaves_a_module_that_doesnt_compile_to_python_saying_so_and_compiles_nothing_for_nodejs_or_a_folder_as_it_is() {
+        let dir =
+            folder(&[("handler.py", "def handler(event, context):\n    return 1\n"), ("bad.py", "def broken(:\n")]);
+        let tools = tempfile::TempDir::new().unwrap();
+        let (out, buffer) = Output::buffered();
+        let options =
+            Options { no_build: false, python: Some(python(tools.path(), "3.13", Some("bad.py"))), ..AS_IT_IS };
+
+        let package = build(dir.path(), &options, &out).unwrap();
+
+        assert!(package.files.contains(&"__pycache__/handler.cpython-313.pyc".to_owned()), "{:?}", package.files);
+        assert_eq!(
+            buffer.warnings(),
+            [
+                "no bytecode of bad.py, which didn't compile: Python compiles it as the function starts, and reports its error"
+            ]
+        );
+
+        let runtimes = python(tools.path(), "3.13", None);
+        let node = folder(&[("index.js", "exports.handler = async () => 1;\n"), ("tool.py", "print(1)\n")]);
+        let as_node =
+            Options { runtime: Some(Runtime::Nodejs), no_build: false, python: Some(runtimes.clone()), ..AS_IT_IS };
+        assert_eq!(build(node.path(), &as_node, &Output::quiet()).unwrap().files, ["index.js", "tool.py"]);
+        let as_it_is = Options { python: Some(runtimes), ..AS_IT_IS };
+        assert_eq!(build(dir.path(), &as_it_is, &Output::quiet()).unwrap().files, ["bad.py", "handler.py"]);
     }
 
     #[test]
