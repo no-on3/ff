@@ -531,6 +531,8 @@ async function main(): Promise<void> {
     runtimeClass: '',
     readyTimeoutSeconds: 120,
     earlyCall: options.earlyCall,
+    // Each pod at its size's CPU, as nothing yet lowers a pod's CPU once its code has loaded.
+    startCpu: { millicores: 0, seconds: 10 },
     egressInternet: false,
     ingressAllowCidrs: [],
     logStoreDeleteKeyFile: '/nonexistent',

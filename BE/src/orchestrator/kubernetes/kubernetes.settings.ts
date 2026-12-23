@@ -17,6 +17,11 @@ export interface KubernetesSettings {
    * load (protocol 4), rather than once the pod is ready.
    */
   earlyCall: boolean;
+  /**
+   * The CPU a pod starts with, where its size's is less: its CPU limit until its code has loaded, or `seconds` after
+   * its container started, then its size's, by an in-place resize. 0 millicores: every pod at its size's CPU.
+   */
+  startCpu: { millicores: number; seconds: number };
   egressInternet: boolean;
   ingressAllowCidrs: string[];
   /** The file holding the log store's delete key (P-45): the Secret victoria-logs-delete-key, mounted. */

@@ -16,6 +16,7 @@ export const settings = (overrides: Partial<KubernetesSettings> = {}): Kubernete
   runtimeClass: '',
   readyTimeoutSeconds: 5,
   earlyCall: true,
+  startCpu: { millicores: 0, seconds: 10 },
   egressInternet: true,
   ingressAllowCidrs: [],
   logStoreDeleteKeyFile: '/nonexistent/victoria-logs-delete-key',

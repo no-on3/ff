@@ -224,6 +224,20 @@ describe('KubernetesOrchestrator', () => {
       });
     });
 
+    it("gives the quota's CPU limits room for each pod to start with the start's CPU, where the settings give one", async () => {
+      const starting = new KubernetesOrchestrator(settings({ startCpu: { millicores: 1000, seconds: 10 } }), api, { pollIntervalMs: 5 });
+
+      await starting.deploy(fn, tenant({ pods: 7, cpu: '2', memory: '3Gi' }));
+      api.objects.set(`/api/v1/namespaces/${ns}`, { metadata: { name: ns } });
+      await starting.applyTenantLimits(fn.accountId, tenant({ pods: 7, cpu: '2', memory: '3Gi' }));
+
+      const quotas = api.applied.filter((a) => a.manifest.kind === 'ResourceQuota').map((a) => a.manifest.spec.hard);
+      expect(quotas.map((hard) => [hard['requests.cpu'], hard['limits.cpu']])).toEqual([
+        ['2', '9000m'],
+        ['2', '9000m'],
+      ]);
+    });
+
     it('starts new functions with max(1, minInstances) replicas', async () => {
       await orchestrator.deploy(workload({ minInstances: 0 }), tenant());
       await orchestrator.deploy(workload({ minInstances: 2 }), tenant());
@@ -488,6 +502,42 @@ describe('KubernetesOrchestrator', () => {
       expect(api.applied).toEqual([]);
     });
 
+    describe('where pods start with more CPU than their size\'s', () => {
+      const quotaPath = `/api/v1/namespaces/${ns}/resourcequotas/${TENANT_QUOTA_NAME}`;
+      const quota = (hard: Record<string, string>) => ({ kind: 'ResourceQuota', spec: { hard: { pods: '20', 'requests.cpu': '8', 'requests.memory': '8Gi', ...hard } } });
+      const starting = () => new KubernetesOrchestrator(settings({ startCpu: { millicores: 1000, seconds: 10 } }), api, { pollIntervalMs: 5 });
+      beforeEach(() => api.objects.set(versionPath, { ...rolledOut(2), spec: { replicas: 2 } }));
+
+      it("gives the account's quota, written before, room for them from the plan's values it holds, before the template", async () => {
+        api.objects.set(quotaPath, quota({ 'limits.cpu': '8', 'limits.memory': '8Gi' }));
+
+        expect(await starting().renewEnvironment(withKey('AKFFNEW', { version: 2, lastVersion: 2 }))).toBe(true);
+
+        expect(api.applied.map((a) => a.path)).toEqual([quotaPath, `/api/v1/namespaces/${ns}/secrets/${name}-v2-env`, versionPath]);
+        expect(api.applied[0].manifest.spec.hard).toMatchObject({ pods: '20', 'requests.cpu': '8', 'limits.cpu': '28000m', 'requests.memory': '8Gi', 'limits.memory': '8Gi' });
+      });
+
+      it('leaves a quota with the room, as the API server writes it back, alone', async () => {
+        api.objects.set(quotaPath, quota({ 'limits.cpu': '28', 'limits.memory': '8Gi' }));
+
+        await starting().renewEnvironment(withKey('AKFFNEW', { version: 2, lastVersion: 2 }));
+
+        expect(api.applied.map((a) => a.path)).toEqual([`/api/v1/namespaces/${ns}/secrets/${name}-v2-env`, versionPath]);
+      });
+
+      it("doesn't read the quota where pods start with their size's CPU", async () => {
+        api.objects.set(quotaPath, quota({ 'limits.cpu': '8' }));
+        const read: string[] = [];
+        const get = api.get.bind(api);
+        api.get = async <T>(path: string): Promise<T | null> => (read.push(path), get<T>(path));
+
+        await orchestrator.renewEnvironment(withKey('AKFFNEW', { version: 2, lastVersion: 2 }));
+
+        expect(read).not.toContain(quotaPath);
+        expect(api.applied.map((a) => a.path)).not.toContain(quotaPath);
+      });
+    });
+
     it("leaves $LATEST's two Secrets when a version's rollout is waited for: its Secret is its own", async () => {
       api.objects.set(versionPath, rolledOut(1));
 
@@ -615,6 +665,20 @@ describe('KubernetesOrchestrator', () => {
 
       expect(api.patched).toEqual([]);
       expect(api.applied.map((a) => a.manifest.kind)).toEqual(['Service', 'Deployment']);
+    });
+
+    it("gives the account's quota room for pods that start with more CPU before a version's first Deployment", async () => {
+      latestRunning(true);
+      api.objects.set(`/api/v1/namespaces/${ns}/resourcequotas/${TENANT_QUOTA_NAME}`, {
+        kind: 'ResourceQuota',
+        spec: { hard: { pods: '5', 'requests.cpu': '2', 'limits.cpu': '2', 'requests.memory': '4Gi', 'limits.memory': '4Gi' } },
+      });
+
+      await new KubernetesOrchestrator(settings({ startCpu: { millicores: 1000, seconds: 10 } }), api, { pollIntervalMs: 5 }).deployVersion(version());
+
+      expect(api.applied.map((a) => a.manifest.kind)).toEqual(['Service', 'ResourceQuota', 'Deployment']);
+      expect(api.applied[1].manifest.spec.hard['limits.cpu']).toBe('7000m');
+      expect(api.applied[2].manifest.spec.template.spec.containers[0].resources.limits.cpu).toBe('1000m');
     });
 
     it("gives $LATEST's Service the label only once its rollout is done, so that it never has no pod", async () => {

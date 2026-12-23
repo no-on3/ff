@@ -82,6 +82,27 @@ export function cpuMillicores(memoryMb: number): number {
   return Math.max(100, Math.round((memoryMb / 1769) * 1000));
 }
 
+const QUANTITY_FACTORS: Record<string, number> = { '': 1, m: 1e-3, k: 1e3, M: 1e6, G: 1e9, T: 1e12, Ki: 1024, Mi: 1024 ** 2, Gi: 1024 ** 3, Ti: 1024 ** 4 };
+
+/** A CPU quantity, as a plan's quota gives one (`8`, `500m`, `2.5`), in millicores. */
+export function cpuQuantityMillicores(quantity: string): number {
+  const match = /^(\d+(?:\.\d+)?)(m|k|M|G|T|Ki|Mi|Gi|Ti)?$/.exec(quantity);
+  if (!match) throw new Error(`Not a CPU quantity: "${quantity}"`);
+  return Math.round(Number(match[1]) * QUANTITY_FACTORS[match[2] ?? ''] * 1000);
+}
+
+/**
+ * A function's container's CPU: its size's, requested and its limit; or, where the CPU a pod starts with is more, that
+ * as its limit, lowered to its size's once its code has loaded, and its request its size's less a millicore, for good. A
+ * pod's class is fixed when it is made, and Kubernetes refuses a resize that would make its requests equal its limits:
+ * so a pod that starts with more CPU is Burstable for life, and asks the node for no more CPU than before.
+ */
+export function containerCpu(memoryMb: number, startMillicores: number): { request: string; limit: string } {
+  const size = cpuMillicores(memoryMb);
+  if (startMillicores <= size) return { request: `${size}m`, limit: `${size}m` };
+  return { request: `${size - 1}m`, limit: `${startMillicores}m` };
+}
+
 function managedLabels(extra: Record<string, string> = {}): Record<string, string> {
   return { [LABELS.managedBy]: MANAGED_BY, ...extra };
 }
@@ -130,9 +151,15 @@ export function namespaceManifest(name: string, accountId: string): K8sObject {
   };
 }
 
-/** The account's quota: its plan's, for all its functions together (D5). */
-export function resourceQuotaManifest(namespace: string, quota: TenantLimits['quota']): K8sObject {
+/**
+ * The account's quota: its plan's, for all its functions together. Where pods start with more CPU than their size's
+ * (`startMillicores`), its CPU limits are the plan's CPU and that again for each of its pods: a pod's limit is its
+ * request, which the plan's CPU holds, and at most that more while it starts, so that a burst of starts, whatever
+ * the sizes beside them, is never refused by it.
+ */
+export function resourceQuotaManifest(namespace: string, quota: TenantLimits['quota'], startMillicores = 0): K8sObject {
   const { pods, cpu, memory } = quota;
+  const limitsCpu = startMillicores > 0 ? `${cpuQuantityMillicores(cpu) + pods * startMillicores}m` : cpu;
   return {
     apiVersion: 'v1',
     kind: 'ResourceQuota',
@@ -141,7 +168,7 @@ export function resourceQuotaManifest(namespace: string, quota: TenantLimits['qu
       hard: {
         pods: String(pods),
         'requests.cpu': cpu,
-        'limits.cpu': cpu,
+        'limits.cpu': limitsCpu,
         'requests.memory': memory,
         'limits.memory': memory,
         configmaps: '60',
@@ -304,7 +331,7 @@ export function deploymentManifest(
   const codeImage = fn.codeImage;
   if (!codeImage) throw new Error(`Function ${fn.id} has no code image: its code reaches its pods as one (ADR 0003)`);
   const memory = `${fn.memory}Mi`;
-  const cpu = `${cpuMillicores(fn.memory)}m`;
+  const cpu = containerCpu(fn.memory, settings.startCpu.millicores);
   const labels = functionLabels(fn);
   const environment = environmentSecret && hasEnvironment(fn) ? fn.environment : undefined;
   // FF's runtimes run in UTC, unless the function sets TZ itself, as AWS Lambda lets it: its envFrom would lose to env.
@@ -369,7 +396,7 @@ export function deploymentManifest(
               ],
               // The function's own variables and secrets. FF's names above are reserved, so none of them is overridden.
               ...(environment ? { envFrom: [{ secretRef: { name: environmentSecret } }] } : {}),
-              resources: { requests: { cpu, memory }, limits: { cpu, memory } },
+              resources: { requests: { cpu: cpu.request, memory }, limits: { cpu: cpu.limit, memory } },
               securityContext: {
                 allowPrivilegeEscalation: false,
                 readOnlyRootFilesystem: true,

@@ -4,7 +4,9 @@ import {
   INTERNET_PORTS,
   DATA_DB_CA_DIR,
   DATA_DB_CA_SECRET,
+  containerCpu,
   cpuMillicores,
+  cpuQuantityMillicores,
   dataDbCaSecretManifest,
   deploymentManifest,
   environmentSecretManifest,
@@ -28,6 +30,40 @@ describe('Kubernetes manifests', () => {
     [10240, 5789],
   ])('gives %i MB of memory %i millicores of CPU (Lambda-proportional, min 100m)', (memory, millicores) => {
     expect(cpuMillicores(memory)).toBe(millicores);
+  });
+
+  it.each([
+    ['8', 8000],
+    ['500m', 500],
+    ['2.5', 2500],
+    ['1k', 1_000_000],
+  ])("reads the CPU quantity %s of a plan's quota as %i millicores", (quantity, millicores) => {
+    expect(cpuQuantityMillicores(quantity)).toBe(millicores);
+  });
+
+  it('refuses what is not a CPU quantity', () => {
+    expect(() => cpuQuantityMillicores('8 CPUs')).toThrow('Not a CPU quantity: "8 CPUs"');
+  });
+
+  describe('the CPU a pod starts with', () => {
+    it.each([
+      [128, { request: '99m', limit: '1000m' }],
+      [512, { request: '288m', limit: '1000m' }],
+      [1768, { request: '998m', limit: '1000m' }],
+      // A size of a CPU or more starts with its own.
+      [1769, { request: '1000m', limit: '1000m' }],
+      [10240, { request: '5789m', limit: '5789m' }],
+    ])('gives %i MB its limit while it starts, its request its size\'s less a millicore for good: %o', (memory, cpu) => {
+      expect(containerCpu(memory, 1000)).toEqual(cpu);
+    });
+
+    it("leaves every size at its own CPU when pods start with none more, as before", () => {
+      expect([128, 1769, 10240].map((memory) => containerCpu(memory, 0))).toEqual([
+        { request: '100m', limit: '100m' },
+        { request: '1000m', limit: '1000m' },
+        { request: '5789m', limit: '5789m' },
+      ]);
+    });
   });
 
   describe('Namespace', () => {
@@ -92,6 +128,13 @@ describe('Kubernetes manifests', () => {
       expect(container(build()).resources).toEqual({
         requests: { cpu: '289m', memory: '512Mi' },
         limits: { cpu: '289m', memory: '512Mi' },
+      });
+    });
+
+    it('starts a pod with the CPU the settings give, its memory requested in full', () => {
+      expect(container(build({}, settings({ startCpu: { millicores: 1000, seconds: 10 } }))).resources).toEqual({
+        requests: { cpu: '288m', memory: '512Mi' },
+        limits: { cpu: '1000m', memory: '512Mi' },
       });
     });
 
@@ -359,6 +402,14 @@ describe('Kubernetes manifests', () => {
       // One a function, and one each version called.
       services: '35',
     });
+  });
+
+  it("gives the quota's CPU limits the plan's CPU and the start's again for each pod, where pods start with more", () => {
+    const quota: any = resourceQuotaManifest('ff-t-abc', { pods: 20, cpu: '8', memory: '8Gi' }, 1000);
+
+    expect(quota.spec.hard).toMatchObject({ pods: '20', 'requests.cpu': '8', 'limits.cpu': '28000m', 'limits.memory': '8Gi' });
+    const small: any = resourceQuotaManifest('ff-t-abc', { pods: 4, cpu: '500m', memory: '1Gi' }, 1000);
+    expect(small.spec.hard['limits.cpu']).toBe('4500m');
   });
 
   it('exposes the runtime port through a ClusterIP Service selecting the function', () => {

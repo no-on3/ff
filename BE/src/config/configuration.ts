@@ -465,6 +465,11 @@ const appShape = {
   // A cold start's call sent to its pod while it starts, which a runtime of protocol 4 holds for its load; false waits
   // for the pod to be ready, as before.
   K8S_EARLY_CALL: flag(true),
+  // The CPU a function's pod starts with, in millicores, where its size's is less: its CPU limit until its code has
+  // loaded, or K8S_START_CPU_SECONDS after its container started, then its size's, in place. 0 starts every pod at its
+  // size's CPU, as before.
+  K8S_START_CPU_MILLICORES: integer(0, 0, 4000),
+  K8S_START_CPU_SECONDS: integer(10, 1, 60),
   // Each account's own setting decides whether its functions reach the internet (off until the operator turns it
   // on); false cuts every account off, whatever its setting.
   K8S_EGRESS_INTERNET: flag(true),
@@ -1174,6 +1179,7 @@ export default function configuration(env: Env = process.env) {
       runtimeClass: parsed.K8S_RUNTIME_CLASS ?? '',
       readyTimeoutSeconds: parsed.K8S_READY_TIMEOUT_SECONDS,
       earlyCall: parsed.K8S_EARLY_CALL,
+      startCpu: { millicores: parsed.K8S_START_CPU_MILLICORES, seconds: parsed.K8S_START_CPU_SECONDS },
       egressInternet: parsed.K8S_EGRESS_INTERNET,
       ingressAllowCidrs: parsed.K8S_INGRESS_ALLOW_CIDRS,
       logStoreDeleteKeyFile: parsed.K8S_LOG_STORE_DELETE_KEY_FILE,

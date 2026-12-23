@@ -27,6 +27,7 @@ import {
   TENANT_LIMITS_NAME,
   TENANT_NETWORK_POLICY_NAME,
   TENANT_QUOTA_NAME,
+  cpuQuantityMillicores,
   dataDbCaSecretManifest,
   deploymentManifest,
   environmentSecretManifest,
@@ -64,6 +65,11 @@ interface PodTemplate {
     containers?: Array<{ envFrom?: Array<{ secretRef?: { name?: string } }> }>;
     volumes?: Array<{ name: string; configMap?: { name?: string }; image?: { reference?: string } }>;
   };
+}
+
+/** An account's quota, of what FF reads of it. */
+interface ResourceQuota extends K8sObject {
+  spec?: { hard?: Record<string, string> };
 }
 
 interface Deployment extends K8sObject {
@@ -327,7 +333,7 @@ export class KubernetesOrchestrator implements Orchestrator {
     const ns = accountNamespace(this.settings.namespacePrefix, accountId);
     // Before its first function, an account has no namespace: that function's deploy applies the plan.
     if (!(await this.api.get(paths.namespace(ns)))) return;
-    await this.api.apply(paths.core(ns, 'resourcequotas', TENANT_QUOTA_NAME), resourceQuotaManifest(ns, tenant.quota));
+    await this.applyQuota(ns, tenant);
     await this.api.apply(
       paths.networking(ns, 'networkpolicies', TENANT_NETWORK_POLICY_NAME),
       networkPolicyManifest(ns, this.settings, tenant.internetEgress),
@@ -340,13 +346,34 @@ export class KubernetesOrchestrator implements Orchestrator {
     if (this.settings.dataDbCa) await this.api.apply(paths.core(ns, 'secrets', DATA_DB_CA_SECRET), dataDbCaSecretManifest(ns, this.settings.dataDbCa));
   }
 
+  /** The account's quota, its plan's, with room for its pods to start with the start's CPU, before any pod is asked for. */
+  private async applyQuota(ns: string, tenant: TenantLimits): Promise<void> {
+    await this.api.apply(paths.core(ns, 'resourcequotas', TENANT_QUOTA_NAME), resourceQuotaManifest(ns, tenant.quota, this.settings.startCpu.millicores));
+  }
+
+  /**
+   * Before a template is written outside a deploy, a key's renewal or a version's first call, which knows no plan:
+   * the account's quota given room for its pods to start with more CPU, from the plan's values it holds, where it was
+   * written without that room, before pods started with more. Nothing where they don't, or where it has the room.
+   */
+  private async roomToStart(ns: string): Promise<void> {
+    if (this.settings.startCpu.millicores === 0) return;
+    const path = paths.core(ns, 'resourcequotas', TENANT_QUOTA_NAME);
+    const hard = (await this.api.get<ResourceQuota>(path))?.spec?.hard;
+    if (!hard?.pods || !hard['requests.cpu'] || !hard['requests.memory']) return;
+    const quota = { pods: Number(hard.pods), cpu: hard['requests.cpu'], memory: hard['requests.memory'] };
+    const wanted = resourceQuotaManifest(ns, quota, this.settings.startCpu.millicores) as ResourceQuota;
+    const limit = (hard: Record<string, string>) => cpuQuantityMillicores(hard['limits.cpu'] ?? '0');
+    if (limit(hard) < limit(wanted.spec!.hard!)) await this.api.apply(path, wanted);
+  }
+
   /**
    * The account's namespace and guardrails, with its plan's quota and its internet egress: written again on
    * every deploy and update.
    */
   private async ensureTenant(fn: FunctionWorkload, ns: string, tenant: TenantLimits): Promise<void> {
     await this.api.apply(paths.namespace(ns), namespaceManifest(ns, fn.accountId));
-    await this.api.apply(paths.core(ns, 'resourcequotas', TENANT_QUOTA_NAME), resourceQuotaManifest(ns, tenant.quota));
+    await this.applyQuota(ns, tenant);
     await this.api.apply(paths.core(ns, 'limitranges', TENANT_LIMITS_NAME), limitRangeManifest(ns));
     await this.api.apply(
       paths.networking(ns, 'networkpolicies', TENANT_NETWORK_POLICY_NAME),
@@ -404,6 +431,7 @@ export class KubernetesOrchestrator implements Orchestrator {
     const ns = this.namespaceOf(fn);
     const existing = await this.api.get<Deployment>(paths.apps(ns, 'deployments', workloadResourceName(fn)));
     if (!existing) return false;
+    await this.roomToStart(ns);
     await this.applyTemplate(fn, ns, codeHash(fn.runtime, fn.codeImage), existing, replicas ?? existing.spec?.replicas ?? 0, resourceVersion);
     return true;
   }
@@ -486,6 +514,7 @@ export class KubernetesOrchestrator implements Orchestrator {
     // Two first calls at once both deploy: the second keeps what the scaler may have given the first since.
     const existing = await this.api.get<Deployment>(paths.apps(ns, 'deployments', name));
     const replicas = Math.max(existing?.spec?.replicas ?? 0, 1);
+    await this.roomToStart(ns);
     await this.api.apply(paths.apps(ns, 'deployments', name), deploymentManifest(fn, ns, codeHash(fn.runtime, fn.codeImage), this.settings, replicas, secret));
   }
 
