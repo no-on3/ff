@@ -8,13 +8,13 @@
 # one --with below.
 # The builder would give the binary the capability to bind ports below 1024 (XCADDY_SETCAP), which a container
 # without any capability may not execute: it is built without, and listens on 8080 and 8443, which the Service maps
-# to 80 and 443. It is built with Go 1.26.10, golang.org/x/net v0.62.0, go-jose v4.1.6 and klauspost/compress
+# to 80 and 443. It is built with Go 1.26.12, golang.org/x/net v0.64.0, go-jose v4.1.6 and klauspost/compress
 # v1.20.2, which fix advisories in Caddy's release (Go 1.26.8, x/net v0.59.0, go-jose v4.1.5, compress v1.20.1), as
 # the console's and the admin app's Caddy is.
-FROM golang:1.26.10-alpine3.24 AS builder
+FROM golang:1.26.12-alpine3.24 AS builder
 RUN go install github.com/caddyserver/xcaddy/cmd/xcaddy@v0.4.7 \
  && XCADDY_SETCAP=0 xcaddy build v2.11.7 --with github.com/caddy-dns/rfc2136@v1.0.0 \
-      --replace golang.org/x/net=golang.org/x/net@v0.62.0 \
+      --replace golang.org/x/net=golang.org/x/net@v0.64.0 \
       --replace github.com/go-jose/go-jose/v4=github.com/go-jose/go-jose/v4@v4.1.6 \
       --replace github.com/klauspost/compress=github.com/klauspost/compress@v1.20.2 --output /tmp/caddy
 
