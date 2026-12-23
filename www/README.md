@@ -68,16 +68,16 @@ It uploads the files whose content changed, pages last, and deletes those the fo
 
 ### Writing a post
 
-A file in `blog/content`, named by its date and its address: `2026-12-21-how-this-blog-is-built.md` is the post of 21 December 2026 at `/blog/how-this-blog-is-built/`. It starts with its front matter, in TOML:
+A file in `blog/content`, named by its date and its address: `2027-01-05-cold-starts.md` would be the post of 5 January 2027 at `/blog/cold-starts/`. It starts with its front matter, in TOML:
 
 ```toml
-title = "How this blog is built"
+title = "Cold starts"
 description = "One line: the list of posts shows it, and so do a link's preview and the search engines."
 # authors = ["Someone"]       # the FF team without it
 # draft = true                # left out of the build until it is removed
 ```
 
-between two lines of `+++`. The build stops on a post without its date or its description. Then Markdown: `##` and `###` for its parts (the title is the page's only `#`), fenced code with its language, which Zola colors, a link to another post by its file, `[the post](@/2026-12-21-how-this-blog-is-built.md)`, which the build checks, and images beside the post when it becomes a folder (`blog/content/<date>-<name>/index.md` and its files).
+between two lines of `+++`. The build stops on a post without its date or its description. Then Markdown: `##` and `###` for its parts (the title is the page's only `#`), fenced code with its language, which Zola colors, a link to another post by its file, `[the post](@/2027-01-05-cold-starts.md)`, which the build checks, and images beside the post when it becomes a folder (`blog/content/<date>-<name>/index.md` and its files).
 
 ### Building it
 
