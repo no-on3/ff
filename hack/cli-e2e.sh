@@ -1639,12 +1639,37 @@ EOF
 ff deploy "$requests_pkg" --name cli-pkg-requests
 check "a Python folder's requirements, installed as wheels for the runtime, deployed" "0 created cli-pkg-requests (python, 128 MB, 5 s): ACTIVE" \
   "$(code) $(out | head -1 | sed 's/ in [0-9.]* s$//')"
+# Its bytecode is the runtime's Python's, 3.13's: a local build makes it when this machine's Python is 3.13, else none,
+# and says why.
+local_python="$(python3 -I -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+check "a local build compiles the bytecode when this machine's Python is 3.13, else says why it hasn't" \
+  "$([ "$local_python" = 3.13 ] && echo none || echo "this machine's Python is $local_python")" \
+  "$(err | sed -n "s/^warning: no bytecode in the package: \(this machine's Python is [0-9.]*\),.*/\1/p" | grep . || echo none)"
 ff invoke cli-pkg-requests --data '{"q": "ff"}'
 check "it answers through requests, its handler AWS Lambda's default" "0 2.32.5 https://example.tn/search?q=ff lambda_function.lambda_handler" \
   "$(code) $(out | sed '$d' | jq -r '"\(.requests) \(.url)"') $("$ff_bin" get cli-pkg-requests --output json | jq -r .handler)"
 ff package "$requests_pkg" --container --zip "$work/requests-container.zip"
-check "ff package --container installs them in the runtime's base, in Docker" "0 true" \
-  "$(code) $(python3 -I -m zipfile -l "$work/requests-container.zip" | grep '^requests/__init__.py ' >/dev/null && echo true || echo false)"
+python3 -I -m zipfile -l "$work/requests-container.zip" >"$work/requests-container.list"
+in_zip() { grep "^$1 " "$work/requests-container.list" >/dev/null && echo true || echo false; }
+check "ff package --container installs them in the runtime's base, in Docker, and compiles them, the handler too, for its Python" \
+  "0 true true true" \
+  "$(code) $(in_zip requests/__init__.py) $(in_zip requests/__pycache__/__init__.cpython-313.pyc) $(in_zip __pycache__/lambda_function.cpython-313.pyc)"
+check "and says how much of it is bytecode" true \
+  "$(out | grep -E '^packaged .* \([0-9.]+ [KM]B unpacked, [0-9.]+ [KM]B of it bytecode\)$' >/dev/null && echo true || echo false)"
+ff deploy "$requests_pkg" --name cli-pkg-requests --container
+ff invoke cli-pkg-requests --data '{"q": "ff"}'
+check "deployed so, it answers" "0 2.32.5" "$(code) $(out | sed '$d' | jq -r .requests)"
+# The start's log line says what its load compiled: nothing, its modules from their bytecode and Python's own library's
+# from the runtime's image.
+compiled=none
+for _ in $(seq 1 30); do
+  ff logs cli-pkg-requests --output json
+  compiled="$(out | jq -r 'select(.message | contains("\"function initialized\"")) | .message | fromjson |
+    "\(.modulesCompiled) \(.bytecodeIgnored)"' | grep '^0 0$' || echo none)"
+  [ "$compiled" = "0 0" ] && break
+  sleep 1
+done
+check "its start compiled nothing, as its log line says" "0 0" "$compiled"
 ff delete cli-pkg-requests --yes
 
 numpy_pkg="$work/cli-pkg-numpy"
@@ -2630,6 +2655,8 @@ for example in hello.ts hello.py; do
 done
 check "with the handler's line and the runtime's report in its log" "true true" \
   "$(err | grep '^greeting Local$' >/dev/null && echo true || echo false) $(err | grep '^REPORT RequestId: ' >/dev/null && echo true || echo false)"
+check "the Python one's start compiles its one module, none of Python's own, which the runtime's image holds compiled" "1 0" \
+  "$(err | grep '"msg": "function initialized"' | jq -r '"\(.modulesCompiled) \(.bytecodeIgnored)"')"
 ff local invoke "$work/broken.py"
 check "code that fails to load exits 4, with the runtime's reason" "4 error: The function failed to load: Runtime.UserCodeSyntaxError" \
   "$(code) $(err | grep '^error:' | cut -d: -f1-3)"

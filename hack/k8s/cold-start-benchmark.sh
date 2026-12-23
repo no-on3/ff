@@ -29,7 +29,8 @@ MIN_MEM_AVAILABLE_MB="${MIN_MEM_AVAILABLE_MB:-3000}" "$FF_REPO_ROOT/hack/check-r
 # Functions' code reaches their pods as images (ADR 0003): the benchmark pushes its own to the development registry.
 "$FF_REPO_ROOT/hack/k8s/registry-up.sh" >/dev/null
 
-# The packaged cases asked for, made by ff package as a customer makes one.
+# The packaged cases asked for, made by ff package as a customer makes one; Python's with --container, which compiles
+# its bytecode with the runtime's Python, 3.13, whatever this machine's is, as ff's documents advise.
 cases=inline-ts,inline-python
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
@@ -48,7 +49,9 @@ for packaged in zip-js:index.handler zip-js-s3:index.handler zip-python-boto3:ap
     exit 1
   fi
   mkdir -p "$packages"
-  "$ff" package "$FF_REPO_ROOT/hack/k8s/cold-start/$name" --handler "${packaged#*:}" --zip "$packages/$name.zip" >/dev/null
+  built=()
+  [[ $name = zip-python-* ]] && built=(--container)
+  "$ff" package "$FF_REPO_ROOT/hack/k8s/cold-start/$name" "${built[@]}" --handler "${packaged#*:}" --zip "$packages/$name.zip" >/dev/null
 done
 
 cd "$FF_REPO_ROOT/BE"
