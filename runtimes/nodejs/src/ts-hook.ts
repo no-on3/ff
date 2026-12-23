@@ -1,15 +1,22 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type * as TypeScript from 'typescript';
+import type { CompilerUse } from './protocol';
 import { loadTypeScript, writeCodeCache } from './typescript-cache';
 
 /**
  * The TypeScript compiler, loaded the first time a .ts file is, from the
  * image's code cache (typescript-cache.ts): the longest step of a cold start at
- * the smallest sizes. A .js handler never loads it.
+ * the smallest sizes. A .js handler never loads it, nor a .ts file that a code
+ * image holds the JavaScript of, beside it, which Node.js finds first.
  */
-let compiler: typeof TypeScript | undefined;
-const typescript = (): typeof TypeScript => (compiler ??= loadTypeScript().ts);
+let compiler: ReturnType<typeof loadTypeScript> | undefined;
+const typescript = (): typeof TypeScript => (compiler ??= loadTypeScript()).ts;
+
+/** Whether this thread loaded the compiler, and whether V8 took its code cache: for the start's log line. */
+export function compilerUse(): CompilerUse {
+  return compiler ? { typescriptLoaded: true, typescriptCacheTaken: compiler.cached } : { typescriptLoaded: false };
+}
 
 interface CompilableModule {
   _compile(code: string, filename: string): void;

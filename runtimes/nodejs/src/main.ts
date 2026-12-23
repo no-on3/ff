@@ -346,6 +346,8 @@ function onMessage(message: WorkerMessage): void {
       msg: 'function initialized',
       handler: workerConfig.handler,
       ...(times ? { startedAt: times.startedAt, bootMs: twoDecimals(times.bootMs), loadMs: twoDecimals(times.loadMs) } : {}),
+      typescriptLoaded: message.typescriptLoaded,
+      ...(message.typescriptLoaded ? { typescriptCacheTaken: message.typescriptCacheTaken } : {}),
     });
     // The calls that came during the load: their wait for their turn starts now.
     for (const waiting of queue) waiting.queueTimer ??= queueClock(waiting);

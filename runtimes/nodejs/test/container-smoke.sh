@@ -13,7 +13,8 @@ name="ff-runtime-smoke-$$"
 docker build -q -t "$image" "$here/.." >/dev/null
 echo "built $image ($(docker image inspect "$image" --format '{{.Size}}' | awk '{ printf "%d MB", $1 / 1e6 }'))"
 
-trap 'docker rm -f "$name" "$name-cwd" "$name-esm" >/dev/null 2>&1 || true' EXIT
+prepared="$(mktemp -d)"
+trap 'docker rm -f "$name" "$name-cwd" "$name-esm" "$name-js" >/dev/null 2>&1 || true; rm -rf "$prepared"' EXIT
 docker run -d --name "$name" \
   --read-only --tmpfs /tmp:rw,size=64m \
   --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges \
@@ -59,6 +60,33 @@ check "the TypeScript compiler's code cache is taken, in a worker thread" true \
 const { Worker } = require('node:worker_threads');
 const code = 'require(\"node:worker_threads\").parentPort.postMessage(require(\"/opt/ff/dist/typescript-cache\").loadTypeScript().cached)';
 new Worker(code, { eval: true, resourceLimits: { maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 6 } }).once('message', console.log);")"
+check "the start's log line says the compiler was loaded for a .ts file alone, and its code cache taken" "true true" \
+  "$(docker logs "$name" 2>&1 | grep '"msg":"function initialized"' | jq -r '"\(.typescriptLoaded) \(.typescriptCacheTaken)"')"
+
+# A .ts handler and the module it imports, each with the .js a code image holds beside it, made by this image's own
+# transpile, as the backend's is: the runtime takes the .js files, under the same hardening, and never loads the compiler.
+cp -R "$here/fixtures/ts-modules/." "$prepared/"
+for source in function.ts lib/greet.ts; do
+  docker run --rm -i "$image" node -e "
+const source = require('node:fs').readFileSync(0, 'utf8');
+process.stdout.write(require('/opt/ff/dist/ts-hook').transpile(require('typescript'), source, '/var/task/$source'));" \
+    <"$prepared/$source" >"$prepared/${source%.ts}.js"
+done
+chmod -R a+rX "$prepared"
+docker run -d --name "$name-js" \
+  --read-only --tmpfs /tmp:rw,size=64m \
+  --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges \
+  --memory 256m --cpus 0.5 \
+  -e FUNCTION_NAME=js -e FUNCTION_TIMEOUT=3000 -e FUNCTION_MEMORY_LIMIT=128 \
+  -v "$prepared:/var/task:ro" \
+  -p 127.0.0.1::8080 "$image" >/dev/null
+port="$(docker port "$name-js" 8080/tcp | head -1 | sed 's/.*://')"
+for _ in $(seq 1 50); do
+  [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/readyz")" = 200 ] && break
+  sleep 0.2
+done
+check "takes the JavaScript beside the .ts files, never loading the compiler, and its log line says so" "Hello container false false" \
+  "$(curl -s -X POST -d '{"name":"container"}' "http://127.0.0.1:$port/invoke" | jq -r '"\(.message) \(.typescriptLoaded)"') $(docker logs "$name-js" 2>&1 | grep '"msg":"function initialized"' | jq -r .typescriptLoaded)"
 
 # The function runs in its task root, so a relative path finds the files next to its code.
 docker run -d --name "$name-cwd" \

@@ -11,7 +11,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { END_OF_CALL } from './protocol';
 import type { FunctionError, InvokeMessage, WorkerConfig, WorkerMessage } from './protocol';
 import { lambdaTraceHeader } from './trace';
-import { registerTypeScript } from './ts-hook';
+import { compilerUse, registerTypeScript } from './ts-hook';
 
 type Handler = (event: unknown, context: unknown) => unknown;
 
@@ -146,7 +146,7 @@ let handler: Handler | undefined;
 loadHandler().then(
   (loaded) => {
     handler = loaded;
-    send({ type: 'ready' });
+    send({ type: 'ready', ...compilerUse() });
   },
   (err: unknown) => {
     const error = err instanceof InitError ? err : new InitError('Runtime.ImportModuleError', toError(err).message);

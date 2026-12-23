@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 
@@ -15,6 +16,24 @@ const root = path.resolve(import.meta.dirname, '..');
 const TRACE = '1-6730a1f2-0123456789abcdef01234567';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const running = new Set();
+
+/**
+ * A fixture's files in a folder of their own, with a .js beside each .ts, as a code image's second layer holds it:
+ * the JavaScript the backend makes when it makes the image, which is this runtime's transpile (the table of
+ * fixtures/transpile/cases.json holds both to the same output). Its path, for LAMBDA_TASK_ROOT.
+ */
+function withJavaScript(fixture) {
+  const require = createRequire(import.meta.url);
+  const { transpile } = require(path.join(root, 'dist/ts-hook.js'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `ff-runtime-${fixture}-`));
+  fs.cpSync(path.join(root, 'test/fixtures', fixture), dir, { recursive: true });
+  for (const name of fs.readdirSync(dir, { recursive: true }).filter((file) => file.endsWith('.ts'))) {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file.replace(/\.ts$/, '.js'), transpile(require('typescript'), fs.readFileSync(file, 'utf8'), file));
+  }
+  after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
 
 after(async () => {
   for (const runtime of running) await runtime.stop();
@@ -222,7 +241,7 @@ describe('successful invocations', () => {
   });
 
   // The compiler is about 9 MB of JavaScript, the longest step of a cold start at 0.1 CPU: only a .ts file loads it.
-  it('loads the TypeScript compiler for a .ts handler only', async () => {
+  it("loads the TypeScript compiler for a .ts handler only, and its start's log line says so", async () => {
     const rt = await startRuntime('ts-compiler');
     await readyz(rt, 200);
 
@@ -230,7 +249,41 @@ describe('successful invocations', () => {
 
     assert.equal(res.status, 200);
     assert.deepEqual(res.json, { typescriptLoaded: true });
+    // No code cache outside the runtime's image, which the container smoke test checks is taken there.
+    const [initialized] = logLines(rt, 'function initialized');
+    assert.deepEqual([initialized.typescriptLoaded, initialized.typescriptCacheTaken], [true, false]);
     await rt.stop();
+  });
+
+  it("takes the JavaScript a code image holds beside a .ts file, never loading the compiler, and its start's log line says so", async () => {
+    const rt = await startRuntime('ts-compiler', { LAMBDA_TASK_ROOT: withJavaScript('ts-compiler') });
+    await readyz(rt, 200);
+
+    const res = await invoke(rt, {});
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.json, { typescriptLoaded: false });
+    const [initialized] = logLines(rt, 'function initialized');
+    assert.equal(initialized.typescriptLoaded, false);
+    assert.equal('typescriptCacheTaken' in initialized, false);
+    await rt.stop();
+  });
+
+  it('takes the JavaScript beside each .ts file the handler imports, in a subfolder too; with none, transpiles them all', async () => {
+    const prepared = await startRuntime('ts-modules', { LAMBDA_TASK_ROOT: withJavaScript('ts-modules') });
+    const alone = await startRuntime('ts-modules');
+    await Promise.all([readyz(prepared, 200), readyz(alone, 200)]);
+
+    const answers = await Promise.all([invoke(prepared, { name: 'Tunis' }), invoke(alone, { name: 'Tunis' })]);
+
+    assert.deepEqual(
+      answers.map((res) => res.json),
+      [
+        { message: 'Hello Tunis', typescriptLoaded: false },
+        { message: 'Hello Tunis', typescriptLoaded: true },
+      ],
+    );
+    await Promise.all([prepared.stop(), alone.stop()]);
   });
 
   // As AWS Lambda's Node.js runtime finds a handler, so that a package made for it runs unchanged.
@@ -407,6 +460,20 @@ describe('function errors', () => {
     assert.match(line.stackTrace[0], /function\.ts:2:\d+/);
     assert.ok(line.stackTrace.every((frame) => !frame.includes('/dist/') && !frame.includes('node:internal')), line.stackTrace.join('\n'));
     assert.ok(rt.logs().indexOf('"function error"') < rt.logs().indexOf('END RequestId: req-err'));
+    await rt.stop();
+  });
+
+  it("names the TypeScript source's line in the trace of an error thrown from the JavaScript a code image holds, by its inline map", async () => {
+    const root = withJavaScript('throws');
+    const rt = await startRuntime('throws', { LAMBDA_TASK_ROOT: root });
+    await readyz(rt, 200);
+
+    const res = await invoke(rt, {}, { 'x-ff-request-id': 'req-err' });
+
+    assert.equal(res.json.errorType, 'TypeError');
+    const [line] = logLines(rt, 'function error');
+    assert.match(line.stackTrace[0], new RegExp(`${path.join(root, 'function.ts').replaceAll('/', '\\/')}:2:\\d+`));
+    assert.equal(logLines(rt, 'function initialized')[0].typescriptLoaded, false);
     await rt.stop();
   });
 

@@ -34,7 +34,7 @@ Kubernetes stops the runtime to replace or remove its pod: at a deploy's rollout
 Loading the code must fit in the start-up limit, 10 s (or the function's timeout if longer), as on Lambda. At the smallest size, 128 MB, a pod gets 0.1 CPU, and in gVisor every step is slower. The longest step was TypeScript: compiling the compiler, about 9 MB of JavaScript, then the functions its first transpile runs, took 7 to 10 s of the limit (client-readiness plan, P-62).
 
 - **The image keeps a V8 code cache of TypeScript** (`/opt/ff/typescript.codecache`, `src/typescript-cache.ts`), written at the build after a transpile, so that it holds the transpile's code too. The worker loads TypeScript with it. In gVisor at 0.1 CPU that takes 2.0 to 2.2 s, and the first transpile 0.2 to 0.4 s; a 128 MB function's code now loads in 2 to 5 s.
-- **Only a `.ts` handler loads TypeScript.** A `.js`, `.mjs` or `.cjs` one never does.
+- **Only a `.ts` file with no JavaScript beside it loads TypeScript.** A `.js`, `.mjs` or `.cjs` handler never does. Since 2026-12-23 the backend, when it makes a package's code image, adds a `.js` beside each `.ts` file this runtime would transpile, its JavaScript as this runtime makes it, in a layer of its own ([ADR 0003](../../docs/adr/0003-code-delivery.md), "As built for TypeScript"). Node.js finds the `.js` first, inline code's `function.js` among them, so the compiler isn't loaded. Its inline source map keeps an error's trace on the `.ts` line. The hook stays for images made before, for what the backend's limits left out, and for a file the backend left because it doesn't transpile, whose error this runtime reports as before.
 - **The cache only speeds things up.** Without it, or if V8 refuses it (made by another Node.js version), TypeScript is compiled as before, only slower. `test/container-smoke.sh` checks that the image's cache is taken in a worker thread.
 - `hack/k8s/cold-start-benchmark.sh` measures it on the dev cluster, a call to a function at zero split into its stages, any size and RuntimeClass, inline or packaged, several functions at once.
 - **On the glibc base** (2026-10-21), 128 MB in gVisor, three at once, two rounds: the code loaded 1.4 to 2.3 s after the runtime listened, and each function was ready 5.1 to 8.0 s after its deploy.
@@ -154,7 +154,7 @@ END RequestId: <id>
 REPORT RequestId: <id>	Duration: 12.34 ms	Billed Duration: 13 ms	Memory Size: 128 MB	Max Memory Used: 61 MB
 ```
 
-The first call to run also reports what the start took, as Lambda's first call after its init phase does: its `REPORT` ends with `Init Duration: 812.40 ms`, from the process's start to the code loaded, the sum of `X-FF-Boot-Ms` and `X-FF-Load-Ms`. The start's log line, `function initialized`, carries the same three times: `startedAt`, `bootMs` and `loadMs`.
+The first call to run also reports what the start took, as Lambda's first call after its init phase does: its `REPORT` ends with `Init Duration: 812.40 ms`, from the process's start to the code loaded, the sum of `X-FF-Boot-Ms` and `X-FF-Load-Ms`. The start's log line, `function initialized`, carries the same three times: `startedAt`, `bootMs` and `loadMs`. It also says whether the worker loaded TypeScript as it loaded the code, `typescriptLoaded`, and when it did, whether V8 took the compiler's code cache, `typescriptCacheTaken`. A worker replaced after a timeout or a crash logs the line again, without the times, since it loads the code again.
 
 `Max Memory Used`, and the `X-FF-Max-Memory-Used-Mb` header, are the runtime's peak resident memory since it started, all threads together, as Lambda reports it. Version 1 reported the memory in use when the call ended, which understated what a call needed.
 
@@ -229,6 +229,6 @@ Protocol v2 (2026-10-17, client-readiness plan P-04; the order of the logs, P-42
 ```bash
 cd runtimes/nodejs
 npm install
-npm test                       # L1: 65 protocol tests on real processes, 4 for the output relay, 3 for the log tail, 3 for the code cache, 10 for the transpile's table, ~20 s, no Docker
+npm test                       # L1: 68 protocol tests on real processes, 4 for the output relay, 3 for the log tail, 3 for the code cache, 10 for the transpile's table, ~20 s, no Docker
 test/container-smoke.sh        # L2: builds the image and runs it hardened (read-only, uid 10001, no capabilities)
 ```

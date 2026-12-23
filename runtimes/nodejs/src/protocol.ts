@@ -57,8 +57,14 @@ export interface FunctionError {
   errorMessage: string;
 }
 
+/**
+ * Whether the worker loaded the TypeScript compiler as it loaded the code, and if it did, whether V8 took the
+ * compiler's code cache: a .ts file the image holds no JavaScript of loads it, as a code image made before did.
+ */
+export type CompilerUse = { typescriptLoaded: false } | { typescriptLoaded: true; typescriptCacheTaken: boolean };
+
 export type WorkerMessage =
-  | { type: 'ready' }
+  | ({ type: 'ready' } & CompilerUse)
   | ({ type: 'init_error' } & FunctionError)
   /** `body` is the JSON text of the handler's return value. */
   | { type: 'result'; id: number; ok: true; body: string }
