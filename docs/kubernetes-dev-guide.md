@@ -277,6 +277,16 @@ Measured on the development server on 2026-12-22, through its API with `--api`, 
 
 The warm call is the path there and back, about half a second, in every call. The `$LATEST` calls' *init_ms* again end just past a whole second, from the once-a-second read of the Deployment; their medians are 1 to 2 s above the dev cluster's waits, and the slow calls much slower, as the server's load varied from 1.4 to 18 on its 8 CPUs during the runs, with I/O wait up to 69%.
 
+Measured again on 2026-12-23, after the cold start work's first phase was installed there (commit `d2fd34d`: the call sent to its pod as it starts, the runtimes' protocol 4, the waits on the pods' watch, the probe each second), with the same account, tool and commands:
+
+| At 128 MB, 20 calls, *init_ms* | median, before | after | 95th percentile, before | after |
+|---|---|---|---|---|
+| Inline TypeScript | 8,891 | 6,911 | 15,107 | 13,881 |
+| Inline Python | 8,056 | 6,693 | 13,093 | 16,344 |
+| Inline TypeScript, a version's first call | 9,965 | 10,256 | 30,188 | 17,851 |
+
+The `$LATEST` medians are 2.0 and 1.4 s shorter, under the same load as before (a median of 3.8 against 3.5). The version's is about the same, though its "before" ran under a load almost three times higher (a median of 9.8 against 3.8). The values no longer end just past a whole second. The backend's stage histograms put most of what is left in *placed*, 2 to 4 s at the median, and in the runtime's boot and load at a tenth of a CPU, 3.8 s on average together. The 95th percentiles follow the server's load and I/O wait. The callers' waits aren't given: the path from the measuring machine was slow and uneven that night (round trips of 133 to 534 ms), and *init_ms*, on the server's clock, doesn't include it.
+
 ## The log pipeline
 
 Fluent Bit reads every function container's log on the node, and VictoriaLogs keeps the lines for 31 days ([ADR 0005](adr/0005-log-pipeline.md), client-readiness plan P-42). `GET /functions/:id/logs` reads it, and so does the diagnosis of a deploy that fails, for the load error the runtime logged (P-43): the backend no longer reads pod logs. `cluster-up.sh` installs it, unless `--no-logging`; without it, the logs API answers 503 and a failed deploy doesn't name its load error.
