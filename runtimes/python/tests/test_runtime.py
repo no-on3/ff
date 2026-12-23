@@ -6,6 +6,7 @@ Run from runtimes/python:  python3 -m unittest discover -s tests -v
 import base64
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -146,12 +147,14 @@ class RuntimeTest(unittest.TestCase):
         self.addCleanup(runtime.stop)
         return runtime
 
-    def assertFunctionError(self, result, status, error_type, message=None):
+    def assertFunctionError(self, result, status, error_type, message=None, load_failed=False):
         self.assertEqual(result.status, status, result.text)
         self.assertEqual(result.json["errorType"], error_type)
         if message:
             self.assertRegex(result.json["errorMessage"], message)
         self.assertEqual(result.headers.get("x-ff-function-error"), "Unhandled")
+        # Only the error of a load that failed says so, which the backend tells from the function's own.
+        self.assertEqual(result.headers.get("x-ff-load-failed"), "true" if load_failed else None)
 
 
 class SuccessfulInvocations(RuntimeTest):
@@ -444,7 +447,7 @@ class InitFailures(RuntimeTest):
                 self.assertEqual(failed.status, 503)
                 self.assertEqual(failed.json["error"]["errorType"], error_type)
                 self.assertRegex(failed.json["error"]["errorMessage"], message)
-                self.assertFunctionError(res, 500, error_type, message)
+                self.assertFunctionError(res, 500, error_type, message, load_failed=True)
 
     def test_exits_so_the_container_restarts_when_a_replacement_cannot_load_code_that_loaded_before(self):
         marker_dir = tempfile.TemporaryDirectory(prefix="ff-rt-")
@@ -472,6 +475,107 @@ class InitFailures(RuntimeTest):
         self.assertEqual(failed.status, 503)
         self.assertEqual(failed.json["error"]["errorType"], "Sandbox.Timedout")
         self.assertRegex(failed.json["error"]["errorMessage"], r"Init phase timed out after 0\.50 seconds")
+
+
+class CallsDuringTheLoad(RuntimeTest):
+    """Calls that arrive while the code loads, on code that takes FF_TEST_INIT_MS to load."""
+
+    def loading(self, **env):
+        rt = self.start("slow-init", **{"FF_TEST_INIT_MS": "800", **env})
+        status = rt.request("GET", "/readyz")
+        self.assertEqual((status.status, status.json["status"]), (503, "starting"))
+        return rt
+
+    def test_holds_the_first_call_for_the_load_whatever_the_queue_wait_limit_and_runs_it_once_loaded(self):
+        rt = self.loading(FF_MAX_QUEUE_WAIT_MS="300")
+
+        res = rt.invoke({"n": 1})
+
+        self.assertEqual(res.status, 200, res.text)
+        self.assertEqual(res.json, {"loadedFor": 800, "event": {"n": 1}})
+        output = rt.logs()
+        self.assertLess(output.index("function initialized"), output.index("START RequestId:"), output)
+
+    def test_starts_the_limit_of_a_call_waiting_behind_the_first_once_the_code_has_loaded(self):
+        rt = self.loading(FF_MAX_QUEUE_WAIT_MS="300")
+
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda n: rt.invoke({"n": n}), [1, 2]))
+
+        self.assertEqual(sorted((r.status, r.json["event"]["n"]) for r in results), [(200, 1), (200, 2)])
+
+    def test_tells_its_start_on_the_answer_to_every_call_that_came_while_the_code_loaded_and_on_no_later_one(self):
+        rt = self.loading(FF_MAX_QUEUE_WAIT_MS="5000")
+
+        with ThreadPoolExecutor(3) as pool:
+            held = list(pool.map(lambda n: rt.invoke({"n": n}), [1, 2, 3]))
+        later = rt.invoke({"n": 4})
+
+        starts = [tuple(res.headers.get(name) for name in ("x-ff-started-at", "x-ff-boot-ms", "x-ff-load-ms")) for res in held]
+        self.assertEqual([res.status for res in held], [200, 200, 200])
+        self.assertNotIn(None, starts[0])
+        self.assertEqual(starts, [starts[0]] * 3)
+        self.assertNotIn("x-ff-started-at", later.headers)
+
+    def test_tells_on_its_first_answer_what_its_start_took_and_on_every_answer_how_long_the_call_waited_in_it(self):
+        before = time.time() * 1000
+        rt = self.loading(FF_MAX_QUEUE_WAIT_MS="5000")
+
+        first = rt.invoke({"n": 1})
+        second = rt.invoke({"n": 2})
+
+        started_at = int(first.headers["x-ff-started-at"])
+        boot_ms, load_ms = float(first.headers["x-ff-boot-ms"]), float(first.headers["x-ff-load-ms"])
+        self.assertTrue(before - 10_000 < started_at <= before + 1000, started_at)
+        self.assertTrue(0 < boot_ms < 10_000, boot_ms)
+        self.assertTrue(790 <= load_ms < 10_000, load_ms)  # the code's 800 ms, the worker's own start before them
+        self.assertGreaterEqual(float(first.headers["x-ff-queued-ms"]), 500)  # it waited for the load
+        self.assertNotIn("x-ff-started-at", second.headers)
+        self.assertLess(float(second.headers["x-ff-queued-ms"]), 250)
+
+        # The same times in the start's log line; their sum at the end of the first call's REPORT, as Lambda's Init Duration.
+        self.assertEqual([line["protocol"] for line in rt.log_lines("runtime listening")], [4])
+        [initialized] = rt.log_lines("function initialized")
+        self.assertEqual([initialized["startedAt"], initialized["bootMs"], initialized["loadMs"]], [started_at, boot_ms, load_ms])
+        reports = [line for line in rt.logs().splitlines() if line.startswith("REPORT RequestId: ")]
+        self.assertEqual(len(reports), 2)
+        init = re.search(r"\tMax Memory Used: \d+ MB\tInit Duration: ([\d.]+) ms$", reports[0])
+        self.assertIsNotNone(init, reports[0])
+        self.assertAlmostEqual(float(init[1]), boot_ms + load_ms, delta=0.02)
+        self.assertRegex(reports[1], r"\tMax Memory Used: \d+ MB$")
+
+    def test_admits_one_call_and_ff_max_queue_waiting_while_the_code_loads_and_answers_429_past_them(self):
+        rt = self.loading(FF_MAX_QUEUE="2", FF_MAX_QUEUE_WAIT_MS="5000")
+
+        with ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(lambda n: rt.invoke({"n": n}), [1, 2, 3, 4]))
+
+        self.assertEqual(sorted(r.status for r in results), [200, 200, 200, 429])
+        throttled = next(r for r in results if r.status == 429)
+        self.assertEqual(throttled.json, {"errorType": "TooManyRequestsException", "errorMessage": "Rate exceeded"})
+
+    def test_answers_every_call_waiting_for_a_load_that_fails_with_the_load_s_error(self):
+        rt = self.loading(FF_TEST_INIT_FAILS="1", FF_MAX_QUEUE_WAIT_MS="5000")
+
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda n: rt.invoke({"n": n}), [1, 2]))
+        failed = rt.failed()
+
+        for res in results:
+            self.assertFunctionError(res, 500, "Runtime.ImportModuleError", r"^Unable to import module 'function': boom after loading a while$", load_failed=True)
+            self.assertEqual(res.json, failed.json["error"])
+            self.assertGreaterEqual(float(res.headers["x-ff-queued-ms"]), 500)  # it waited for the load
+        # Each answer tells the start, its load up to the failure: both calls came while the code loaded.
+        loads = [float(res.headers["x-ff-load-ms"]) for res in results]
+        self.assertEqual(loads, [loads[0]] * 2)
+        self.assertGreaterEqual(loads[0], 790)
+
+    def test_answers_a_call_waiting_for_a_load_that_outlasts_the_start_up_limit_with_sandbox_timedout(self):
+        rt = self.loading(FF_TEST_INIT_MS="3000", FF_INIT_TIMEOUT_MS="500", FF_MAX_QUEUE_WAIT_MS="5000")
+
+        res = rt.invoke({"n": 1})
+
+        self.assertFunctionError(res, 500, "Sandbox.Timedout", r"^Init phase timed out after 0\.50 seconds$", load_failed=True)
 
 
 class RequestValidation(RuntimeTest):
@@ -517,6 +621,7 @@ class RequestValidation(RuntimeTest):
             throttled.json,
             {"errorType": "TooManyRequestsException", "errorMessage": "Rate exceeded: no instance was free within 0.10 seconds"},
         )
+        self.assertGreaterEqual(float(throttled.headers["x-ff-queued-ms"]), 95)
 
     def test_lets_a_call_wait_at_most_one_function_timeout_by_default(self):
         rt = self.start("slow-echo", FUNCTION_TIMEOUT="300")  # each call takes 200 ms
@@ -730,7 +835,8 @@ class WhatLambdasCallerAsksFor(RuntimeTest):
         # Each stream's lines come whole, in either stream's order, through pipes of their own; the line left open last.
         self.assertEqual(sorted(lines[1:4]), ["req-tail: error 1", "req-tail: line 1", "req-tail: line 2"])
         self.assertEqual(lines[4:6], ["req-tail: left open", "END RequestId: req-tail"])
-        self.assertRegex(lines[6], r"^REPORT RequestId: req-tail\tDuration: [\d.]+ ms\t.*\tMax Memory Used: \d+ MB$")
+        # The runtime's first call: its REPORT ends with the start's Init Duration.
+        self.assertRegex(lines[6], r"^REPORT RequestId: req-tail\tDuration: [\d.]+ ms\t.*\tMax Memory Used: \d+ MB\tInit Duration: [\d.]+ ms$")
         self.assertEqual(lines[7:], [""])
         self.assertNotIn("x-ff-log-result", not_asked.headers)
 

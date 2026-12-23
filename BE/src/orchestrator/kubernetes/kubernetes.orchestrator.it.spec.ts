@@ -9,11 +9,14 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Runtime } from '../../functions/entities/function.entity';
 import { FunctionLoadError, OrchestratorError } from '../orchestrator.errors';
+import { ColdStartStages } from './cold-start-stages';
 import { KubeClient, paths } from './kube-client';
 import { KubernetesOrchestrator } from './kubernetes.orchestrator';
 import { LABELS, functionResourceName, accountNamespace } from './naming';
 import { TENANT_QUOTA_NAME } from './manifests';
+import { PodView } from './pod-view';
 import { FunctionWorkload } from '../orchestrator.types';
+import { runtimeProtocolOf } from '../runtime-protocol';
 import { inlineCodeImage } from '../../functions/test-fixtures';
 import { settings, tenant as limits, workload } from './test-fixtures';
 
@@ -23,6 +26,10 @@ const sandboxClass = process.env.K8S_IT_RUNTIME_CLASS;
 const itSandboxed = sandboxClass ? it : it.skip;
 // Set by hack/k8s/test-it.sh when the host reaches the internet, through which the cluster's pods do.
 const itOnline = process.env.K8S_IT_INTERNET === '1' ? it : it.skip;
+// Set by hack/k8s/test-it.sh to the last release's Node.js runtime, when it has the image: a runtime of the protocol
+// before this one's, which pods started before an upgrade keep running.
+const previousNodejs = process.env.K8S_IT_PREVIOUS_NODEJS;
+const itBesidePrevious = previousNodejs ? it : it.skip;
 // Set by hack/k8s/test-it.sh when the development server of customers' databases runs (hack/k8s/data-db-up.sh): its
 // address, and the CA of its certificate.
 const dataDbAddress = process.env.K8S_IT_DATA_DB;
@@ -360,6 +367,178 @@ export async function handler() {
 
     expect(result.output).toMatchObject({ version: 2 });
     expect(await orchestrator.readyInstances(fn)).toBeGreaterThanOrEqual(1);
+  });
+
+  it("ends a rollout's wait and a cold start's as the view of the pods sees them done, not at the Deployment's next read", async () => {
+    const view = new PodView(client, s.namespacePrefix);
+    view.start();
+    try {
+      await eventually(async () => view.current, 15_000);
+      // The Deployment read every 30 s: a wait that needed a second read would take that long.
+      const watching = new KubernetesOrchestrator(s, client, { pollIntervalMs: 30_000, view });
+      await withCode(fn, greeter(3));
+      await watching.update(fn, limits());
+      let started = Date.now();
+      await watching.waitUntilReady(fn, 90_000);
+      const rollout = Date.now() - started;
+
+      await watching.scale(fn, 0);
+      await eventually(async () => (await watching.readyInstances(fn)) === 0, 60_000);
+      started = Date.now();
+      const result = await watching.invoke(fn, {});
+      const coldStart = Date.now() - started;
+
+      expect(result.output).toMatchObject({ version: 3 });
+      expect({ rollout: rollout < 25_000, coldStart: coldStart < 25_000 }).toEqual({ rollout: true, coldStart: true });
+    } finally {
+      await view.stop();
+    }
+  });
+
+  itBesidePrevious("labels each pod with its runtime's protocol, which the view keeps: one on the last release's -v3 beside one on -v4, each served from zero; the -v4's cold start alone says its boot and its load", async () => {
+    // A release whose runtime speaks this checkout's protocol would leave nothing older to test beside it.
+    expect([runtimeProtocolOf(previousNodejs as string), runtimeProtocolOf(s.runtimeImages.nodejs)]).toEqual([3, 4]);
+    const view = new PodView(client, s.namespacePrefix);
+    view.start();
+    const told: Record<string, ColdStartStages[]> = { v3: [], v4: [] };
+    const driver = (runtimeImages: Record<string, string>, stages: ColdStartStages[]) =>
+      new KubernetesOrchestrator({ ...s, runtimeImages }, client, { view, coldStartStages: (seen) => stages.push(seen) });
+    const onV3 = driver({ ...s.runtimeImages, nodejs: previousNodejs as string }, told.v3);
+    const onV4 = driver(s.runtimeImages, told.v4);
+    const older = await imaged({ id: randomUUID(), accountId: tenant, name: 'it-protocol-3', code: greeter(1), memory: 128, timeout: 5 });
+    const newer = await imaged({ id: randomUUID(), accountId: tenant, name: 'it-protocol-4', code: greeter(1), memory: 128, timeout: 5 });
+    const pairs: Array<[KubernetesOrchestrator, FunctionWorkload]> = [
+      [onV3, older],
+      [onV4, newer],
+    ];
+    try {
+      await eventually(async () => view.current, 15_000);
+      for (const [onIt, target] of pairs) {
+        await onIt.deploy(target, limits());
+        await onIt.waitUntilReady(target, 90_000);
+        await onIt.scale(target, 0);
+        await eventually(async () => (await onIt.readyInstances(target)) === 0, 60_000);
+      }
+
+      const results = await Promise.all(pairs.map(([onIt, target]) => onIt.invoke(target, { name: target.name })));
+
+      expect(results.map((result) => result.output)).toEqual([
+        { version: 1, message: 'Hello it-protocol-3' },
+        { version: 1, message: 'Hello it-protocol-4' },
+      ]);
+      const protocols = pairs.map(([, target]) =>
+        view
+          .podsOf(ns, functionResourceName(target.id))
+          .filter((pod) => !pod.stopping)
+          .map((pod) => pod.protocol),
+      );
+      expect(protocols).toEqual([[3], [4]]);
+      expect([told.v3.length, told.v4.length]).toEqual([1, 1]);
+      const [v3, v4] = [told.v3[0], told.v4[0]];
+      expect([v3.booted, v3.loaded]).toEqual([undefined, undefined]);
+      // The runtime's start, after the pod was asked for; its boot and its load, then the call given as the code had loaded.
+      expect([v4.placed! > 0, v4.booted! > 0, v4.loaded! > 0, v4.seen! >= 0, v4.total! > 0]).toEqual([true, true, true, true, true]);
+      expect(v4.asked! + v4.placed! + v4.booted! + v4.loaded! + v4.seen!).toBeCloseTo(v4.total!, 0);
+    } finally {
+      for (const [onIt, target] of pairs) await onIt.remove(target).catch(() => undefined);
+      await view.stop();
+    }
+  });
+
+  it('answers three calls at once to a function at zero from the one pod it starts, each sent to the pod as it starts and held for its load, each a cold start to the code loaded', async () => {
+    const view = new PodView(client, s.namespacePrefix);
+    view.start();
+    const told: ColdStartStages[] = [];
+    const driver = new KubernetesOrchestrator(s, client, { view, coldStartStages: (seen) => told.push(seen) });
+    const burst = await imaged({ id: randomUUID(), accountId: tenant, name: 'it-burst-at-zero', code: greeter(1), memory: 128, timeout: 5 });
+    const podsOfIt = () => view.podsOf(ns, functionResourceName(burst.id));
+    try {
+      await eventually(async () => view.current, 15_000);
+      await driver.deploy(burst, limits());
+      await driver.waitUntilReady(burst, 90_000);
+      await driver.scale(burst, 0);
+      await eventually(async () => podsOfIt().length === 0 && (await driver.readyInstances(burst)) === 0, 60_000);
+
+      const results = await Promise.all([1, 2, 3].map((n) => driver.invoke(burst, { name: `call ${n}` })));
+
+      expect(results.map((result) => result.output)).toEqual([1, 2, 3].map((n) => ({ version: 1, message: `Hello call ${n}` })));
+      // One pod, the one the first call asked for: the driver adds none for a burst, which the scaler would.
+      expect(podsOfIt().filter((pod) => !pod.stopping)).toHaveLength(1);
+      // Each answer tells the runtime's start, which only a call that came during the load gets: each was held for it,
+      // given to the function as the code had loaded, and waited the same cold start.
+      expect(told.map((stages) => [stages.loaded! > 0, stages.seen])).toEqual([
+        [true, 0],
+        [true, 0],
+        [true, 0],
+      ]);
+      const inits = results.map((result) => result.initMs!);
+      expect(Math.max(...inits) - Math.min(...inits)).toBeLessThan(500);
+    } finally {
+      await driver.remove(burst).catch(() => undefined);
+      await view.stop();
+    }
+  });
+
+  it("answers a cold start before the kubelet's probe says its pod is ready: the probe's first check put a minute off", async () => {
+    const view = new PodView(client, s.namespacePrefix);
+    view.start();
+    const driver = new KubernetesOrchestrator(s, client, { view });
+    const late = await imaged({ id: randomUUID(), accountId: tenant, name: 'it-early-call', code: greeter(1), memory: 128, timeout: 5 });
+    const podsOfIt = () => view.podsOf(ns, functionResourceName(late.id));
+    try {
+      await eventually(async () => view.current, 15_000);
+      await driver.deploy(late, limits());
+      await driver.waitUntilReady(late, 90_000);
+      await driver.scale(late, 0);
+      await eventually(async () => podsOfIt().length === 0 && (await driver.readyInstances(late)) === 0, 60_000);
+      // At zero, so that no pod rolls: the next pod's probe first checks it a minute after its container starts.
+      const probe = '/spec/template/spec/containers/0/readinessProbe';
+      const patched = await client.request('PATCH', `${paths.apps(ns, 'deployments', functionResourceName(late.id))}?fieldManager=it`, {
+        body: JSON.stringify([
+          { op: 'add', path: `${probe}/initialDelaySeconds`, value: 60 },
+          { op: 'replace', path: `${probe}/periodSeconds`, value: 60 },
+        ]),
+        contentType: 'application/json-patch+json',
+      });
+      expect(patched.status).toBe(200);
+
+      const started = Date.now();
+      const result = await driver.invoke(late, { name: 'early' });
+      const took = Date.now() - started;
+
+      expect(result.output).toEqual({ version: 1, message: 'Hello early' });
+      expect(took).toBeLessThan(40_000);
+      expect(podsOfIt().filter((pod) => !pod.stopping).map((pod) => pod.ready)).toEqual([false]);
+    } finally {
+      await driver.remove(late).catch(() => undefined);
+      await view.stop();
+    }
+  });
+
+  it("answers a cold start whose code fails to load with the load's error as the runtime gives it, not from the log store", async () => {
+    const view = new PodView(client, s.namespacePrefix);
+    view.start();
+    const told: ColdStartStages[] = [];
+    const driver = new KubernetesOrchestrator(s, client, { view, coldStartStages: (seen) => told.push(seen) });
+    const broken = await imaged({ id: randomUUID(), accountId: tenant, name: 'it-early-broken', code: 'throw new Error("boom at init");', timeout: 3 });
+    const podsOfIt = () => view.podsOf(ns, functionResourceName(broken.id));
+    try {
+      await eventually(async () => view.current, 15_000);
+      await driver.deploy(broken, limits());
+      await driver.scale(broken, 0);
+      await eventually(async () => podsOfIt().length === 0, 60_000);
+
+      const failure = await driver.invoke(broken, {}).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(FunctionLoadError);
+      expect(failure).toMatchObject({ errorType: 'Runtime.ImportModuleError', message: 'Error: boom at init' });
+      // The call was given to the runtime, which answered it as the load failed: a wait for a ready pod sends none.
+      expect(told).toHaveLength(1);
+      expect([told[0].loaded! > 0, told[0].seen !== undefined]).toEqual([true, true]);
+    } finally {
+      await driver.remove(broken).catch(() => undefined);
+      await view.stop();
+    }
   });
 
   it('enforces the tenant NetworkPolicy: DNS allowed, cluster-internal addresses blocked', async () => {

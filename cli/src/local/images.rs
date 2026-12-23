@@ -268,9 +268,9 @@ mod tests {
     fn pinned() -> Pinned {
         Pinned {
             image: "ghcr.io/ff/ff-runtime-python".into(),
-            tag: "3.13-v3-ff-0.2.0".into(),
+            tag: "3.13-v4-ff-0.2.0".into(),
             digest: DIGEST.into(),
-            archive: "images/ff-runtime-python-3.13-v3-ff-0.2.0.tar.gz".into(),
+            archive: "images/ff-runtime-python-3.13-v4-ff-0.2.0.tar.gz".into(),
         }
     }
 
@@ -356,7 +356,7 @@ mod tests {
     fn the_release_tag_here_already_is_run_as_it_is() {
         let stand = Stand::new(|_| true);
         let image = ready(&Choice::Pinned(pinned()), None, &Output::quiet(), &|args| stand.run(args)).unwrap();
-        assert_eq!(image, "ghcr.io/ff/ff-runtime-python:3.13-v3-ff-0.2.0");
+        assert_eq!(image, "ghcr.io/ff/ff-runtime-python:3.13-v4-ff-0.2.0");
         assert_eq!(stand.ran.borrow().len(), 1, "{:?}", stand.ran.borrow());
     }
 
@@ -364,13 +364,13 @@ mod tests {
     fn otherwise_its_digest_is_pulled_then_tagged() {
         let stand = Stand::new(|line| !line.starts_with("image inspect"));
         let image = ready(&Choice::Pinned(pinned()), None, &Output::quiet(), &|args| stand.run(args)).unwrap();
-        assert_eq!(image, "ghcr.io/ff/ff-runtime-python:3.13-v3-ff-0.2.0");
+        assert_eq!(image, "ghcr.io/ff/ff-runtime-python:3.13-v4-ff-0.2.0");
         let by_digest = format!("ghcr.io/ff/ff-runtime-python@{DIGEST}");
         assert_eq!(
             stand.ran.borrow()[1..],
             [
                 format!("pull --quiet {by_digest}"),
-                format!("tag {by_digest} ghcr.io/ff/ff-runtime-python:3.13-v3-ff-0.2.0")
+                format!("tag {by_digest} ghcr.io/ff/ff-runtime-python:3.13-v4-ff-0.2.0")
             ]
         );
     }
@@ -393,7 +393,7 @@ mod tests {
         let error =
             ready(&Choice::Repository(PYTHON_IMAGE), None, &Output::quiet(), &|args| stand.run(args)).unwrap_err();
         assert!(
-            error.message.contains("docker build -t ff-runtime-python:3.13-v3 runtimes/<runtime>"),
+            error.message.contains("docker build -t ff-runtime-python:3.13-v4 runtimes/<runtime>"),
             "{}",
             error.message
         );

@@ -3,7 +3,8 @@
 # (hack/e2e.sh) with its backend's metrics where the cluster's store scrapes them, then checks:
 #   - every target the store scrapes answers: the backend during the run, the cluster, the log pipeline, the stack;
 #   - every panel of both dashboards answers with data, through Grafana's API, over the run's window;
-#   - the run's own values are there: its calls by outcome, the lost one, its refusals, its alarm;
+#   - the run's own values are there: its calls by outcome, the lost one, its refusals, its alarm, and the series of
+#     the cold starts' five stages;
 #   - vmalert has loaded every rule, each evaluated without error;
 #   - once the run's backend has stopped, "FFBackendDown" fires, and its e-mail reaches Mailpit.
 # The address the store scrapes (this machine's on the cluster's network, port 9464) must be free: stop a
@@ -69,7 +70,7 @@ probe_ns="ff-monitoring-probe-$RANDOM"
 kubectl create namespace "$probe_ns" >/dev/null
 on_exit 'kubectl delete namespace "$probe_ns" --wait=false >/dev/null 2>&1 || true'
 # Each address: open, or refused within 3 s; the API server answering shows that the pod's network works.
-kubectl -n "$probe_ns" run probe --image=ff-runtime-nodejs:24-v3 --image-pull-policy=Never --restart=Never --command -- node -e '
+kubectl -n "$probe_ns" run probe --image=ff-runtime-nodejs:24-v4 --image-pull-policy=Never --restart=Never --command -- node -e '
 const net = require("node:net");
 const targets = { api: ["kubernetes.default.svc", 443], store: ["victoria-metrics.ff-monitoring.svc", 8428],
   alertmanager: ["alertmanager.ff-monitoring.svc", 9093], mailpit: ["mailpit.ff-monitoring.svc", 1025] };
@@ -123,6 +124,9 @@ check "its refusals: the rate limit's, and the credit's one" "true 1" \
   "$([ "$(value "sum(max_over_time(ff_invocations_refused_total{reason=\"rate_limit\"}[$window])) > 0")" != none ] && echo true || echo false) \
 $(value "round(sum(max_over_time(ff_invocations_refused_total{reason=\"credit\"}[$window])))")"
 check "its alarm, into ALARM once" 1 "$(value "round(sum(max_over_time(ff_alarm_state_changes_total{state=\"ALARM\"}[$window])))")"
+# The backend gives each stage's series from its start, before any cold start.
+check "the cold starts' five stages, each a series of its own" 5 \
+  "$(value "count(count by (stage) (max_over_time(ff_cold_start_stage_seconds_count{job=\"ff-backend\"}[$window])))")"
 
 section "every panel answers with data, through Grafana"
 python3 - "$grafana" "$grafana_auth" "$((started - 300))000" "$(date +%s)000" <<'PY' >"$work/panels.txt" || { cat "$work/panels.txt"; fail "a panel has no data"; }
@@ -134,8 +138,8 @@ def call(path, body=None):
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.load(response)
 # What L4's run can't fill: its one cold start comes seconds before it kills its backend, so between two
-# scrapes, and the store never sees it (as its one timeout).
-MAY_BE_EMPTY = {('FF platform', 'Cold starts')}
+# scrapes, and the store never sees it (as its one timeout); nor, then, its stages.
+MAY_BE_EMPTY = {('FF platform', 'Cold starts'), ('FF platform', 'Cold starts by stage')}
 empty, allowed, total = [], [], 0
 for uid in ('ff-platform', 'ff-cluster'):
     board = call(f'/api/dashboards/uid/{uid}')['dashboard']
@@ -156,8 +160,8 @@ for line in empty: print('  no data: ' + line)
 sys.exit(1 if empty else 0)
 PY
 # As many as the dashboards in git have: Grafana shows those, and each answered with data.
-check "all of both dashboards' queries, each with data but the cold starts' time" \
-  "$(cat "$FF_REPO_ROOT"/deploy/k8s/monitoring/base/dashboards/*.json | jq -s '[.[].panels[].targets[]] | length') queries, 2 without data as L4 runs" \
+check "all of both dashboards' queries, each with data but the cold starts' time and stages" \
+  "$(cat "$FF_REPO_ROOT"/deploy/k8s/monitoring/base/dashboards/*.json | jq -s '[.[].panels[].targets[]] | length') queries, 4 without data as L4 runs" \
   "$(head -1 "$work/panels.txt")"
 
 section "the alert rules"

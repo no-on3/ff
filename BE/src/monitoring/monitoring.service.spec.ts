@@ -10,7 +10,8 @@ import { createServer } from 'node:net';
 import { DataSource } from 'typeorm';
 import { PricingService } from '../billing/pricing.service';
 import { MonitoringService } from './monitoring.service';
-import { alarmLagSeconds, databaseDiskBytes, databaseSizeBytes, deliveriesPending, invocations, ratingLagSeconds } from './operator-metrics';
+import { STAGES } from '../orchestrator/kubernetes/cold-start-stages';
+import { alarmLagSeconds, databaseDiskBytes, databaseSizeBytes, deliveriesPending, invocations, observeColdStartStages, ratingLagSeconds } from './operator-metrics';
 import { valueOf } from './test-fixtures';
 
 const HOUR = 3_600_000;
@@ -74,6 +75,16 @@ describe("the operator's metrics", () => {
       expect(text).toMatch(/^ff_backend_nodejs_eventloop_lag_seconds /m);
       expect(query).toHaveBeenCalledTimes(1);
       expect(logged.log).toHaveBeenCalledWith(`The operator's metrics are on ${url}/metrics`);
+    });
+
+    it("serves each stage of the cold starts from the start, at zero, and counts the stages a cold start's driver saw", async () => {
+      const count = async (stage: string) => Number(/ (\d+)$/.exec((await (await fetch(`${url}/metrics`)).text()).split('\n').find((line) => line.startsWith(`ff_cold_start_stage_seconds_count{stage="${stage}"}`)) ?? '')?.[1]);
+      const before = await Promise.all(STAGES.map(count));
+      expect(before.every((value) => Number.isInteger(value))).toBe(true);
+
+      observeColdStartStages({ asked: 5, placed: 1800, booted: undefined, loaded: undefined, seen: undefined, total: 4100 });
+
+      expect((await Promise.all(STAGES.map(count))).map((value, i) => value - before[i])).toEqual([1, 1, 0, 0, 0]);
     });
 
     it('answers nothing else: another path, or another method', async () => {

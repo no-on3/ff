@@ -1,11 +1,11 @@
-# ff-runtime-python (runtime protocol v3)
+# ff-runtime-python (runtime protocol v4)
 
 The image that runs every Python function on FF. It speaks the same HTTP protocol as [ff-runtime-nodejs](../nodejs/README.md), so the backend treats both runtimes alike. User code is mounted read-only at `/var/task`. Nothing is installed when a function starts.
 
 | | |
 |---|---|
-| Image | `ff-runtime-python:3.13-v3` (`3.13` = Python 3.13, as in Lambda's `python3.13`; `v3` = runtime protocol, see [What changed in v3](#what-changed-in-v3)) |
-| Base | `python:3.13-slim` (Debian, glibc 2.41). First built 2026-10-16 from `sha256:70729b46c69b4f1e97c4822c1af3df53a1476cf5ddc6c087c0c10bc3a5678c2f` (Python 3.13.16); `3.13-v2` was built on 2026-10-17, and last rebuilt on 2026-10-20 (pip removed), still on Python 3.13.16; `3.13-v3` on 2026-10-21, on the same base, and rebuilt the same day to refuse a built-in module as the handler's, as Lambda does. The tag is deliberately not pinned to a digest, so rebuilds pick up security patches; rebuild regularly. Since 2026-12-17 each build also upgrades the base's packages from Debian's archive, with the fixes Debian published after the base image was made. |
+| Image | `ff-runtime-python:3.13-v4` (`3.13` = Python 3.13, as in Lambda's `python3.13`; `v4` = runtime protocol, see [What changed in v4](#what-changed-in-v4)) |
+| Base | `python:3.13-slim` (Debian, glibc 2.41). First built 2026-10-16 from `sha256:70729b46c69b4f1e97c4822c1af3df53a1476cf5ddc6c087c0c10bc3a5678c2f` (Python 3.13.16); `3.13-v2` was built on 2026-10-17, and last rebuilt on 2026-10-20 (pip removed), still on Python 3.13.16; `3.13-v4` on 2026-10-21, on the same base, and rebuilt the same day to refuse a built-in module as the handler's, as Lambda does. The tag is deliberately not pinned to a digest, so rebuilds pick up security patches; rebuild regularly. Since 2026-12-17 each build also upgrades the base's packages from Debian's archive, with the fixes Debian published after the base image was made. |
 | Size | about 122 MB. pip is removed: functions ship their dependencies, nothing can be installed on a read-only root, and the packages pip vendors had advisories |
 | User | `10001:10001` (numeric, so Kubernetes `runAsNonRoot` can verify it) |
 | Dependencies | None: the runtime uses only the standard library |
@@ -40,9 +40,9 @@ Kubernetes stops the runtime to replace or remove its pod: at a deploy's rollout
 |---|---|
 | `GET /healthz` | `200 {"status": "ok"}` while the main process is alive (liveness probe) |
 | `GET /readyz` | `200 {"status": "ready"}` once user code is loaded. Otherwise `503 {"status": "starting"}`, or `503 {"status": "failed", "error": {"errorType": …, "errorMessage": …}}` (readiness probe) |
-| `POST /invoke` | Body = JSON payload (empty means `{}`; `Content-Length` or chunked). Optional headers: `X-FF-Request-Id`; `X-FF-Trace-Id`, the call's trace, which the handler gets in `_X_AMZN_TRACE_ID` (see [Environment](#environment)); `X-FF-Log-Type: Tail`, for the call's log (see [Logs](#logs)); `X-FF-Client-Context`, Lambda's `ClientContext`, the base64 of a JSON object, which the handler gets as `context.client_context`. Returns `200` with the handler's return value as JSON (`null` for `None`). |
+| `POST /invoke` | Body = JSON payload (empty means `{}`; `Content-Length` or chunked). Optional headers: `X-FF-Request-Id`; `X-FF-Trace-Id`, the call's trace, which the handler gets in `_X_AMZN_TRACE_ID` (see [Environment](#environment)); `X-FF-Log-Type: Tail`, for the call's log (see [Logs](#logs)); `X-FF-Client-Context`, Lambda's `ClientContext`, the base64 of a JSON object, which the handler gets as `context.client_context`. Returns `200` with the handler's return value as JSON (`null` for `None`). A call that comes while the code loads is held until it has loaded, then run. |
 
-**Response headers:** `X-FF-Request-Id`, `X-FF-Duration-Ms`, `X-FF-Max-Memory-Used-Mb`, `X-FF-Log-Result` when the call's log was asked for, and `X-FF-Function-Error: Unhandled` on function errors.
+**Response headers:** `X-FF-Request-Id`, `X-FF-Duration-Ms`, `X-FF-Max-Memory-Used-Mb`, `X-FF-Log-Result` when the call's log was asked for, and `X-FF-Function-Error: Unhandled` on function errors, with `X-FF-Load-Failed: true` too when the error is a load's that failed: the call never ran, and the backend counts a cold start that failed rather than the function's error. Every answer to a call the runtime took, run or not, has `X-FF-Queued-Ms`: how long the call waited inside the runtime, for the load and for its turn. The first such answer also says what the start took, and so does the answer to every call that came while the code first loaded, as each waited for that load: `X-FF-Started-At`, when the process started, in milliseconds since 1970; `X-FF-Boot-Ms`, from then to the server listening; `X-FF-Load-Ms`, from listening to the code loaded, or to its load's failure. The first call's `REPORT` line ends with their sum (see [Logs](#logs)).
 
 **Error responses** (body `{"errorType": …, "errorMessage": …}`):
 
@@ -54,10 +54,10 @@ Kubernetes stops the runtime to replace or remove its pod: at a deploy's rollout
 | 500 | `Runtime.ExitError` | User code exited (`sys.exit`, `os._exit`) or crashed the worker: `Runtime exited with error: exit status 3`; recycled |
 | 500 | `Runtime.MarshalError` | The return value is not JSON-serializable (a `set`, an object, `NaN`) |
 | 500 | `Function.ResponseSizeTooLarge` | Return value above 6 MB |
-| 500 | `Runtime.ImportModuleError`, `Runtime.UserCodeSyntaxError`, `Runtime.HandlerNotFound`, `Runtime.MalformedHandlerName`, `Runtime.BuiltInModuleConflict`, `Sandbox.Timedout` (init) | User code can't be loaded; `/readyz` stays 503, so Kubernetes never routes to the pod |
+| 500 | `Runtime.ImportModuleError`, `Runtime.UserCodeSyntaxError`, `Runtime.HandlerNotFound`, `Runtime.MalformedHandlerName`, `Runtime.BuiltInModuleConflict`, `Sandbox.Timedout` (init) | User code can't be loaded; `/readyz` stays 503, so Kubernetes never routes to the pod. The calls held for the load, and any that reach the pod after, get the load's error, with `X-FF-Load-Failed: true` |
 | 400 | `InvalidRequestContentException` | Body is not JSON; or `X-FF-Client-Context` is not the base64 of a JSON object: `Client context must be a valid Base64-encoded JSON object.`, as Lambda says |
 | 413 | `RequestEntityTooLargeException` | Body above 6 MB |
-| 429 | `TooManyRequestsException` | More than `FF_MAX_QUEUE` invocations waiting, or one waited longer than `FF_MAX_QUEUE_WAIT_MS` for its turn: `Rate exceeded: no instance was free within X.XX seconds` |
+| 429 | `TooManyRequestsException` | More than `FF_MAX_QUEUE` invocations waiting behind the one running, or held for the load: `Rate exceeded`; or one waited longer than `FF_MAX_QUEUE_WAIT_MS` for its turn, counted from when the code had loaded: `Rate exceeded: no instance was free within X.XX seconds` |
 | 503 | `ServiceUnavailableException` | The runtime is stopping, and refused the call before it ran: `Runtime is shutting down`, with `X-FF-Not-Run: shutting-down`, so that the caller may send it to another instance, as the backend does (see [Stopping](#stopping)) |
 
 The error names and messages follow AWS Lambda's (for example `Unable to import module 'function': No module named 'requests'`), so code and tooling port across.
@@ -128,8 +128,8 @@ On Kubernetes the container's memory limit equals the function's memory, as on L
 | `FUNCTION_MEMORY_LIMIT` | `128` | MB; sizes the worker's memory limit and sets `context.memory_limit_in_mb` |
 | `FUNCTION_NAME`, `FUNCTION_VERSION` | `unknown`, `$LATEST` | Reported in `context` and the logs |
 | `FF_INIT_TIMEOUT_MS` | `max(10000, FUNCTION_TIMEOUT)` | Limit for loading user code |
-| `FF_MAX_QUEUE` | `32` | Invocations allowed to wait behind the running one |
-| `FF_MAX_QUEUE_WAIT_MS` | `FUNCTION_TIMEOUT` | How long an invocation may wait for its turn before it gets 429. The backend's own timeout covers this wait plus the run, so it never gives up on a call that is only waiting |
+| `FF_MAX_QUEUE` | `32` | Invocations allowed to wait behind the running one, or behind the one held while the code loads |
+| `FF_MAX_QUEUE_WAIT_MS` | `FUNCTION_TIMEOUT` | How long an invocation may wait for its turn before it gets 429, from its arrival, or from the code loaded for one that came while it loaded. The backend's own timeout covers this wait plus the run, so it never gives up on a call that is only waiting |
 | `PORT` | `8080` | HTTP port (all IPv6 and IPv4 addresses) |
 | `FF_EVENT_FORMAT` | `lambda` | `lambda`: the payload is the event; `wrapped`: FF's original wrapper around it. Anything else stops the runtime at start, with `unknown FF_EVENT_FORMAT` |
 
@@ -149,6 +149,8 @@ END RequestId: <id>
 REPORT RequestId: <id>	Duration: 12.34 ms	Billed Duration: 13 ms	Memory Size: 128 MB	Max Memory Used: 38 MB
 ```
 
+The first call to run also reports what the start took, as Lambda's first call after its init phase does: its `REPORT` ends with `Init Duration: 812.40 ms`, from the process's start to the code loaded, the sum of `X-FF-Boot-Ms` and `X-FF-Load-Ms`. The start's log line, `function initialized`, carries the same three times: `startedAt`, `bootMs` and `loadMs`.
+
 `Max Memory Used` is the peak resident memory of the main process plus the worker. Platform events (start, initialization, timeouts, restarts) are one-line JSON, written by `json.dumps`, so with a space after each `:` and `,`. An exception from the handler is also logged as one JSON line, the same as the Node.js runtime writes:
 
 ```json
@@ -165,6 +167,20 @@ A worker replaced after `Runtime.OutOfMemory` is logged as `function worker cras
 - **Lines written after the handler returned,** by a thread it left running, come after `END`, as on Lambda.
 
 **A call's log, given back.** With `X-FF-Log-Type: Tail`, the answer carries `X-FF-Log-Result`: the base64 of the call's last 4 KB of log, from its `START` to its `REPORT`, which the backend gives back as Lambda's `X-Amz-Log-Result` for `Invoke` with `LogType` `Tail`; the log store has a line only seconds after it is written. The runtime keeps what it writes while the call runs, its own lines and the call's on both streams, merged line by line as above.
+
+## What changed in v4
+
+Protocol v4 (2026-12-22, [ADR 0019](../../docs/adr/0019-cold-starts.md)) is for cold starts, as for Node.js: a call can reach a pod before its code has loaded, and the runtime tells what its start took. Handlers, events, errors and v3's headers are as they were, so a backend that knows only v3 works with v4's pods as with v3's.
+
+| | v3 | v4 |
+|---|---|---|
+| Calls that come during the load | the first held for the load; each one behind it counted the load in its wait for its turn, from its arrival | each one's wait counted from the code loaded |
+| What the start took | in the log lines' times only | `X-FF-Started-At`, `X-FF-Boot-Ms` and `X-FF-Load-Ms` on the first answer, and on that of every call held for the load, and in the `function initialized` line; `Init Duration` at the end of the first call's `REPORT` |
+| How long a call waited | not said | `X-FF-Queued-Ms` on every answer to a call the runtime took |
+| A failed load's answer | `X-FF-Function-Error: Unhandled`, as the function's own error | `X-FF-Load-Failed: true` too |
+| The startup line, the server header | `"protocol": 3`, `ff-runtime-python/3` | `"protocol": 4`, `ff-runtime-python/4` |
+
+The process's start is read from `/proc/self/stat`, in steps of 10 ms, so the boot includes the interpreter's own start, before the runtime's first line runs. In a pod that is the container's start: a shell started as a pod's command was 10 ms old at its first command under runc, and 10 to 100 ms under gVisor, which loads the program itself. Under Docker alone, as `ff local` runs it, the process is made before Docker starts the container, so the boot there also counts that wait, 0.4 s on the development machine. Where `/proc` says nothing, the boot starts when the runtime's module is imported. The server already listened before the worker started, as Node.js's now does.
 
 ## What changed in v3
 

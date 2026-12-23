@@ -42,7 +42,7 @@ kubectl get pods -A
 ```bash
 hack/k8s/cluster-up.sh             # create (or start) the cluster, apply deploy/k8s/dev, install the log pipeline, mint credentials
 hack/k8s/cluster-up.sh --monitoring    # the same, and the operator's monitoring (below)
-hack/k8s/test-rbac.sh              # verify RBAC, the production manifests and the admission policy (35 checks)
+hack/k8s/test-rbac.sh              # verify RBAC, the production manifests and the admission policy (49 checks)
 hack/k8s/registry-up.sh            # the code registry, for a cluster made before it (cluster-up.sh runs it)
 hack/k8s/cluster-down.sh           # delete the cluster, its registry's container, and the local credentials
 ```
@@ -61,11 +61,11 @@ It is safe to re-run.
 
 ## Runtime images and integration tests
 
-Function pods use the FF runtime images `ff-runtime-nodejs:24-v3` and `ff-runtime-python:3.13-v3` (protocol and handler contracts in [`runtimes/nodejs`](../runtimes/nodejs/README.md) and [`runtimes/python`](../runtimes/python/README.md)). In development they are built locally and imported into the cluster, so no registry is needed:
+Function pods use the FF runtime images `ff-runtime-nodejs:24-v4` and `ff-runtime-python:3.13-v4` (protocol and handler contracts in [`runtimes/nodejs`](../runtimes/nodejs/README.md) and [`runtimes/python`](../runtimes/python/README.md)). In development they are built locally and imported into the cluster, so no registry is needed:
 
 ```bash
-runtimes/nodejs/test/container-smoke.sh    # builds ff-runtime-nodejs:24-v3 and checks it hardened
-runtimes/python/tests/container-smoke.sh   # builds ff-runtime-python:3.13-v3 and checks it hardened
+runtimes/nodejs/test/container-smoke.sh    # builds ff-runtime-nodejs:24-v4 and checks it hardened
+runtimes/python/tests/container-smoke.sh   # builds ff-runtime-python:3.13-v4 and checks it hardened
 hack/k8s/load-images.sh                    # imports each local ff-runtime-* image ff-dev's node lacks, then checks it's there
 hack/k8s/test-it.sh                        # L3: imports the images the node lacks, then runs BE `npm run test:it` (~6 min)
 hack/k8s/test-it.sh functions.lifecycle    # only the suites whose path matches
@@ -74,7 +74,8 @@ hack/k8s/test-it.sh functions.lifecycle    # only the suites whose path matches
 `npm run test:it` deploys real functions with the `ff-controller` token into a throw-away `ff-t-*` namespace. It checks:
 - deploy and invoke;
 - a code rollout;
-- scale to zero and cold start;
+- scale to zero and cold start, the call sent to its pod as the pod starts: answered before the kubelet's probe says the pod is ready (its first check put a minute off); three calls at once, all answered from the one pod they start, each held for its load; and code that fails to load, its error answered by the runtime at once, not read from the log store;
+- a pod on the last release's Node.js runtime, of the protocol before this one's, beside one on this checkout's, as during an upgrade: each labelled with its protocol, each served from zero, and only the newer one telling its start (only where the cluster's node can pull the release's image, `ghcr.io/no-on3/ff-runtime-nodejs:24-v3-ff-0.1.0`, which it does with no credentials);
 - the tenant network policy (DNS allowed, the API server blocked);
 - internet egress per account: a function can't reach the internet until its account's egress is on, can then, and can't again once it is off, the API server blocked throughout (only where this machine reaches the internet: `test-it.sh` checks first);
 - init-failure diagnostics, and a missing RuntimeClass explained;
@@ -219,24 +220,62 @@ Then, once for the cluster, run `kubectl apply -f deploy/k8s/optional/runtimecla
 
 ### Cold starts
 
-`hack/k8s/cold-start-benchmark.sh` deploys functions through the backend's own Kubernetes driver, several at once, and times each one: from the deploy to Ready and to its first answer, and inside the pod from its creation to its container's start, to the runtime listening, to the code loaded. Loading the code must fit in the runtime's start-up limit, 10 s at the smallest sizes. The functions go in a namespace of their own, deleted at the end.
+`hack/k8s/cold-start-benchmark.sh` times what a caller waits for a function at zero, through the backend's own Kubernetes driver: each function is deployed, then for each call scaled to zero (a version's objects removed, for a version's first call) and called. Each call's wait is split into five stages, in milliseconds: *asked*, from the call's arrival to the driver's write that asks for a pod; *placed*, to the container's start; *booted*, to the runtime listening; *loaded*, to the function's code loaded; *seen*, to the call given to the function. As the backend's does, the driver sends the call to its pod as soon as a view of the pods shows the pod's address, its runtime holding it while the code loads (protocol 4), so that *seen* is zero when the call came before the load's end; with `--early-call off` it waits for a ready pod, which the readiness probe holds up, and *seen* counts that wait. The wait follows the view, and ends as the view sees a pod ready; with `--view off`, which also turns the early call off, it reads the Deployment each second, as it did before the view, and each wait is rounded up to the next read. Then a warm call, for the floor. The container's start, the runtime's listening and its code loaded come from the runtime's `function initialized` line, which says them to the millisecond since protocol 4; with an image before it, the container's start comes from Kubernetes in whole seconds, so *placed* and *booted* share up to a second between them, and the runtime's lines are as the node stamped them. The other moments are this machine's clock. Each table gives each stage's median and slowest, and its 95th percentile from twenty calls on, and goes with the machine, the commit and the images into `hack/.cold-start/`, as JSON and Markdown. The functions go in a namespace of their own, deleted at the end. Loading the code must fit in the runtime's start-up limit, 10 s at the smallest sizes; a call that fails is timed as it fails.
+
+Its cases are the functions as the console makes one, `inline-ts` and `inline-python` (the default), and as `ff package` makes a zip, from `hack/k8s/cold-start/`: `zip-js`, `zip-js-s3` with the AWS SDK's S3 client, and `zip-python-boto3`. The packaged cases need `ff` (`cli/target/release/ff`, or `FF_BIN`). The dev node's memory (`FF_NODE_MEMORY`) may not hold the larger sizes several at once.
 
 ```bash
-hack/k8s/cold-start-benchmark.sh --runtime-class gvisor                    # Node.js, 128 MB, 3 at once, 2 rounds
-hack/k8s/cold-start-benchmark.sh --runtime python --memory 256 --at-once 1 --rounds 5
-K8S_RUNTIME_IMAGE_NODEJS=ff-runtime-nodejs:other hack/k8s/cold-start-benchmark.sh   # another image, against this one
+hack/k8s/cold-start-benchmark.sh                                             # both inline cases, 128 MB, gVisor, 5 calls
+hack/k8s/cold-start-benchmark.sh --case all --memory 128,512,1024 --sandbox gvisor,none --calls 5
+hack/k8s/cold-start-benchmark.sh --case inline-ts --target latest,version --calls 20 --at-once 3
+K8S_RUNTIME_IMAGE_NODEJS=ff-runtime-nodejs:other hack/k8s/cold-start-benchmark.sh --case inline-ts   # another image
+hack/k8s/cold-start-benchmark.sh --case inline-ts --cpu 100m,500m,1           # the pods at these CPUs, not their size's share
+hack/k8s/cold-start-benchmark.sh --package ./my.zip:nodejs:index.handler      # a zip of your own, alone unless --case is given
+hack/k8s/cold-start-benchmark.sh --early-call off                             # each call sent once a pod is ready
+hack/k8s/cold-start-benchmark.sh --view off                                   # the driver's waits as before the view
 ```
 
-Measured on the dev cluster on 2026-10-20, 128 MB, in seconds:
+With `--api`, it measures an FF it doesn't run beside, such as the development server, through its API as a customer calls a function: one inline case at 128 MB, in an account of its own whose plan's idle window is a few seconds, its API key read from `--key-file` and never printed. It makes `--calls` copies of the function, leaves them to go idle together (`--idle-wait`, then until the function's metrics show no instance for two minutes), calls each once from zero, one after the other, then once more warm, and counts a call only if the function's metrics count its cold start. The API gives no stages: each call's whole wait, from the request to its answer, beside the warm call's. The functions are deleted at the end. L4 runs it with one call (`cold_start_api_read`); L3 runs the cluster's smallest case after a whole run.
 
-| | Deploy to Ready | Container started to runtime listening | Listening to code loaded |
+```bash
+hack/k8s/cold-start-benchmark.sh --api https://api.dev.ffunc.cloud --key-file ~/.config/ff-dev/cold-start.key --case inline-ts --calls 20
+```
+
+Measured on the dev cluster on 2026-12-21, commit `049eca8` (8 × i5-1135G7, 15 GiB; k3s v1.37.1, gVisor `20260928.0`), each function's `$LATEST` called from zero, in milliseconds. At 128 MB in gVisor, 20 calls each, the stages' medians:
+
+| | asked | placed | booted | loaded | seen | waited, median | 95th percentile | slowest |
+|---|---|---|---|---|---|---|---|---|
+| Inline TypeScript | 5 | 2,035 | 1,412 | 2,651 | 939 | 7,057 | 8,070 | 8,217 |
+| Inline Python | 5 | 1,916 | 2,400 | 898 | 1,188 | 7,045 | 7,063 | 7,064 |
+
+Elsewhere 5 calls a cell, the caller's wait, median (slowest):
+
+| At 128 MB | gVisor | No sandbox |
+|---|---|---|
+| Inline TypeScript | 7,067 (10,071) | 8,064 (14,073) |
+| A JavaScript zip | 5,039 (6,088) | 6,058 (6,065) |
+| A JavaScript zip with the S3 client | 12,095 (12,176) | 8,072 (10,088) |
+| Inline Python | 8,067 (9,074) | 6,052 (7,058) |
+| A Python zip with boto3 | never starts: its load passes the 10 s start-up limit, and the caller has the error after about 18 s | the same |
+
+| In gVisor | 128 MB (100m CPU) | 512 MB (289m) | 1024 MB (579m) |
 |---|---|---|---|
-| Node.js, runc | 6.1 to 8.2 | 1.3 to 1.9 | 3.2 to 3.5 |
-| Node.js, gVisor | 6.1 to 11.1 | 1.6 to 3.8 | 2.0 to 5.0 |
-| Node.js, gVisor, before the TypeScript code cache | 14.2 to 15.1 | 2.7 to 3.1 | 8.9 to 9.4 |
-| Python, gVisor | 6.1 to 7.1 | 3.8 to 4.0 | 0.9 to 1.0 |
+| Inline TypeScript | 7,057 (8,217) | 5,059 (6,060) | 3,038 (4,052) |
+| Inline Python | 7,045 (7,064) | 5,062 (6,058) | 3,037 (4,051) |
 
-The Node.js image keeps a V8 code cache of the TypeScript compiler, written at its build after a transpile ([runtimes/nodejs](../runtimes/nodejs/README.md#start-up)): compiling the compiler took most of the start-up limit inside gVisor. Deploy to Ready also counts the readiness probe's period and the backend's polling.
+A version's first call, at 128 MB in gVisor: TypeScript 10,170 (12,180), Python 8,096 (9,122), its driver's work before the pod up to a second. Three functions at once: inline TypeScript 9,202 (11,218), each pod placed in 3.8 s rather than 2.0.
+
+What they show: nearly every wait ends just past a whole second, because the backend reads the Deployment once a second, and *seen* also counts the readiness probe's 2 s period; *placed* is about 2 s at any size; at 128 MB the rest is mostly CPU, a tenth of one, which boto3's import doesn't get through in 10 s with or without the sandbox; gVisor's cost is in starting Python (about 1.5 s more to boot) and in opening many files (the S3 client's load, 5.5 s against 3.7). The Node.js image keeps a V8 code cache of the TypeScript compiler, written at its build after a transpile ([runtimes/nodejs](../runtimes/nodejs/README.md#start-up)): compiling the compiler took most of the start-up limit inside gVisor, and a `.ts` handler's load is still mostly the compiler's.
+
+Measured on the development server on 2026-12-22, through its API with `--api`, before any of the cold start work was installed there (commit `5d53f89`; a KVM virtual machine of 8 vCPUs and 22 GiB, shared with other projects; the same k3s and gVisor), in an account whose plan's idle window was 5 s. 20 calls a cell, at 128 MB in gVisor, from a machine across the internet; *init_ms* is the backend's own measure, from the usage records. The version's first call came from a short script on the same API, as `--api` calls `$LATEST` only.
+
+| At 128 MB, 20 calls | waited, median | 95th percentile | slowest | *init_ms*, median | 95th percentile | the warm call after |
+|---|---|---|---|---|---|---|
+| Inline TypeScript | 9,356 | 19,523 | 27,427 | 8,891 | 15,107 | 579 |
+| Inline Python | 9,341 | 13,623 | 23,607 | 8,056 | 13,093 | 444 |
+| Inline TypeScript, a version's first call | 11,305 | 31,269 | 70,965 | 9,965 | 30,188 | 708 |
+
+The warm call is the path there and back, about half a second, in every call. The `$LATEST` calls' *init_ms* again end just past a whole second, from the once-a-second read of the Deployment; their medians are 1 to 2 s above the dev cluster's waits, and the slow calls much slower, as the server's load varied from 1.4 to 18 on its 8 CPUs during the runs, with I/O wait up to 69%.
 
 ## The log pipeline
 

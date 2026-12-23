@@ -62,4 +62,5 @@ Use **Kubernetes**, and only as the internal scheduler:
 
 **Follow-ups:**
 - The Lambda Runtime API agent (parent plan R-04) will run as a sidecar container in the same pod.
+- How a call reaches a function's pod: through its Service, by the cluster API's proxy in development (`K8S_INVOKE_MODE=proxy`) and directly inside a cluster. A cold start's call goes to the starting pod itself, before Kubernetes says the pod is ready, and its runtime holds the call while its code loads ([ADR 0019](0019-cold-starts.md)). Knative holds such a request in its activator, a second proxy in the call's path; here the runtime holds it, and no proxy is added.
 - Zip artifacts from S3 (R-02) will replace the ConfigMap code delivery, lifting the 900 KiB limit. **Done** another way: [ADR 0003](0003-code-delivery.md) delivers every function's code as an image, the CLI plan's C-23 and C-24 built it, and inline code may have 3 MiB.

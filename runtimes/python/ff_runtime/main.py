@@ -1,4 +1,4 @@
-"""FF Python runtime, protocol v3 (the same contract as runtimes/nodejs).
+"""FF Python runtime, protocol v4 (the same contract as runtimes/nodejs).
 
 The main process serves HTTP and supervises one worker process that runs user
 code (worker.py):
@@ -8,6 +8,13 @@ code (worker.py):
   POST /invoke    run the handler once; invocations are serialized, as on Lambda.
                   X-FF-Log-Type: Tail asks for the call's last 4 KB of log, answered
                   in X-FF-Log-Result; X-FF-Client-Context carries Lambda's ClientContext.
+                  A call that comes while the code loads is held until it has loaded.
+
+The server listens, then the worker loads the code. Every answer to a call the runtime
+took says how long the call waited inside it (X-FF-Queued-Ms), and the first says what the
+start took: when the process started (X-FF-Started-At, epoch ms), its boot, to listening
+(X-FF-Boot-Ms), and its load, from listening to the code loaded (X-FF-Load-Ms). The first
+call's REPORT line ends with their sum, as Lambda's "Init Duration".
 
 A timeout, out-of-memory, or crash kills the worker and starts a fresh one, so
 even CPU-bound infinite loops are stopped and probes keep answering. If that
@@ -98,6 +105,9 @@ class Call:
 # A call refused before it ran, as the header says, so that the caller may send it to another instance: the backend does.
 NOT_RUN = (503, json.dumps({"errorType": "ServiceUnavailableException", "errorMessage": "Runtime is shutting down"}),
            {"x-ff-not-run": "shutting-down"})
+# The answer's headers when it gives the error of a load that failed, the call not run: the backend tells it from the
+# function's own error by the second, as a cold start that failed.
+LOAD_FAILED = {"x-ff-function-error": "Unhandled", "x-ff-load-failed": "true"}
 # How long the backend keeps a connection to a function unused before it closes it (kubernetes.orchestrator.ts): a
 # runtime that stops waits as long for its callers to close their connections.
 CALLER_IDLE_CLOSE_MS = 5000
@@ -107,6 +117,54 @@ CALLER_IDLE_CLOSE_MS = 5000
 OUTPUT_WAIT_S = 1.0
 # This process's stdout and stderr: the worker's output, and the runtime's own lines (output.py).
 OUTPUT = Output()
+
+
+class Start:
+    """The runtime's start, on time.monotonic()'s clock: when the process started, when the server listened, and when
+    the code's first load ended, loaded or failed. The first answer to a call tells them, and so does the answer to
+    every call that came while the code first loaded, as each waited for that load; the first call's REPORT tells
+    their sum."""
+
+    def __init__(self):
+        age, now = protocol.process_age_s(), time.monotonic()
+        self.process_started = now - (age or 0.0)  # without /proc, this module's import
+        self.started_at_ms = round(time.time() * 1000 - (now - self.process_started) * 1000)
+        self.listening = None
+        self.load_ended = None
+        self.told = False  # an answer carried the times
+        self.reported = False  # a REPORT carried their sum
+        self.lock = threading.Lock()
+
+    def times(self):
+        """(started_at_ms, boot_ms, load_ms) once the first load has ended, else None."""
+        if self.listening is None or self.load_ended is None:
+            return None
+        boot_ms = (self.listening - self.process_started) * 1000
+        return self.started_at_ms, boot_ms, max(0.0, (self.load_ended - self.listening) * 1000)
+
+    def answer_headers(self, arrived):
+        """The start's times for the answer to a call that came at `arrived`, on time.monotonic()'s clock: the first
+        answer's, and that of every call that came while the code first loaded; {} for the others."""
+        with self.lock:
+            times = self.times()
+            if times is not None and self.told and arrived >= self.load_ended:
+                times = None
+            self.told = self.told or times is not None
+        if times is None:
+            return {}
+        started_at_ms, boot_ms, load_ms = times
+        return {"x-ff-started-at": str(started_at_ms), "x-ff-boot-ms": f"{boot_ms:.2f}", "x-ff-load-ms": f"{load_ms:.2f}"}
+
+    def init_duration_ms(self):
+        """For the first call to run: from the process's start to the code loaded, as Lambda's first call after its
+        init phase reports it; None for every other call."""
+        with self.lock:
+            times = None if self.reported else self.times()
+            self.reported = self.reported or times is not None
+        return None if times is None else times[1] + times[2]
+
+
+START = Start()
 
 
 class Supervisor:
@@ -171,10 +229,15 @@ class Supervisor:
             message = ["exited"]
         if message[0] == "ready":
             with self.lock:
+                first = not self.ever_ready
+                if first:
+                    START.load_ended = time.monotonic()
                 self.state = "ready"
                 self.ever_ready = True
                 self.lock.notify_all()
-            log(level="info", msg="function initialized", handler=HANDLER)
+            times = START.times() if first else None
+            started = {} if times is None else {"startedAt": times[0], "bootMs": round(times[1], 2), "loadMs": round(times[2], 2)}
+            log(level="info", msg="function initialized", handler=HANDLER, **started)
             return
         code = self.stop_worker(process, sock, grace_s=0 if message[0] == "init_timeout" else 2)
         if message[0] == "init_error":
@@ -209,6 +272,8 @@ class Supervisor:
     def _fail(self, error_type, message):
         """User code cannot be loaded: report it on /readyz and to every caller."""
         with self.lock:
+            if not self.ever_ready and START.load_ended is None:
+                START.load_ended = time.monotonic()
             self.state = "failed"
             self.init_error = {"errorType": error_type, "errorMessage": message}
             self.lock.notify_all()
@@ -224,7 +289,7 @@ class Supervisor:
             if SHUTTING_DOWN.is_set():
                 return NOT_RUN
             if self.state == "failed":
-                return 500, json.dumps(self.init_error), {"x-ff-function-error": "Unhandled"}
+                return 500, json.dumps(self.init_error), LOAD_FAILED
             if self.pending > MAX_QUEUE:  # one running plus MAX_QUEUE waiting
                 return 429, json.dumps({"errorType": "TooManyRequestsException", "errorMessage": "Rate exceeded"}), {}
             self.pending += 1
@@ -245,24 +310,39 @@ class Supervisor:
             self.lock.wait_for(lambda: self.pending == 0, timeout_s)
 
     def invoke(self, call):
-        """Runs one admitted invocation. Returns (status, body, headers)."""
+        """Runs one admitted invocation. Returns (status, body, headers), the headers saying how long the call waited
+        in the runtime, and, on its first answer and on that of a call that came while the code first loaded, what its
+        start took."""
+        arrived = time.monotonic()
+        status, body, headers, ran_at = self._invoke(call)
+        waited_ms = ((time.monotonic() if ran_at is None else ran_at) - arrived) * 1000
+        return status, body, {**headers, "x-ff-queued-ms": f"{waited_ms:.2f}", **START.answer_headers(arrived)}
+
+    def _invoke(self, call):
+        """(status, body, headers, when the call started to run, or None when it never did)."""
         with self.lock:
+            # A call that comes while the code loads is held for the load: its wait for its turn starts once the code
+            # has loaded, as long as the start-up limit allows.
+            self.lock.wait_for(lambda: self.state != "starting" or SHUTTING_DOWN.is_set(), INIT_TIMEOUT_MS / 1000 + 5)
             # A call still waiting its turn when the runtime stops is refused, never run (see main()).
             if not self.lock.wait_for(lambda: not self.running or SHUTTING_DOWN.is_set(), MAX_QUEUE_WAIT_MS / 1000):
                 message = f"Rate exceeded: no instance was free within {MAX_QUEUE_WAIT_MS / 1000:.2f} seconds"
-                return 429, json.dumps({"errorType": "TooManyRequestsException", "errorMessage": message}), {}
+                return 429, json.dumps({"errorType": "TooManyRequestsException", "errorMessage": message}), {}, None
             if SHUTTING_DOWN.is_set():
-                return NOT_RUN
+                return *NOT_RUN, None
             self.running = True
         try:
             with self.lock:
                 # After a timeout or crash, a fresh worker is loading user code.
                 self.lock.wait_for(lambda: self.state != "starting", INIT_TIMEOUT_MS / 1000 + 5)
                 if self.state != "ready":
-                    error = self.init_error or {"errorType": "Runtime.Unavailable", "errorMessage": "Runtime is not ready"}
-                    return 500, json.dumps(error), {"x-ff-function-error": "Unhandled"}
+                    if self.init_error:
+                        return 500, json.dumps(self.init_error), LOAD_FAILED, None
+                    error = {"errorType": "Runtime.Unavailable", "errorMessage": "Runtime is not ready"}
+                    return 500, json.dumps(error), {"x-ff-function-error": "Unhandled"}, None
                 process, sock, streams = self.process, self.sock, self.streams
-            return self._run(process, sock, streams, call)
+            ran_at = time.monotonic()
+            return *self._run(process, sock, streams, call), ran_at
         finally:
             with self.lock:
                 self.running = False
@@ -320,11 +400,13 @@ class Supervisor:
             self.stop_worker(process, sock, grace_s=2)
             self.start_worker()
 
+        # The first call to run reports the start too, as Lambda's first call after its init phase.
+        init_ms = START.init_duration_ms()
         OUTPUT.line(f"END RequestId: {request_id}")
         OUTPUT.line(
             f"REPORT RequestId: {request_id}\tDuration: {duration_ms:.2f} ms\t"
             f"Billed Duration: {math.ceil(duration_ms)} ms\tMemory Size: {MEMORY_MB} MB\t"
-            f"Max Memory Used: {memory_mb} MB"
+            f"Max Memory Used: {memory_mb} MB" + ("" if init_ms is None else f"\tInit Duration: {init_ms:.2f} ms")
         )
         OUTPUT.keep_tail(None)  # its log ends with its REPORT: what comes after is no call's, or the next one's
         if call.tail:
@@ -358,7 +440,7 @@ def client_context_of(header):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "ff-runtime-python/3"
+    server_version = "ff-runtime-python/4"
     protocol_version = "HTTP/1.1"
     timeout = 60  # seconds a connection may sit idle or stall mid-request
 
@@ -568,6 +650,7 @@ def main():
         log(level="error", msg="unknown FF_EVENT_FORMAT", expected=list(protocol.EVENT_FORMATS))
         sys.exit(1)
     server = listen(protocol.PORT)
+    START.listening = time.monotonic()  # the server listens, then the worker loads the code
     SUPERVISOR = Supervisor()
 
     def on_signal(signum, _frame):
@@ -588,7 +671,7 @@ def main():
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
     log(level="info", msg="runtime listening", port=protocol.PORT, timeoutMs=TIMEOUT_MS, maxQueueWaitMs=MAX_QUEUE_WAIT_MS,
-        memoryLimitMb=MEMORY_MB, handler=HANDLER, protocol=3, eventFormat=protocol.EVENT_FORMAT)
+        memoryLimitMb=MEMORY_MB, handler=HANDLER, protocol=4, eventFormat=protocol.EVENT_FORMAT)
     server.serve_forever()
     # Kubernetes stops the runtime to replace or remove its pod. New connections are refused, and go to another instance.
     # The call running is answered; every other one, waiting or still to come, is refused as never run, and the backend

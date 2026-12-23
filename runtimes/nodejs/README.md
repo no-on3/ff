@@ -1,11 +1,11 @@
-# ff-runtime-nodejs (runtime protocol v3)
+# ff-runtime-nodejs (runtime protocol v4)
 
 The image that runs every Node.js function on FF. User code is mounted read-only at `/var/task`, which is also the working directory. Nothing is installed when a function starts: the image already contains the compiled runtime, TypeScript (used to transpile `.ts` files), and a code cache of TypeScript (see "Start-up").
 
 | | |
 |---|---|
-| Image | `ff-runtime-nodejs:24-v3` (`24` = Node.js 24 LTS, as in Lambda's `nodejs24.x`; `v3` = runtime protocol, see [What changed in v3](#what-changed-in-v3)) |
-| Base | `node:24-trixie-slim`: Debian 13, glibc 2.41, as the Python runtime's, since 2026-10-21, built from `sha256:a6155384446670e9719bdc4fd0ebe4d4b29fb32a8d6aa523da3547a6cfbcf22c` (Node v24.22.0). Before, `node:24-alpine` (musl): first built 2026-10-16 from `sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f`, `24-v2` on 2026-10-17 and last rebuilt on 2026-10-20 (the TypeScript code cache, npm removed), `24-v3` on 2026-10-21, rebuilt the same day for AWS Lambda's handler resolution (below). The tag is deliberately not pinned to a digest, so rebuilds pick up security patches; rebuild regularly. Since 2026-12-17 each build also upgrades the base's packages from Debian's archive, with the fixes Debian published after the base image was made. |
+| Image | `ff-runtime-nodejs:24-v4` (`24` = Node.js 24 LTS, as in Lambda's `nodejs24.x`; `v4` = runtime protocol, see [What changed in v4](#what-changed-in-v4)) |
+| Base | `node:24-trixie-slim`: Debian 13, glibc 2.41, as the Python runtime's, since 2026-10-21, built from `sha256:a6155384446670e9719bdc4fd0ebe4d4b29fb32a8d6aa523da3547a6cfbcf22c` (Node v24.22.0). Before, `node:24-alpine` (musl): first built 2026-10-16 from `sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f`, `24-v2` on 2026-10-17 and last rebuilt on 2026-10-20 (the TypeScript code cache, npm removed), `24-v4` on 2026-10-21, rebuilt the same day for AWS Lambda's handler resolution (below). The tag is deliberately not pinned to a digest, so rebuilds pick up security patches; rebuild regularly. Since 2026-12-17 each build also upgrades the base's packages from Debian's archive, with the fixes Debian published after the base image was made. |
 | Why glibc | A native module built for Linux as AWS Lambda builds them, against glibc, loads: bcrypt 5.1.1's prebuilt `linux-x64-glibc` binary, as npm installs it on a glibc machine, hashes here; on Alpine's musl the same package loaded, then crashed the process (SIGSEGV) at its first hash. Not `node:24-slim`, which is still Debian 12's glibc 2.36: 2.41 runs what a newer glibc built, and matches the Python runtime. Trivy finds no fixed high or critical vulnerability in it (2026-10-21) |
 | Size | about 260 MB, with the code cache of TypeScript (198 MB on Alpine). npm, npx, corepack and yarn are removed: nothing runs them, and npm's own dependencies had advisories |
 | User | `10001:10001` (numeric, so Kubernetes `runAsNonRoot` can verify it) |
@@ -36,7 +36,7 @@ Loading the code must fit in the start-up limit, 10 s (or the function's timeout
 - **The image keeps a V8 code cache of TypeScript** (`/opt/ff/typescript.codecache`, `src/typescript-cache.ts`), written at the build after a transpile, so that it holds the transpile's code too. The worker loads TypeScript with it. In gVisor at 0.1 CPU that takes 2.0 to 2.2 s, and the first transpile 0.2 to 0.4 s; a 128 MB function's code now loads in 2 to 5 s.
 - **Only a `.ts` handler loads TypeScript.** A `.js`, `.mjs` or `.cjs` one never does.
 - **The cache only speeds things up.** Without it, or if V8 refuses it (made by another Node.js version), TypeScript is compiled as before, only slower. `test/container-smoke.sh` checks that the image's cache is taken in a worker thread.
-- `hack/k8s/cold-start-benchmark.sh` measures it on the dev cluster, any size and RuntimeClass, several functions at once.
+- `hack/k8s/cold-start-benchmark.sh` measures it on the dev cluster, a call to a function at zero split into its stages, any size and RuntimeClass, inline or packaged, several functions at once.
 - **On the glibc base** (2026-10-21), 128 MB in gVisor, three at once, two rounds: the code loaded 1.4 to 2.3 s after the runtime listened, and each function was ready 5.1 to 8.0 s after its deploy.
 
 ## HTTP protocol
@@ -45,9 +45,9 @@ Loading the code must fit in the start-up limit, 10 s (or the function's timeout
 |---|---|
 | `GET /healthz` | `200 {"status":"ok"}` while the main thread is alive (liveness probe) |
 | `GET /readyz` | `200 {"status":"ready"}` once user code is loaded. Otherwise `503 {"status":"starting"}`, or `503 {"status":"failed","error":{errorType,errorMessage}}` (readiness probe) |
-| `POST /invoke` | Body = JSON payload (empty means `{}`). Optional headers: `X-FF-Request-Id`; `X-FF-Trace-Id`, the call's trace, which the handler gets in `_X_AMZN_TRACE_ID` (see [Environment](#environment)); `X-FF-Log-Type: Tail`, for the call's log (see [Logs](#logs)); `X-FF-Client-Context`, Lambda's `ClientContext`, the base64 of a JSON object, which the handler gets as `context.clientContext`. Returns `200` with the handler's return value as JSON (`null` for `undefined`). |
+| `POST /invoke` | Body = JSON payload (empty means `{}`). Optional headers: `X-FF-Request-Id`; `X-FF-Trace-Id`, the call's trace, which the handler gets in `_X_AMZN_TRACE_ID` (see [Environment](#environment)); `X-FF-Log-Type: Tail`, for the call's log (see [Logs](#logs)); `X-FF-Client-Context`, Lambda's `ClientContext`, the base64 of a JSON object, which the handler gets as `context.clientContext`. Returns `200` with the handler's return value as JSON (`null` for `undefined`). A call that comes while the code loads is held until it has loaded, then run. |
 
-**Response headers:** `X-FF-Request-Id`, `X-FF-Duration-Ms`, `X-FF-Max-Memory-Used-Mb`, `X-FF-Log-Result` when the call's log was asked for, and `X-FF-Function-Error: Unhandled` on function errors.
+**Response headers:** `X-FF-Request-Id`, `X-FF-Duration-Ms`, `X-FF-Max-Memory-Used-Mb`, `X-FF-Log-Result` when the call's log was asked for, and `X-FF-Function-Error: Unhandled` on function errors, with `X-FF-Load-Failed: true` too when the error is a load's that failed: the call never ran, and the backend counts a cold start that failed rather than the function's error. Every answer to a call the runtime took, run or not, has `X-FF-Queued-Ms`: how long the call waited inside the runtime, for the load and for its turn. The first such answer also says what the start took, and so does the answer to every call that came while the code first loaded, as each waited for that load: `X-FF-Started-At`, when the process started, in milliseconds since 1970; `X-FF-Boot-Ms`, from then to the server listening; `X-FF-Load-Ms`, from listening to the code loaded, or to its load's failure. The first call's `REPORT` line ends with their sum (see [Logs](#logs)).
 
 **Error responses** (body `{"errorType","errorMessage"}`):
 
@@ -59,10 +59,10 @@ Loading the code must fit in the start-up limit, 10 s (or the function's timeout
 | 500 | `Runtime.ExitError` | User code exited or crashed the worker; recycled |
 | 500 | `Runtime.MarshalError` | The return value has no JSON form: a function, a symbol, a `BigInt`, or a cycle. `Unable to marshal response: …`, as the Python runtime says |
 | 500 | `Function.ResponseSizeTooLarge` | Return value above 6 MB |
-| 500 | `Runtime.ImportModuleError`, `Runtime.UserCodeSyntaxError`, `Runtime.HandlerNotFound`, `Runtime.MalformedHandlerName`, `Runtime.CallbackHandlerDeprecated`, `Sandbox.Timedout` (init) | User code can't be loaded; `/readyz` stays 503, so Kubernetes never routes to the pod |
+| 500 | `Runtime.ImportModuleError`, `Runtime.UserCodeSyntaxError`, `Runtime.HandlerNotFound`, `Runtime.MalformedHandlerName`, `Runtime.CallbackHandlerDeprecated`, `Sandbox.Timedout` (init) | User code can't be loaded; `/readyz` stays 503, so Kubernetes never routes to the pod. The calls held for the load, and any that reach the pod after, get the load's error, with `X-FF-Load-Failed: true` |
 | 400 | `InvalidRequestContentException` | Body is not JSON; or `X-FF-Client-Context` is not the base64 of a JSON object: `Client context must be a valid Base64-encoded JSON object.`, as Lambda says |
 | 413 | `RequestEntityTooLargeException` | Body above 6 MB |
-| 429 | `TooManyRequestsException` | More than `FF_MAX_QUEUE` invocations waiting, or one waited longer than `FF_MAX_QUEUE_WAIT_MS` for its turn: `Rate exceeded: no instance was free within X.XX seconds` |
+| 429 | `TooManyRequestsException` | More than `FF_MAX_QUEUE` invocations waiting behind the one running, or held for the load: `Rate exceeded`; or one waited longer than `FF_MAX_QUEUE_WAIT_MS` for its turn, counted from when the code had loaded: `Rate exceeded: no instance was free within X.XX seconds` |
 | 503 | `ServiceUnavailableException` | The runtime is stopping, and refused the call before it ran: `Runtime is shutting down`, with `X-FF-Not-Run: shutting-down`, so that the caller may send it to another instance, as the backend does (see [Stopping](#stopping)) |
 
 The error names follow AWS Lambda's, so code and tooling port across.
@@ -113,8 +113,8 @@ A function made from a package, a zip as AWS Lambda takes one (`ff deploy <folde
 | `FUNCTION_MEMORY_LIMIT` | `128` | MB; sizes the worker heap limit and sets `context.memoryLimitInMB` |
 | `FUNCTION_NAME`, `FUNCTION_VERSION` | `unknown`, `$LATEST` | Reported in `context` and the logs |
 | `FF_INIT_TIMEOUT_MS` | `max(10000, FUNCTION_TIMEOUT)` | Limit for loading user code |
-| `FF_MAX_QUEUE` | `32` | Invocations allowed to wait behind the running one |
-| `FF_MAX_QUEUE_WAIT_MS` | `FUNCTION_TIMEOUT` | How long an invocation may wait for its turn before it gets 429. The backend's own timeout covers this wait plus the run, so it never gives up on a call that is only waiting |
+| `FF_MAX_QUEUE` | `32` | Invocations allowed to wait behind the running one, or behind the one held while the code loads |
+| `FF_MAX_QUEUE_WAIT_MS` | `FUNCTION_TIMEOUT` | How long an invocation may wait for its turn before it gets 429, from its arrival, or from the code loaded for one that came while it loaded. The backend's own timeout covers this wait plus the run, so it never gives up on a call that is only waiting |
 | `PORT` | `8080` | HTTP port |
 | `FF_EVENT_FORMAT` | `lambda` | `lambda`: the payload is the event; `wrapped`: FF's original wrapper around it. Anything else stops the runtime at start, with `unknown FF_EVENT_FORMAT` |
 
@@ -154,6 +154,8 @@ END RequestId: <id>
 REPORT RequestId: <id>	Duration: 12.34 ms	Billed Duration: 13 ms	Memory Size: 128 MB	Max Memory Used: 61 MB
 ```
 
+The first call to run also reports what the start took, as Lambda's first call after its init phase does: its `REPORT` ends with `Init Duration: 812.40 ms`, from the process's start to the code loaded, the sum of `X-FF-Boot-Ms` and `X-FF-Load-Ms`. The start's log line, `function initialized`, carries the same three times: `startedAt`, `bootMs` and `loadMs`.
+
 `Max Memory Used`, and the `X-FF-Max-Memory-Used-Mb` header, are the runtime's peak resident memory since it started, all threads together, as Lambda reports it. Version 1 reported the memory in use when the call ended, which understated what a call needed.
 
 An error thrown by the handler is also logged, before `END`, as one JSON line, the same as the Python runtime writes:
@@ -174,6 +176,22 @@ The stack trace points at the lines of the TypeScript source (source maps are on
 The Python runtime's main process forwards its worker's output the same way, end-of-call markers and all, so that it has each call's output too.
 
 **A call's log, given back.** With `X-FF-Log-Type: Tail`, the answer carries `X-FF-Log-Result`: the base64 of the call's last 4 KB of log, from its `START` to its `REPORT`, which the backend gives back as Lambda's `X-Amz-Log-Result` for `Invoke` with `LogType` `Tail`; the log store has a line only seconds after it is written. The runtime keeps what it writes while the call runs, its own lines and the worker's on both streams, merged line by line: a line one stream left open waits for its end, so that the other's lines don't split it, and the runtime's next line ends it.
+
+## What changed in v4
+
+Protocol v4 (2026-12-22, [ADR 0019](../../docs/adr/0019-cold-starts.md)) is for cold starts: a call can reach a pod before its code has loaded, and the runtime tells what its start took. Handlers, events, errors and v3's headers are as they were, so a backend that knows only v3 works with v4's pods as with v3's.
+
+| | v3 | v4 |
+|---|---|---|
+| A call that comes during the load | queued, its wait for its turn counted from its arrival: a load longer than `FF_MAX_QUEUE_WAIT_MS` answered it 429 | held for the load, its wait counted from the code loaded |
+| Calls taken during the load | `FF_MAX_QUEUE` | one held for the load and `FF_MAX_QUEUE` behind it, as while a call runs |
+| The start's order | the worker, then the server | the server listens, then the worker loads the code: the boot ends where the load begins |
+| What the start took | in the log lines' times only | `X-FF-Started-At`, `X-FF-Boot-Ms` and `X-FF-Load-Ms` on the first answer, and on that of every call held for the load, and in the `function initialized` line; `Init Duration` at the end of the first call's `REPORT` |
+| How long a call waited | not said | `X-FF-Queued-Ms` on every answer to a call the runtime took |
+| A failed load's answer | `X-FF-Function-Error: Unhandled`, as the function's own error | `X-FF-Load-Failed: true` too |
+| The startup line | `"protocol": 3` | `"protocol": 4` |
+
+The process's start is Node.js's own clock origin, `performance.timeOrigin`, so the boot includes Node.js's own start.
 
 ## What changed in v3
 

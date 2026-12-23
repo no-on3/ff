@@ -12,6 +12,11 @@ export interface KubernetesSettings {
   imagePullPolicy: string;
   runtimeClass: string;
   readyTimeoutSeconds: number;
+  /**
+   * Whether a cold start's call goes to its pod as soon as the pod has its address and its runtime holds a call for its
+   * load (protocol 4), rather than once the pod is ready.
+   */
+  earlyCall: boolean;
   egressInternet: boolean;
   ingressAllowCidrs: string[];
   /** The file holding the log store's delete key (P-45): the Secret victoria-logs-delete-key, mounted. */

@@ -47,7 +47,7 @@ The deployment tells the runtime with `FF_EVENT_FORMAT`. For `wrapped`, the v3 r
 A `wrapped` function would get AWS's event inside `body`. The API refuses a URL or a schedule for one, and says how to switch.
 
 ### 5. New image tags, and no older runtime by mistake
-The images are `ff-runtime-nodejs:24-v3` and `ff-runtime-python:3.13-v3`, the backend's defaults. Its configuration refuses a runtime image tagged `-v1` or `-v2`: such a runtime would hand a `lambda` function the wrapper, silently. A running function keeps its image until its next update, which is harmless either way: its format doesn't change with the image.
+The images are `ff-runtime-nodejs:24-v3` and `ff-runtime-python:3.13-v3`, the backend's defaults then; protocol 4's, `24-v4` and `3.13-v4`, which hold a call that comes during the load and tell what the start took ([ADR 0019](0019-cold-starts.md)), followed on 2026-12-22 and keep v3's event. Its configuration refuses a runtime image tagged `-v1` or `-v2`: such a runtime would hand a `lambda` function the wrapper, silently. A running function keeps its image until its next update, which is harmless either way: its format doesn't change with the image.
 
 ## Consequences
 

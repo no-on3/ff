@@ -13,9 +13,12 @@ import {
 import { describeError } from '../../common/describe-error';
 import { REQUEST_ID_HEADER } from '../../common/request-context';
 import { FunctionLogLine, FunctionLogsPage, FunctionRef, FunctionWorkload, InvokeOptions, InvokeResult, LogsFilter, LogsQuery, Orchestrator, PublishedVersion, TenantLimits, WorkloadInstances } from '../orchestrator.types';
-import { KubeApi, KubeRequestTimeoutError, KubeResponse, paths } from './kube-client';
+import { ColdStartMoments, ColdStartStages, RuntimeStart, startMoments, stagesOf } from './cold-start-stages';
+import { KubeApi, KubeRequestTimeoutError, KubeResponse, isConflict, paths } from './kube-client';
 import { KubernetesSettings } from './kubernetes.settings';
 import { LogStore, namespaceFilter, pageQuery, quoted, tailQuery, toLine, toPage } from './log-store';
+import { FunctionPod, PodWatch } from './pod-view';
+import { EARLY_CALL_PROTOCOL } from '../runtime-protocol';
 import {
   K8sObject,
   DATA_DB_CA_SECRET,
@@ -27,7 +30,9 @@ import {
   dataDbCaSecretManifest,
   deploymentManifest,
   environmentSecretManifest,
+  RUNTIME_CALLS_AT_ONCE,
   hasEnvironment,
+  initLimitMs,
   limitRangeManifest,
   maxQueueWaitMs,
   namespaceManifest,
@@ -62,7 +67,7 @@ interface PodTemplate {
 }
 
 interface Deployment extends K8sObject {
-  metadata: K8sObject['metadata'] & { generation?: number };
+  metadata: K8sObject['metadata'] & { generation?: number; resourceVersion?: string };
   spec?: {
     replicas?: number;
     template?: PodTemplate;
@@ -76,6 +81,9 @@ interface Deployment extends K8sObject {
     conditions?: Array<{ type: string; status: string; message?: string }>;
   };
 }
+
+/** How many times a cold start writes its raise from zero, each refused because the Deployment changed with its count still at zero. */
+const RAISE_FROM_ZERO_ATTEMPTS = 3;
 
 /** How long closing an account waits for its namespace to go, and for its log lines' deletion (P-45). */
 export const TENANT_REMOVAL_TIMEOUT_MS = 120_000;
@@ -104,6 +112,67 @@ interface Pod extends Listed {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
+ * Asks `check` until it gives a value, `intervalMs` apart, and gives that value back. A check that gives none past
+ * `timeoutMs` ends the wait with the error `late` makes, after the check: a wait always looks once more at its end.
+ */
+async function pollUntil<T>(timeoutMs: number, pause: () => Promise<unknown>, check: () => Promise<T | undefined>, late: () => Error | Promise<Error>): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await check();
+    if (value !== undefined) return value;
+    if (Date.now() >= deadline) throw await late();
+    await pause();
+  }
+}
+
+/**
+ * How soon a wait woken by a change to the pods reads the Deployment again, doubling up to the driver's poll: its status
+ * follows the pods a moment later, and no change to them may come after.
+ */
+const FIRST_READ_AFTER_A_CHANGE_MS = 50;
+
+/** The API server's own answer through its proxy, a Status, with its reason and its message; none for a runtime's answer. */
+function proxyStatus(res: KubeResponse): { reason?: unknown; message: string } | undefined {
+  if (res.headers[NOT_RUN_HEADER] !== undefined) return undefined;
+  try {
+    const answer = JSON.parse(res.body) as { kind?: unknown; reason?: unknown; message?: unknown };
+    return answer?.kind === 'Status' && typeof answer.message === 'string' ? { reason: answer.reason, message: answer.message } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * k3s's word for a connection to a pod that couldn't be made: its API server reaches pods through a tunnel to their
+ * node, whose own 502 says the dial failed, as when the pod refused it, and nothing was sent.
+ */
+const TUNNEL_DIAL_FAILED = /proxy error from \S+ while dialing \S+, code 502\b/;
+
+/**
+ * The API server's own answer that its proxy reached no pod, so that the call never ran: none ready behind the Service
+ * yet, as for a moment after a pod becomes ready, or the pod refused the connection, as a direct call's ECONNREFUSED,
+ * which k3s's tunnel to the node says as its dial failed. Its other 503s, such as a connection broken once the call
+ * was sent, may follow a call that ran.
+ */
+function proxyReachedNoPod(res: KubeResponse): boolean {
+  const message = res.status === 503 ? proxyStatus(res)?.message : undefined;
+  return (
+    message !== undefined &&
+    (message.startsWith('no endpoints available for service') || message.includes('connect: connection refused') || TUNNEL_DIAL_FAILED.test(message))
+  );
+}
+
+/**
+ * The API server's answer, through a pod's proxy, that the call never reached the pod: the pod is no longer there, or
+ * no connection to it could be made (its refusal is proxyReachedNoPod's).
+ */
+function proxyNeverReachedPod(res: KubeResponse): boolean {
+  const status = proxyStatus(res);
+  if (res.status === 404) return status?.reason === 'NotFound';
+  return res.status === 503 && status !== undefined && status.message.includes('dial tcp');
+}
+
+/**
  * The connections direct calls keep open to functions' Services, each closed once unused for 5 seconds. A runtime that
  * stops waits as long for its callers to close theirs (CALLER_IDLE_CLOSE_MS in both runtimes): one it closed itself
  * could cross a call on its way, which would be lost.
@@ -112,12 +181,29 @@ const functionConnections = new http.Agent({ keepAlive: true, timeout: 5_000 });
 
 /** The runtimes' mark on a call they refused before running it, as they do while they stop: another instance may take it. */
 const NOT_RUN_HEADER = 'x-ff-not-run';
-/** What a call asks of both runtimes, as Lambda's LogType and ClientContext, and the log they give back (their protocol 3). */
+/** The runtimes' mark on an answer that gives the error of a load that failed, the call not run (since protocol 4). */
+const LOAD_FAILED_HEADER = 'x-ff-load-failed';
+/** How soon a call that reached no ready pod through the Service is first tried again; each later wait doubles, to a second. */
+const FIRST_RETRY_MS = 25;
+/** How often a call to a pod still starting is tried again while its runtime refuses the connection, not listening yet. */
+const STARTING_POD_RETRY_MS = 50;
+/** A direct call's errors that say its connection was never made, so that the call never reached a runtime. */
+const NEVER_CONNECTED = new Set(['EHOSTUNREACH', 'ENETUNREACH', 'EHOSTDOWN']);
+/** What a call asks of both runtimes, as Lambda's LogType and ClientContext, and the log they give back (since their protocol 3). */
 const LOG_TYPE_HEADER = 'x-ff-log-type';
 const CLIENT_CONTEXT_HEADER = 'x-ff-client-context';
 /** The call's trace, which both runtimes give the function in _X_AMZN_TRACE_ID, as Lambda does, and name in their log lines. */
 const TRACE_ID_HEADER = 'x-ff-trace-id';
 const LOG_RESULT_HEADER = 'x-ff-log-result';
+/** A runtime's account of its start (since protocol 4), on its first answer and on that of every call held for its load: its process's start (epoch ms), its boot and its load. */
+const STARTED_AT_HEADER = 'x-ff-started-at';
+const BOOT_MS_HEADER = 'x-ff-boot-ms';
+const LOAD_MS_HEADER = 'x-ff-load-ms';
+/**
+ * A start counts as a call's from a second before the call arrived: Kubernetes gives a container's start in whole
+ * seconds, and a node's clock, by which a runtime tells its start, may be a little apart from the backend's.
+ */
+const START_WINDOW_MS = 1000;
 
 /** The newest of the pods, by creation time; undefined when there are none. */
 function newestOf<T extends Listed>(pods: T[]): T | undefined {
@@ -163,6 +249,33 @@ export function isRolledOut(deployment: Deployment): boolean {
   );
 }
 
+/** How the driver paces its waits and retries, its defaults in production and shorter in tests, and where it sees pods. */
+export interface DriverOptions {
+  /** How often a wait reads the Deployment. */
+  pollIntervalMs?: number;
+  /** How often a wait for instances looks in the log store for the runtime's load error, which reaches it a few seconds after the runtime writes it. */
+  loadCheckIntervalMs?: number;
+  /** How long a call the function never got keeps being tried, from its first refusal (post()). */
+  refusedRetryMs?: number;
+  /**
+   * How long a pod told to stop may still answer, from when the backend sees it told: the time it goes on answering,
+   * and a second for the kubelet, which runs the pod's stop, to learn of it.
+   */
+  stopAnsweringMs?: number;
+  /**
+   * Where it sees the functions' pods change, so that a wait ends as its pods get there rather than at its next read:
+   * without one, or while its watch is down, a wait reads the Deployment every `pollIntervalMs`.
+   */
+  view?: PodWatch;
+  /**
+   * Told each cold start's stages (cold-start-stages.ts), once, as the call is answered or fails: those whose two
+   * moments the driver saw: the call's arrival, its write that asks for a pod, the call sent, and the container's start,
+   * the runtime's listening and its load as the runtime's answer says them (protocol 4); else the container's
+   * start in the view, in whole seconds, the boot and the load unknown.
+   */
+  coldStartStages?: (stages: ColdStartStages) => void;
+}
+
 /**
  * Runs each function as a Deployment in its account's namespace (one namespace
  * per user), its code's image mounted (ADR 0003), and a ClusterIP Service in
@@ -172,24 +285,29 @@ export class KubernetesOrchestrator implements Orchestrator {
   private readonly logger = new Logger(KubernetesOrchestrator.name);
   private readonly logStore: LogStore;
 
+  private readonly pollIntervalMs: number;
+  private readonly loadCheckIntervalMs: number;
+  private readonly refusedRetryMs: number;
+  private readonly stopAnsweringMs: number;
+  private readonly view?: PodWatch;
+  private readonly coldStartStages?: (stages: ColdStartStages) => void;
   /**
-   * `loadCheckIntervalMs`: how often a wait for instances looks in the log store
-   * for the runtime's load error, which reaches it a few seconds after the
-   * runtime writes it.
+   * The cold starts' calls sent to each pod as it started that wait for its answer, by namespace and pod: the next goes
+   * to the starting pod with the fewest, up to what its runtime takes at once.
    */
+  private readonly heldByPod = new Map<string, number>();
+
   constructor(
     private readonly settings: KubernetesSettings,
     private readonly api: KubeApi,
-    private readonly pollIntervalMs = 1000,
-    private readonly loadCheckIntervalMs = 3000,
-    /** How long a call the function never got keeps being tried, from its first refusal (post()). */
-    private readonly refusedRetryMs = 5000,
-    /**
-     * How long a pod told to stop may still answer, from when the backend sees it told: the time it goes on answering,
-     * and a second for the kubelet, which runs the pod's stop, to learn of it.
-     */
-    private readonly stopAnsweringMs = (STOP_DELAY_SECONDS + 1) * 1000,
+    options: DriverOptions = {},
   ) {
+    this.pollIntervalMs = options.pollIntervalMs ?? 1000;
+    this.loadCheckIntervalMs = options.loadCheckIntervalMs ?? 3000;
+    this.refusedRetryMs = options.refusedRetryMs ?? 5000;
+    this.stopAnsweringMs = options.stopAnsweringMs ?? (STOP_DELAY_SECONDS + 1) * 1000;
+    this.view = options.view;
+    this.coldStartStages = options.coldStartStages;
     this.logStore = new LogStore(settings.invokeMode, api);
   }
 
@@ -263,24 +381,30 @@ export class KubernetesOrchestrator implements Orchestrator {
 
   /**
    * The workload's environment Secret, then its Deployment with `replicas`: $LATEST's in the Secret its running
-   * version doesn't read, a version's in its own, which its pods read as they start.
+   * version doesn't read, a version's in its own, which its pods read as they start. Given the version of the
+   * Deployment it was read at, the Deployment's write is refused (`isConflict`) when it has changed since.
    */
-  private async applyTemplate(fn: FunctionWorkload, ns: string, hash: string, existing: Deployment | null, replicas: number): Promise<void> {
+  private async applyTemplate(fn: FunctionWorkload, ns: string, hash: string, existing: Deployment | null, replicas: number, resourceVersion?: string): Promise<void> {
     const secret = fn.version === undefined ? await this.applyEnvironment(fn, ns, existing) : await this.applyVersionEnvironment(fn, ns);
-    await this.api.apply(paths.apps(ns, 'deployments', workloadResourceName(fn)), deploymentManifest(fn, ns, hash, this.settings, replicas, secret));
+    const manifest = deploymentManifest(fn, ns, hash, this.settings, replicas, secret);
+    if (resourceVersion !== undefined) manifest.metadata.resourceVersion = resourceVersion;
+    await this.api.apply(paths.apps(ns, 'deployments', workloadResourceName(fn)), manifest);
   }
 
   async renewEnvironment(fn: FunctionWorkload): Promise<boolean> {
     return this.rollEnvironment(fn);
   }
 
-  /** renewEnvironment, its Deployment given `replicas`, or keeping its own: false without one. */
-  private async rollEnvironment(fn: FunctionWorkload, replicas?: number): Promise<boolean> {
+  /**
+   * renewEnvironment, its Deployment given `replicas`, or keeping its own: false without one. Given the version of the
+   * Deployment it was read at, refused (`isConflict`) when the Deployment has changed since.
+   */
+  private async rollEnvironment(fn: FunctionWorkload, replicas?: number, resourceVersion?: string): Promise<boolean> {
     if (!fn.codeImage) throw new OrchestratorError(`Function ${fn.id} has no code image: its code reaches its pods as one (ADR 0003)`);
     const ns = this.namespaceOf(fn);
     const existing = await this.api.get<Deployment>(paths.apps(ns, 'deployments', workloadResourceName(fn)));
     if (!existing) return false;
-    await this.applyTemplate(fn, ns, codeHash(fn.runtime, fn.codeImage), existing, replicas ?? existing.spec?.replicas ?? 0);
+    await this.applyTemplate(fn, ns, codeHash(fn.runtime, fn.codeImage), existing, replicas ?? existing.spec?.replicas ?? 0, resourceVersion);
     return true;
   }
 
@@ -420,11 +544,12 @@ export class KubernetesOrchestrator implements Orchestrator {
     const current = await this.api.get<{ status?: { phase?: string } }>(paths.namespace(ns));
     if (!current) return;
     if (current.status?.phase !== 'Terminating') await this.api.delete(paths.namespace(ns));
-    const deadline = Date.now() + timeoutMs;
-    while (await this.api.get(paths.namespace(ns))) {
-      if (Date.now() >= deadline) throw new OrchestratorError(`Namespace ${ns} is still being deleted after ${Math.round(timeoutMs / 1000)} s`);
-      await sleep(this.pollIntervalMs);
-    }
+    await pollUntil(
+      timeoutMs,
+      () => sleep(this.pollIntervalMs),
+      async () => ((await this.api.get(paths.namespace(ns))) ? undefined : true),
+      () => new OrchestratorError(`Namespace ${ns} is still being deleted after ${Math.round(timeoutMs / 1000)} s`),
+    );
   }
 
   /**
@@ -439,13 +564,12 @@ export class KubernetesOrchestrator implements Orchestrator {
     const key = await this.logStoreDeleteKey();
     const running = (await this.logStore.activeDeletions(key)).find((task) => task.filter === filter);
     const taskId = running?.task_id ?? (await this.logStore.startDeletion(filter, key));
-    const deadline = Date.now() + timeoutMs;
-    while ((await this.logStore.activeDeletions(key)).some((task) => task.task_id === taskId)) {
-      if (Date.now() >= deadline) {
-        throw new OrchestratorError(`Deleting the log lines of ${ns} is still running after ${Math.round(timeoutMs / 1000)} s (task ${taskId})`);
-      }
-      await sleep(this.pollIntervalMs);
-    }
+    await pollUntil(
+      timeoutMs,
+      () => sleep(this.pollIntervalMs),
+      async () => ((await this.logStore.activeDeletions(key)).some((task) => task.task_id === taskId) ? undefined : true),
+      () => new OrchestratorError(`Deleting the log lines of ${ns} is still running after ${Math.round(timeoutMs / 1000)} s (task ${taskId})`),
+    );
     if ((await this.logStore.query(`${filter} | limit 1 | fields _time`)).length > 0) {
       throw new OrchestratorError(`Log lines of ${ns} are still in the log store after their deletion (task ${taskId})`);
     }
@@ -485,37 +609,64 @@ export class KubernetesOrchestrator implements Orchestrator {
     if (answering) await sleep(this.stopAnsweringMs);
   }
 
-  /** For a cold start: one ready instance is enough to serve the call. */
-  private async waitForAnInstance(fn: FunctionWorkload, timeoutMs: number): Promise<void> {
-    await this.waitFor(fn, timeoutMs, (deployment) => (deployment.status?.readyReplicas ?? 0) >= 1);
+  /**
+   * For a cold start: one ready instance is enough to serve the call. The view sees it ready before the Deployment's
+   * status counts it, and post() takes the call again should the Service not list it yet.
+   */
+  /** `limitMs`, the whole wait's, which a wait that began elsewhere says in its error: `timeoutMs` by default. */
+  private async waitForAnInstance(fn: FunctionWorkload, timeoutMs: number, limitMs = timeoutMs): Promise<void> {
+    const ns = this.namespaceOf(fn);
+    const name = workloadResourceName(fn);
+    const seenReady = () => this.view?.current === true && this.view.podsOf(ns, name).some((pod) => pod.ready && !pod.stopping);
+    await this.waitFor(fn, timeoutMs, (deployment) => seenReady() || (deployment.status?.readyReplicas ?? 0) >= 1, limitMs);
   }
 
-  /** Waits until `done` holds for the function's Deployment, and returns it as it was then. */
-  private async waitFor(fn: FunctionWorkload, timeoutMs: number, done: (deployment: Deployment) => boolean): Promise<Deployment> {
+  /**
+   * Waits until `done` holds for the function's Deployment, and returns it as it was then. Between two reads it waits for
+   * the next change to the workload's pods, if the view is current, else `pollIntervalMs`.
+   */
+  private async waitFor(fn: FunctionWorkload, timeoutMs: number, done: (deployment: Deployment) => boolean, limitMs = timeoutMs): Promise<Deployment> {
     const ns = this.namespaceOf(fn);
     const name = workloadResourceName(fn);
     const deadline = Date.now() + timeoutMs;
     let nextLoadCheck = Date.now() + this.loadCheckIntervalMs;
-    let deployment: Deployment | null;
-    for (;;) {
-      deployment = await this.api.get<Deployment>(paths.apps(ns, 'deployments', name));
-      if (!deployment) throw new OrchestratorError(`Deployment ${ns}/${name} does not exist`);
-      if (done(deployment)) return deployment;
-      if (Date.now() >= deadline) break;
-      // Code that fails to load never becomes ready, and its runtime says so within a second:
-      // waiting out the timeout would only keep the caller waiting for the same answer.
-      if (Date.now() >= nextLoadCheck) {
-        const loadError = await this.loadErrorSoFar(fn, ns, deployment);
-        if (loadError) throw loadError;
-        nextLoadCheck = Date.now() + this.loadCheckIntervalMs;
-      }
-      await sleep(this.pollIntervalMs);
-    }
-    const { details, loadError } = await this.diagnose(fn, ns, deployment);
-    // The function's own error, which its owner may see; anything else is the platform's (D4).
-    if (loadError) throw loadError;
-    throw new OrchestratorError(
-      `Function "${fn.name}" did not become ready within ${Math.round(timeoutMs / 1000)} s${details ? `: ${details}` : ''}`,
+    let last!: Deployment;
+    // The view's mark as the last read began, so that a change while it ran ends the pause at once; and the pause,
+    // short after a change, as long as the poll's when none came.
+    let mark = 0;
+    let readAfter = this.pollIntervalMs;
+    const pause = async () => {
+      const view = this.view;
+      if (!view?.current) return sleep(this.pollIntervalMs);
+      const told = await view.nextChange(ns, name, Math.min(readAfter, this.pollIntervalMs), { since: mark });
+      readAfter = told ? FIRST_READ_AFTER_A_CHANGE_MS : 2 * readAfter;
+    };
+    return pollUntil(
+      timeoutMs,
+      pause,
+      async () => {
+        mark = this.view?.mark(ns, name) ?? 0;
+        const deployment = await this.api.get<Deployment>(paths.apps(ns, 'deployments', name));
+        if (!deployment) throw new OrchestratorError(`Deployment ${ns}/${name} does not exist`);
+        last = deployment;
+        if (done(deployment)) return deployment;
+        // Code that fails to load never becomes ready, and its runtime says so within a second:
+        // waiting out the timeout would only keep the caller waiting for the same answer.
+        if (Date.now() < deadline && Date.now() >= nextLoadCheck) {
+          const loadError = await this.loadErrorSoFar(fn, ns, deployment);
+          if (loadError) throw loadError;
+          nextLoadCheck = Date.now() + this.loadCheckIntervalMs;
+        }
+        return undefined;
+      },
+      async () => {
+        const { details, loadError } = await this.diagnose(fn, ns, last);
+        // The function's own error, which its owner may see; anything else is the platform's (D4).
+        return (
+          loadError ??
+          new OrchestratorError(`Function "${fn.name}" did not become ready within ${Math.round(limitMs / 1000)} s${details ? `: ${details}` : ''}`)
+        );
+      },
     );
   }
 
@@ -627,10 +778,49 @@ export class KubernetesOrchestrator implements Orchestrator {
     await this.api.scaleDeployment(this.namespaceOf(fn), workloadResourceName(fn), Math.max(0, Math.floor(replicas)));
   }
 
-  /** The Deployment's desired and ready replicas, in one read, and whether it exists; zeros when it doesn't. */
-  private async instances(fn: FunctionWorkload): Promise<{ desired: number; ready: number; exists: boolean }> {
+  /**
+   * The Deployment's desired and ready replicas, in one read, whether it exists, and the version it was read at; zeros
+   * when it doesn't exist.
+   */
+  private async instances(fn: FunctionWorkload): Promise<{ desired: number; ready: number; exists: boolean; resourceVersion?: string }> {
     const deployment = await this.api.get<Deployment>(paths.apps(this.namespaceOf(fn), 'deployments', workloadResourceName(fn)));
-    return { desired: deployment?.spec?.replicas ?? 0, ready: deployment?.status?.readyReplicas ?? 0, exists: deployment !== null };
+    return {
+      desired: deployment?.spec?.replicas ?? 0,
+      ready: deployment?.status?.readyReplicas ?? 0,
+      exists: deployment !== null,
+      resourceVersion: deployment?.metadata.resourceVersion,
+    };
+  }
+
+  /**
+   * Raises $LATEST's Deployment, read at zero at `resourceVersion`, to one instance, by a write that Kubernetes refuses
+   * when the Deployment has changed since that read: an instance asked for meanwhile, by the burst scaler or another
+   * call's cold start, is never taken back. A refused write is followed by a read. A count above zero is left as it is,
+   * the call going on to wait for those instances. A count still at zero, the change having been another field's, such as
+   * the Deployment's status, is raised again from the new read. A key due a renewal is renewed in the same write, while no
+   * pod holds it (ADR 0014, 5), and stays due when another raised the count first.
+   */
+  private async raiseFromZero(fn: FunctionWorkload, resourceVersion: string | undefined, start: InvokeOptions['start']): Promise<void> {
+    const fresh = await start?.();
+    for (let attempt = 1, version = resourceVersion; ; attempt++) {
+      try {
+        if (fresh && (await this.rollEnvironment(fresh, 1, version))) {
+          this.logger.log(`Cold start: starting ${fn.id} from zero with a fresh key`);
+        } else {
+          this.logger.log(`Cold start: scaling ${fn.id} from zero`);
+          await this.api.scaleDeployment(this.namespaceOf(fn), workloadResourceName(fn), 1, version);
+        }
+        return;
+      } catch (error) {
+        if (!isConflict(error) || attempt === RAISE_FROM_ZERO_ATTEMPTS) throw error;
+      }
+      const now = await this.instances(fn);
+      if (now.desired > 0) {
+        this.logger.log(`Cold start: ${fn.id} was raised from zero meanwhile, to ${now.desired}`);
+        return;
+      }
+      version = now.resourceVersion;
+    }
   }
 
   async readyInstances(fn: FunctionWorkload): Promise<number> {
@@ -697,12 +887,24 @@ export class KubernetesOrchestrator implements Orchestrator {
 
   async invoke(fn: FunctionWorkload, payload: unknown, options: InvokeOptions = {}): Promise<InvokeResult> {
     const { start } = options;
+    const arrived = Date.now();
     let initMs: number | undefined;
+    // A cold start's moments, as the driver sees them; none for a warm call. And what the runtime said of its start.
+    let moments: ColdStartMoments | undefined;
+    let told: RuntimeStart | undefined;
+    // The answer of a cold start's call sent to its pod as it started, and when it was sent; none for any other call.
+    let early: { res: KubeResponse; sentAt: number } | undefined;
+    const sent = (at: number) => {
+      if (moments) moments.given = at;
+    };
     try {
-      const { desired, ready, exists } = await this.instances(fn);
+      const { desired, ready, exists, resourceVersion } = await this.instances(fn);
       if (ready === 0) {
+        moments = { arrived };
         // A cold start: how long it takes is recorded, even when it fails (D7 doesn't bill it).
         const waitStarted = Date.now();
+        const readyMs = this.settings.readyTimeoutSeconds * 1000;
+        const deadline = waitStarted + readyMs;
         try {
           if (!exists && fn.version !== undefined) {
             // A version's first call, or its first since it went idle: its objects made, with one instance.
@@ -710,64 +912,88 @@ export class KubernetesOrchestrator implements Orchestrator {
             if (!workload) throw new OrchestratorError(`Version ${fn.version} of function ${fn.id} has no Deployment, and the call gave no way to make one`);
             this.logger.log(`Cold start: deploying version ${fn.version} of ${fn.id}`);
             await this.deployVersion(workload);
+            moments.podAsked = Date.now();
           } else if (desired === 0) {
-            // Only raise from zero: an instance may already be starting, perhaps asked for by the
-            // scaler for a burst of calls, and setting 1 here would take the others away again.
-            // A key due a renewal is renewed now, while no pod holds it (ADR 0014, 5).
-            const fresh = await start?.();
-            if (fresh && (await this.rollEnvironment(fresh, 1))) {
-              this.logger.log(`Cold start: starting ${fn.id} from zero with a fresh key`);
-            } else {
-              this.logger.log(`Cold start: scaling ${fn.id} from zero`);
-              await this.scale(fn, 1);
-            }
+            // Only raise from zero: an instance may already be starting, perhaps asked for by the scaler for a burst of
+            // calls, and setting 1 here would take the others away again.
+            await this.raiseFromZero(fn, resourceVersion, start);
+            moments.podAsked = Date.now();
           }
-          await this.waitForAnInstance(fn, this.settings.readyTimeoutSeconds * 1000);
+          early = await this.callAsItStarts(fn, payload, options, deadline, sent);
+          if (!early) await this.waitForAnInstance(fn, Math.max(0, deadline - Date.now()), readyMs);
         } finally {
           initMs = Date.now() - waitStarted;
         }
+        if (early) {
+          told = runtimeStartIn(early.res.headers);
+          // The call waited for its runtime to load the code, as the runtime says, or at least until it was sent.
+          const loaded = told && told.startedAt >= arrived - START_WINDOW_MS ? startMoments(told).loaded! : early.sentAt;
+          initMs = Math.max(early.sentAt, loaded) - waitStarted;
+          if (headerValue(early.res.headers[LOAD_FAILED_HEADER]) === 'true') throw this.loadFailure(early.res);
+        }
       }
-      return { ...this.toResult(await this.post(fn, payload, options)), ...(initMs !== undefined ? { initMs } : {}) };
+      const res = early?.res ?? (await this.post(fn, payload, options, sent));
+      if (moments) told ??= runtimeStartIn(res.headers);
+      return { ...this.toResult(res), ...(initMs !== undefined ? { initMs } : {}) };
     } catch (error) {
       throw withInitMs(error, initMs);
+    } finally {
+      if (moments) this.tellColdStart(fn, moments, told);
     }
   }
 
-  private async post(fn: FunctionWorkload, payload: unknown, { requestId, traceId, logTail, clientContext }: InvokeOptions): Promise<KubeResponse> {
+  /**
+   * A cold start's stages, to whoever counts them. The container's start, its listening and its load come from the
+   * runtime, to the millisecond, when the answer was its first and its start began with the call (since protocol 4).
+   * Else the container's start comes from the view: the first of the workload's pods to start since the call arrived,
+   * told to stop or not; then its boot and its load are unknown.
+   */
+  private tellColdStart(fn: FunctionWorkload, moments: ColdStartMoments, told?: RuntimeStart): void {
+    if (!this.coldStartStages) return;
+    if (told && told.startedAt >= moments.arrived - START_WINDOW_MS) {
+      Object.assign(moments, startMoments(told));
+      // A call sent while the code loaded was held for the load: the function was given it as the code had loaded.
+      if (moments.given !== undefined && moments.given < moments.loaded!) moments.given = moments.loaded;
+    } else if (this.view?.current) {
+      const starts = this.view
+        .podsOf(this.namespaceOf(fn), workloadResourceName(fn))
+        .map((pod) => pod.startedAt)
+        .filter((at): at is number => at !== undefined && at >= moments.arrived - START_WINDOW_MS);
+      if (starts.length > 0) moments.containerStarted = Math.min(...starts);
+    }
+    this.coldStartStages(stagesOf(moments));
+  }
+
+  /** `sent` is told as each attempt is sent: the last one is when the function was given the call. */
+  private async post(fn: FunctionWorkload, payload: unknown, options: InvokeOptions, sent?: (at: number) => void): Promise<KubeResponse> {
     const ns = this.namespaceOf(fn);
     const name = workloadResourceName(fn);
     const body = JSON.stringify(payload);
-    const headers: Record<string, string> = {
-      // The runtime logs the call under this ID, and answers with it, so that its log, its record and its usage share it.
-      ...(requestId ? { [REQUEST_ID_HEADER]: requestId } : {}),
-      ...(traceId ? { [TRACE_ID_HEADER]: traceId } : {}),
-      ...(logTail ? { [LOG_TYPE_HEADER]: 'Tail' } : {}),
-      ...(clientContext !== undefined ? { [CLIENT_CONTEXT_HEADER]: clientContext } : {}),
-    };
-    // A call may wait for a free instance (the runtime then answers 429), then runs up to its timeout. The
-    // 2 s past that include the second the Node.js runtime may wait for the call's output (OUTPUT_WAIT_MS).
-    const timeoutMs = maxQueueWaitMs(fn) + fn.timeout * 1000 + 2000;
+    const headers = callHeaders(options);
+    const timeoutMs = callTimeoutMs(fn);
     const direct = this.settings.invokeMode === 'direct';
     // Direct: the Service's own address; tried again, on a connection of its own, since one kept alive could lead back to
     // the pod that refused.
     const send = direct
       ? (again: boolean) => postJson(`http://${name}.${ns}.svc:${RUNTIME_PORT}/invoke`, body, timeoutMs, headers, again)
-      : () => this.postThroughProxy(ns, name, body, timeoutMs, headers);
+      : () => this.postThroughProxy(paths.serviceProxy(ns, name, 'http', '/invoke'), body, timeoutMs, headers);
     // A call the function never got is tried again, a little later each time, for a few seconds from the first refusal,
     // before it fails. A pod that has just become ready joins the Service's endpoints on each node a moment later, and
-    // until then the Service refuses a direct call's connection; a pod that stops refuses, saying the call never ran,
-    // what still reaches it (both runtimes), while the others take it.
+    // until then the Service refuses a direct call's connection: the first try again comes soon, as that moment is
+    // short. A pod that stops refuses, saying the call never ran, what still reaches it (both runtimes), while the others
+    // take it.
     let deadline: number | undefined;
-    for (let wait = 100; ; wait = Math.min(2 * wait, 1000)) {
+    for (let wait = FIRST_RETRY_MS; ; wait = Math.min(2 * wait, 1000)) {
       let res: KubeResponse | undefined;
       let failure: unknown;
       try {
+        sent?.(Date.now());
         res = await send(deadline !== undefined);
       } catch (error) {
         failure = error;
       }
       const refused = res
-        ? res.status === 503 && res.headers[NOT_RUN_HEADER] !== undefined
+        ? (res.status === 503 && res.headers[NOT_RUN_HEADER] !== undefined) || (!direct && proxyReachedNoPod(res))
         : direct && (failure as NodeJS.ErrnoException).code === 'ECONNREFUSED';
       deadline ??= Date.now() + this.refusedRetryMs;
       if (!refused || Date.now() + wait > deadline) {
@@ -778,10 +1004,140 @@ export class KubernetesOrchestrator implements Orchestrator {
     }
   }
 
-  /** Through the cluster API's proxy to the function's Service: development's path. */
-  private async postThroughProxy(ns: string, name: string, body: string, timeoutMs: number, headers: Record<string, string>): Promise<KubeResponse> {
+  /**
+   * A cold start's call sent to its pod while the pod starts, rather than once it is ready: as soon as the view shows a
+   * pod of the workload with its address whose runtime holds a call for its load (protocol 4), with the start-up limit
+   * left before `deadline` for that hold. A refused connection, the runtime not listening yet, is tried again every
+   * 50 ms, for the start-up limit at most. The call's own limits count from the deadline, so that the whole wait is no
+   * longer than before. Undefined when the call never reached a runtime, which leaves it to the wait for a ready
+   * instance: the early call turned off, the view not current, an instance ready, the pods on protocol 3, no address
+   * within the time; the pod gone or told to stop, or out of reach; still refused at the limit; or refused unrun, as
+   * its runtime stops. A connection broken once the call was sent fails the call, as a ready pod's does: it may have run.
+   */
+  private async callAsItStarts(
+    fn: FunctionWorkload,
+    payload: unknown,
+    options: InvokeOptions,
+    deadline: number,
+    sent: (at: number) => void,
+  ): Promise<{ res: KubeResponse; sentAt: number } | undefined> {
+    if (!this.settings.earlyCall || !this.view) return undefined;
+    const pod = await this.takeStartingPod(fn, deadline);
+    if (!pod) return undefined;
     try {
-      return await this.api.request('POST', paths.serviceProxy(ns, name, 'http', '/invoke'), { body, timeoutMs, headers });
+      return await this.sendAsItStarts(fn, pod, payload, options, deadline, sent);
+    } finally {
+      this.hold(pod, -1);
+    }
+  }
+
+  /** callAsItStarts's sending, to the pod it took. */
+  private async sendAsItStarts(
+    fn: FunctionWorkload,
+    pod: FunctionPod,
+    payload: unknown,
+    options: InvokeOptions,
+    deadline: number,
+    sent: (at: number) => void,
+  ): Promise<{ res: KubeResponse; sentAt: number } | undefined> {
+    const ns = this.namespaceOf(fn);
+    const body = JSON.stringify(payload);
+    const headers = callHeaders(options);
+    const direct = this.settings.invokeMode === 'direct';
+    const refusedUntil = Math.min(Date.now() + initLimitMs(fn), deadline - initLimitMs(fn));
+    this.logger.log(`Cold start: calling ${fn.id} at its pod ${pod.name} as it starts`);
+    for (;;) {
+      const timeoutMs = deadline - Date.now() + callTimeoutMs(fn);
+      const sentAt = Date.now();
+      sent(sentAt);
+      let res: KubeResponse | undefined;
+      try {
+        // Direct, on a connection of its own: the pod's address is its alone, and none is kept for it.
+        res = direct
+          ? await postJson(`http://${pod.address}:${RUNTIME_PORT}/invoke`, body, timeoutMs, headers, true)
+          : await this.postThroughProxy(paths.podProxy(ns, pod.name, RUNTIME_PORT, '/invoke'), body, timeoutMs, headers);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        // A call that may have reached the runtime is not sent again: it may have run.
+        if (!direct || (code !== 'ECONNREFUSED' && !NEVER_CONNECTED.has(code ?? ''))) throw error;
+        if (code !== 'ECONNREFUSED') return undefined;
+      }
+      if (res && !proxyReachedNoPod(res)) {
+        return res.headers[NOT_RUN_HEADER] !== undefined || proxyNeverReachedPod(res) ? undefined : { res, sentAt };
+      }
+      // Refused: its runtime doesn't listen yet.
+      if (Date.now() + STARTING_POD_RETRY_MS > refusedUntil) return undefined;
+      await sleep(STARTING_POD_RETRY_MS);
+      if (!this.stillStarting(fn, pod)) return undefined;
+    }
+  }
+
+  /**
+   * Waits for a pod that can take a cold start's call as it starts (callAsItStarts), and counts the call as its: of
+   * those starting, the one that holds the fewest of these calls, the first the view lists if several do, so that the
+   * calls of a burst at zero spread over the pods it starts. Undefined as soon as the view can't say, an instance is
+   * ready, the workload's pods all run an older protocol, every starting pod holds what its runtime takes at once, or
+   * the time left before `deadline` is less than the start-up limit, which the runtime may hold the call for. The pod
+   * is taken as it is chosen, so that two calls woken by one change to the view count each other.
+   */
+  private async takeStartingPod(fn: FunctionWorkload, deadline: number): Promise<FunctionPod | undefined> {
+    const view = this.view!;
+    const ns = this.namespaceOf(fn);
+    const name = workloadResourceName(fn);
+    const holdMs = initLimitMs(fn);
+    for (;;) {
+      if (!view.current || deadline - Date.now() < holdMs) return undefined;
+      const mark = view.mark(ns, name);
+      const pods = view.podsOf(ns, name).filter((pod) => !pod.stopping);
+      if (pods.some((pod) => pod.ready)) return undefined;
+      const starting = pods.filter((pod) => pod.address !== undefined && (pod.protocol ?? 0) >= EARLY_CALL_PROTOCOL);
+      if (starting.length > 0) {
+        const fewest = starting.reduce((chosen, pod) => (this.held(pod) < this.held(chosen) ? pod : chosen));
+        if (this.held(fewest) >= RUNTIME_CALLS_AT_ONCE) return undefined;
+        this.hold(fewest, 1);
+        return fewest;
+      }
+      if (pods.length > 0 && pods.every((pod) => (pod.protocol ?? 0) < EARLY_CALL_PROTOCOL)) return undefined;
+      await view.nextChange(ns, name, Math.min(deadline - holdMs - Date.now(), this.pollIntervalMs), { since: mark });
+    }
+  }
+
+  /** How many cold starts' calls sent to the pod as it started wait for its answer. */
+  private held(pod: FunctionPod): number {
+    return this.heldByPod.get(`${pod.namespace}/${pod.name}`) ?? 0;
+  }
+
+  /** Counts a call more, or less, as the pod's. */
+  private hold(pod: FunctionPod, change: 1 | -1): void {
+    const key = `${pod.namespace}/${pod.name}`;
+    const count = (this.heldByPod.get(key) ?? 0) + change;
+    if (count > 0) this.heldByPod.set(key, count);
+    else this.heldByPod.delete(key);
+  }
+
+  /** Whether the view still shows the pod, not told to stop: a call it refused may be tried on it again. */
+  private stillStarting(fn: FunctionWorkload, pod: FunctionPod): boolean {
+    const view = this.view!;
+    const now = view.current ? view.podsOf(this.namespaceOf(fn), workloadResourceName(fn)).find((other) => other.name === pod.name) : undefined;
+    return now !== undefined && !now.stopping;
+  }
+
+  /** The error of a load that failed, as the runtime answered it to a call it held: the same as the wait for a ready pod reads in its log. */
+  private loadFailure(res: KubeResponse): Error {
+    const failure = runtimeError((() => {
+      try {
+        return JSON.parse(res.body) as unknown;
+      } catch {
+        return undefined;
+      }
+    })());
+    return failure ? new FunctionLoadError(failure.errorType, failure.errorMessage) : new OrchestratorError(`The function failed to load: HTTP ${res.status}: ${res.body.slice(0, 300)}`);
+  }
+
+  /** Through the cluster API's proxy, to the function's Service or to one of its pods: development's path. */
+  private async postThroughProxy(path: string, body: string, timeoutMs: number, headers: Record<string, string>): Promise<KubeResponse> {
+    try {
+      return await this.api.request('POST', path, { body, timeoutMs, headers });
     } catch (error) {
       // Giving up waiting is the same timeout in both modes, so development records what production does.
       if (error instanceof KubeRequestTimeoutError) throw noResponseWithin(timeoutMs);
@@ -852,6 +1208,34 @@ function noResponseWithin(timeoutMs: number): FunctionTimeoutError {
 
 /** A header's value: its first, when it came twice. */
 const headerValue = (header: string | string[] | undefined): string | undefined => (Array.isArray(header) ? header[0] : header);
+
+/** What a call asks of the runtime beside its payload, in its headers. */
+function callHeaders({ requestId, traceId, logTail, clientContext }: InvokeOptions): Record<string, string> {
+  return {
+    // The runtime logs the call under this ID, and answers with it, so that its log, its record and its usage share it.
+    ...(requestId ? { [REQUEST_ID_HEADER]: requestId } : {}),
+    ...(traceId ? { [TRACE_ID_HEADER]: traceId } : {}),
+    ...(logTail ? { [LOG_TYPE_HEADER]: 'Tail' } : {}),
+    ...(clientContext !== undefined ? { [CLIENT_CONTEXT_HEADER]: clientContext } : {}),
+  };
+}
+
+/**
+ * How long the driver waits for a call's answer once its runtime has it: a call may wait for a free instance (the
+ * runtime then answers 429), then runs up to its timeout. The 2 s past that include the second the Node.js runtime may
+ * wait for the call's output (OUTPUT_WAIT_MS).
+ */
+function callTimeoutMs(fn: FunctionWorkload): number {
+  return maxQueueWaitMs(fn) + fn.timeout * 1000 + 2000;
+}
+
+/** The start an answer tells of: its runtime's, on the runtime's first answer and on that of a call held for its load, since protocol 4; none on any other. */
+function runtimeStartIn(headers: http.IncomingHttpHeaders): RuntimeStart | undefined {
+  const startedAt = measure(headers[STARTED_AT_HEADER]);
+  const bootMs = measure(headers[BOOT_MS_HEADER]);
+  const loadMs = measure(headers[LOAD_MS_HEADER]);
+  return startedAt !== undefined && bootMs !== undefined && loadMs !== undefined ? { startedAt, bootMs, loadMs } : undefined;
+}
 
 /** A number the runtime measured, from its answer's header: 0 is a measure; a missing or garbled header is none. */
 function measure(header: string | string[] | undefined): number | undefined {

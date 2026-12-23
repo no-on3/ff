@@ -15,9 +15,12 @@ import {
   OrchestratorError,
   initMsOf,
 } from '../orchestrator.errors';
-import { KubeApi, KubeRequestTimeoutError, KubeResponse, RequestOptions } from './kube-client';
+import { ColdStartStages } from './cold-start-stages';
+import { KubeApi, KubeApiError, KubeRequestTimeoutError, KubeResponse, RequestOptions } from './kube-client';
 import { KubernetesOrchestrator, isRolledOut, loadErrorIn } from './kubernetes.orchestrator';
+import { KubernetesSettings } from './kubernetes.settings';
 import { StoredLine, decodeCursor, pageQuery, tailQuery } from './log-store';
+import { FunctionPod, PodWatch } from './pod-view';
 import { BLOCKED_EGRESS_CIDRS, DATA_DB_CA_SECRET, INTERNET_PORTS, RUNTIME_PORT, TENANT_NETWORK_POLICY_NAME, TENANT_QUOTA_NAME } from './manifests';
 import { ANNOTATIONS, LABELS, functionResourceName, accountNamespace } from './naming';
 import { settings, tenant, workload } from './test-fixtures';
@@ -28,6 +31,14 @@ const rolledOut = (replicas: number) => ({
   spec: { replicas },
   status: { observedGeneration: 1, replicas, updatedReplicas: replicas, readyReplicas: replicas, availableReplicas: replicas },
 });
+
+/** A Deployment read at zero, at the version given. */
+const atZero = (resourceVersion: string) => ({ metadata: { name: 'd', generation: 1, resourceVersion }, spec: { replicas: 0 }, status: { readyReplicas: 0 } });
+/** A Deployment whose `replicas` instances are ready, at the version given. */
+const readyAt = (replicas: number, resourceVersion: string) => ({ ...rolledOut(replicas), metadata: { name: 'd', generation: 1, resourceVersion } });
+/** The API server's refusal of a write made on a version that is no longer the object's. */
+const conflict = () =>
+  new KubeApiError(409, 'Conflict', 'Operation cannot be fulfilled on deployments.apps "d": the object has been modified; please apply your changes to the latest version and try again');
 
 /** Where the log store's queries go through the API server (P-43). */
 const STORE_QUERY = '/api/v1/namespaces/ff-system/services/victoria-logs:9428/proxy/select/logsql/query?';
@@ -59,6 +70,14 @@ class FakeKubeApi implements KubeApi {
   deletedCollections: Array<{ path: string; selector: string }> = [];
   listed: Array<{ path: string; selector: string }> = [];
   scaled: number[] = [];
+  /** The version of the Deployment that each scale, and each apply of a Deployment, was made on, refused or not; undefined for none. */
+  scaledOn: Array<string | undefined> = [];
+  appliedOn: Array<string | undefined> = [];
+  /**
+   * What the next writes of a Deployment, a scale or an apply, do in its place: each throws what it returns, having
+   * changed what it will first, as the API server refuses a write made on a version that is no longer the object's.
+   */
+  refusals: Array<() => Error> = [];
   requests: Array<{ method: string; path: string; options?: RequestOptions }> = [];
   /** What request() answers next; an Error is thrown, as the client would. */
   responses: Array<KubeResponse | Error> = [];
@@ -72,6 +91,11 @@ class FakeKubeApi implements KubeApi {
   storeQueries: string[] = [];
 
   async apply<T>(path: string, manifest: object): Promise<T> {
+    if (path.includes('/deployments/')) {
+      this.appliedOn.push((manifest as any).metadata?.resourceVersion);
+      const refusal = this.refusals.shift();
+      if (refusal) throw refusal();
+    }
     this.applied.push({ path, manifest });
     return manifest as T;
   }
@@ -85,7 +109,10 @@ class FakeKubeApi implements KubeApi {
   async deleteCollection(path: string, selector: string): Promise<void> {
     this.deletedCollections.push({ path, selector });
   }
-  async scaleDeployment(namespace: string, name: string, replicas: number): Promise<void> {
+  async scaleDeployment(namespace: string, name: string, replicas: number, resourceVersion?: string): Promise<void> {
+    this.scaledOn.push(resourceVersion);
+    const refusal = this.refusals.shift();
+    if (refusal) throw refusal();
     this.scaled.push(replicas);
     // Pretend the rollout completes immediately.
     this.objects.set(`/apis/apps/v1/namespaces/${namespace}/deployments/${name}`, rolledOut(replicas));
@@ -123,6 +150,44 @@ class FakeKubeApi implements KubeApi {
   }
 }
 
+/** A view of the pods that a test changes by hand: `change` gives the workload its pods and wakes who waits. */
+class HandView implements PodWatch {
+  current = true;
+  /** How many pauses asked it for a change. */
+  waits = 0;
+  private pods: FunctionPod[] = [];
+  private changes = 0;
+  private readonly wakers = new Set<() => void>();
+
+  podsOf(): FunctionPod[] {
+    return this.pods;
+  }
+  mark(): number {
+    return this.changes;
+  }
+  change(pods: FunctionPod[]): void {
+    this.pods = pods;
+    this.changes += 1;
+    for (const wake of [...this.wakers]) wake();
+  }
+  nextChange(_namespace: string, _workload: string, ms: number, { since }: { since?: number } = {}): Promise<boolean> {
+    this.waits += 1;
+    if (since !== undefined && this.changes > since) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        this.wakers.delete(wake);
+        resolve(true);
+      };
+      const timer = setTimeout(() => {
+        this.wakers.delete(wake);
+        resolve(false);
+      }, ms);
+      this.wakers.add(wake);
+    });
+  }
+}
+
 describe('KubernetesOrchestrator', () => {
   const fn = workload();
   const ns = accountNamespace('ff-t-', fn.accountId);
@@ -133,7 +198,7 @@ describe('KubernetesOrchestrator', () => {
 
   beforeEach(() => {
     api = new FakeKubeApi();
-    orchestrator = new KubernetesOrchestrator(settings(), api, 5);
+    orchestrator = new KubernetesOrchestrator(settings(), api, { pollIntervalMs: 5 });
   });
 
   describe('deploy', () => {
@@ -214,7 +279,7 @@ describe('KubernetesOrchestrator', () => {
     const caPath = `/api/v1/namespaces/${ns}/secrets/${DATA_DB_CA_SECRET}`;
 
     it("writes the CA of the server's certificate into the tenant namespace before the Deployment, which mounts it", async () => {
-      orchestrator = new KubernetesOrchestrator(settings({ dataDbCa: pem }), api, 5);
+      orchestrator = new KubernetesOrchestrator(settings({ dataDbCa: pem }), api, { pollIntervalMs: 5 });
       await orchestrator.deploy(fn, tenant());
 
       expect(api.applied.map((a) => a.manifest.kind)).toEqual(['Namespace', 'ResourceQuota', 'LimitRange', 'NetworkPolicy', 'Secret', 'Service', 'Deployment']);
@@ -223,7 +288,7 @@ describe('KubernetesOrchestrator', () => {
     });
 
     it('writes it again with a plan or egress change, for the namespaces that exist', async () => {
-      orchestrator = new KubernetesOrchestrator(settings({ dataDbCa: pem }), api, 5);
+      orchestrator = new KubernetesOrchestrator(settings({ dataDbCa: pem }), api, { pollIntervalMs: 5 });
       api.objects.set(`/api/v1/namespaces/${ns}`, { metadata: { name: ns } });
       await orchestrator.applyTenantLimits(fn.accountId, tenant());
 
@@ -445,6 +510,28 @@ describe('KubernetesOrchestrator', () => {
       expect(api.requests).toHaveLength(1);
     });
 
+    it("writes the fresh key's template on the version the count was read at, and leaves a count raised meanwhile as it is, the key then due still", async () => {
+      keepApplied();
+      await orchestrator.deploy(withKey('AKFFOLD'), tenant());
+      const template = api.applied.at(-1)!.manifest;
+      api.objects.set(deploymentPath, { ...template, ...atZero('41'), spec: { ...template.spec, replicas: 0 } });
+      api.applied = [];
+      api.appliedOn = [];
+      // The burst scaler asked for two instances between the call's read and its write.
+      api.refusals.push(() => {
+        api.objects.set(deploymentPath, { ...template, ...readyAt(2, '42'), spec: { ...template.spec, replicas: 2 } });
+        return conflict();
+      });
+
+      await orchestrator.invoke(withKey('AKFFOLD'), {}, { start: async () => withKey('AKFFNEW') });
+
+      expect(api.appliedOn).toEqual(['41']);
+      expect(api.applied.map((a) => a.path)).toEqual([secretPath(1)]);
+      expect(api.scaled).toEqual([]);
+      expect(api.objects.get(deploymentPath).spec.replicas).toBe(2);
+      expect(api.requests).toHaveLength(1);
+    });
+
     it('scales $LATEST from zero as it is when its call has no fresh key to give', async () => {
       api.objects.set(deploymentPath, { ...rolledOut(0), status: { readyReplicas: 0 } });
 
@@ -564,7 +651,7 @@ describe('KubernetesOrchestrator', () => {
     });
 
     it("leaves $LATEST's Service as it was, and makes nothing of the version, when $LATEST can't roll out", async () => {
-      orchestrator = new KubernetesOrchestrator(settings({ readyTimeoutSeconds: 0.05 }), api, 5);
+      orchestrator = new KubernetesOrchestrator(settings({ readyTimeoutSeconds: 0.05 }), api, { pollIntervalMs: 5 });
       latestRunning(false, { ...rolledOut(1), metadata: { name, generation: 2 } });
 
       await expect(orchestrator.deployVersion(version())).rejects.toThrow('did not become ready');
@@ -636,6 +723,193 @@ describe('KubernetesOrchestrator', () => {
     });
   });
 
+  describe("waits that follow the view of the pods, the Deployment read again only when they change", () => {
+    /** A poll so long that a wait still at it would fail the test. */
+    const LONG_POLL_MS = 30_000;
+    const pod = (over: Partial<FunctionPod> = {}): FunctionPod => ({
+      namespace: ns,
+      name: 'pod-1',
+      workload: name,
+      phase: 'Running',
+      ready: true,
+      stopping: false,
+      seenAt: Date.now(),
+      ...over,
+    });
+    let view: HandView;
+    let watching: KubernetesOrchestrator;
+    beforeEach(() => {
+      view = new HandView();
+      watching = new KubernetesOrchestrator(settings(), api, { pollIntervalMs: LONG_POLL_MS, view });
+    });
+
+    it("ends a cold start's wait as the view sees a pod ready, before the Deployment counts it, and not for a pod told to stop", async () => {
+      view.change([pod({ name: 'old', stopping: true })]);
+      api.objects.set(deploymentPath, { ...rolledOut(1), status: { readyReplicas: 0 } });
+      setTimeout(() => view.change([pod({ name: 'old', stopping: true }), pod({ name: 'new', ready: false, phase: 'Pending' })]), 20);
+      setTimeout(() => view.change([pod({ name: 'new' })]), 60);
+      const started = Date.now();
+
+      await watching.invoke(fn, {});
+
+      expect(Date.now() - started).toBeGreaterThanOrEqual(50);
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect(api.requests).toHaveLength(1);
+    });
+
+    it('reads the Deployment again soon after its pods change, as its status follows them a moment later: a rollout ends then, not at the next poll', async () => {
+      api.objects.set(deploymentPath, { ...rolledOut(1), status: { ...rolledOut(1).status, updatedReplicas: 0 } });
+      setTimeout(() => view.change([pod()]), 20);
+      // No change to the pods comes after this one.
+      setTimeout(() => api.objects.set(deploymentPath, rolledOut(1)), 80);
+      const started = Date.now();
+
+      await watching.waitUntilReady(fn, 10_000);
+
+      expect(Date.now() - started).toBeLessThan(1000);
+    });
+
+    it("doesn't miss a change that comes while it reads the Deployment", async () => {
+      api.objects.set(deploymentPath, { ...rolledOut(1), status: { ...rolledOut(1).status, updatedReplicas: 0 } });
+      const get = api.get.bind(api);
+      let reads = 0;
+      api.get = async <T>(path: string): Promise<T | null> => {
+        const answer = await get<T>(path);
+        // The first read answers with the Deployment as it was; the rollout and its pods' change land meanwhile.
+        if (path === deploymentPath && ++reads === 1) {
+          api.objects.set(deploymentPath, rolledOut(1));
+          view.change([pod()]);
+        }
+        return answer;
+      };
+      const started = Date.now();
+
+      await watching.waitUntilReady(fn, 10_000);
+
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect(reads).toBe(2);
+    });
+
+    it("reads the Deployment at each poll while the view isn't current, as without one", async () => {
+      view.current = false;
+      const polling = new KubernetesOrchestrator(settings(), api, { pollIntervalMs: 5, view });
+      api.objects.set(deploymentPath, { ...rolledOut(1), status: { readyReplicas: 0 } });
+      setTimeout(() => api.objects.set(deploymentPath, rolledOut(1)), 20);
+
+      await polling.invoke(fn, {});
+
+      expect(view.waits).toBe(0);
+      expect(api.requests).toHaveLength(1);
+    });
+  });
+
+  describe("a cold start's stages, told once for the operator's metrics", () => {
+    let told: ColdStartStages[];
+    let view: HandView;
+    const counting = (options: { view?: HandView } = {}, timeouts = {}) =>
+      new KubernetesOrchestrator(settings(timeouts), api, { pollIntervalMs: 5, coldStartStages: (stages) => told.push(stages), ...options });
+    /** A pod of the function's whose container the view saw start `ms` from now, in whole milliseconds here. */
+    const startedIn = (ms: number, over: Partial<FunctionPod> = {}): FunctionPod => ({
+      namespace: ns,
+      name: 'pod-1',
+      workload: name,
+      phase: 'Running',
+      ready: true,
+      stopping: false,
+      startedAt: Date.now() + ms,
+      seenAt: Date.now(),
+      ...over,
+    });
+    beforeEach(() => {
+      told = [];
+      view = new HandView();
+    });
+
+    it('gives the driver its part, asked, and the pod its placing, from the container start the view saw; the runtime\'s stages unknown until it says them', async () => {
+      api.objects.set(deploymentPath, { ...rolledOut(0), status: { readyReplicas: 0 } });
+      view.change([startedIn(40)]);
+
+      await counting({ view }).invoke(fn, {});
+
+      expect(told).toHaveLength(1);
+      const [stages] = told;
+      expect([stages.asked! >= 0, stages.placed! > 0, stages.total! >= 0]).toEqual([true, true, true]);
+      expect([stages.booted, stages.loaded, stages.seen]).toEqual([undefined, undefined, undefined]);
+    });
+
+    it("takes the container's start, its boot and its load from the runtime's first answer, to the millisecond, before the view's whole second", async () => {
+      api.objects.set(deploymentPath, { ...rolledOut(0), status: { readyReplicas: 0 } });
+      // Its pod becomes ready a while after the scale, its runtime started between the two.
+      api.scaleDeployment = async (_namespace: string, _name: string, replicas: number) => {
+        api.scaled.push(replicas);
+      };
+      const startedAt = Date.now() + 60;
+      api.responses.push({ status: 200, headers: { 'x-ff-started-at': String(startedAt), 'x-ff-boot-ms': '30.50', 'x-ff-load-ms': '50.25', 'x-ff-queued-ms': '0.00' }, body: 'null' });
+      // The view saw its container start in a second of its own, well before the runtime's start.
+      const seen = startedIn(0, { startedAt: startedAt - 900, ready: false });
+      view.change([seen]);
+      setTimeout(() => view.change([{ ...seen, ready: true }]), 250);
+
+      await counting({ view }).invoke(fn, {});
+
+      const [stages] = told;
+      expect([stages.booted, stages.loaded]).toEqual([expect.closeTo(30.5, 2), expect.closeTo(50.25, 2)]);
+      // The driver's part and the placing end at the runtime's start, 60 ms after the call came, and the call is given
+      // once the pod is ready, after the load.
+      expect(stages.asked! + stages.placed!).toBeGreaterThan(30);
+      expect(stages.asked! + stages.placed!).toBeLessThanOrEqual(60);
+      expect(stages.seen).toBeGreaterThan(0);
+    });
+
+    it("leaves the boot and the load unknown when the answer tells of a start before the call's, or garbled, the container's start then the view's", async () => {
+      for (const headers of [
+        { 'x-ff-started-at': String(Date.now() - 5_000), 'x-ff-boot-ms': '30.50', 'x-ff-load-ms': '50.25' },
+        { 'x-ff-started-at': String(Date.now()), 'x-ff-boot-ms': 'soon', 'x-ff-load-ms': '50.25' },
+      ]) {
+        api.objects.set(deploymentPath, { ...rolledOut(0), status: { readyReplicas: 0 } });
+        api.responses.push({ status: 200, headers, body: 'null' });
+        view.change([startedIn(40)]);
+        await counting({ view }).invoke(fn, {});
+      }
+
+      expect(told.map((stages) => [stages.placed !== undefined, stages.booted, stages.loaded])).toEqual([
+        [true, undefined, undefined],
+        [true, undefined, undefined],
+      ]);
+    });
+
+    it("takes the container start of the pod started for the call, not of one started before it, as one told to stop; none without a view", async () => {
+      api.objects.set(deploymentPath, { ...rolledOut(0), status: { readyReplicas: 0 } });
+      // The stand-in's scale makes the Deployment ready at once.
+      view.change([startedIn(-60_000, { name: 'old', stopping: true, ready: false }), startedIn(40, { name: 'new' })]);
+      await counting({ view }).invoke(fn, {});
+      api.objects.set(deploymentPath, { ...rolledOut(0), status: { readyReplicas: 0 } });
+      await counting().invoke(fn, {});
+
+      expect(told.map((stages) => [stages.asked !== undefined, stages.placed !== undefined])).toEqual([
+        [true, true],
+        [true, false],
+      ]);
+    });
+
+    it('tells the stages a cold start reached when it fails, and nothing for a warm call', async () => {
+      api.objects.set(deploymentPath, { ...rolledOut(0), status: { readyReplicas: 0 } });
+      // Its pod starts and never becomes ready.
+      api.scaleDeployment = async (_namespace: string, _name: string, replicas: number) => {
+        api.scaled.push(replicas);
+      };
+      api.storeRows = [];
+      view.change([startedIn(10, { ready: false })]);
+
+      await expect(counting({ view }, { readyTimeoutSeconds: 0.05 }).invoke(fn, {})).rejects.toBeInstanceOf(OrchestratorError);
+      api.objects.set(deploymentPath, rolledOut(1));
+      await counting({ view }).invoke(fn, {});
+
+      expect(told).toHaveLength(1);
+      expect([told[0].asked !== undefined, told[0].placed !== undefined, told[0].total]).toEqual([true, true, undefined]);
+    });
+  });
+
   describe('waitUntilReady', () => {
     it('resolves once the rollout is complete', async () => {
       api.objects.set(deploymentPath, rolledOut(1));
@@ -650,7 +924,7 @@ describe('KubernetesOrchestrator', () => {
         status: { phase },
       });
       /** An orchestrator that takes a pod told to stop as answering for `stopAnsweringMs` from when it sees it told. */
-      const stoppingIn = (stopAnsweringMs: number) => new KubernetesOrchestrator(settings(), api, 5, 3000, 5000, stopAnsweringMs);
+      const stoppingIn = (stopAnsweringMs: number) => new KubernetesOrchestrator(settings(), api, { pollIntervalMs: 5, stopAnsweringMs });
 
       it('waits until one told to stop no longer answers: a call after an update runs what it made', async () => {
         orchestrator = stoppingIn(200);
@@ -775,7 +1049,7 @@ describe('KubernetesOrchestrator', () => {
       });
 
       it('fails as soon as the log store has the load error, long before the timeout', async () => {
-        orchestrator = new KubernetesOrchestrator(settings(), api, 5, 20);
+        orchestrator = new KubernetesOrchestrator(settings(), api, { pollIntervalMs: 5, loadCheckIntervalMs: 20 });
         api.objects.set(deploymentPath, rollingOut('v2'));
         api.lists.set(podsPath, [runningPod('fn-v2', '2026-10-21T00:00:01Z', 'v2')]);
 
@@ -789,7 +1063,7 @@ describe('KubernetesOrchestrator', () => {
       });
 
       it("keeps waiting when only pods of another version logged one, as a rollback's wait must", async () => {
-        orchestrator = new KubernetesOrchestrator(settings(), api, 5, 5);
+        orchestrator = new KubernetesOrchestrator(settings(), api, { pollIntervalMs: 5, loadCheckIntervalMs: 5 });
         // Rolling back to v1: the failed v2 pod, and one with v1's code on another runtime, are newer than v1's.
         api.objects.set(deploymentPath, rollingOut('v1'));
         api.lists.set(podsPath, [
@@ -808,7 +1082,7 @@ describe('KubernetesOrchestrator', () => {
       it("doesn't warn at every look while the log store can't answer: once, at the deadline", async () => {
         const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
         try {
-          orchestrator = new KubernetesOrchestrator(settings(), api, 5, 5);
+          orchestrator = new KubernetesOrchestrator(settings(), api, { pollIntervalMs: 5, loadCheckIntervalMs: 5 });
           api.objects.set(deploymentPath, rollingOut('v2'));
           api.lists.set(podsPath, [runningPod('fn-v2', '2026-10-21T00:00:01Z', 'v2')]);
           api.storeRows = new Error('connect ECONNREFUSED');
@@ -830,7 +1104,7 @@ describe('KubernetesOrchestrator', () => {
     /** A direct call's address: the function's Service. */
     const serviceUrl = `http://${name}.${ns}.svc:${RUNTIME_PORT}/invoke`;
     /** An orchestrator that calls functions' Services directly, as production does, trying a refused call again for `refusedRetryMs`. */
-    const directly = (refusedRetryMs = 5000) => new KubernetesOrchestrator(settings({ invokeMode: 'direct' }), api, 5, 3000, refusedRetryMs);
+    const directly = (refusedRetryMs = 5000) => new KubernetesOrchestrator(settings({ invokeMode: 'direct' }), api, { pollIntervalMs: 5, refusedRetryMs });
 
     /** A local server standing in for a function's pod: `answer` gets each request once its body is read. */
     const podAnswering = async (answer: (req: http.IncomingMessage, res: http.ServerResponse, body: string) => void) => {
@@ -873,6 +1147,234 @@ describe('KubernetesOrchestrator', () => {
       res.end('"answered"');
     };
 
+    describe("a cold start's call sent to its pod as it starts, its runtime on protocol 4", () => {
+      let view: HandView;
+      let told: ColdStartStages[];
+      const podPath = (pod: string) => `/api/v1/namespaces/${ns}/pods/${pod}:${RUNTIME_PORT}/proxy/invoke`;
+      const servicePath = `/api/v1/namespaces/${ns}/services/${name}:http/proxy/invoke`;
+      /** A pod of the function's that the view shows starting: its address, and its runtime's protocol from its label. */
+      const starting = (over: Partial<FunctionPod> = {}): FunctionPod => ({
+        namespace: ns,
+        name: 'pod-1',
+        workload: name,
+        phase: 'Running',
+        address: '10.42.0.9',
+        protocol: 4,
+        ready: false,
+        stopping: false,
+        seenAt: Date.now(),
+        ...over,
+      });
+      /** A driver whose wait for an instance leaves room for the start-up limit, 10 s, which the runtime may hold the call for. */
+      const early = (over: Partial<KubernetesSettings> = {}) =>
+        new KubernetesOrchestrator(settings({ readyTimeoutSeconds: 30, ...over }), api, { pollIntervalMs: 5, view, coldStartStages: (stages) => told.push(stages) });
+      /** The API server's answer, through a pod's proxy, while the pod's runtime doesn't listen yet. */
+      const refusedByPod: KubeResponse = {
+        status: 503,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'Status',
+          apiVersion: 'v1',
+          metadata: {},
+          status: 'Failure',
+          message: 'error trying to reach service: dial tcp 10.42.0.9:8080: connect: connection refused',
+          reason: 'ServiceUnavailable',
+          code: 503,
+        }),
+      };
+      // At zero; the stand-in's scale makes its Deployment ready at once, which the wait for a ready instance would see.
+      const fromZero = () => api.objects.set(deploymentPath, atZero('1'));
+      const paths = () => api.requests.map((request) => request.path);
+      beforeEach(() => {
+        view = new HandView();
+        told = [];
+        fromZero();
+      });
+
+      it("sends it to the pod as soon as the view shows the pod's address, before the pod is ready, and takes the runtime's answer", async () => {
+        view.change([starting()]);
+        const startedAt = Date.now() + 100;
+        api.responses.push({
+          status: 200,
+          headers: { 'x-ff-started-at': String(startedAt), 'x-ff-boot-ms': '20.00', 'x-ff-load-ms': '300.00', 'x-ff-queued-ms': '0.00', 'x-ff-duration-ms': '1.5' },
+          body: '{"hello":"world"}',
+        });
+
+        const result = await early().invoke(fn, {});
+
+        expect(paths()).toEqual([podPath('pod-1')]);
+        expect([result.output, result.durationMs]).toEqual([{ hello: 'world' }, 1.5]);
+        // It waited until the code had loaded, as the runtime says: 320 ms after its process started, itself 100 ms on.
+        expect(result.initMs).toBeGreaterThanOrEqual(320);
+        expect(result.initMs).toBeLessThan(1000);
+        // The runtime held the call for the load: the function was given it as the code had loaded.
+        const [stages] = told;
+        expect([stages.booted, stages.loaded, stages.seen]).toEqual([20, 300, 0]);
+      });
+
+      it("tries a refused connection again every 50 ms until its runtime listens, refused as Kubernetes says it or as k3s's tunnel to the node does", async () => {
+        view.change([starting()]);
+        const refusedThroughTunnel: KubeResponse = {
+          ...refusedByPod,
+          body: refusedByPod.body.replace('dial tcp 10.42.0.9:8080: connect: connection refused', 'proxy error from 127.0.0.1:6443 while dialing 10.42.0.9:8080, code 502: 502 Bad Gateway'),
+        };
+        expect(refusedThroughTunnel.body).toContain('while dialing');
+        api.responses.push(refusedByPod, refusedThroughTunnel, { status: 200, headers: {}, body: '"answered"' });
+
+        const started = Date.now();
+        const result = await early().invoke(fn, {});
+
+        expect(result.output).toBe('answered');
+        expect(paths()).toEqual([podPath('pod-1'), podPath('pod-1'), podPath('pod-1')]);
+        expect(Date.now() - started).toBeGreaterThanOrEqual(100);
+      });
+
+      it("answers at once with the load's error when the code fails to load, as the wait for a ready pod reads it in the log; a function's own error is its own", async () => {
+        view.change([starting()]);
+        const failure = (headers: Record<string, string>): KubeResponse => ({
+          status: 500,
+          headers: { 'x-ff-function-error': 'Unhandled', 'x-ff-queued-ms': '0.00', ...headers },
+          body: JSON.stringify({ errorType: 'Runtime.ImportModuleError', errorMessage: "Cannot find module 'missing'" }),
+        });
+        api.responses.push(failure({ 'x-ff-load-failed': 'true' }));
+
+        const loadError = await early().invoke(fn, {}).catch((error) => error);
+        fromZero();
+        view.change([starting({ name: 'pod-2' })]);
+        api.responses.push(failure({}));
+        const ownError = await early().invoke(fn, {}).catch((error) => error);
+
+        expect(loadError).toBeInstanceOf(FunctionLoadError);
+        expect([loadError.errorType, loadError.message, initMsOf(loadError)! >= 0]).toEqual(['Runtime.ImportModuleError', "Cannot find module 'missing'", true]);
+        expect(ownError).toBeInstanceOf(FunctionRuntimeError);
+        expect(ownError).not.toBeInstanceOf(FunctionLoadError);
+        // Neither waited for the log store to say it.
+        expect(api.storeQueries).toEqual([]);
+        expect(paths()).toEqual([podPath('pod-1'), podPath('pod-2')]);
+      });
+
+      it('leaves a call the pod never got to the wait for a ready instance, then sends it through the Service: the pod gone, its runtime refusing it as it stops, or the pod out of reach', async () => {
+        const gone: KubeResponse = {
+          status: 404,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ kind: 'Status', apiVersion: 'v1', metadata: {}, status: 'Failure', message: 'pods "pod-1" not found', reason: 'NotFound', code: 404 }),
+        };
+        const stopping: KubeResponse = { status: 503, headers: { 'x-ff-not-run': 'shutting-down' }, body: '{"errorType":"ServiceUnavailableException","errorMessage":"Runtime is shutting down"}' };
+        const outOfReach: KubeResponse = {
+          ...refusedByPod,
+          body: refusedByPod.body.replace('connect: connection refused', 'connect: no route to host'),
+        };
+        for (const answer of [gone, stopping, outOfReach]) {
+          fromZero();
+          view.change([starting()]);
+          api.requests = [];
+          api.responses.push(answer, { status: 200, headers: {}, body: '"answered"' });
+
+          const result = await early().invoke(fn, {});
+
+          expect(result.output).toBe('answered');
+          expect(paths()).toEqual([podPath('pod-1'), servicePath]);
+        }
+      });
+
+      it('stops trying a pod that refuses once the view says it went, and waits for a ready instance', async () => {
+        view.change([starting()]);
+        api.responses.push(refusedByPod);
+        setTimeout(() => view.change([]), 20);
+
+        await early().invoke(fn, {});
+
+        expect(paths()).toEqual([podPath('pod-1'), servicePath]);
+      });
+
+      it('waits for a ready pod as before when its runtime is on protocol 3 or says none, with the early call off, or with less than the start-up limit left of the wait', async () => {
+        const cases: Array<[Partial<FunctionPod>, Partial<KubernetesSettings>]> = [
+          [{ protocol: 3 }, {}],
+          [{ protocol: undefined }, {}],
+          [{}, { earlyCall: false }],
+          [{}, { readyTimeoutSeconds: 5 }],
+        ];
+        for (const [pod, over] of cases) {
+          fromZero();
+          view.change([starting(pod)]);
+          api.requests = [];
+
+          await early(over).invoke(fn, {});
+
+          expect(paths()).toEqual([servicePath]);
+        }
+      });
+
+      /** Calls to the starting pods that wait for their answer, as a runtime holds them for its load, each answered when told. */
+      const holding = () => {
+        const held: Array<{ path: string; answer: () => void }> = [];
+        jest.spyOn(api, 'request').mockImplementation(
+          (_method: string, path: string) => new Promise<KubeResponse>((resolve) => held.push({ path, answer: () => resolve({ status: 200, headers: {}, body: '"answered"' }) })),
+        );
+        // Kept at zero, as Kubernetes leaves it until a pod is ready: each call of the burst finds no instance ready.
+        jest.spyOn(api, 'scaleDeployment').mockResolvedValue(undefined);
+        const sentToPods = async (count: number) => {
+          for (let tries = 0; held.length < count && tries < 200; tries++) await new Promise((resolve) => setTimeout(resolve, 5));
+          return held.map((call) => call.path);
+        };
+        return { held, sentToPods };
+      };
+
+      it('spreads the calls of a burst at zero over the pods it starts, each to the one that holds the fewest, and counts a call done once answered', async () => {
+        view.change([starting({ name: 'pod-1' }), starting({ name: 'pod-2', address: '10.42.0.10' })]);
+        const { held, sentToPods } = holding();
+        const driver = early();
+
+        const burst = [driver.invoke(fn, {}), driver.invoke(fn, {}), driver.invoke(fn, {})];
+
+        expect(await sentToPods(3)).toEqual([podPath('pod-1'), podPath('pod-2'), podPath('pod-1')]);
+        // pod-1's two calls answered: it holds none, pod-2 one, and the next call goes to pod-1.
+        held[0].answer();
+        held[2].answer();
+        await Promise.all([burst[0], burst[2]]);
+        const next = driver.invoke(fn, {});
+        expect(await sentToPods(4)).toEqual([podPath('pod-1'), podPath('pod-2'), podPath('pod-1'), podPath('pod-1')]);
+        for (const call of held) call.answer();
+        expect((await Promise.all([...burst, next])).map((result) => result.output)).toEqual(['answered', 'answered', 'answered', 'answered']);
+      });
+
+      it('sends no more to a starting pod than its runtime takes at once, one held and 32 behind it: the next waits for a ready pod', async () => {
+        view.change([starting()]);
+        const { held, sentToPods } = holding();
+        const driver = early();
+
+        const taken = Array.from({ length: 33 }, () => driver.invoke(fn, {}));
+        expect(new Set(await sentToPods(33))).toEqual(new Set([podPath('pod-1')]));
+        const beyond = driver.invoke(fn, {});
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(held).toHaveLength(33);
+        // Once the pod is ready, the call goes through the Service.
+        api.objects.set(deploymentPath, rolledOut(1));
+        view.change([starting({ ready: true })]);
+
+        expect(await sentToPods(34)).toHaveLength(34);
+        expect(held[33].path).toBe(servicePath);
+        for (const call of held) call.answer();
+        await Promise.all([...taken, beyond]);
+      });
+
+      it("calls the pod at its address in the cluster, production's way, a refused connection tried again", async () => {
+        view.change([starting()]);
+        const pod = await podAnswering((_req, res) => answered(res));
+        const refusing = await refusingPort();
+        const calls = sendDirectCallsTo((attempt) => (attempt === 1 ? refusing : pod.port));
+        try {
+          const result = await early({ invokeMode: 'direct' }).invoke(fn, {});
+
+          expect(result.output).toBe('answered');
+          expect(calls.urls).toEqual([`http://10.42.0.9:${RUNTIME_PORT}/invoke`, `http://10.42.0.9:${RUNTIME_PORT}/invoke`]);
+        } finally {
+          calls.restore();
+          await pod.close();
+        }
+      });
+    });
+
     it('posts the payload through the API server proxy and maps the runtime headers', async () => {
       api.objects.set(deploymentPath, rolledOut(1));
       api.responses.push({
@@ -900,6 +1402,65 @@ describe('KubernetesOrchestrator', () => {
 
       expect(api.scaled).toEqual([1]);
       expect(api.requests).toHaveLength(1);
+    });
+
+    it('raises a function from zero by a write made on the version its count was read at', async () => {
+      api.objects.set(deploymentPath, atZero('41'));
+
+      await orchestrator.invoke(fn, {});
+
+      expect(api.scaledOn).toEqual(['41']);
+      expect(api.scaled).toEqual([1]);
+      expect(api.requests).toHaveLength(1);
+    });
+
+    it('leaves instances asked for between its read and its write as they are, and waits for them: the refusal read again', async () => {
+      api.objects.set(deploymentPath, atZero('41'));
+      // The burst scaler, or another call's cold start, asked for three meanwhile.
+      api.refusals.push(() => {
+        api.objects.set(deploymentPath, readyAt(3, '42'));
+        return conflict();
+      });
+
+      await orchestrator.invoke(fn, {});
+
+      expect(api.scaledOn).toEqual(['41']);
+      expect(api.scaled).toEqual([]);
+      expect(api.objects.get(deploymentPath).spec.replicas).toBe(3);
+      expect(api.requests).toHaveLength(1);
+    });
+
+    it("raises it from the new read when another of the Deployment's fields changed, its count still at zero", async () => {
+      api.objects.set(deploymentPath, atZero('41'));
+      api.refusals.push(() => {
+        api.objects.set(deploymentPath, atZero('42'));
+        return conflict();
+      });
+
+      await orchestrator.invoke(fn, {});
+
+      expect(api.scaledOn).toEqual(['41', '42']);
+      expect(api.scaled).toEqual([1]);
+      expect(api.requests).toHaveLength(1);
+    });
+
+    it.each([
+      ['a refusal for another reason, at once', [() => new KubeApiError(403, 'Forbidden', 'deployments.apps "d" is forbidden: the account is suspended')], ['41'], 'the account is suspended'],
+      [
+        'three refusals in a row, its count at zero after each',
+        ['42', '43', '44'].map((version) => () => (api.objects.set(deploymentPath, atZero(version)), conflict())),
+        ['41', '42', '43'],
+        'the object has been modified',
+      ],
+    ])('fails the cold start with %s', async (_case, refusals, versions, message) => {
+      api.objects.set(deploymentPath, atZero('41'));
+      api.refusals.push(...refusals);
+
+      await expect(orchestrator.invoke(fn, {})).rejects.toThrow(message);
+
+      expect(api.scaledOn).toEqual(versions);
+      expect(api.scaled).toEqual([]);
+      expect(api.requests).toHaveLength(0);
     });
 
     it('waits for instances already starting, without scaling them back to one', async () => {
@@ -930,7 +1491,8 @@ describe('KubernetesOrchestrator', () => {
     it.each([
       [504, { errorType: 'Sandbox.Timedout', errorMessage: 'Task timed out after 10.00 seconds' }, { 'x-ff-function-error': 'Unhandled' }, FunctionTimeoutError],
       [500, { errorType: 'TypeError', errorMessage: 'bad input' }, { 'x-ff-function-error': 'Unhandled' }, FunctionRuntimeError],
-      [503, { kind: 'Status', message: 'no endpoints available for service' }, {}, OrchestratorError],
+      // The API server's proxy lost the connection once the call was sent: the call may have run, so it isn't tried again.
+      [503, { kind: 'Status', message: 'error trying to reach service: read tcp 10.42.0.9:8080: read: connection reset by peer' }, {}, OrchestratorError],
       // The runtime's 429: its queue is full, or no instance was free within one timeout.
       [429, { errorType: 'TooManyRequestsException', errorMessage: 'Rate exceeded: no instance was free within 10.00 seconds' }, {}, FunctionThrottledError],
     ])('maps HTTP %i to the right error type', async (status, body, headers, errorClass) => {
@@ -1094,7 +1656,7 @@ describe('KubernetesOrchestrator', () => {
       });
 
       it('marks a cold start that never became ready with how long it waited, and never calls the function', async () => {
-        const impatient = new KubernetesOrchestrator(settings({ readyTimeoutSeconds: 0.05 }), api, 5);
+        const impatient = new KubernetesOrchestrator(settings({ readyTimeoutSeconds: 0.05 }), api, { pollIntervalMs: 5 });
         api.objects.set(deploymentPath, { ...rolledOut(2), status: { readyReplicas: 0 } }); // stays so
 
         const error = await impatient.invoke(fn, {}).catch((failure: unknown) => failure);
@@ -1132,8 +1694,8 @@ describe('KubernetesOrchestrator', () => {
           const started = Date.now();
 
           await expect(directly(1000).invoke(fn, {}, { requestId: 'inv-4' })).rejects.toMatchObject({ code: 'ECONNREFUSED' });
-          // At 0, 100, 300 and 700 ms, the next wait ending past the second given; three when the machine is slow.
-          expect([calls.urls.length >= 3 && calls.urls.length <= 4, Date.now() - started < 1000]).toEqual([true, true]);
+          // At 0, 25, 75, 175, 375 and 775 ms, the next wait ending past the second given; five when the machine is slow.
+          expect([calls.urls.length >= 5 && calls.urls.length <= 6, Date.now() - started < 1000]).toEqual([true, true]);
         } finally {
           calls.restore();
         }
@@ -1205,6 +1767,13 @@ describe('KubernetesOrchestrator', () => {
         }
       });
 
+      /** The API server's own answers of 503, as its proxy gives them. */
+      const proxyAnswer = (message: string): KubeResponse => ({
+        status: 503,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: 'Status', apiVersion: 'v1', metadata: {}, status: 'Failure', message, reason: 'ServiceUnavailable', code: 503 }),
+      });
+
       it('tries again a proxied call refused as never run, and no other answer of 503', async () => {
         api.objects.set(deploymentPath, rolledOut(1));
         const runtimeStopping = {
@@ -1212,8 +1781,8 @@ describe('KubernetesOrchestrator', () => {
           headers: { 'x-ff-not-run': 'shutting-down' },
           body: '{"errorType":"ServiceUnavailableException","errorMessage":"Runtime is shutting down"}',
         };
-        const noEndpoints = { status: 503, headers: {}, body: '{"kind":"Status","message":"no endpoints available for service"}' };
-        api.responses.push(runtimeStopping, { status: 200, headers: {}, body: '"answered"' }, noEndpoints);
+        const broken = proxyAnswer('error trying to reach service: read tcp 10.42.0.9:8080: read: connection reset by peer');
+        api.responses.push(runtimeStopping, { status: 200, headers: {}, body: '"answered"' }, broken);
 
         const result = await orchestrator.invoke(fn, {});
         const failure = await orchestrator.invoke(fn, {}).catch((error: unknown) => error);
@@ -1221,6 +1790,57 @@ describe('KubernetesOrchestrator', () => {
         expect(result.output).toBe('answered');
         expect(failure).toBeInstanceOf(OrchestratorError);
         expect(api.requests).toHaveLength(3);
+      });
+
+      it("tries again a proxied call that reached no pod: none behind the Service yet, as just after one became ready, or its connection refused, which k3s's tunnel to the node says as its own 502", async () => {
+        api.objects.set(deploymentPath, rolledOut(1));
+        api.responses.push(
+          proxyAnswer('no endpoints available for service "fn-1"'),
+          proxyAnswer('error trying to reach service: dial tcp 10.42.0.9:8080: connect: connection refused'),
+          proxyAnswer('error trying to reach service: proxy error from 127.0.0.1:6443 while dialing 10.42.0.9:8080, code 502: 502 Bad Gateway'),
+          { status: 200, headers: {}, body: '"answered"' },
+        );
+
+        const result = await orchestrator.invoke(fn, {});
+
+        expect(result.output).toBe('answered');
+        expect(api.requests).toHaveLength(4);
+      });
+
+      it('tries a call that reached no pod again soon, then later each time: 25 ms, then twice as long', async () => {
+        api.objects.set(deploymentPath, rolledOut(1));
+        const noEndpoints = proxyAnswer('no endpoints available for service "fn-1"');
+        api.responses.push(noEndpoints, noEndpoints, { status: 200, headers: {}, body: '"answered"' });
+        const at: number[] = [];
+        const send = api.request.bind(api);
+        jest.spyOn(api, 'request').mockImplementation((method: string, path: string, options?: RequestOptions) => {
+          at.push(Date.now());
+          return send(method, path, options);
+        });
+
+        await orchestrator.invoke(fn, {});
+
+        const [first, second] = [at[1] - at[0], at[2] - at[1]];
+        expect(first).toBeGreaterThanOrEqual(24);
+        expect(first).toBeLessThan(90);
+        expect(second).toBeGreaterThanOrEqual(49);
+      });
+
+      it("doesn't take a direct call's 503 without the runtime's mark for the proxy's: a direct call has no proxy", async () => {
+        const pod = await podAnswering((_req, res) => {
+          res.writeHead(503, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ kind: 'Status', message: 'no endpoints available for service "fn-1"' }));
+        });
+        const calls = sendDirectCallsTo(() => pod.port);
+        try {
+          api.objects.set(deploymentPath, rolledOut(1));
+
+          await expect(directly().invoke(fn, {})).rejects.toBeInstanceOf(OrchestratorError);
+          expect(calls.urls).toHaveLength(1);
+        } finally {
+          calls.restore();
+          await pod.close();
+        }
       });
     });
   });
@@ -1287,7 +1907,7 @@ describe('KubernetesOrchestrator', () => {
     const asked = () => api.requests.map(({ method, path, options }) => [method, path.replace(STORE, ''), Object.fromEntries(new URLSearchParams(options?.body ?? ''))]);
 
     beforeEach(() => {
-      orchestrator = new KubernetesOrchestrator(settings({ logStoreDeleteKeyFile: keyFile('the-key\n') }), api, 5);
+      orchestrator = new KubernetesOrchestrator(settings({ logStoreDeleteKeyFile: keyFile('the-key\n') }), api, { pollIntervalMs: 5 });
       api.storeRows = [];
     });
 
@@ -1315,7 +1935,7 @@ describe('KubernetesOrchestrator', () => {
 
     it('reads the key again each time, so that a new one needs no restart', async () => {
       const file = keyFile('first');
-      orchestrator = new KubernetesOrchestrator(settings({ logStoreDeleteKeyFile: file }), api, 5);
+      orchestrator = new KubernetesOrchestrator(settings({ logStoreDeleteKeyFile: file }), api, { pollIntervalMs: 5 });
       api.responses = [ok([]), ok({ task_id: 't-1' }), ok([])];
       await orchestrator.deleteLogs(fn.accountId);
       writeFileSync(file, 'second');
@@ -1338,8 +1958,8 @@ describe('KubernetesOrchestrator', () => {
     });
 
     it("fails, naming the file, when the key can't be read or is empty, and then asks the store nothing", async () => {
-      const missing = new KubernetesOrchestrator(settings({ logStoreDeleteKeyFile: '/nonexistent/key' }), api, 5);
-      const empty = new KubernetesOrchestrator(settings({ logStoreDeleteKeyFile: keyFile(' \n') }), api, 5);
+      const missing = new KubernetesOrchestrator(settings({ logStoreDeleteKeyFile: '/nonexistent/key' }), api, { pollIntervalMs: 5 });
+      const empty = new KubernetesOrchestrator(settings({ logStoreDeleteKeyFile: keyFile(' \n') }), api, { pollIntervalMs: 5 });
 
       await expect(missing.deleteLogs(fn.accountId)).rejects.toThrow(/^The log store's delete key can't be read from \/nonexistent\/key: .*ENOENT/);
       await expect(empty.deleteLogs(fn.accountId)).rejects.toThrow(/^The log store's delete key file .* is empty$/);

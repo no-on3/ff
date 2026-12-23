@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Verifies the ff-controller identity on the dev cluster:
 #   1. RBAC grants exactly what the backend needs (kubectl auth can-i, both ways);
-#   2. the production manifests (deploy/k8s/base) grant no Service proxy: the
+#   2. the production manifests (deploy/k8s/base) grant no Service or pod proxy: the
 #      dev overlay's binding is removed for those checks, then restored;
 #   3. the ff-controller-scope admission policy confines writes and proxy calls
 #      to managed ff-t-* namespaces (real requests made with the minted token).
@@ -59,6 +59,7 @@ check "patch deployments/scale" yes "$(can patch deployments --subresource=scale
 check "deletecollection configmaps" yes "$(can deletecollection configmaps -n ff-t-x)"
 check "create networkpolicies" yes "$(can create networkpolicies.networking.k8s.io -n ff-t-x)"
 check "create services/proxy (dev overlay: the invoke path outside the cluster)" yes "$(can create services --subresource=proxy -n ff-t-x)"
+check "create pods/proxy (dev overlay: a call to a pod still starting, which no Service lists)" yes "$(can create pods --subresource=proxy -n ff-t-x)"
 check "list deployments in every namespace at once (capacity samples)" yes "$(can list deployments.apps --all-namespaces)"
 check "create namespaces" yes "$(can create namespaces)"
 check "create, patch and delete secrets in a tenant namespace: functions' environments" "yes yes yes" \
@@ -78,13 +79,15 @@ check "impersonate users" no "$(can impersonate users)"
 check "get pods/log: logs and diagnostics read the log store (P-43)" no "$(can get pods --subresource=log -n ff-t-x)"
 
 echo "Production manifests (deploy/k8s/base, without the dev overlay's binding):"
-check "the base ClusterRole lists no services/proxy" 0 \
-  "$(kubectl kustomize "$FF_REPO_ROOT/deploy/k8s/base" | awk '/^kind: ClusterRole$/ { role = 1 } /^---/ { role = 0 } role' | grep -c 'services/proxy')"
+check "the base ClusterRole lists no services/proxy or pods/proxy" 0 \
+  "$(kubectl kustomize "$FF_REPO_ROOT/deploy/k8s/base" | awk '/^kind: ClusterRole$/ { role = 1 } /^---/ { role = 0 } role' | grep -c -E 'services/proxy|pods/proxy')"
 kubectl delete clusterrolebinding ff-controller-dev-proxy >/dev/null
 check "no Service proxy in a tenant namespace" no "$(can_until no create services --subresource=proxy -n ff-t-x)"
 check "no Service proxy anywhere else" no "$(can_until no get services --subresource=proxy -n default)"
+check "no pod proxy in a tenant namespace" no "$(can_until no create pods --subresource=proxy -n ff-t-x)"
 kubectl apply -k "$FF_REPO_ROOT/deploy/k8s/dev" >/dev/null
 check "the dev overlay grants it again" yes "$(can_until yes create services --subresource=proxy -n ff-t-x)"
+check "and a pod's proxy" yes "$(can_until yes create pods --subresource=proxy -n ff-t-x)"
 
 echo "Admission policy (requests with the minted token):"
 check "configmap in 'default' is denied" denied \
@@ -122,6 +125,11 @@ check "proxy to the log store by another port is denied" denied \
   "$(outcome as_sa get --raw /api/v1/namespaces/ff-system/services/victoria-logs:9429/proxy/health)"
 check "proxy to another Service in ff-system is denied" denied \
   "$(outcome as_sa get --raw /api/v1/namespaces/ff-system/services/kube-dns:9428/proxy/health)"
+# A pod's proxy is looked up after admission: a pod that isn't there fails further on, past the policy or not.
+check "proxy to a pod in the managed namespace passes the policy" "passed the policy" \
+  "$(policy as_sa get --raw /api/v1/namespaces/ff-t-rbactest/pods/no-such-pod:8080/proxy/)"
+check "proxy to a pod outside the tenant namespaces is denied" denied \
+  "$(outcome as_sa get --raw /api/v1/namespaces/kube-system/pods/no-such-pod:8080/proxy/)"
 check "deleting the managed namespace is allowed" allowed \
   "$(outcome as_sa delete namespace ff-t-rbactest --wait=false)"
 check "users other than ff-controller are unaffected" allowed \

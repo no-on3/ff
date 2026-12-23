@@ -39,7 +39,7 @@ case "$repository" in '' | *[!a-z0-9._/:-]* | [-./]*) refuse "\"$repository\" is
 case "$version" in '' | *[!0-9A-Za-z.-]* | [-.]*) refuse "\"$version\" isn't a version" ;; esac
 [ ! -e "$folder/runtime-images.json" ] || refuse "$folder has its manifest already"
 
-# The repository's tag of a runtime's image, as ff names it: ff-runtime-python:3.13-v3.
+# The repository's tag of a runtime's image, as ff names it: ff-runtime-python:3.13-v4.
 repository_tag() {
   local constant
   case "$1" in nodejs) constant=NODEJS_IMAGE ;; python) constant=PYTHON_IMAGE ;; *) refuse "no runtime $1" ;; esac

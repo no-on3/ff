@@ -1,4 +1,5 @@
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from 'prom-client';
+import { ColdStartStages, STAGES } from '../orchestrator/kubernetes/cold-start-stages';
 
 /**
  * The operator's metrics, in Prometheus's text format on an internal port
@@ -30,6 +31,28 @@ export const coldStartSeconds = new Histogram({
   buckets: [0.1, 0.25, 0.5, 1, 2, 4, 8, 15, 30, 60],
   registers: [registry],
 });
+
+/**
+ * Where cold starts' time goes, stage by stage (src/orchestrator/kubernetes/cold-start-stages.ts): each stage of each
+ * cold start whose two moments the driver saw. Every stage's series is there from the start, at zero, so that the
+ * store holds them before the first cold start.
+ */
+export const coldStartStageSeconds = new Histogram({
+  name: 'ff_cold_start_stage_seconds',
+  help: 'Cold starts, stage by stage: asked (the driver), placed (to the container), booted, loaded, seen (to the call)',
+  labelNames: ['stage'],
+  buckets: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 15, 30],
+  registers: [registry],
+});
+for (const stage of STAGES) coldStartStageSeconds.zero({ stage });
+
+/** One cold start's stages, each known one observed. */
+export function observeColdStartStages(stages: ColdStartStages): void {
+  for (const stage of STAGES) {
+    const ms = stages[stage];
+    if (ms !== undefined) coldStartStageSeconds.observe({ stage }, ms / 1000);
+  }
+}
 
 /** Each attempt to deliver a notification: delivered, to be retried, or failed for good. */
 export const notificationAttempts = new Counter({
@@ -82,4 +105,31 @@ export const databaseDiskBytes = new Gauge({
 });
 
 /** The status class of an HTTP status: "2xx". */
+/** The backend's watch of the functions' pods: each time it starts again, and why. */
+export const podWatchRestarts = new Counter({
+  name: 'ff_pod_watch_restarts_total',
+  help: "Restarts of the backend's watch of the functions' pods, by reason: time (Kubernetes ended it at its time), failure (its connection broke or failed), relist (the version it resumed from was gone)",
+  labelNames: ['reason'],
+  registers: [registry],
+});
+
+let podWatchHeardAt: number | undefined;
+/** Seconds since the watch of the functions' pods last heard from Kubernetes: absent before it first did. */
+export const podWatchAgeSeconds = new Gauge({
+  name: 'ff_pod_watch_age_seconds',
+  help: "Seconds since the backend's watch of the functions' pods last heard from Kubernetes: a list, a watch accepted, a change or a bookmark",
+  registers: [registry],
+  collect() {
+    if (podWatchHeardAt !== undefined) this.set((Date.now() - podWatchHeardAt) / 1000);
+  },
+});
+
+/** What the view of the functions' pods says of its watch, into the two metrics above. */
+export const podWatchObserver = {
+  heard: () => {
+    podWatchHeardAt = Date.now();
+  },
+  restarted: (relist: boolean, failed: boolean) => podWatchRestarts.inc({ reason: relist ? 'relist' : failed ? 'failure' : 'time' }),
+};
+
 export const statusClass = (status: number): string => `${Math.floor(status / 100)}xx`;

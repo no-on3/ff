@@ -52,6 +52,12 @@ export class KubeApiError extends Error {
   }
 }
 
+/**
+ * Kubernetes refused a write made on an object's version that is no longer its own: the object changed since it was read
+ * (409 Conflict, "the object has been modified").
+ */
+export const isConflict = (error: unknown): boolean => error instanceof KubeApiError && error.status === 409;
+
 /** No answer within the request's timeout: the request was abandoned. */
 export class KubeRequestTimeoutError extends Error {
   constructor(
@@ -71,7 +77,11 @@ export interface KubeApi {
   get<T>(path: string): Promise<T | null>;
   delete(path: string): Promise<boolean>;
   deleteCollection(path: string, labelSelector: string): Promise<void>;
-  scaleDeployment(namespace: string, name: string, replicas: number): Promise<void>;
+  /**
+   * The Deployment's count, through its scale subresource. Given the version of the Deployment it was read at, the write
+   * is refused (`isConflict`) when the Deployment has changed since.
+   */
+  scaleDeployment(namespace: string, name: string, replicas: number, resourceVersion?: string): Promise<void>;
   /** A JSON merge patch of the fields given, under a field manager of its own, so that server-side applies keep them. */
   mergePatch(path: string, patch: object): Promise<void>;
   list<T>(path: string, labelSelector: string): Promise<T[]>;
@@ -89,6 +99,7 @@ export const paths = {
     `/apis/networking.k8s.io/v1/namespaces/${ns}/${plural}${name ? `/${name}` : ''}`,
   serviceProxy: (ns: string, service: string, port: string, path: string) =>
     `/api/v1/namespaces/${ns}/services/${service}:${port}/proxy${path}`,
+  podProxy: (ns: string, pod: string, port: number, path: string) => `/api/v1/namespaces/${ns}/pods/${pod}:${port}/proxy${path}`,
 };
 
 function toApiError(res: KubeResponse): KubeApiError {
@@ -220,9 +231,11 @@ export class KubeClient implements KubeApi {
     await this.json('DELETE', `${path}?labelSelector=${encodeURIComponent(labelSelector)}`);
   }
 
-  async scaleDeployment(namespace: string, name: string, replicas: number): Promise<void> {
+  async scaleDeployment(namespace: string, name: string, replicas: number, resourceVersion?: string): Promise<void> {
+    // The scale subresource carries its Deployment's version, which Kubernetes checks when the write names it.
+    const metadata = resourceVersion === undefined ? {} : { metadata: { resourceVersion } };
     await this.json('PATCH', `${paths.apps(namespace, 'deployments', name)}/scale?fieldManager=ff-scaler`, {
-      body: JSON.stringify({ spec: { replicas } }),
+      body: JSON.stringify({ ...metadata, spec: { replicas } }),
       contentType: 'application/merge-patch+json',
     });
   }

@@ -1,0 +1,125 @@
+# ADR 0019: Cold starts: where the time goes, and what FF does about each part
+
+| | |
+|---|---|
+| **Status** | Accepted: the cold start plan's decisions, confirmed on 2026-12-21 (the decision log's 101 to 112), amended here where its five spikes of 2026-12-22 measured otherwise, by the plan's own rules: a call sent to a starting pod only for 300 ms or more, a change to a runtime's or the sandbox's start only for 100 ms or more at 128 MB in gVisor. Built so far: the stages and the benchmark, the pod view and the waits on it, the stages as a metric, the raise from zero, the runtimes' protocol 4, the early call, the probe each second. The rest is to build |
+| **Date** | 2026-12-22 |
+| **Implementation** | The cold start plan's tasks Z-00 to Z-15, on the branch `feat/cold-start`. Built: the stages (`BE/src/orchestrator/kubernetes/cold-start-stages.ts`), the benchmark (`hack/k8s/cold-start-benchmark.sh`, `BE/scripts/cold-start-benchmark.ts`), the pod view (`BE/src/orchestrator/kubernetes/pod-view.ts`, `kube-watch.ts`), the waits on it, and `ff_cold_start_stage_seconds`; the raise from zero made on the Deployment's version as read (`kubernetes.orchestrator.ts`); the runtimes' protocol 4, the images `ff-runtime-nodejs:24-v4` and `ff-runtime-python:3.13-v4` (`runtimes/`); the backend reading it: each pod labelled with its runtime's protocol from the image's tag (`ff.dev/runtime-protocol`, `BE/src/orchestrator/runtime-protocol.ts`), which the pod view keeps, and a cold start's container start, boot and load taken from the runtime's answer, to the millisecond; the early call: a cold start's call sent to its pod as soon as the view shows the pod's address and protocol 4, held by the runtime for its load, a refused connection tried again every 50 ms, the calls of a burst spread over the starting pods, the fewest held first (`K8S_EARLY_CALL`, `kubernetes.orchestrator.ts` `callAsItStarts()`); the readiness probe each second, six failures in a row allowed, the 6 s it allowed before (`manifests.ts`), and a call that reached no ready pod through the Service first tried again after 25 ms, where it waited 100 |
+| **Related** | [ADR 0003](0003-code-delivery.md) (the code's image, which gains a layer of FF's own); [ADR 0006](0006-operator-monitoring.md) (the operator's metrics); [ADR 0015](0015-versions-and-aliases.md) (a version's pods, made at its first call); the spikes: [`cpu-resize`](../../hack/spikes/cpu-resize/README.md), [`start-by-cpu`](../../hack/spikes/start-by-cpu/README.md), [`early-call`](../../hack/spikes/early-call/README.md), [`gvisor-start`](../../hack/spikes/gvisor-start/README.md), [`prepared-code`](../../hack/spikes/prepared-code/README.md) |
+
+## Context
+
+A function nobody has called for a while has no pod: FF scales it to zero. Its next call waits while the backend asks Kubernetes for a pod, the pod starts, its runtime boots and loads the code. That wait is the call's cold start, and FF reports it as `init_ms`. Its target, from the parent plan: under 3 s at the 95th percentile and under 2 s at the median, at 128 MB, in gVisor, on the development server, for a function as the console makes one in each runtime.
+
+### The stages
+
+The benchmark splits each cold start into five stages, each from the end of the one before:
+
+| Stage | From, to |
+|---|---|
+| Asked | the call's arrival at the backend's driver, to the pod asked of Kubernetes |
+| Placed | to the container's start: the controllers, the scheduler, the sandbox, the pod's network, the code's volume |
+| Booted | to the runtime listening |
+| Loaded | to the code loaded |
+| Seen | to the call given to the function |
+
+Kubernetes gives a container's start in whole seconds, so *placed* and *booted* share up to a second between them: their sum is the figure to compare. The benchmark runs on the development cluster (k3s v1.37.1, gVisor `20260928.0`, 8 CPUs, an i5-1135G7, bare metal) through the driver itself, and through FF's API for the development server.
+
+### The baseline, 2026-12-21
+
+128 MB in gVisor, 100m of CPU, `$LATEST` from zero, 20 calls a cell, medians in milliseconds:
+
+| | Asked | Placed | Booted | Loaded | Seen | Waited | 95th percentile |
+|---|---|---|---|---|---|---|---|
+| Inline TypeScript | 5 | 2,035 | 1,412 | 2,651 | 939 | 7,057 | 8,070 |
+| Inline Python | 5 | 1,916 | 2,400 | 898 | 1,188 | 7,045 | 7,063 |
+
+A Python zip with boto3 never started at 128 MB, in gVisor or without: its load passed the 10 s start-up limit. Of the 125 cold calls that answered, 124 ended within 300 ms after a whole second, the driver reading the Deployment once a second. A version's first call of a run spent 1.06 s before its pod was asked for.
+
+### Where the time goes, by the spikes
+
+1. **Seen is timers.** The driver's read of the Deployment each second, then the kubelet's readiness probe every 2 s. The probe's ticks are set before the runtime listens (the kubelet's prober starts its ticker on the first sync that sees the pod), so a load that ends just after a tick waits up to a whole period. The waits on the pod view took the driver's read away: TypeScript's *seen* from 1,032 to 534 ms at the median, Python's from 1,532 to 1,350, the probe deciding the rest. A call sent to the starting pod (`early-call`) is answered 4 ms after Python's code loads, where a probe each second leaves 412 ms: against such a probe, Python gains 628 ms and TypeScript 253 ms at the median, 555 and 145 ms through the API server's proxy. The watch shows a pod 7 ms after the scale's write.
+2. **Loaded is CPU, and the code's preparation.** At a tenth of a CPU TypeScript's load takes 2.3 to 3.0 s, its compiler run with its code cache, and Python's 0.9 s; at a whole CPU, 165 and 96 ms (`start-by-cpu`). Beyond a CPU it hardly falls: from one CPU to two, TypeScript's code is loaded 99 ms sooner, against 291 ms from half a CPU to one. Prepared code (`prepared-code`): a `.js` beside the `.ts` loads in 953 ms against 2,902 at 100m, 74 against 184 at a CPU; boto3 without bytecode never loads at 100m and loads in 852 ms at a CPU, 540 with bytecode.
+3. **Booted is the runtime's start, and most of it the platform's.** At a whole CPU the Node.js runtime takes 50 ms from its process's start to listening and 112 ms to a handler loaded; at 100m, 1 and 2 s (`prepared-code`, in gVisor). Python's runtime boots 0.1 to 0.3 s slower than Node.js's at a CPU, by the spikes' *placed* and *booted* together.
+4. **Placed is about 2 s at any CPU,** and an empty container takes as long from its write to Ready: 1,981 ms at a CPU in gVisor, 1,806 without (`start-by-cpu`). None of gVisor's settings moved a start by 100 ms at a CPU: file access `exclusive`, the root's overlay in memory or none, the KVM platform (`gvisor-start`). This is the platform's part: scheduling, the sandbox and its network, the code's image volume, the kubelet's status.
+5. **Asked is a few milliseconds,** but for a version's first call, whose Deployment, Service and Secret the driver makes at the call.
+
+### The resize, under gVisor
+
+The boost rests on an in-place resize of a pod's CPU (`cpu-resize`):
+- gVisor holds a pod's CPU limit, and follows a resize, down 686 ms after the write's answer and up 299 ms, the pod's status saying each.
+- Kubernetes refuses a resize that would change a pod's class, so a pod boosted at its start is Burstable for its life.
+- The namespace's quota counts the boosted CPU against `limits.cpu`: 1,025m while boosted (a CPU and gVisor's pod overhead), against 124m of requests.
+- A container restarted in place keeps the lowered limit.
+
+## Decision
+
+### 1. Every cold start timed, by stage
+
+The five stages, from the pod view and the runtime's lines, in `ff_cold_start_stage_seconds` beside `ff_cold_start_seconds`; the benchmark for every change, before and after, on the same machine, and through FF's API for the server's figures. The runtimes' protocol 4 says their own start in milliseconds: the process's start, its boot and its load, and `Init Duration` in the first call's `REPORT` line, as Lambda writes it.
+
+### 2. No timer in a call's path
+
+- **The waits follow a watch of the pods** (built): one watch of the pods with FF's function label, a view in memory by workload, the poll kept for while the watch is down.
+- **The first call goes to the starting pod,** posted as soon as the view shows its address and its label says protocol 4, a refused connection tried again every 50 ms; the runtime holds it until its code has loaded. Python's gain, 628 ms, passes the plan's 300 ms; TypeScript's 253 ms falls short by the 200 ms its handler then waits for its tenth of a CPU, which the boost gives. It is built.
+- **The probe each second,** its failures allowed raised so that its tolerance stays 6 s, for the pods still on protocol 3 and for the calls that follow.
+- **The scale from zero is one conditional write,** refused when the count is no longer zero, so that a cold start never takes back a burst's instances.
+
+### 3. A whole CPU while a pod starts
+
+- **A pod is made with a CPU limit of one CPU** where its size's is less, and its limit set to its size's by an in-place resize when its code has loaded or 10 s after its container started, whichever comes first. One CPU is where the curve flattens.
+- **Its CPU request is its size's CPU less a millicore, for good,** since a resize may not change the pod's class; memory is requested in full, as today.
+- **The account's quota's `limits.cpu` is set apart from `requests.cpu`:** the plan's pods times the boost and gVisor's pod overhead, never under today's, so that a burst of starts is never refused by it.
+- **A container restarted in place starts at its size's CPU,** since it keeps the lowered limit.
+- The init phase stays unbilled.
+
+### 4. The pods' class, and the order in which a node out of memory stops pods
+
+Function pods are Guaranteed today, and Burstable once boosted. What changes is the order in which a node short of memory stops pods. The rules are Kubernetes' ([node-pressure eviction](https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/), [pod quality of service](https://kubernetes.io/docs/concepts/workloads/pods/pod-qos/)); the scores were read on the development cluster's node:
+
+- **The kubelet's eviction, which acts first,** ranks pods by whether they use more memory than they requested, then by priority, then by how far over their request they are. A function pod requests its whole size, and its limit is the same, so it never uses more than it requested: it ranks with Guaranteed pods, last, as it does today.
+- **The kernel's out-of-memory killer, when the node runs out before the kubelet acts,** kills the process with the highest score: its share of the node's memory, plus an adjustment the kubelet sets by class. A Guaranteed pod's is −997. A Burstable pod's is 1000 less 1000 times its memory request over the node's memory, between 2 and 999. On the development cluster's 2 GiB node, gVisor's sandbox process for a Guaranteed function pod at 128 MB had −997, and for a boosted one 939. On a node of 64 GiB, a boosted 128 MB pod's would be about 998.
+- **So once boosted, a function pod is no longer the kernel's last choice.** It ranks with the platform's own Burstable pods, the log collector and CoreDNS among them, which request 32 to 70 Mi on the development cluster, each then by its memory's use. Today the kernel kills every one of those before any function.
+- **A function that passes its own size is killed by its own limit,** in either class, as today.
+
+### 5. The code prepared before its pod starts
+
+- **TypeScript is transpiled when the code's image is made,** into a layer of FF's own after the customer's: a `.js` beside each `.ts` the runtime would otherwise transpile, its source map inline. The runtime finds the `.js` first and never loads its compiler. The inline map costs nothing measurable: without it, the `.js` loads 54 ms sooner at 100m [−296, +96] and 2 ms later at a CPU [−19, +24]. It keeps an error's trace on the `.ts` lines: `function.ts:10:11` with it, `function.js:6:15` without. A 128 MB function also uses 73 MB in place of 105, the compiler unloaded.
+- **`ff package` compiles Python's bytecode, unchecked and hash-based,** in the runtime's own image, at `/var/task`. The code's image dates every file at the epoch, so bytecode time-stamped from the files as they are never matches them: Python compiles each module again, and boto3's package still fails every call at 100m. Bytecode time-stamped from files first dated at the epoch matches, and so does a checked hash; at a CPU the three load alike (538 to 564 ms). At 100m unchecked is the fastest, 1.15 s under the time-stamped, where checked hash reads and hashes each source and half its calls passed the limit. A version's code can't change, so the check guards nothing.
+
+### 6. The runtimes' and the sandbox's own start
+
+- **No setting of gVisor's is taken:** none moves a start by 100 ms at a CPU, and at 100m their effects are within what one run varies by. `exclusive` would stop the database CA's Secret following its renewal, and KVM needs bare metal. The settings gVisor's documents say weaken the sandbox, `network = "host"` and `nvproxy`, are never taken.
+- **Node.js's compile cache for the runtime's own files is not taken:** built under Docker and mounted read-only, gVisor takes it, and it saves 150 ms at 100m and nothing at a CPU.
+- **The Node.js runtime's own start is left as it is:** at a CPU it takes 112 ms from its process's start to a handler loaded, so no change to it can gain 100 ms.
+- **Python's runtime start is profiled,** at the boost's CPU, in gVisor: it boots 0.1 to 0.3 s slower than Node.js's.
+
+### 7. A version's first call, and snapshots
+
+The driver's work before a version's pod, done at once where nothing waits on it, is built since a version's first call spends a second there. Snapshots, a function restored from its sandbox's checkpoint, are a spike of their own, which says go or no-go with its numbers.
+
+## The plan, amended
+
+- **The first call to the starting pod (D3) is built:** its rule is met for Python.
+- **The boost (D5) is built:** gVisor follows a resize. Its size is one CPU. The quota adds gVisor's pod overhead to the boost.
+- **TypeScript transpiled at the image (D6)** and **Python's bytecode (D7)** stand as planned, and D7's reason is the one above.
+- **The runtimes' and the sandbox's own start (D8):** no gVisor setting and no compile cache are taken; the Node.js runtime's start is dropped from its profiling, and Python's stays.
+
+## Consequences
+
+- **The watch, the early call and the boost remove the waiting; the 2 s before the runtime listens stay.** At a whole CPU, on the development cluster, a call's arrival to its code loaded is 2.1 s for TypeScript and 2.3 s for Python at the median (`start-by-cpu`'s second run), nearly all of it *placed* and *booted*. With the call sent to the starting pod, a cold start ends close to that. The 95th percentile under 3 s looks within reach; the median under 2 s doesn't on this machine, unless *placed* shrinks. The development server's baseline says whether the target is changed, with its reason.
+- **What is in the 2 s isn't broken down yet:** the scheduler, the sandbox's creation, the pod's network and the code's image volume each take a part, which the kubelet's own events can split.
+- **A boosted pod is Burstable for life,** and a node that runs out of memory may kill it before the platform's own pods with a larger request. Function pods never use more than they requested, so the kubelet's eviction ranks them as today.
+- **An account's starts at once are capped by its quota's `limits.cpu`,** which grows with the boost.
+- **A 128 MB pod's CPU after a resize down** ran slower in the spike than a Guaranteed pod's at the same limit (20,700 against 61,200 rounds a millisecond, in fifths of a second); the boost's tests measure a handler's speed before and after over longer windows.
+- **Customers' Python packages grow** by their bytecode (boto3's from 16.9 to 18.3 MB); `--no-bytecode` leaves it out.
+
+## Alternatives considered
+
+- **A CPU limit above the request for good:** Lambda's CPU by size would be lost, and a call's duration, and its bill, would depend on its neighbours.
+- **The boost's request raised with its limit,** which keeps the class: each start would ask the node, and the quota, for a free CPU.
+- **Two CPUs at start:** TypeScript's code loaded 99 ms sooner, for twice the quota.
+- **Time-stamped bytecode built from epoch-dated files:** it loads as fast at a CPU, but depends on how the code's image dates its files, and is slower at 100m.
+- **The source map in a file of its own, or none:** the same start either way, and an error's trace without one names the `.js`.
+- **gVisor's `exclusive`, an overlay in memory or none, KVM:** none moves a start by 100 ms at the boost's CPU (section 6).
+- **Node.js's compile cache, built with the runtime's image:** 150 ms at 100m, nothing at the boost's CPU.

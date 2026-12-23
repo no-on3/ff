@@ -281,9 +281,9 @@ for app in console:FE admin:admin; do
     --build-arg VITE_OIDC_AUTHORITY="https://login.$domain/realms/ff" "$src/${app#*:}" >/dev/null
 done
 docker build -q -t "ff-edge:$version" "$src/deploy/edge" >/dev/null
-docker build -q -t ff-runtime-nodejs:24-v3 "$src/runtimes/nodejs" >/dev/null
-docker build -q -t ff-runtime-python:3.13-v3 "$src/runtimes/python" >/dev/null
-images=("ff-backend:$version" "ff-console:$version" "ff-admin:$version" "ff-edge:$version" ff-runtime-nodejs:24-v3 ff-runtime-python:3.13-v3)
+docker build -q -t ff-runtime-nodejs:24-v4 "$src/runtimes/nodejs" >/dev/null
+docker build -q -t ff-runtime-python:3.13-v4 "$src/runtimes/python" >/dev/null
+images=("ff-backend:$version" "ff-console:$version" "ff-admin:$version" "ff-edge:$version" ff-runtime-nodejs:24-v4 ff-runtime-python:3.13-v4)
 docker save "${images[@]}" | k3s ctr -n k8s.io images import - >/dev/null
 echo "  ${images[*]}"
 

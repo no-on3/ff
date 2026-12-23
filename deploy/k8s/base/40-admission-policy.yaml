@@ -1,7 +1,7 @@
 # Narrows the ff-controller's cluster-wide RBAC to tenant namespaces.
 # Every create/update/delete made by the ff-controller ServiceAccount, and
-# every call through a Service's proxy (which only the development overlay
-# grants), must target either:
+# every call through a Service's or a pod's proxy (which only the development
+# overlay grants), must target either:
 #   - a Namespace named ff-t-* labelled app.kubernetes.io/managed-by=ff-controller, or
 #   - a namespaced object inside such a namespace.
 # One proxy call outside them is allowed: to the log store's Service,
@@ -36,7 +36,7 @@ spec:
       - apiGroups: [""]
         apiVersions: ["v1"]
         operations: ["CONNECT"]
-        resources: ["services/proxy"]
+        resources: ["services/proxy", "pods/proxy"]
   matchConditions:
     - name: only-ff-controller
       expression: "request.userInfo.username == 'system:serviceaccount:ff-system:ff-controller'"

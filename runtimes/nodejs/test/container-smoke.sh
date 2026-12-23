@@ -6,7 +6,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
-image="${IMAGE:-ff-runtime-nodejs:24-v3}"
+image="${IMAGE:-ff-runtime-nodejs:24-v4}"
 name="ff-runtime-smoke-$$"
 
 "$repo/hack/check-resources.sh"
@@ -34,8 +34,11 @@ for _ in $(seq 1 50); do
 done
 
 check "readyz" 200 "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/readyz")"
-check "invoke returns the greeting" "Hello container" \
-  "$(curl -s -X POST -H 'content-type: application/json' -d '{"name":"container"}' "http://127.0.0.1:$port/invoke" | jq -r .message)"
+# The first call: its answer tells the start too.
+first="$(curl -s -D - -X POST -H 'content-type: application/json' -d '{"name":"container"}' "http://127.0.0.1:$port/invoke" | tr -d '\r')"
+check "invoke returns the greeting" "Hello container" "$(sed '1,/^$/d' <<<"$first" | jq -r .message)"
+check "the first answer tells the start: when the process started, its boot and its load" 3 \
+  "$(grep -c -i -E '^x-ff-(started-at: [0-9]{13}|boot-ms: [0-9]+\.[0-9]{2}|load-ms: [0-9]+\.[0-9]{2})$' <<<"$first" || true)"
 check "runs as uid 10001" 10001 "$(docker exec "$name" id -u)"
 check "has no package manager: npm, npx, corepack and yarn removed" none \
   "$(docker exec "$name" sh -c 'for tool in npm npx corepack yarn; do command -v $tool; done; ls /usr/local/lib/node_modules 2>/dev/null' | paste -sd, - | sed 's/^$/none/')"
@@ -43,7 +46,9 @@ check "root filesystem is read-only" denied \
   "$(docker exec "$name" sh -c 'touch /opt/ff/probe 2>/dev/null && echo writable || echo denied')"
 check "/tmp is writable" ok "$(docker exec "$name" sh -c 'touch /tmp/probe && echo ok')"
 check "no install at start (no npm activity in logs)" 0 "$(docker logs "$name" 2>&1 | grep -c 'npm' || true)"
-check "speaks runtime protocol 3" 1 "$(docker logs "$name" 2>&1 | grep -c '"protocol":3' || true)"
+check "speaks runtime protocol 4" 1 "$(docker logs "$name" 2>&1 | grep -c '"protocol":4' || true)"
+check "the first call's REPORT ends with the start's Init Duration" 1 \
+  "$(docker logs "$name" 2>&1 | grep -c -E $'^REPORT RequestId: .*\tInit Duration: [0-9]+\\.[0-9]{2} ms$' || true)"
 check "gives back the call's log when asked, from its START to its END" 2 \
   "$(curl -s -o /dev/null -D - -X POST -H 'x-ff-log-type: Tail' -H 'x-ff-request-id: smoke-tail' -d '{}' "http://127.0.0.1:$port/invoke" |
     tr -d '\r' | sed -n 's/^x-ff-log-result: //Ip' | base64 -d | grep -c -e '^START RequestId: smoke-tail ' -e '^END RequestId: smoke-tail$' || true)"

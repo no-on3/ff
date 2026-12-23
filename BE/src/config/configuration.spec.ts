@@ -84,7 +84,7 @@ describe('configuration', () => {
         caFile: '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt',
         invokeMode: '',
         namespacePrefix: 'ff-t-',
-        runtimeImages: { nodejs: 'ff-runtime-nodejs:24-v3', python: 'ff-runtime-python:3.13-v3' },
+        runtimeImages: { nodejs: 'ff-runtime-nodejs:24-v4', python: 'ff-runtime-python:3.13-v4' },
         imagePullPolicy: 'IfNotPresent',
         runtimeClass: '',
         readyTimeoutSeconds: 90,
@@ -753,20 +753,24 @@ describe('configuration', () => {
   });
 
   describe('the runtime images', () => {
-    it('run protocol 3 by default, which hands a function the payload as its event', () => {
-      expect(configuration(dev).kubernetes.runtimeImages).toEqual({ nodejs: 'ff-runtime-nodejs:24-v3', python: 'ff-runtime-python:3.13-v3' });
+    it('run protocol 4 by default, which hands a function the payload as its event and holds a call that comes during the load', () => {
+      expect(configuration(dev).kubernetes.runtimeImages).toEqual({ nodejs: 'ff-runtime-nodejs:24-v4', python: 'ff-runtime-python:3.13-v4' });
     });
 
     it('refuses an image of protocol 1 or 2, which would hand functions the old wrapper, in every environment', () => {
       expect(problems({ ...dev, K8S_RUNTIME_IMAGE_NODEJS: 'ff-runtime-nodejs:24-v2', K8S_RUNTIME_IMAGE_PYTHON: 'registry.local:5000/ff/ff-runtime-python:3.13-v1' })).toEqual([
-        "K8S_RUNTIME_IMAGE_NODEJS names a runtime of protocol 2 (ff-runtime-nodejs:24-v2), which gives functions FF's original event: they now get AWS Lambda's, which takes protocol 3 (-v3)",
-        "K8S_RUNTIME_IMAGE_PYTHON names a runtime of protocol 1 (registry.local:5000/ff/ff-runtime-python:3.13-v1), which gives functions FF's original event: they now get AWS Lambda's, which takes protocol 3 (-v3)",
+        "K8S_RUNTIME_IMAGE_NODEJS names a runtime of protocol 2 (ff-runtime-nodejs:24-v2), which gives functions FF's original event: they now get AWS Lambda's, which takes protocol 3 or later (-v3, -v4)",
+        "K8S_RUNTIME_IMAGE_PYTHON names a runtime of protocol 1 (registry.local:5000/ff/ff-runtime-python:3.13-v1), which gives functions FF's original event: they now get AWS Lambda's, which takes protocol 3 or later (-v3, -v4)",
       ]);
       expect(problems({ ...production, K8S_RUNTIME_IMAGE_NODEJS: 'ff-runtime-nodejs:24-v2' })).toHaveLength(1);
+      // A release's tag, by its digest, says its protocol before its version.
+      expect(problems({ ...production, K8S_RUNTIME_IMAGE_NODEJS: `ghcr.io/no-on3/ff-runtime-nodejs:24-v2-ff-0.1.0@sha256:${'a'.repeat(64)}` })).toEqual([
+        expect.stringMatching(/^K8S_RUNTIME_IMAGE_NODEJS names a runtime of protocol 2 \(ghcr\.io\/no-on3\/ff-runtime-nodejs:24-v2-ff-0\.1\.0@sha256:a{64}\)/),
+      ]);
     });
 
     it('takes any other image: a registry with a port, a digest, a later protocol', () => {
-      for (const image of ['registry.local:5000/ff-runtime-nodejs:24-v3', 'ff-runtime-nodejs@sha256:' + 'a'.repeat(64), 'ff-runtime-nodejs:24-v4']) {
+      for (const image of ['registry.local:5000/ff-runtime-nodejs:24-v4', 'ff-runtime-nodejs@sha256:' + 'a'.repeat(64), 'ff-runtime-nodejs:24-v3', 'ghcr.io/no-on3/ff-runtime-nodejs:24-v4-ff-0.2.0']) {
         expect(configuration({ ...dev, K8S_RUNTIME_IMAGE_NODEJS: image }).kubernetes.runtimeImages.nodejs).toBe(image);
       }
     });

@@ -3,8 +3,9 @@
  */
 import { Runtime } from '../../functions/entities/function.entity';
 import { FunctionWorkload, TenantLimits, WorkloadEnvironment } from '../orchestrator.types';
+import { runtimeProtocolOf } from '../runtime-protocol';
 import { KubernetesSettings } from './kubernetes.settings';
-import { ANNOTATIONS, LABELS, LATEST_VERSION, MANAGED_BY, accountHash, versionLabel, workloadResourceName } from './naming';
+import { ANNOTATIONS, FUNCTION_CONTAINER, LABELS, LATEST_VERSION, MANAGED_BY, accountHash, versionLabel, workloadResourceName } from './naming';
 
 export interface K8sObject {
   apiVersion: string;
@@ -62,6 +63,20 @@ export function maxQueueWaitMs(fn: Pick<FunctionWorkload, 'timeout'>): number {
   return fn.timeout * 1000;
 }
 
+/**
+ * How long a runtime gives the function's code to load before it answers Sandbox.Timedout: the runtimes' own default,
+ * which the pods leave as it is (FF_INIT_TIMEOUT_MS unset): the function's timeout, and at least 10 s.
+ */
+export function initLimitMs(fn: Pick<FunctionWorkload, 'timeout'>): number {
+  return Math.max(10_000, fn.timeout * 1000);
+}
+
+/**
+ * The calls a runtime takes at once: one running, or held while its code loads, and 32 waiting behind it, the runtimes'
+ * own FF_MAX_QUEUE, which the pods leave as it is; it answers 429 to more.
+ */
+export const RUNTIME_CALLS_AT_ONCE = 1 + 32;
+
 /** Lambda-like proportional CPU: 1,769 MB ≈ 1 vCPU, never below 100m. */
 export function cpuMillicores(memoryMb: number): number {
   return Math.max(100, Math.round((memoryMb / 1769) * 1000));
@@ -80,6 +95,12 @@ function functionLabels(fn: FunctionWorkload): Record<string, string> {
     [LABELS.runtime]: fn.runtime,
     ...(version !== undefined ? { [LABELS.version]: version } : {}),
   });
+}
+
+/** The label that says which protocol a pod's runtime speaks, which the driver reads in its view of the pods; none when the image's tag doesn't say. */
+function protocolLabel(image: string): Record<string, string> {
+  const protocol = runtimeProtocolOf(image);
+  return protocol === undefined ? {} : { [LABELS.protocol]: String(protocol) };
 }
 
 /**
@@ -305,7 +326,7 @@ export function deploymentManifest(
       strategy: { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } },
       template: {
         metadata: {
-          labels,
+          labels: { ...labels, ...protocolLabel(image) },
           annotations: {
             [ANNOTATIONS.codeSha256]: hash,
             // A new environment is a new version: changing it rolls out, as changing the code does.
@@ -327,7 +348,7 @@ export function deploymentManifest(
           },
           containers: [
             {
-              name: 'function',
+              name: FUNCTION_CONTAINER,
               image,
               imagePullPolicy: settings.imagePullPolicy,
               ports: [{ name: 'http', containerPort: RUNTIME_PORT, protocol: 'TCP' }],
@@ -354,10 +375,12 @@ export function deploymentManifest(
                 readOnlyRootFilesystem: true,
                 capabilities: { drop: ['ALL'] },
               },
+              // Each second, so that a pod whose code has loaded joins its Service's endpoints within a second, for the calls
+              // that don't go to it as it starts; six failures in a row take it out, the 6 s that three allowed 2 s apart.
               readinessProbe: {
                 httpGet: { path: '/readyz', port: 'http' },
-                periodSeconds: 2,
-                failureThreshold: 3,
+                periodSeconds: 1,
+                failureThreshold: 6,
               },
               livenessProbe: {
                 httpGet: { path: '/healthz', port: 'http' },

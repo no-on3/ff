@@ -13,6 +13,7 @@ import * as fs from 'node:fs';
 import { isIP } from 'node:net';
 import { z } from 'zod';
 import { DEVELOPMENT_KEY, EncryptionKey, parseKeyRing } from '../encryption/key-ring';
+import { LAMBDA_EVENT_PROTOCOL, runtimeProtocolOf } from '../orchestrator/runtime-protocol';
 
 /** The configuration is invalid. The message lists each problem, naming its variable. */
 export class ConfigurationError extends Error {
@@ -453,14 +454,17 @@ const appShape = {
   K8S_CA_FILE: text(`${IN_CLUSTER_SECRETS}/ca.crt`),
   K8S_INVOKE_MODE: z.preprocess(prepare(undefined), oneOf(['direct', 'proxy']).optional()),
   K8S_NAMESPACE_PREFIX: text('ff-t-', namespacePrefix),
-  K8S_RUNTIME_IMAGE_NODEJS: text('ff-runtime-nodejs:24-v3', imageReference),
-  K8S_RUNTIME_IMAGE_PYTHON: text('ff-runtime-python:3.13-v3', imageReference),
+  K8S_RUNTIME_IMAGE_NODEJS: text('ff-runtime-nodejs:24-v4', imageReference),
+  K8S_RUNTIME_IMAGE_PYTHON: text('ff-runtime-python:3.13-v4', imageReference),
   K8S_IMAGE_PULL_POLICY: oneOf(['IfNotPresent', 'Always', 'Never'], 'IfNotPresent'),
   // The sandbox customers' code runs in (gvisor); production requires one, unless K8S_ALLOW_UNSANDBOXED says otherwise.
   K8S_RUNTIME_CLASS: optionalText(dnsSubdomain),
   // Production without a sandbox: only for a cluster that tries the platform's manifests, never with customers' code.
   K8S_ALLOW_UNSANDBOXED: flag(false),
   K8S_READY_TIMEOUT_SECONDS: integer(90, 1, 3600),
+  // A cold start's call sent to its pod while it starts, which a runtime of protocol 4 holds for its load; false waits
+  // for the pod to be ready, as before.
+  K8S_EARLY_CALL: flag(true),
   // Each account's own setting decides whether its functions reach the internet (off until the operator turns it
   // on); false cuts every account off, whatever its setting.
   K8S_EGRESS_INTERNET: flag(true),
@@ -684,10 +688,10 @@ function appRules(env: AppEnv): string[] {
   // FF tags its runtime images by their protocol: before 3, a runtime hands every function FF's original wrapper as
   // its event, which a function made now, given AWS Lambda's, would misread at every call.
   for (const [name, image] of [['K8S_RUNTIME_IMAGE_NODEJS', env.K8S_RUNTIME_IMAGE_NODEJS], ['K8S_RUNTIME_IMAGE_PYTHON', env.K8S_RUNTIME_IMAGE_PYTHON]] as const) {
-    const protocol = /:[^/:]*-v([12])$/.exec(image)?.[1];
-    if (protocol) {
+    const protocol = runtimeProtocolOf(image);
+    if (protocol !== undefined && protocol < LAMBDA_EVENT_PROTOCOL) {
       problems.push(
-        `${name} names a runtime of protocol ${protocol} (${image}), which gives functions FF's original event: they now get AWS Lambda's, which takes protocol 3 (-v3)`,
+        `${name} names a runtime of protocol ${protocol} (${image}), which gives functions FF's original event: they now get AWS Lambda's, which takes protocol 3 or later (-v3, -v4)`,
       );
     }
   }
@@ -1157,6 +1161,7 @@ export default function configuration(env: Env = process.env) {
       imagePullPolicy: parsed.K8S_IMAGE_PULL_POLICY,
       runtimeClass: parsed.K8S_RUNTIME_CLASS ?? '',
       readyTimeoutSeconds: parsed.K8S_READY_TIMEOUT_SECONDS,
+      earlyCall: parsed.K8S_EARLY_CALL,
       egressInternet: parsed.K8S_EGRESS_INTERNET,
       ingressAllowCidrs: parsed.K8S_INGRESS_ALLOW_CIDRS,
       logStoreDeleteKeyFile: parsed.K8S_LOG_STORE_DELETE_KEY_FILE,

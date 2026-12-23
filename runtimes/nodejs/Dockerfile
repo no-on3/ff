@@ -1,5 +1,5 @@
-# FF function runtime for Node.js (runtime protocol v3).
-# Build:  docker build -t ff-runtime-nodejs:24-v3 runtimes/nodejs
+# FF function runtime for Node.js (runtime protocol v4).
+# Build:  docker build -t ff-runtime-nodejs:24-v4 runtimes/nodejs
 # The final image holds only the compiled runtime, TypeScript (used to
 # transpile user .ts files) and its code cache. Nothing is installed when a function starts.
 # Debian's glibc, as the Python runtime's (2.41): native modules built for Linux as AWS Lambda builds them, against glibc,
@@ -14,7 +14,7 @@ RUN npm run build && npm prune --omit=dev
 
 FROM node:24-trixie-slim
 LABEL org.opencontainers.image.title="ff-runtime-nodejs" \
-      org.opencontainers.image.description="FF function runtime for Node.js, protocol v3"
+      org.opencontainers.image.description="FF function runtime for Node.js, protocol v4"
 # Debian's fixes published since the image: every package upgraded from Debian's archive at each build, which the
 # image scan (hack/ci.sh) checks.
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -qq && rm -rf /var/lib/apt/lists/*

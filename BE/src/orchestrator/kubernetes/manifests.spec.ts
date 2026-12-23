@@ -193,6 +193,13 @@ describe('Kubernetes manifests', () => {
       expect(c.livenessProbe.httpGet).toEqual({ path: '/healthz', port: 'http' });
     });
 
+    it('probes readiness each second, six failures in a row taking the pod out: the 6 s that three allowed 2 s apart', () => {
+      const { periodSeconds, failureThreshold } = container(build()).readinessProbe;
+
+      expect({ periodSeconds, failureThreshold }).toEqual({ periodSeconds: 1, failureThreshold: 6 });
+      expect(periodSeconds * failureThreshold).toBe(2 * 3);
+    });
+
     it('rolls out on code changes without losing availability', () => {
       const d = build();
 
@@ -209,8 +216,19 @@ describe('Kubernetes manifests', () => {
     });
 
     it('picks the image for the runtime and rejects unconfigured runtimes', () => {
-      expect(container(build({ runtime: Runtime.PYTHON })).image).toBe('ff-runtime-python:3.13-v3');
+      expect(container(build({ runtime: Runtime.PYTHON })).image).toBe('ff-runtime-python:3.13-v4');
       expect(() => build({ runtime: 'cobol' })).toThrow('No runtime image configured for runtime "cobol"');
+    });
+
+    it("labels its pods with the protocol their image's tag says, a release's too, the Deployment itself without; none when the tag doesn't say", () => {
+      const labelsOf = (nodejs: string): any => {
+        const d: any = build({}, settings({ runtimeImages: { nodejs, python: 'ff-runtime-python:3.13-v4' } }));
+        return { pods: d.spec.template.metadata.labels, deployment: d.metadata.labels };
+      };
+      const release = labelsOf(`ghcr.io/no-on3/ff-runtime-nodejs:24-v4-ff-0.2.0@sha256:${'0'.repeat(64)}`);
+      expect([labelsOf('ff-runtime-nodejs:24-v4').pods['ff.dev/runtime-protocol'], labelsOf('ff-runtime-nodejs:24-v3').pods['ff.dev/runtime-protocol']]).toEqual(['4', '3']);
+      expect([release.pods['ff.dev/runtime-protocol'], release.deployment]).toEqual(['4', expect.not.objectContaining({ 'ff.dev/runtime-protocol': expect.anything() })]);
+      expect(labelsOf(`ff-runtime-nodejs@sha256:${'0'.repeat(64)}`).pods).not.toHaveProperty(['ff.dev/runtime-protocol']);
     });
   });
 

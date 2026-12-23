@@ -504,6 +504,30 @@ check "  ... and a request to it runs the version the alias names" '200 {"ran":"
 }
 section_def versions section_versions backend budget=35
 
+section_cold_start_api() {
+section "the cold start benchmark through the API: a function left idle, then called from zero, read a few sections on"
+# An account of its own, on a plan whose idle window is a second, as the benchmark's account on a server: the
+# benchmark runs in the background while the sections between run, its function going idle, and is read in
+# cold_start_api_read.
+cold_account="$(random_account)"
+e2e_namespaces+=("$(tenant_namespace "$cold_account")")
+curl -sS -o /dev/null -H "X-FF-Dev-Account: $cold_account" "$api/functions"
+sql "INSERT INTO plans (id, name, limits) SELECT 'e2e-cold-start', 'E2E cold start', limits || '{\"idleSeconds\": 1}' FROM plans WHERE id = 'beta'"
+sql "UPDATE accounts SET plan_id = 'e2e-cold-start' WHERE id = '$cold_account'"
+check "an account of its own, on a plan whose idle window is a second" 1 \
+  "$(q "SELECT limits->>'idleSeconds' FROM plans p JOIN accounts a ON a.plan_id = p.id WHERE a.id = '$cold_account'")"
+# Its exit status goes to a file: each section runs in a subshell, which a later one can't wait for. The work
+# folder outlives a run, so an earlier run's table and status go first: the read takes the table it finds.
+rm -rf "$work/cold-start" "$work/cold-start.status"
+(
+  status=0
+  (cd "$FF_REPO_ROOT/BE" && npx ts-node scripts/cold-start-benchmark.ts --api "$api" --dev-account "$cold_account" --case inline-ts \
+    --calls 1 --idle-wait 70 --out "$work/cold-start") >"$work/cold-start.log" 2>&1 || status=$?
+  echo "$status" >"$work/cold-start.status"
+) &
+}
+section_def cold_start_api section_cold_start_api backend budget=5
+
 section_lambda_reads() {
 section "Lambda's endpoint, read with the AWS CLI: a function, its version and its alias, the account's list and settings, its code's link"
 reader="$(as_ver POST /storage-keys '{"name": "e2e-lambda-reader", "functions": ["*"], "functionAccess": "read"}')"
@@ -2816,6 +2840,24 @@ check "the version's pods were sampled apart while they ran, at the memory it wa
   "$(q "SELECT memory_mb, min_instances FROM capacity_samples WHERE function_id = '$versioned_id' AND version = 1 LIMIT 1") $(q "SELECT memory_mb FROM capacity_samples WHERE function_id = '$versioned_id' AND version = 0 ORDER BY minute DESC LIMIT 1")"
 }
 section_def versions_idle section_versions_idle versions budget=5
+
+section_cold_start_api_read() {
+section "the cold start benchmark through the API: its function's call from zero, counted as a cold start, its table written"
+# Its function idles a minute or two, then the sweep scales it to zero; the sections between have mostly waited it out.
+for _ in $(seq 1 600); do
+  [ -s "$work/cold-start.status" ] && break
+  sleep 1
+done
+cold_status="$(cat "$work/cold-start.status" 2>/dev/null || echo 'still running after 10 minutes')"
+cold_table="$(find "$work/cold-start" -name 'cold-start-*.json' 2>/dev/null | head -1 || true)"
+check "the benchmark ran through the API, and wrote its table" "0 true" "$cold_status $([ -n "$cold_table" ] && echo true || echo false)"
+[ "$cold_status" = 0 ] || sed 's/^/    /' "$work/cold-start.log" | tail -20
+check "  ... one call, its cold start counted by the function's metrics, slower than the warm call after it, the account's functions deleted" \
+  "1 true true 0" \
+  "$(jq -r '"\(.calls | length) \(.calls[0].cold) \(.calls[0].waitedMs > .calls[0].warmMs)"' "${cold_table:-/dev/null}" 2>/dev/null) $(curl -sS -H "X-FF-Dev-Account: $cold_account" "$api/functions" | jq -r 'length')"
+check "  ... the address it names is the API's host alone" "127.0.0.1:$be_port" "$(jq -r .meta.api "${cold_table:-/dev/null}" 2>/dev/null)"
+}
+section_def cold_start_api_read section_cold_start_api_read cold_start_api budget=5
 
 section_usage_records() {
 section "usage records (P-20)"
