@@ -7,17 +7,20 @@
 FROM node:24.23.0-alpine3.24 AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
+COPY runtime-typescript ./runtime-typescript
 RUN npm ci --no-audit --no-fund
 COPY nest-cli.json tsconfig.json tsconfig.build.json ./
 COPY src ./src
 RUN npm run build
 
-# The production dependencies alone, TypeScript among them, which turns inline code into the JavaScript an export
-# gives AWS Lambda (GET /functions/:id/code). Optional ones are left out: TypeORM's optional peer ts-node, for its CLI
-# on .ts files the image never has; and pg's for Cloudflare Workers.
+# The production dependencies alone, the Node.js runtime's TypeScript among them (runtime-typescript/), which turns
+# inline code into the JavaScript an export gives AWS Lambda (GET /functions/:id/code); the TypeScript the backend is
+# built with stays in the build stage. Optional ones are left out: TypeORM's optional peer ts-node, for its CLI on .ts
+# files the image never has; and pg's for Cloudflare Workers.
 FROM node:24.23.0-alpine3.24 AS dependencies
 WORKDIR /app
 COPY package.json package-lock.json ./
+COPY runtime-typescript ./runtime-typescript
 RUN npm ci --omit=dev --omit=optional --no-audit --no-fund
 
 FROM node:24.23.0-alpine3.24
@@ -27,6 +30,8 @@ WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /app/package.json ./
 COPY --from=dependencies /app/node_modules ./node_modules
+# node_modules/runtime-typescript links to it, and the runtime's TypeScript is installed under it.
+COPY --from=dependencies /app/runtime-typescript ./runtime-typescript
 COPY --from=build /app/dist ./dist
 # Alpine's fixes published since Node.js's image: every package upgraded from Alpine's repository at each build, which
 # the image scan (hack/ci.sh) checks. Then the base image's package managers, which the backend never runs: npm's own

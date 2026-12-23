@@ -1,0 +1,178 @@
+{
+  "about": [
+    "TypeScript as FF's Node.js runtime transpiles it (src/ts-hook.ts), and so the backend for the image's layer of JavaScript and for the export to Lambda (BE/src/packages/runtime-transpile.ts).",
+    "Both suites read this table: each source, named as the pod sees it, gives this JavaScript, or this error. The JavaScript is given without its last line, the inline source map, which each suite checks apart.",
+    "Made by the runtime's own transpile and read by eye; when the runtime's TypeScript changes, so may this table."
+  ],
+  "cases": [
+    {
+      "name": "the console's inline function, as the cold start benchmark deploys it",
+      "file": "/var/task/function.ts",
+      "source": [
+        "export async function handler(event: { name?: string }) {",
+        "  return { message: 'Hello ' + (event.name ?? 'world') };",
+        "}"
+      ],
+      "javascript": [
+        "\"use strict\";",
+        "Object.defineProperty(exports, \"__esModule\", { value: true });",
+        "exports.handler = handler;",
+        "async function handler(event) {",
+        "    return { message: 'Hello ' + (event.name ?? 'world') };",
+        "}"
+      ]
+    },
+    {
+      "name": "an enum, a namespace and an interface, and an import of a Node.js module",
+      "file": "/var/task/function.ts",
+      "source": [
+        "import { createHash } from 'node:crypto';",
+        "enum Greeting { Hello = \"Ahlan\" }",
+        "namespace Places { export const home = \"Sfax\"; }",
+        "interface Event { name?: string }",
+        "export async function handler(event?: Event): Promise<{ message: string; digest: string }> {",
+        "  const message = `${Greeting.Hello}, ${event?.name ?? Places.home}`;",
+        "  return { message, digest: createHash('sha256').update(message).digest('hex') };",
+        "}"
+      ],
+      "javascript": [
+        "\"use strict\";",
+        "Object.defineProperty(exports, \"__esModule\", { value: true });",
+        "exports.handler = handler;",
+        "const node_crypto_1 = require(\"node:crypto\");",
+        "var Greeting;",
+        "(function (Greeting) {",
+        "    Greeting[\"Hello\"] = \"Ahlan\";",
+        "})(Greeting || (Greeting = {}));",
+        "var Places;",
+        "(function (Places) {",
+        "    Places.home = \"Sfax\";",
+        "})(Places || (Places = {}));",
+        "async function handler(event) {",
+        "    const message = `${Greeting.Hello}, ${event?.name ?? Places.home}`;",
+        "    return { message, digest: (0, node_crypto_1.createHash)('sha256').update(message).digest('hex') };",
+        "}"
+      ]
+    },
+    {
+      "name": "a default import of a CommonJS module, read as its module.exports",
+      "file": "/var/task/function.ts",
+      "source": [
+        "import path from 'node:path';",
+        "export const handler = async () => path.basename('/var/task/function.js');"
+      ],
+      "javascript": [
+        "\"use strict\";",
+        "var __importDefault = (this && this.__importDefault) || function (mod) {",
+        "    return (mod && mod.__esModule) ? mod : { \"default\": mod };",
+        "};",
+        "Object.defineProperty(exports, \"__esModule\", { value: true });",
+        "exports.handler = void 0;",
+        "const node_path_1 = __importDefault(require(\"node:path\"));",
+        "const handler = async () => node_path_1.default.basename('/var/task/function.js');",
+        "exports.handler = handler;"
+      ]
+    },
+    {
+      "name": "plain JavaScript in a .ts file, CommonJS as it is",
+      "file": "/var/task/function.ts",
+      "source": [
+        "const os = require('node:os');",
+        "exports.handler = async (event) => ({ host: os.hostname(), echo: event });"
+      ],
+      "javascript": [
+        "const os = require('node:os');",
+        "exports.handler = async (event) => ({ host: os.hostname(), echo: event });"
+      ]
+    },
+    {
+      "name": "types imported and exported only as types, which leave nothing behind",
+      "file": "/var/task/function.ts",
+      "source": [
+        "import type { Context } from 'aws-lambda';",
+        "import { greet } from './lib/greet';",
+        "export type Answer = { message: string };",
+        "export const handler = async (event: { name: string }, context: Context): Promise<Answer> => ({ message: greet(event.name, context.awsRequestId) });"
+      ],
+      "javascript": [
+        "\"use strict\";",
+        "Object.defineProperty(exports, \"__esModule\", { value: true });",
+        "exports.handler = void 0;",
+        "const greet_1 = require(\"./lib/greet\");",
+        "const handler = async (event, context) => ({ message: (0, greet_1.greet)(event.name, context.awsRequestId) });",
+        "exports.handler = handler;"
+      ]
+    },
+    {
+      "name": "a module in a subfolder, imported by the handler",
+      "file": "/var/task/lib/greet.ts",
+      "source": [
+        "export function greet(name: string, id: string): string {",
+        "  return `Hello ${name} (${id})`;",
+        "}",
+        "export default greet;"
+      ],
+      "javascript": [
+        "\"use strict\";",
+        "Object.defineProperty(exports, \"__esModule\", { value: true });",
+        "exports.greet = greet;",
+        "function greet(name, id) {",
+        "    return `Hello ${name} (${id})`;",
+        "}",
+        "exports.default = greet;"
+      ]
+    },
+    {
+      "name": "a class with a parameter property and a private field, as ES2022 writes them",
+      "file": "/var/task/function.ts",
+      "source": [
+        "class Counter {",
+        "  #count = 0;",
+        "  constructor(private readonly step: number = 1) {}",
+        "  next(): number { return (this.#count += this.step); }",
+        "}",
+        "const counter = new Counter(2);",
+        "export const handler = async (event?: { times?: number }) => Array.from({ length: event?.times ?? 1 }, () => counter.next());"
+      ],
+      "javascript": [
+        "\"use strict\";",
+        "Object.defineProperty(exports, \"__esModule\", { value: true });",
+        "exports.handler = void 0;",
+        "class Counter {",
+        "    step;",
+        "    #count = 0;",
+        "    constructor(step = 1) {",
+        "        this.step = step;",
+        "    }",
+        "    next() { return (this.#count += this.step); }",
+        "}",
+        "const counter = new Counter(2);",
+        "const handler = async (event) => Array.from({ length: event?.times ?? 1 }, () => counter.next());",
+        "exports.handler = handler;"
+      ]
+    },
+    {
+      "name": "a syntax error: where, as the runtime names it",
+      "file": "/var/task/function.ts",
+      "source": [
+        "export const handler = async () => {",
+        "  return {{{;",
+        "};",
+        ""
+      ],
+      "error": "function.ts:2:11 Property assignment expected.; function.ts:4:1 '}' expected."
+    },
+    {
+      "name": "many syntax errors: the first three named",
+      "file": "/var/task/function.ts",
+      "source": [
+        "let = ;",
+        "let = ;",
+        "let = ;",
+        "let = ;",
+        ""
+      ],
+      "error": "function.ts:1:7 Expression expected.; function.ts:2:7 Expression expected.; function.ts:3:7 Expression expected."
+    }
+  ]
+}

@@ -84,7 +84,7 @@ export async function handler(event, context) { … }
 - **The working directory is the task root** (`/var/task`), as on Lambda, so relative paths such as `fs.readFileSync('config.json')` find the files next to the code.
 - **No callback-based handlers,** as on Lambda's Node.js 24 runtime: a handler that declares a third parameter fails to load with `Runtime.CallbackHandlerDeprecated`. Return the result, or throw, from an async handler instead. AWS doesn't document whether an async handler with an unused third parameter is spared, so FF refuses that too: remove the parameter. `context.callbackWaitsForEmptyEventLoop` went with callbacks, as on Lambda.
 
-`.ts` files are transpiled without type checking, so type errors don't stop a function. Syntax errors do: they fail initialization with `Runtime.UserCodeSyntaxError` and the position, for example `function.ts:2:11 Property assignment expected.`. The first version let the transpiler recover and run different code instead.
+`.ts` files are transpiled without type checking, so type errors don't stop a function. Syntax errors do: they fail initialization with `Runtime.UserCodeSyntaxError` and the position, for example `function.ts:2:11 Property assignment expected.`. The first version let the transpiler recover and run different code instead. The backend transpiles the same way, on the same version of TypeScript, for the export to Lambda: `test/fixtures/transpile/cases.json` holds sources with their JavaScript or their error, and both this runtime's suite and the backend's read it, so that the two can't drift apart.
 
 ### Finding the handler
 
@@ -229,6 +229,6 @@ Protocol v2 (2026-10-17, client-readiness plan P-04; the order of the logs, P-42
 ```bash
 cd runtimes/nodejs
 npm install
-npm test                       # L1: 41 protocol tests on real processes, 4 for the output relay, 3 for the code cache, ~20 s, no Docker
+npm test                       # L1: 65 protocol tests on real processes, 4 for the output relay, 3 for the log tail, 3 for the code cache, 10 for the transpile's table, ~20 s, no Docker
 test/container-smoke.sh        # L2: builds the image and runs it hardened (read-only, uid 10001, no capabilities)
 ```
