@@ -479,10 +479,11 @@ export async function handler() {
     }
   });
 
-  it("answers a cold start before the kubelet's probe says its pod is ready: the probe's first check put a minute off", async () => {
+  it("answers a cold start before the kubelet's probe says its pod is ready, the probe's first check put a minute off; a call after it, to the pod still not ready, is no cold start", async () => {
     const view = new PodView(client, s.namespacePrefix);
     view.start();
-    const driver = new KubernetesOrchestrator(s, client, { view });
+    const told: ColdStartStages[] = [];
+    const driver = new KubernetesOrchestrator(s, client, { view, coldStartStages: (seen) => told.push(seen) });
     const late = await imaged({ id: randomUUID(), accountId: tenant, name: 'it-early-call', code: greeter(1), memory: 128, timeout: 5 });
     const podsOfIt = () => view.podsOf(ns, functionResourceName(late.id));
     try {
@@ -508,7 +509,16 @@ export async function handler() {
 
       expect(result.output).toEqual({ version: 1, message: 'Hello early' });
       expect(took).toBeLessThan(40_000);
+      expect(result.initMs).toBeGreaterThan(0);
       expect(podsOfIt().filter((pod) => !pod.stopping).map((pod) => pod.ready)).toEqual([false]);
+
+      // The next call finds no instance ready, as the first did, and goes to the same pod, which runs it at once.
+      const next = await driver.invoke(late, { name: 'again' });
+
+      expect(next.output).toEqual({ version: 1, message: 'Hello again' });
+      expect(next).not.toHaveProperty('initMs');
+      expect(podsOfIt().filter((pod) => !pod.stopping).map((pod) => pod.ready)).toEqual([false]);
+      expect(told).toHaveLength(1);
     } finally {
       await driver.remove(late).catch(() => undefined);
       await view.stop();

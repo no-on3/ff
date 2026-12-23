@@ -926,10 +926,18 @@ export class KubernetesOrchestrator implements Orchestrator {
         }
         if (early) {
           told = runtimeStartIn(early.res.headers);
-          // The call waited for its runtime to load the code, as the runtime says, or at least until it was sent.
-          const loaded = told && told.startedAt >= arrived - START_WINDOW_MS ? startMoments(told).loaded! : early.sentAt;
-          initMs = Math.max(early.sentAt, loaded) - waitStarted;
-          if (headerValue(early.res.headers[LOAD_FAILED_HEADER]) === 'true') throw this.loadFailure(early.res);
+          const loadFailed = headerValue(early.res.headers[LOAD_FAILED_HEADER]) === 'true';
+          if (!loadFailed && !waitedForLoad(told, arrived)) {
+            // The pod had loaded the code before the call came, and the kubelet hadn't yet said it was ready: a warm
+            // call, which took this way only because no instance was ready yet. No cold start is counted for it.
+            initMs = undefined;
+            moments = undefined;
+          } else {
+            // The call waited for its runtime to load the code, as the runtime says, or at least until it was sent.
+            const loaded = told && told.startedAt >= arrived - START_WINDOW_MS ? startMoments(told).loaded! : early.sentAt;
+            initMs = Math.max(early.sentAt, loaded) - waitStarted;
+          }
+          if (loadFailed) throw this.loadFailure(early.res);
         }
       }
       const res = early?.res ?? (await this.post(fn, payload, options, sent));
@@ -1235,6 +1243,15 @@ function runtimeStartIn(headers: http.IncomingHttpHeaders): RuntimeStart | undef
   const bootMs = measure(headers[BOOT_MS_HEADER]);
   const loadMs = measure(headers[LOAD_MS_HEADER]);
   return startedAt !== undefined && bootMs !== undefined && loadMs !== undefined ? { startedAt, bootMs, loadMs } : undefined;
+}
+
+/**
+ * Whether a call sent to a pod as it started waited for its code to load, by what the runtime's answer tells: a
+ * runtime tells its start on its first answer and on that of every call it held for its load, so an answer that tells
+ * none, or tells a load that had ended before the call arrived, came from a pod that was already running its code.
+ */
+function waitedForLoad(told: RuntimeStart | undefined, arrived: number): told is RuntimeStart {
+  return told !== undefined && startMoments(told).loaded! > arrived;
 }
 
 /** A number the runtime measured, from its answer's header: 0 is a measure; a missing or garbled header is none. */

@@ -1212,6 +1212,27 @@ describe('KubernetesOrchestrator', () => {
         expect([stages.booted, stages.loaded, stages.seen]).toEqual([20, 300, 0]);
       });
 
+      it("counts no cold start for a call that reaches a pod already running its code, the kubelet not yet saying it is ready: its runtime tells no start, or a load that ended before the call came", async () => {
+        view.change([starting()]);
+        api.responses.push({ status: 200, headers: { 'x-ff-queued-ms': '0.00', 'x-ff-duration-ms': '1.0' }, body: '"warm"' });
+        const toldNone = await early().invoke(fn, {});
+        fromZero();
+        view.change([starting({ name: 'pod-2' })]);
+        // The pod's first answer, which tells its start: its code loaded 2 s before the call.
+        api.responses.push({
+          status: 200,
+          headers: { 'x-ff-started-at': String(Date.now() - 2_320), 'x-ff-boot-ms': '20.00', 'x-ff-load-ms': '300.00', 'x-ff-queued-ms': '0.00', 'x-ff-duration-ms': '1.0' },
+          body: '"warm"',
+        });
+        const loadedBefore = await early().invoke(fn, {});
+
+        expect(paths()).toEqual([podPath('pod-1'), podPath('pod-2')]);
+        expect([toldNone.output, loadedBefore.output]).toEqual(['warm', 'warm']);
+        expect(toldNone).not.toHaveProperty('initMs');
+        expect(loadedBefore).not.toHaveProperty('initMs');
+        expect(told).toEqual([]);
+      });
+
       it("tries a refused connection again every 50 ms until its runtime listens, refused as Kubernetes says it or as k3s's tunnel to the node does", async () => {
         view.change([starting()]);
         const refusedThroughTunnel: KubeResponse = {
