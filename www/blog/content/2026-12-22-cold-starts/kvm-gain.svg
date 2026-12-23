@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 139" width="540" height="188" class="csk" role="img" aria-labelledby="csk-title csk-desc">
+  <title id="csk-title">The Python function's gain with gVisor's KVM platform, in three runs</title>
+  <desc id="csk-desc">How much sooner the Python function's code was loaded with gVisor's KVM platform than with FF's own setting, at the median. With 5 starts for each setting, a tenth of a CPU: 1,042 ms sooner. With 20 starts for each setting, a tenth of a CPU: 363 ms sooner. With 10 starts for each setting, a whole CPU: 22 ms sooner. A change to the sandbox is kept only if it saves 100 ms or more.</desc>
+  <style>
+    .csk text{font-family:var(--font-sans,ui-sans-serif,system-ui,sans-serif);font-size:12px;fill:#111a4a}
+    .csk .csk-value{font-weight:600;font-variant-numeric:tabular-nums}
+    .csk .csk-note{font-size:11px;fill:#6b6e77}
+    .csk-bar{fill:#111a4a}
+    .csk-axis{fill:none;stroke:#cfd1d7}
+    .csk-limit{fill:none;stroke:#6b6e77;stroke-dasharray:3 3}
+  </style>
+  <path class="csk-axis" d="M14 19V121"/>
+  <text class="csk-run" x="14" y="16">5 starts for each setting, a tenth of a CPU</text>
+  <rect class="csk-bar" x="14" y="23" width="270.9" height="10" rx="2"><title>1,042 ms</title></rect>
+  <text class="csk-value" x="290.9" y="32">1,042 ms sooner</text>
+  <text class="csk-run" x="14" y="58">20 starts for each setting, a tenth of a CPU</text>
+  <rect class="csk-bar" x="14" y="65" width="94.4" height="10" rx="2"><title>363 ms</title></rect>
+  <text class="csk-value" x="114.4" y="74">363 ms sooner</text>
+  <text class="csk-run" x="14" y="100">10 starts for each setting, a whole CPU</text>
+  <rect class="csk-bar" x="14" y="107" width="5.7" height="10" rx="2"><title>22 ms</title></rect>
+  <text class="csk-value" x="46" y="116">22 ms sooner</text>
+  <path class="csk-limit" d="M40 21V35M40 63V77M40 105V119V127"/>
+  <text class="csk-note" x="45" y="131">100 ms: what a change must save to be kept</text>
+</svg>

@@ -284,3 +284,38 @@ Even so, boto3 did not fit. With the bytecode never checked, its load still took
 | Python with boto3, bytecode never checked | 8,147 | 542 |
 
 With a whole CPU, boto3 loaded in under a second with no bytecode at all, and every call was answered. The bytecode then took another 310 ms off. The compiled TypeScript saved 2 seconds on a tenth of a CPU and 0.1 seconds on a whole one. What compiling ahead is worth depends on how much CPU a pod has while it starts. The third fix is about that CPU.
+
+## What we tried and did not keep
+
+Two ideas were measured and dropped.
+
+The first was gVisor's own settings. Four of them looked able to shorten a start.
+
+| Setting | What it changes |
+|---|---|
+| Exclusive file access | The sandbox caches the pod's files as its own and does not see a change made from outside |
+| Root overlay in memory | What a program writes to the root file system is kept in memory. gVisor's default keeps it in a file |
+| No root overlay | Such a write goes through to the server's file system |
+| The KVM platform | gVisor has two ways to catch what a function asks of the kernel. KVM uses the processor's virtualisation features. FF uses the other one, systrap |
+
+A script gave each setting a sandbox of its own beside FF's and ran the benchmark under each. It timed a start from the call's arrival to the moment the code is loaded.
+
+```bash
+hack/spikes/gvisor-start/run.sh
+```
+
+The first run had 5 cold starts for each setting, and one result stood out: with KVM, the Python function's code was loaded 1,042 ms sooner. We ran it again with 20 cold starts for each setting. The gain was 363 ms, and KVM made the TypeScript function's code load 258 ms slower. Then we ran it with a whole CPU in place of a tenth, 10 starts for each setting. The gain was 22 ms.
+
+{{ <figure file="kvm-gain.svg" caption="How much sooner the Python function's code was loaded with gVisor's KVM platform than with FF's setting, at the median of each run." /> }}
+
+On a tenth of a CPU, a start changes a lot from one to the next. In the run of 20, FF's own setting took 6,329 ms at the median over its first ten TypeScript starts and 6,795 ms over its last ten, with nothing changed between them. A gain seen in 5 starts can be chance.
+
+So the script gives each difference with a range. It draws again and again from the starts it measured and reports where 90% of the differences fall. A range that includes zero means the difference may be chance. For KVM and Python on a whole CPU, the range goes from 95 ms faster to 132 ms slower.
+
+We judged the four settings on a whole CPU, because the third fix starts every pod on one. There none of them made a start 100 ms shorter, for TypeScript or for Python. The differences went from 86 ms faster to 129 ms slower, and every range included zero. None stayed.
+
+Three of them had a price as well. With exclusive file access, a pod would not see a certificate that Kubernetes renews inside it. gVisor's guide recommends systrap inside a virtual machine, and our server is one. Without the overlay, a write to the root file system would reach the server's files. FF mounts that file system read-only, so it should not matter, and with nothing gained there was no reason to find out.
+
+The second idea was Node.js's compile cache. Node.js can save the compiled form of JavaScript files, so that a later start does not compile them again. We built this cache for the runtime's own code, 8 files, and started the runtime 12 times with it and 12 times without, in turn. On a tenth of a CPU the runtime was listening 154 ms sooner. On a whole CPU it was listening after 50 ms without the cache and 51 with it. We did not keep it.
+
+Since these two experiments we measure a change in the conditions it will run in, with enough starts to tell it from chance.
