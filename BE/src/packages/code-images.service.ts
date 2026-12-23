@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Repository } from 'typeorm';
 import { ObjectStoreService } from '../object-store/object-store.service';
-import { buildLayer } from './code-layer';
+import { JavaScriptLimits, PackageJavaScript, describeJavaScript, javascriptOf } from './code-javascript';
+import { CodeLayer, buildFilesLayer, packageLayer, readPackage } from './code-layer';
 import { Package, packageKey } from './package.entity';
 import { MEDIA_TYPES, Registry, bytesBlob, fileBlob } from './registry';
 
@@ -24,23 +25,39 @@ export interface CodeImagesSettings {
 export const codeRepository = (accountId: string): string => `ff-code/${accountId}`;
 const tagOf = (codeSha256: string): string => Buffer.from(codeSha256, 'base64').toString('hex');
 
+/** A pushed image: its digest, the size of the package's own layer, and what was made of its TypeScript, in a layer of its own of `javascriptSize` bytes. */
+export interface PushedImage {
+  digest: string;
+  layerSize: number;
+  javascript: PackageJavaScript;
+  javascriptSize?: number;
+}
+
 /**
  * Makes a package's image from its zip, `zip` a file of `work`, and pushes it:
- * the layer, its configuration, then the manifest. Answers its digest. No time
- * and no history in it: the same package makes the same image.
+ * its layers, its configuration, then the manifest. Its first layer is the
+ * package's files; a second one, when the package has TypeScript that the
+ * runtime would transpile as it starts, holds the JavaScript of it
+ * (code-javascript.ts). No time and no history in it: the same package makes
+ * the same image.
  */
-export async function pushCodeImage(registry: Registry, accountId: string, codeSha256: string, zip: string, work: string): Promise<{ digest: string; layerSize: number }> {
-  const layerFile = join(work, 'layer.tar.gz');
-  const layer = await buildLayer(zip, layerFile);
+export async function pushCodeImage(registry: Registry, accountId: string, codeSha256: string, zip: string, work: string, limits: JavaScriptLimits): Promise<PushedImage> {
+  const made: Array<{ file: string; layer: CodeLayer }> = [];
+  const javascript = await readPackage(zip, async (files) => {
+    made.push({ file: join(work, 'layer.tar.gz'), layer: await packageLayer(files, join(work, 'layer.tar.gz')) });
+    return javascriptOf(files, limits);
+  });
+  if (javascript.files.size > 0) made.push({ file: join(work, 'javascript.tar.gz'), layer: await buildFilesLayer(javascript.files, join(work, 'javascript.tar.gz')) });
+  const layers = made.map(({ layer }) => layer);
   const repository = codeRepository(accountId);
-  await registry.pushBlob(repository, fileBlob(layerFile, layer.digest, layer.size));
+  for (const { file, layer } of made) await registry.pushBlob(repository, fileBlob(file, layer.digest, layer.size));
   const config = bytesBlob(
     Buffer.from(
       JSON.stringify({
         architecture: 'amd64',
         os: 'linux',
         config: { Labels: { 'ff.dev/account': accountId, 'ff.dev/code-sha256': codeSha256 } },
-        rootfs: { type: 'layers', diff_ids: [layer.diffId] },
+        rootfs: { type: 'layers', diff_ids: layers.map((layer) => layer.diffId) },
       }),
     ),
   );
@@ -50,10 +67,11 @@ export async function pushCodeImage(registry: Registry, accountId: string, codeS
       schemaVersion: 2,
       mediaType: MEDIA_TYPES.manifest,
       config: { mediaType: MEDIA_TYPES.config, digest: config.digest, size: config.size },
-      layers: [{ mediaType: MEDIA_TYPES.layer, digest: layer.digest, size: layer.size }],
+      layers: layers.map((layer) => ({ mediaType: MEDIA_TYPES.layer, digest: layer.digest, size: layer.size })),
     }),
   );
-  return { digest: await registry.pushManifest(repository, tagOf(codeSha256), manifest), layerSize: layer.size };
+  const digest = await registry.pushManifest(repository, tagOf(codeSha256), manifest);
+  return { digest, layerSize: layers[0].size, javascript, javascriptSize: layers[1]?.size };
 }
 
 /**
@@ -69,6 +87,7 @@ export async function pushCodeImage(registry: Registry, accountId: string, codeS
 export class CodeImagesService {
   private readonly logger = new Logger(CodeImagesService.name);
   private readonly settings: CodeImagesSettings;
+  private readonly javascriptLimits: JavaScriptLimits;
   private readonly registry?: Registry;
 
   constructor(
@@ -77,6 +96,7 @@ export class CodeImagesService {
     config: ConfigService,
   ) {
     this.settings = config.getOrThrow<CodeImagesSettings>('codeImages');
+    this.javascriptLimits = config.getOrThrow<JavaScriptLimits>('codeJavaScript');
     if (this.settings.registry) {
       this.registry = new Registry(this.settings.registry, this.settings.username ? { username: this.settings.username, password: this.settings.password } : undefined);
     }
@@ -140,8 +160,10 @@ export class CodeImagesService {
     try {
       const zip = join(work, 'package.zip');
       await this.storage.getFile(packageKey(accountId, codeSha256), zip);
-      const { digest, layerSize } = await pushCodeImage(registry, accountId, codeSha256, zip, work);
-      this.logger.log(`Pushed the code image of package ${codeSha256} of account ${accountId}: ${codeRepository(accountId)}@${digest}, its layer ${layerSize} bytes`);
+      const { digest, layerSize, javascript, javascriptSize } = await pushCodeImage(registry, accountId, codeSha256, zip, work, this.javascriptLimits);
+      const javascriptLayer = javascriptSize === undefined ? '' : `, its JavaScript's ${javascriptSize} bytes`;
+      const ofTypeScript = javascript.files.size + javascript.left.length > 0 ? `; its TypeScript: ${describeJavaScript(javascript)}` : '';
+      this.logger.log(`Pushed the code image of package ${codeSha256} of account ${accountId}: ${codeRepository(accountId)}@${digest}, its layer ${layerSize} bytes${javascriptLayer}${ofTypeScript}`);
       return digest;
     } finally {
       await rm(work, { recursive: true, force: true });

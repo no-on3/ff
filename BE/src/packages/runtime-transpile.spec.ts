@@ -1,24 +1,14 @@
 import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { runtimeTypeScript, transpileAsRuntime, TypeScriptSyntaxError } from './runtime-transpile';
+import { SOURCE_MAP, TRANSPILE_CASES } from './test-fixtures';
 
 /** The backend's folder, and the Node.js runtime's, whose transpile this one must match. */
 const BACKEND = path.resolve(__dirname, '../..');
 const RUNTIME = path.resolve(BACKEND, '../runtimes/nodejs');
 
-interface Case {
-  name: string;
-  file: string;
-  source: string[];
-  javascript?: string[];
-  error?: string;
-}
-
-/** The table the runtime's suite reads too (runtimes/nodejs/test/transpile.test.mjs). */
-const { cases } = JSON.parse(readFileSync(path.join(RUNTIME, 'test/fixtures/transpile/cases.json'), 'utf8')) as { cases: Case[] };
-const SOURCE_MAP = /\n\/\/# sourceMappingURL=data:application\/json;base64,([A-Za-z0-9+/=]+)$/;
-const javascriptCases = cases.filter((c) => c.javascript !== undefined);
-const errorCases = cases.filter((c) => c.error !== undefined);
+const javascriptCases = TRANSPILE_CASES.filter((c) => c.javascript !== undefined);
+const errorCases = TRANSPILE_CASES.filter((c) => c.error !== undefined);
 
 describe("TypeScript as FF's Node.js runtime transpiles it, by the table its suite reads too", () => {
   it('runs on the TypeScript the runtime runs on, to the version: pinned alike, locked alike, and loaded', async () => {

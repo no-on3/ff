@@ -39,6 +39,18 @@ check "with its production dependencies only: the Node.js runtime's TypeScript, 
   "runtime-typescript/node_modules/typescript" \
   "$(docker run --rm "ff-backend:$tag" sh -c 'ls -d node_modules/typescript runtime-typescript/node_modules/typescript node_modules/ts-node node_modules/jest node_modules/@nestjs/cli 2>/dev/null | paste -sd" "')"
 
+runtime_typescript="$(node -p "require('$FF_REPO_ROOT/runtimes/nodejs/package.json').dependencies.typescript")"
+# As a code image is made: the worker's own compiled file, the compiler from the production dependencies, in the cluster's hardening.
+check "it makes the JavaScript of a package's TypeScript in a worker thread, on the runtime's TypeScript $runtime_typescript, nothing left" \
+  "function.js $runtime_typescript" \
+  "$(docker run --rm "${hardened[@]}" "ff-backend:$tag" node -e '
+const { javascriptOf } = require("./dist/packages/code-javascript.js");
+const source = Buffer.from("enum Greeting { Hello = \"Hello\" }\nexport const handler = async () => Greeting.Hello;\n");
+const files = new Map([["function.ts", { mode: 0o444, size: source.length, bytes: () => [source] }]]);
+javascriptOf({ files, folders: new Set() }, { maxFiles: 10, maxBytes: 1e6, timeoutSeconds: 30 }).then((made) =>
+  console.log([...made.files.keys(), ...made.left.map(({ name, why }) => `${name}: ${why}`), require("runtime-typescript").version].join(" ")));
+')"
+
 pg_port="$(free_port)"
 docker run -d --name "$prefix-db" -e POSTGRES_PASSWORD=images-test-password -e POSTGRES_DB=ff -p "127.0.0.1:$pg_port:5432" postgres:15-alpine >/dev/null
 for _ in $(seq 1 60); do docker exec "$prefix-db" pg_isready -h 127.0.0.1 -U postgres -d ff >/dev/null 2>&1 && break; sleep 1; done

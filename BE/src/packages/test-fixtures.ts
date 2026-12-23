@@ -2,11 +2,64 @@
 // excludes test-fixtures.ts): a zip archive written byte by byte, which can be
 // what no zip tool makes, a name with .., a link, a size or a checksum that lies.
 import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { Server, createServer } from 'node:http';
 import { AddressInfo } from 'node:net';
+import * as path from 'node:path';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { fromBufferPromise } from 'yauzl';
 import { MEDIA_TYPES } from './registry';
+
+/** A tar's entries as a reader sees them: PAX paths applied. */
+export function tarEntries(tar: Buffer): Array<{ name: string; mode: number; uid: number; gid: number; type: string; mtime: number; data: string }> {
+  const read: ReturnType<typeof tarEntries> = [];
+  let pathOverride: string | undefined;
+  for (let at = 0; at + 512 <= tar.length; ) {
+    const block = tar.subarray(at, at + 512);
+    if (block.every((byte) => byte === 0)) break;
+    const field = (start: number, length: number) => block.subarray(start, start + length).toString('utf8').replace(/\0.*$/s, '');
+    const size = parseInt(field(124, 12), 8);
+    const type = field(156, 1);
+    const data = tar.subarray(at + 512, at + 512 + size);
+    at += 512 + Math.ceil(size / 512) * 512;
+    if (type === 'x') {
+      pathOverride = /\d+ path=(.*)\n/.exec(data.toString('utf8'))?.[1];
+      continue;
+    }
+    // The header's own checksum, as tar readers check it.
+    const unsigned = [...block].reduce((sum, byte, i) => sum + (i >= 148 && i < 156 ? 32 : byte), 0);
+    expect(parseInt(field(148, 8), 8)).toBe(unsigned);
+    read.push({
+      name: pathOverride ?? field(0, 100),
+      mode: parseInt(field(100, 8), 8),
+      uid: parseInt(field(108, 8), 8),
+      gid: parseInt(field(116, 8), 8),
+      type,
+      mtime: parseInt(field(136, 12), 8),
+      data: data.toString('utf8'),
+    });
+    pathOverride = undefined;
+  }
+  return read;
+}
+
+/** A source and what FF's Node.js runtime transpiles it to, its JavaScript without the map's line, or its error. */
+export interface TranspileCase {
+  name: string;
+  /** Its name as the pod sees it. */
+  file: string;
+  source: string[];
+  javascript?: string[];
+  error?: string;
+}
+
+/** The table of the runtime's transpile, which its own suite reads too (runtimes/nodejs/test/transpile.test.mjs). */
+export const TRANSPILE_CASES = (
+  JSON.parse(readFileSync(path.resolve(__dirname, '../../../runtimes/nodejs/test/fixtures/transpile/cases.json'), 'utf8')) as { cases: TranspileCase[] }
+).cases;
+
+/** The inline source map's line that ends the runtime's JavaScript, its map in base64. */
+export const SOURCE_MAP = /\n\/\/# sourceMappingURL=data:application\/json;base64,([A-Za-z0-9+/=]+)$/;
 
 export interface TestEntry {
   /** As the archive names it: a folder's ends with /. */

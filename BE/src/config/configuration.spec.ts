@@ -167,6 +167,17 @@ describe('configuration', () => {
       });
     });
 
+    it("holds the JavaScript of a package's TypeScript within limits: 1,000 files, 16 MiB of them and 30 s by default; none with 0 files", () => {
+      expect(configuration(dev).codeJavaScript).toEqual({ maxFiles: 1000, maxBytes: 16 * 1024 * 1024, timeoutSeconds: 30 });
+      expect(
+        configuration({ ...dev, FF_CODE_JAVASCRIPT_MAX_FILES: '0', FF_CODE_JAVASCRIPT_MAX_BYTES: '1048576', FF_CODE_JAVASCRIPT_TIMEOUT_SECONDS: '5' }).codeJavaScript,
+      ).toEqual({ maxFiles: 0, maxBytes: 1048576, timeoutSeconds: 5 });
+      expect(problems({ ...dev, FF_CODE_JAVASCRIPT_TIMEOUT_SECONDS: '0', FF_CODE_JAVASCRIPT_MAX_FILES: '-1' })).toEqual([
+        'FF_CODE_JAVASCRIPT_MAX_FILES must be a whole number from 0 to 100000; got "-1"',
+        'FF_CODE_JAVASCRIPT_TIMEOUT_SECONDS must be a whole number from 1 to 600; got "0"',
+      ]);
+    });
+
     it('refuses a pull host without a registry, a login without its password, and what is no host', () => {
       expect(problems({ ...dev, FF_CODE_REGISTRY_PULL: 'ff-dev-registry:5000' })).toEqual([
         'FF_CODE_REGISTRY_PULL is set, but FF_CODE_REGISTRY is not: the backend pushes code images to FF_CODE_REGISTRY',

@@ -5,7 +5,7 @@ import { Runtime } from '../../functions/entities/function.entity';
 import { FunctionWorkload, TenantLimits, WorkloadEnvironment } from '../orchestrator.types';
 import { runtimeProtocolOf } from '../runtime-protocol';
 import { KubernetesSettings } from './kubernetes.settings';
-import { ANNOTATIONS, FUNCTION_CONTAINER, LABELS, LATEST_VERSION, MANAGED_BY, accountHash, versionLabel, workloadResourceName } from './naming';
+import { ANNOTATIONS, FUNCTION_CONTAINER, LABELS, LATEST_VERSION, MANAGED_BY, TASK_ROOT, accountHash, versionLabel, workloadResourceName } from './naming';
 
 export interface K8sObject {
   apiVersion: string;
@@ -359,7 +359,7 @@ export function deploymentManifest(
                 { name: 'FUNCTION_MEMORY_LIMIT', value: String(fn.memory) },
                 { name: 'FUNCTION_TIMEOUT', value: String(fn.timeout * 1000) },
                 { name: 'FF_MAX_QUEUE_WAIT_MS', value: String(maxQueueWaitMs(fn)) },
-                { name: 'LAMBDA_TASK_ROOT', value: '/var/task' },
+                { name: 'LAMBDA_TASK_ROOT', value: TASK_ROOT },
                 { name: 'FF_HANDLER', value: fn.handler },
                 // The payload as the event, as on AWS Lambda, or FF's original wrapper for a function made before.
                 { name: 'FF_EVENT_FORMAT', value: fn.eventFormat },
@@ -390,7 +390,7 @@ export function deploymentManifest(
               // Out of its Service first, answering what still reaches it, then SIGTERM, which the runtime drains.
               lifecycle: { preStop: { sleep: { seconds: STOP_DELAY_SECONDS } } },
               volumeMounts: [
-                { name: 'code', mountPath: '/var/task', readOnly: true },
+                { name: 'code', mountPath: TASK_ROOT, readOnly: true },
                 { name: 'tmp', mountPath: '/tmp' },
                 ...(dataDbCa ? [{ name: 'data-db-ca', mountPath: DATA_DB_CA_DIR, readOnly: true }] : []),
               ],

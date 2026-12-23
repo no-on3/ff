@@ -21,6 +21,9 @@ export const LATEST_VERSION = 'latest';
 /** The container that runs a function's code, in each of its pods. */
 export const FUNCTION_CONTAINER = 'function';
 
+/** Where that container finds the function's code, its image's mount: AWS Lambda's task root, LAMBDA_TASK_ROOT. */
+export const TASK_ROOT = '/var/task';
+
 export const ANNOTATIONS = {
   accountId: 'ff.dev/account-id',
   codeSha256: 'ff.dev/code-sha256',

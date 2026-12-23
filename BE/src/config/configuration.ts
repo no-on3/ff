@@ -543,6 +543,12 @@ const appShape = {
   FF_CODE_REGISTRY_PULL: optionalText(registryHost),
   FF_CODE_REGISTRY_USERNAME: optionalText(),
   FF_CODE_REGISTRY_PASSWORD: optionalSecret(),
+  // What a code image holds beside the package: the JavaScript of its TypeScript, so that the runtime never loads the
+  // compiler as it starts, within limits on a package's files, bytes and seconds; past one, the runtime transpiles the
+  // rest itself. 0 files: no JavaScript made.
+  FF_CODE_JAVASCRIPT_MAX_FILES: integer(1000, 0, 100_000),
+  FF_CODE_JAVASCRIPT_MAX_BYTES: integer(16 * 1024 * 1024, 0, 1024 * 1024 * 1024),
+  FF_CODE_JAVASCRIPT_TIMEOUT_SECONDS: integer(30, 1, 600),
 
   // Customers' databases (ADR 0008): their server as customers and functions reach it (unset: no databases, the API
   // answers 503), its port, where the backend reaches it if elsewhere, and the backend's role there; the addresses
@@ -1126,6 +1132,12 @@ export default function configuration(env: Env = process.env) {
       pullHost: parsed.FF_CODE_REGISTRY_PULL ?? (parsed.FF_CODE_REGISTRY ? new URL(parsed.FF_CODE_REGISTRY).host : ''),
       username: parsed.FF_CODE_REGISTRY_USERNAME ?? '',
       password: parsed.FF_CODE_REGISTRY_PASSWORD ?? '',
+    },
+    // The JavaScript a code image holds beside the package (code-javascript.ts), within these limits.
+    codeJavaScript: {
+      maxFiles: parsed.FF_CODE_JAVASCRIPT_MAX_FILES,
+      maxBytes: parsed.FF_CODE_JAVASCRIPT_MAX_BYTES,
+      timeoutSeconds: parsed.FF_CODE_JAVASCRIPT_TIMEOUT_SECONDS,
     },
     // Customers' databases (ADR 0008): their server, the backend's role there, and how functions reach it; null without one.
     dataDb,

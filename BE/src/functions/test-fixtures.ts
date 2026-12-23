@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FindOperator } from 'typeorm';
 import { awsEndpointsOf } from '../common/aws-endpoint';
+import configuration from '../config/configuration';
 import { EventFormat, Function, FunctionStatus, PackageType, Runtime } from './entities/function.entity';
 import { EnvironmentDocument, FunctionEnvironmentValues, NO_ENVIRONMENT, isEmpty } from './environment';
 import type { EnvironmentStore } from './environment.store';
@@ -201,6 +202,8 @@ export function noPackages(): [PackagesService, CodeImagesService] {
 /** The development registry, which hack/k8s/registry-up.sh runs, as the backend pushes to it and the cluster's node pulls from it. */
 const DEV_REGISTRY = process.env.FF_CODE_REGISTRY ?? 'http://127.0.0.1:5056';
 const DEV_REGISTRY_PULL = process.env.FF_CODE_REGISTRY_PULL ?? 'ff-dev-registry:5000';
+/** The limits on the JavaScript an image holds beside its package, as the backend has them by default. */
+const JAVASCRIPT_LIMITS = configuration({ FF_AUTH_MODE: 'dev', FF_DEV_ACCOUNT_ID: '000000000001' }).codeJavaScript;
 
 /**
  * Pushes a package's image to the development registry: its reference, by digest, as the node pulls it. The cold start
@@ -211,7 +214,7 @@ export async function pushToDevRegistry(accountId: string, built: Pick<InlinePac
   try {
     const zip = join(work, 'package.zip');
     writeFileSync(zip, built.zip);
-    const { digest } = await pushCodeImage(new Registry(DEV_REGISTRY), accountId, built.codeSha256, zip, work);
+    const { digest } = await pushCodeImage(new Registry(DEV_REGISTRY), accountId, built.codeSha256, zip, work, JAVASCRIPT_LIMITS);
     return `${DEV_REGISTRY_PULL}/${codeRepository(accountId)}@${digest}`;
   } finally {
     rmSync(work, { recursive: true, force: true });
