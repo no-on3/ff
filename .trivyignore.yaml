@@ -2,31 +2,6 @@
 # from expired_at on, the scan reports it again. Anything else, anywhere, fails the scan.
 vulnerabilities:
   - id: CVE-2026-97044
-    paths: [usr/bin/caddy]
-    statement: >-
-      Caddy 2.11.7 as the console's, the admin app's, the status page's and the edge's images build it, with Go 1.26.10 and x/net v0.62.0: converting a long, invalid Unicode hostname to ASCII spends CPU without bound. Caddy converts the names it is asked for, the edge's from anyone: CPU at most, nothing read or changed. Go 1.26.12 and x/net v0.64.0 fix it, both released on 2026-12-08: accepted until they are two weeks old, on 2026-12-22, when the images build Caddy with them.
-    expired_at: 2026-12-22
-  - id: CVE-2026-97047
-    paths: [usr/bin/caddy]
-    statement: >-
-      Caddy 2.11.7 as the console's, the admin app's, the status page's and the edge's images build it, with Go 1.26.10 and x/net v0.62.0: a backend answering with a great many trailers costs the server CPU in removing their duplicates. Only the edge proxies, and only to FF's backend, console and admin app, which send no trailers: CPU at most. Go 1.26.12 and x/net v0.64.0 fix it, both released on 2026-12-08: accepted until they are two weeks old, on 2026-12-22, when the images build Caddy with them.
-    expired_at: 2026-12-22
-  - id: CVE-2026-97048
-    paths: [usr/bin/caddy]
-    statement: >-
-      Caddy 2.11.7 as the console's, the admin app's, the status page's and the edge's images build it, with Go 1.26.10 and x/net v0.62.0: a Content-Type or Content-Disposition header with a great many RFC 2231 continuations costs memory where it is parsed. Caddy reads the headers of whatever it is sent, the edge's from anyone: memory at most, within the container's limit, nothing read or changed. Go 1.26.12 fixes it, released on 2026-12-08: accepted until it is two weeks old, on 2026-12-22, when the images build Caddy with it.
-    expired_at: 2026-12-22
-  - id: CVE-2026-97049
-    paths: [usr/bin/caddy]
-    statement: >-
-      Caddy 2.11.7 as the console's, the admin app's, the status page's and the edge's images build it, with Go 1.26.10 and x/net v0.62.0: a long Content-Disposition header stays whole in memory while only its field and file name count against the parser's limits. Caddy reads the headers of whatever it is sent, the edge's from anyone: memory at most, within the container's limit, nothing read or changed. Go 1.26.12 fixes it, released on 2026-12-08: accepted until it is two weeks old, on 2026-12-22, when the images build Caddy with it.
-    expired_at: 2026-12-22
-  - id: CVE-2026-97053
-    paths: [usr/bin/caddy]
-    statement: >-
-      Caddy 2.11.7 as the console's, the admin app's, the status page's and the edge's images build it, with Go 1.26.10 and x/net v0.62.0: a client that sends plain HTTP through an https:// proxy may later send an HTTPS request to the proxy instead of its target. Caddy's clients, the edge's proxy and its certificates' ACME client, use no proxy here: no Caddyfile sets one, nor the containers' environment. Go 1.26.12 fixes it, released on 2026-12-08: accepted until it is two weeks old, on 2026-12-22, when the images build Caddy with it.
-    expired_at: 2026-12-22
-  - id: CVE-2026-97044
     paths: [usr/local/bin/wal-g]
     statement: >-
       WAL-G v3.0.11, the latest release (2026-12-02), was built with Go 1.27.4 and x/net v0.63.0, which Go 1.27.5 and x/net v0.64.0 fix (2026-12-08). Converting a long, invalid Unicode hostname to ASCII spends CPU without bound; WAL-G converts only the S3 endpoint its settings name: accepted, not shown harmless, until a release built with them, or WAL-G built from source with them (a cgo build, for libsodium). Only the reference servers of deploy/backup and deploy/data-db run it.
