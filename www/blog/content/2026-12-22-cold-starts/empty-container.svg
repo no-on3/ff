@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 212" width="540" height="286" class="csm" role="img" aria-labelledby="csm-title csm-desc">
+  <title id="csm-title">How long an empty container takes to be ready</title>
+  <desc id="csm-desc">Each dot is one start of a container that runs nothing, placed at the time from the request to Kubernetes to the pod being ready, in seconds, 10 in each row. A triangle marks each row's median. Inside gVisor, a tenth of a CPU: median 2,479 ms, from 2,057 to 2,759. Inside gVisor, a whole CPU: median 1,987 ms, from 1,765 to 2,543. No sandbox, a tenth of a CPU: median 2,270 ms, from 2,000 to 2,838. No sandbox, a whole CPU: median 1,837 ms, from 1,709 to 2,002.</desc>
+  <style>
+    .csm text{font-family:var(--font-sans,ui-sans-serif,system-ui,sans-serif);font-size:12px;fill:#111a4a}
+    .csm .csm-run{font-weight:600}
+    .csm .csm-median{font-size:11px;fill:#575a64;font-variant-numeric:tabular-nums}
+    .csm .csm-note{font-size:11px;fill:#6b6e77}
+    .csm-grid{fill:none;stroke:#e3e4e8}
+    .csm-floor{fill:none;stroke:#cfd1d7}
+    .csm-dot{fill:#111a4a}
+  </style>
+  <path class="csm-grid" d="M14 20V36M69 20V36M124 20V36M179 20V36M234 20V36M289 20V36M344 20V36M14 70V86M69 70V86M124 70V86M179 70V86M234 70V86M289 70V86M344 70V86M14 120V136M69 120V136M124 120V136M179 120V136M234 120V136M289 120V136M344 120V136M14 170V186M69 170V186M124 170V186M179 170V186M234 170V186M289 170V186M344 170V186"/>
+  <path class="csm-floor" d="M14 36H344M14 86H344M14 136H344M14 186H344"/>
+  <text class="csm-run" x="14" y="13">Inside gVisor, a tenth of a CPU</text>
+  <text class="csm-median" x="386" y="13" text-anchor="end">median 2.5 s</text>
+  <circle class="csm-dot" cx="240.9" cy="33" r="2"><title>2,057 ms</title></circle>
+  <circle class="csm-dot" cx="263.8" cy="33" r="2"><title>2,269 ms</title></circle>
+  <circle class="csm-dot" cx="268.4" cy="33" r="2"><title>2,294 ms</title></circle>
+  <circle class="csm-dot" cx="277.5" cy="33" r="2"><title>2,388 ms</title></circle>
+  <circle class="csm-dot" cx="286.7" cy="33" r="2"><title>2,474 ms</title></circle>
+  <circle class="csm-dot" cx="286.7" cy="28.4" r="2"><title>2,483 ms</title></circle>
+  <circle class="csm-dot" cx="291.3" cy="33" r="2"><title>2,531 ms</title></circle>
+  <circle class="csm-dot" cx="305" cy="33" r="2"><title>2,627 ms</title></circle>
+  <circle class="csm-dot" cx="305" cy="28.4" r="2"><title>2,642 ms</title></circle>
+  <circle class="csm-dot" cx="318.8" cy="33" r="2"><title>2,759 ms</title></circle>
+  <path class="csm-dot" d="M286.7 37.5l-3.2 5h6.4z"><title>median 2,479 ms</title></path>
+  <text class="csm-run" x="14" y="63">Inside gVisor, a whole CPU</text>
+  <text class="csm-median" x="386" y="63" text-anchor="end">median 2.0 s</text>
+  <circle class="csm-dot" cx="208.8" cy="83" r="2"><title>1,765 ms</title></circle>
+  <circle class="csm-dot" cx="213.4" cy="83" r="2"><title>1,792 ms</title></circle>
+  <circle class="csm-dot" cx="213.4" cy="78.4" r="2"><title>1,830 ms</title></circle>
+  <circle class="csm-dot" cx="218" cy="83" r="2"><title>1,859 ms</title></circle>
+  <circle class="csm-dot" cx="231.7" cy="83" r="2"><title>1,981 ms</title></circle>
+  <circle class="csm-dot" cx="231.7" cy="78.4" r="2"><title>1,992 ms</title></circle>
+  <circle class="csm-dot" cx="236.3" cy="83" r="2"><title>2,018 ms</title></circle>
+  <circle class="csm-dot" cx="240.9" cy="83" r="2"><title>2,071 ms</title></circle>
+  <circle class="csm-dot" cx="268.4" cy="83" r="2"><title>2,296 ms</title></circle>
+  <circle class="csm-dot" cx="295.9" cy="83" r="2"><title>2,543 ms</title></circle>
+  <path class="csm-dot" d="M232.6 87.5l-3.2 5h6.4z"><title>median 1,987 ms</title></path>
+  <text class="csm-run" x="14" y="113">No sandbox, a tenth of a CPU</text>
+  <text class="csm-median" x="386" y="113" text-anchor="end">median 2.3 s</text>
+  <circle class="csm-dot" cx="236.3" cy="133" r="2"><title>2,000 ms</title></circle>
+  <circle class="csm-dot" cx="236.3" cy="128.4" r="2"><title>2,033 ms</title></circle>
+  <circle class="csm-dot" cx="250" cy="133" r="2"><title>2,144 ms</title></circle>
+  <circle class="csm-dot" cx="263.8" cy="133" r="2"><title>2,264 ms</title></circle>
+  <circle class="csm-dot" cx="263.8" cy="128.4" r="2"><title>2,267 ms</title></circle>
+  <circle class="csm-dot" cx="263.8" cy="123.8" r="2"><title>2,273 ms</title></circle>
+  <circle class="csm-dot" cx="273" cy="133" r="2"><title>2,336 ms</title></circle>
+  <circle class="csm-dot" cx="277.5" cy="133" r="2"><title>2,414 ms</title></circle>
+  <circle class="csm-dot" cx="295.9" cy="133" r="2"><title>2,548 ms</title></circle>
+  <circle class="csm-dot" cx="328" cy="133" r="2"><title>2,838 ms</title></circle>
+  <path class="csm-dot" d="M263.7 137.5l-3.2 5h6.4z"><title>median 2,270 ms</title></path>
+  <text class="csm-run" x="14" y="163">No sandbox, a whole CPU</text>
+  <text class="csm-median" x="386" y="163" text-anchor="end">median 1.8 s</text>
+  <circle class="csm-dot" cx="204.2" cy="183" r="2"><title>1,709 ms</title></circle>
+  <circle class="csm-dot" cx="208.8" cy="183" r="2"><title>1,768 ms</title></circle>
+  <circle class="csm-dot" cx="213.4" cy="183" r="2"><title>1,796 ms</title></circle>
+  <circle class="csm-dot" cx="213.4" cy="178.4" r="2"><title>1,806 ms</title></circle>
+  <circle class="csm-dot" cx="213.4" cy="173.8" r="2"><title>1,818 ms</title></circle>
+  <circle class="csm-dot" cx="218" cy="183" r="2"><title>1,855 ms</title></circle>
+  <circle class="csm-dot" cx="218" cy="178.4" r="2"><title>1,857 ms</title></circle>
+  <circle class="csm-dot" cx="231.7" cy="183" r="2"><title>1,990 ms</title></circle>
+  <circle class="csm-dot" cx="231.7" cy="178.4" r="2"><title>1,991 ms</title></circle>
+  <circle class="csm-dot" cx="236.3" cy="183" r="2"><title>2,002 ms</title></circle>
+  <path class="csm-dot" d="M216.1 187.5l-3.2 5h6.4z"><title>median 1,837 ms</title></path>
+  <text class="csm-note" x="14" y="206" text-anchor="middle">0</text>
+  <text class="csm-note" x="124" y="206" text-anchor="middle">1</text>
+  <text class="csm-note" x="234" y="206" text-anchor="middle">2</text>
+  <text class="csm-note" x="344" y="206" text-anchor="middle">3 s</text>
+</svg>

@@ -319,3 +319,25 @@ Three of them had a price as well. With exclusive file access, a pod would not s
 The second idea was Node.js's compile cache. Node.js can save the compiled form of JavaScript files, so that a later start does not compile them again. We built this cache for the runtime's own code, 8 files, and started the runtime 12 times with it and 12 times without, in turn. On a tenth of a CPU the runtime was listening 154 ms sooner. On a whole CPU it was listening after 50 ms without the cache and 51 with it. We did not keep it.
 
 Since these two experiments we measure a change in the conditions it will run in, with enough starts to tell it from chance.
+
+## The two seconds we did not remove
+
+One stage is as long as it was: "placed". Neither FF's runtime nor the customer's code runs in it. Kubernetes chooses a server for the pod, the sandbox is built, the pod gets its network address, and the function's code is attached. The baseline showed about 2 seconds for it, cut short by Kubernetes' whole seconds. Since the runtime reports its own start, the benchmark times this stage exactly: in the two runs of the early call it took between 2.4 and 2.6 seconds at the median.
+
+To learn how much of that is FF's, we started a container with nothing of FF in it: the pause image, a program that comes with Kubernetes and does nothing. No runtime starts in it and no code is attached. We timed it from the request to Kubernetes to the moment the pod was ready, 10 starts each way.
+
+```bash
+hack/spikes/start-by-cpu/run.sh
+```
+
+{{ <figure file="empty-container.svg" caption="Each dot is one start of a container that runs nothing, placed at the time it took to be ready, 10 in each row. The triangle under a row marks its median. The time includes the start of the two commands that measure it." /> }}
+
+An empty container needs about 2 seconds: 2.5 on a tenth of a CPU inside gVisor and 2.0 on a whole CPU. Without the sandbox it is ready about 0.2 seconds sooner.
+
+Our functions are close to that. On a whole CPU, in the run of gVisor's settings, the TypeScript function's code was loaded 2.1 seconds after the call arrived, and the Python function's 2.2 seconds after. With enough CPU, nearly all of the wait is the time Kubernetes needs to start any pod, an empty one included.
+
+On the server this stage is longer. The backend now counts the stages of every cold start, in coarse steps. After the first fix it put "placed" between 2 and 4 seconds for 43 of 64 cold starts, and above 4 seconds for 16.
+
+These seconds belong to Kubernetes and to the machine. Our plan had counted 1 to 1.5 seconds for this stage, and the baseline corrected it. A median under 2 seconds, the second half of our target, cannot be reached while this stage alone takes 2.
+
+The two ways around this stage are the ones we set aside at the start: pods kept running, and a pool of pods started in advance.
