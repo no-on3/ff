@@ -108,7 +108,7 @@ The expressions are EventBridge's, in UTC, and the function gets EventBridge's S
 ff scale hello --min 1 --max 5
 ```
 
-A function with no calls for a while stops, and its next call starts it again: a cold start. `--min 1` keeps one instance running, billed as AWS bills provisioned concurrency. `--max` is the most it runs at once.
+A function with no calls for a while stops, and its next call starts it again: a cold start. Its instance starts on a whole CPU, whatever its memory, until its code has loaded, then runs on its size's share; the start isn't billed. `--min 1` keeps one instance running, billed as AWS bills provisioned concurrency. `--max` is the most it runs at once.
 
 ## Versions and aliases
 

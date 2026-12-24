@@ -216,11 +216,13 @@ Then, once for the cluster, run `kubectl apply -f deploy/k8s/optional/runtimecla
 
 - gVisor reports its own kernel version (4.19.0-gvisor) and implements most, but not all, Linux system calls. Code that inspects kernel features can behave differently.
 - The Python runtime's memory budget relies on `RLIMIT_DATA`, which gVisor does not enforce (verified). Under gVisor, a function that outgrows its memory meets the sandbox's limit instead.
-- Cold starts are slow at the smallest size because of the 100m CPU limit, which slows every start-up step roughly tenfold. See the migration plan, K-13.
+- A pod starts at a whole CPU and is lowered in place to its size's once its code has loaded, or 10 s after its container started ([ADR 0019](adr/0019-cold-starts.md), section 3; `K8S_START_CPU_MILLICORES`, `K8S_START_CPU_SECONDS`): at the smallest size's 100m, every step of a start took about ten times as long. `K8S_START_CPU_MILLICORES=0` makes the pods at their size's CPU throughout, as before.
 
 ### Cold starts
 
 `hack/k8s/cold-start-benchmark.sh` times what a caller waits for a function at zero, through the backend's own Kubernetes driver: each function is deployed, then for each call scaled to zero (a version's objects removed, for a version's first call) and called. Each call's wait is split into five stages, in milliseconds: *asked*, from the call's arrival to the driver's write that asks for a pod; *placed*, to the container's start; *booted*, to the runtime listening; *loaded*, to the function's code loaded; *seen*, to the call given to the function. As the backend's does, the driver sends the call to its pod as soon as a view of the pods shows the pod's address, its runtime holding it while the code loads (protocol 4), so that *seen* is zero when the call came before the load's end; with `--early-call off` it waits for a ready pod, which the readiness probe holds up, and *seen* counts that wait. The wait follows the view, and ends as the view sees a pod ready; with `--view off`, which also turns the early call off, it reads the Deployment each second, as it did before the view, and each wait is rounded up to the next read. Then a warm call, for the floor. The container's start, the runtime's listening and its code loaded come from the runtime's `function initialized` line, which says them to the millisecond since protocol 4; with an image before it, the container's start comes from Kubernetes in whole seconds, so *placed* and *booted* share up to a second between them, and the runtime's lines are as the node stamped them. The other moments are this machine's clock. Each table gives each stage's median and slowest, and its 95th percentile from twenty calls on, and goes with the machine, the commit and the images into `hack/.cold-start/`, as JSON and Markdown. The functions go in a namespace of their own, deleted at the end. Loading the code must fit in the runtime's start-up limit, 10 s at the smallest sizes; a call that fails is timed as it fails.
+
+Each pod starts at a whole CPU and is lowered to its size's once its code has loaded, as the backend's do: the benchmark runs the backend's `StartCpu` on its view of the pods. `--start-cpu` takes the CPUs a pod starts with, in millicores, each a cell of its own; 0 makes them at their size's CPU throughout, as every run before 2026-12-24 measured. `--cpu`'s cells start at their CPU, and `--view off` boosts none.
 
 Its cases are the functions as the console makes one, `inline-ts` and `inline-python` (the default), and as `ff package` makes a zip, from `hack/k8s/cold-start/`: `zip-js`, `zip-js-s3` with the AWS SDK's S3 client, and `zip-python-boto3`, built with `--container`, so that its bytecode is the runtime's Python's whatever this machine's is. The packaged cases need `ff` (`cli/target/release/ff`, or `FF_BIN`), and the Python one Docker. The dev node's memory (`FF_NODE_MEMORY`) may not hold the larger sizes several at once.
 
@@ -230,6 +232,7 @@ hack/k8s/cold-start-benchmark.sh --case all --memory 128,512,1024 --sandbox gvis
 hack/k8s/cold-start-benchmark.sh --case inline-ts --target latest,version --calls 20 --at-once 3
 K8S_RUNTIME_IMAGE_NODEJS=ff-runtime-nodejs:other hack/k8s/cold-start-benchmark.sh --case inline-ts   # another image
 hack/k8s/cold-start-benchmark.sh --case inline-ts --cpu 100m,500m,1           # the pods at these CPUs, not their size's share
+hack/k8s/cold-start-benchmark.sh --start-cpu 0,1000                          # at their size's CPU throughout, then starting at a whole CPU
 hack/k8s/cold-start-benchmark.sh --package ./my.zip:nodejs:index.handler      # a zip of your own, alone unless --case is given
 hack/k8s/cold-start-benchmark.sh --early-call off                             # each call sent once a pod is ready
 hack/k8s/cold-start-benchmark.sh --view off                                   # the driver's waits as before the view
@@ -286,6 +289,18 @@ Measured again on 2026-12-23, after the cold start work's first phase was instal
 | Inline TypeScript, a version's first call | 9,965 | 10,256 | 30,188 | 17,851 |
 
 The `$LATEST` medians are 2.0 and 1.4 s shorter, under the same load as before (a median of 3.8 against 3.5). The version's is about the same, though its "before" ran under a load almost three times higher (a median of 9.8 against 3.8). The values no longer end just past a whole second. The backend's stage histograms put most of what is left in *placed*, 2 to 4 s at the median, and in the runtime's boot and load at a tenth of a CPU, 3.8 s on average together. The 95th percentiles follow the server's load and I/O wait. The callers' waits aren't given: the path from the measuring machine was slow and uneven that night (round trips of 133 to 534 ms), and *init_ms*, on the server's clock, doesn't include it.
+
+Measured on the dev cluster on 2026-12-24 with the boost, commit `ee93fe7`, `--start-cpu 0,1000,0`: each case at its size's CPU, starting at a whole CPU, then at its size's again. At 128 MB in gVisor, 20 calls each, the stages' medians, in milliseconds:
+
+| | asked | placed | booted | loaded | seen | total, median | 95th percentile | slowest |
+|---|---|---|---|---|---|---|---|---|
+| Inline TypeScript at 100m | 4 | 2,647 | 801 | 1,295 | 1 | 4,732 | 5,087 | 5,264 |
+| ... starting at a whole CPU | 4 | 1,856 | 39 | 75 | 1 | 1,978 | 2,422 | 2,475 |
+| ... at 100m again | 6 | 2,568 | 708 | 1,198 | 1 | 4,582 | 4,992 | 5,157 |
+| Inline Python at 100m | 7 | 2,317 | 1,676 | 1,101 | 1 | 5,126 | 5,467 | 5,618 |
+| ... starting at a whole CPU | 4 | 1,852 | 130 | 73 | 0 | 2,071 | 2,225 | 2,231 |
+
+The runtime's start and the code's load take under 0.2 s together at a whole CPU, and *placed* is about 0.5 to 0.8 s shorter too, as gVisor's sandbox starts under the pod's CPU limit: what is left is Kubernetes and gVisor making the pod. Python's run at 100m again stopped after 6 calls (5.1 to 5.9 s), when one pod was still there 180 s after its scale to zero, cause unknown.
 
 ## The log pipeline
 
