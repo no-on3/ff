@@ -395,8 +395,9 @@ check "minInstances above maxInstances is refused" 400 "$(status)"
 http PUT "/functions/$id/scaling-config" '{"maxInstances": 11}' >/dev/null
 check "maxInstances above the plan's limit is refused, naming it" "400 maxInstances must be at most 10 on the Beta plan" \
   "$(status) $(jq -r '.message | join("; ")' "$work/body")"
-check "the namespace's quota is the beta plan's" "20 8 8Gi" \
-  "$(kubectl -n "$tenant_ns" get resourcequota ff-tenant-quota -o jsonpath='{.spec.hard.pods} {.spec.hard.limits\.cpu} {.spec.hard.limits\.memory}')"
+# Its CPU limits room for each pod to start at a whole CPU, beside the plan's CPU, as the backend's pods start so.
+check "the namespace's quota is the beta plan's, its CPU limits the plan's CPU and a CPU for each pod" "20 8 28 8Gi" \
+  "$(kubectl -n "$tenant_ns" get resourcequota ff-tenant-quota -o jsonpath='{.spec.hard.pods} {.spec.hard.requests\.cpu} {.spec.hard.limits\.cpu} {.spec.hard.limits\.memory}')"
 
 invoked="$(http POST "/functions/$id/invoke" '{"input":{"name":"e2e"}}')"
 check "invoke returns 201" 201 "$(status)"
@@ -2696,8 +2697,8 @@ check "memory above the plan is refused, naming its limit" "400 memory must be a
 created="$(as_small POST /functions "$(small_fn e2e-small 128)")" # change 2
 check "the plan's one function is created" "201 ACTIVE" "$(status) $(jq -r .status <<<"$created")"
 small_id="$(jq -r .id <<<"$created")"
-check "its namespace has the plan's quota" "5 2 2Gi" \
-  "$(kubectl -n "$(tenant_namespace "$small")" get resourcequota ff-tenant-quota -o jsonpath='{.spec.hard.pods} {.spec.hard.limits\.cpu} {.spec.hard.limits\.memory}')"
+check "its namespace has the plan's quota, its CPU limits the plan's CPU and a CPU for each pod" "5 2 7 2Gi" \
+  "$(kubectl -n "$(tenant_namespace "$small")" get resourcequota ff-tenant-quota -o jsonpath='{.spec.hard.pods} {.spec.hard.requests\.cpu} {.spec.hard.limits\.cpu} {.spec.hard.limits\.memory}')"
 as_small POST /functions "$(small_fn e2e-second 128)" >/dev/null # change 3
 check "a second function is refused" "400 The E2E small plan allows 1 function per account: delete one first" "$(status) $(jq -r .message "$work/body")"
 as_small PUT "/functions/$small_id/scaling-config" '{"maxInstances": 1}' >/dev/null # change 4

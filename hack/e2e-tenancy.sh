@@ -2160,8 +2160,9 @@ with_token "$operator_token" POST /admin/plans \
   "$(jq -cn --argjson limits "$beta_limits" '{id: "l5-large", name: "L5 large", limits: ($limits | .quota = {pods: 30, cpu: "12", memory: "12Gi"}), reason: "l5: a plan with room"}')" >/dev/null
 check "the operator creates a plan with more room (P-73)" 201 "$(status)"
 moved="$(with_token "$operator_token" PUT "/admin/accounts/$account_1/plan" '{"planId": "l5-large", "reason": "l5: needs more room"}')"
-check "the operator moves account 1 to a larger plan, and its quota follows at once" "200 l5-large 30 12 12Gi" \
-  "$(status) $(jq -r .account.planId <<<"$moved") $(kubectl -n "$(tenant_namespace "$account_1")" get resourcequota ff-tenant-quota -o jsonpath='{.spec.hard.pods} {.spec.hard.limits\.cpu} {.spec.hard.limits\.memory}')"
+# Its CPU limits the plan's CPU and a CPU for each pod, as the backend's pods start at a whole CPU.
+check "the operator moves account 1 to a larger plan, and its quota follows at once" "200 l5-large 30 12 42 12Gi" \
+  "$(status) $(jq -r .account.planId <<<"$moved") $(kubectl -n "$(tenant_namespace "$account_1")" get resourcequota ff-tenant-quota -o jsonpath='{.spec.hard.pods} {.spec.hard.requests\.cpu} {.spec.hard.limits\.cpu} {.spec.hard.limits\.memory}')"
 with_token "$operator_token" PUT "/admin/accounts/$account_1/plan" '{"planId": "imaginary", "reason": "l5 tries"}' >/dev/null
 check "a plan that doesn't exist is refused" "404 Plan imaginary not found" "$(status) $(message)"
 # Where an account's NetworkPolicy lets its functions go beyond DNS and FF's services, on any port: an address range,
@@ -2212,8 +2213,8 @@ $(with_token "$operator_token" PUT "/admin/accounts/$account_1/email" '{"sending
 $(as_user_1 GET /audit-log | jq -r '[.entries[] | select(.action == "account.email") | .action] | join(",")')"
 plan_change="$(with_token "$operator_token" PUT /admin/plans/l5-large \
   "$(jq -cn --argjson limits "$beta_limits" '{limits: ($limits | .quota = {pods: 32, cpu: "16", memory: "16Gi"}), reason: "l5: pilots need more"}')")"
-check "a new quota for the plan reaches its account's namespace at once (P-73)" "200 1 0 32 16 16Gi" \
-  "$(status) $(jq -r '"\(.quota.applied) \(.quota.failed)"' <<<"$plan_change") $(kubectl -n "$(tenant_namespace "$account_1")" get resourcequota ff-tenant-quota -o jsonpath='{.spec.hard.pods} {.spec.hard.limits\.cpu} {.spec.hard.limits\.memory}')"
+check "a new quota for the plan reaches its account's namespace at once" "200 1 0 32 16 48 16Gi" \
+  "$(status) $(jq -r '"\(.quota.applied) \(.quota.failed)"' <<<"$plan_change") $(kubectl -n "$(tenant_namespace "$account_1")" get resourcequota ff-tenant-quota -o jsonpath='{.spec.hard.pods} {.spec.hard.requests\.cpu} {.spec.hard.limits\.cpu} {.spec.hard.limits\.memory}')"
 }
 section_def logs section_logs isolation admin api_keys budget=25
 
