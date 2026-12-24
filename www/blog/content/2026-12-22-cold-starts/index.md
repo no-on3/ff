@@ -367,7 +367,7 @@ We added a comment to the three lines, which makes them new code for the backend
 
 With an image built after the fix, no start loaded the compiler. The load fell from 3.1 seconds to 1.2, and the cold start by 1.9 seconds at the median, close to the 2 seconds the laptop had given. The server's load during the calls was 6.2 in this last run and 3.5 in the first, so the conditions did not help the result.
 
-The same holds for a customer. A function deployed before this fix keeps its image and loads the compiler at every cold start, until its code is deployed again. We have decided that an update of FF will build the old images again, at a function's next deploy and once in the background for the functions nobody deploys. That is not built yet.
+The same holds for a customer. A function deployed before this fix keeps its image and loads the compiler at every cold start, until its code is deployed again. We have decided that an update of FF will build the old images again, at a function's next deploy and once in the background for the functions nobody deploys. That change is written. It is not on the server yet.
 
 For Python the server shows no gain. The function's median was 6,968 ms, against 6,798 before the install. This function is not built with `ff package`, so a gain could only come from the runtime's image, the 370 ms of the laptop. On the server the runtime's own start took 2,411 ms before the install and 2,401 after. We checked that the pods ran the new image, and that Python read its library from the compiled files in it. Both were true. We have not found why the laptop gains 370 ms and the server nothing.
 
