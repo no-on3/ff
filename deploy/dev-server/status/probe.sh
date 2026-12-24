@@ -2,8 +2,10 @@
 # The status page's probe (../README.md): every minute, as the user ff-status, each piece of FF as a customer meets
 # it, through the server's own proxy as the internet reaches FF: the API's /healthz, the console, Keycloak's login
 # page, the Lambda endpoint invoking the canary, S3 reading the probe's page, SQS sending to the probe's queue and
-# receiving the message, the SES endpoint refusing a request that isn't signed, the canary at its URL, and the
-# probe's site. Its key reaches the probe's bucket, queue and function alone. The checks run at once, each within
+# receiving the message, the SES endpoint refusing a request that isn't signed, the canary at its URL, the probe's
+# site, and that site at a domain of its own, as a customer's own domain is served: no route of the proxy's names it,
+# and its certificate is Let's Encrypt's, made on demand. Its key reaches the probe's bucket, queue and function
+# alone. The checks run at once, each within
 # 10 s; each minute is one line of /data/ff/status/minutes.log, in JSON: the minute, and each check's answer (whether
 # it was the one expected, its status, its time in milliseconds, and the days its certificate has left). Once a day,
 # the day 91 days old is removed. What it reads, setup.sh writes: probe.env, the probe's names and addresses;
@@ -20,7 +22,8 @@ keep_days=90
 setting() { sed -n "s/^$1=//p" "$dir/probe.env" | tail -n 1; }
 domain="$(setting domain)" region="$(setting region)" function="$(setting function)" bucket="$(setting bucket)"
 queue_url="$(setting queue_url)" canary_url="$(setting canary_url)" site_url="$(setting site_url)"
-[ -n "$domain" ] && [ -n "$site_url" ] || { echo "probe.sh: $dir/probe.env lacks the probe's names: setup.sh writes them" >&2; exit 1; }
+own_domain_url="$(setting own_domain_url)"
+[ -n "$domain" ] && [ -n "$site_url" ] && [ -n "$own_domain_url" ] || { echo "probe.sh: $dir/probe.env lacks the probe's names: setup.sh writes them" >&2; exit 1; }
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 minute="$(date -u +%Y-%m-%dT%H:%M:00Z)"
@@ -96,10 +99,11 @@ sqs_round_trip() {
   check ses 403 MissingAuthenticationTokenException "https://email.$domain/v2/email/account" &
   check canary 200 canary "$canary_url" &
   check site 200 "FF's status probe" "$site_url" &
+  check own-domain 200 "FF's status probe" "$own_domain_url" &
   wait
 }
 jq -cn --arg at "$minute" '{at: $at, checks: (reduce inputs as $check ({}; . + $check))}' \
-  "$work"/{api,console,login,lambda,s3,sqs,ses,canary,site}.json >>"$dir/minutes.log"
+  "$work"/{api,console,login,lambda,s3,sqs,ses,canary,site,own-domain}.json >>"$dir/minutes.log"
 
 # The minutes kept 90 days, by whole days: the file rewritten once a day, without the day 91 days old, rather than
 # each minute, without the minute.

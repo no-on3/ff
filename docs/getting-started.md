@@ -1960,7 +1960,7 @@ docker compose down -v
 
 ## 6. When something goes wrong
 
-**Is it FF?** On FF's development server, its status page says: `https://status.dev.ffunc.cloud` shows each piece of FF as a customer meets it (the API, the console, the login, the Lambda, S3, SQS and SES endpoints, function URLs and sites), probed every minute, its last 90 days and the incidents ([the server's README](../deploy/dev-server/README.md#the-status-page)).
+**Is it FF?** On FF's development server, its status page says: `https://status.dev.ffunc.cloud` shows each piece of FF as a customer meets it (the API, the console, the login, the Lambda, S3, SQS and SES endpoints, function URLs, sites and a site at its own domain), probed every minute, its last 90 days and the incidents ([the server's README](../deploy/dev-server/README.md#the-status-page)).
 
 **Where the logs are.** Look there first: most problems name themselves.
 

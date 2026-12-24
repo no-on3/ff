@@ -4,9 +4,9 @@
 # ff-status, whose folder is /data/ff/status; its own user in FF's realm, status-probe@<domain>, whose password
 # server.sh makes once; its own account, which an operator of the script's own approves, that operator removed
 # after; in that account, with ff as that user, its stack (probe/template.yaml: the canary, a function at its URL;
-# the site's bucket; the queue), then the site's page; its key, made once, which reaches that bucket, queue and
-# function alone; what probe.sh reads; and copies of probe.sh and render.py outside the checkout, which ff-status
-# can't read.
+# the site's bucket; the queue), then the site's page; the site's own domain, own-domain.<domain>, proved by its
+# CNAME to the site's host as a customer's is; its key, made once, which reaches that bucket, queue and function
+# alone; what probe.sh reads; and copies of probe.sh and render.py outside the checkout, which ff-status can't read.
 # server.sh installs its timer after, and starts the page's web server.
 #   /data/ff/src/deploy/dev-server/status/setup.sh       (as root: server.sh runs it, once it has built ff)
 set -euo pipefail
@@ -85,6 +85,33 @@ canary_url="$(output CanaryUrl)" bucket="$(output SiteBucket)" queue_url="$(outp
 site_url="$(jq -r .url "$work/ff.out")"
 echo "  its stack ff-status: the canary at $canary_url, the site at $site_url, the queue status-probe"
 
+# The site at a domain of its own, as a customer's own domain: the server's proxy has no route for it, and gets its
+# certificate from Let's Encrypt at its first request, once FF says that it is proved (../ff.caddy's last block but
+# one). Added once; its records checked again each run, as a customer's `ff sites domains verify` checks them. A
+# check the DNS didn't answer changes nothing: what the site's domains say after is what counts.
+own_domain="own-domain.$domain"
+domains="/buckets/$bucket/website/domains"
+[ "$(api "$probe" GET "$domains")" = 200 ] || fail "the API didn't list the probe's site's domains: $(head -c 300 "$work/page")"
+if jq -e --arg domain "$own_domain" 'any(.[]; .domain == $domain)' "$work/page" >/dev/null; then
+  api "$probe" POST "$domains/$own_domain/verify" >/dev/null
+else
+  [ "$(api "$probe" POST "$domains" "{\"domain\": \"$own_domain\"}")" = 201 ] ||
+    fail "FF didn't add $own_domain to the probe's site: $(head -c 300 "$work/page")"
+fi
+api "$probe" GET "$domains" >/dev/null
+[ "$(jq -r --arg domain "$own_domain" '.[] | select(.domain == $domain) | .status' "$work/page")" = verified ] ||
+  fail "the probe's site's own domain isn't proved: the DNS needs the record $own_domain CNAME $(sed -E 's#^https://([^/]+).*#\1#' <<<"$site_url"). ($(
+    jq -r --arg domain "$own_domain" '.[] | select(.domain == $domain) | .checkError // "no reason given"' "$work/page"))"
+echo "  its site's own domain, $own_domain, proved by its CNAME to the site's host"
+# Its certificate, which the proxy gets from Let's Encrypt at the domain's first request, in a few seconds: asked for
+# here, before the probe's settings name the domain, so that no minute of the probe's finds the domain without it.
+for try in $(seq 1 40); do
+  [ "$(at "$own_domain" --max-time 20 "https://$own_domain/" 2>/dev/null)" = 200 ] && break
+  [ "$try" -lt 40 ] || fail "the proxy didn't serve the probe's site at $own_domain in 40 tries: its log says why (docker compose --project-directory $proxy logs caddy)"
+  sleep 3
+done
+echo "  that domain served through the proxy, its certificate from Let's Encrypt"
+
 # Its key, made once and kept while the account has it; else any other of its name revoked, and one made.
 key_id="$(sed -n 's/^user = "\([^:]*\):.*/\1/p' "$status/probe-key.curl" 2>/dev/null || true)"
 api "$probe" GET /storage-keys >/dev/null
@@ -99,7 +126,7 @@ fi
 
 # What probe.sh reads, and probe.sh and render.py themselves.
 printf '%s\n' "domain=$domain" "region=$region" "function=status-canary" "bucket=$bucket" "queue_url=$queue_url" \
-  "canary_url=$canary_url" "site_url=$site_url" >"$work/probe.env"
+  "canary_url=$canary_url" "site_url=$site_url" "own_domain_url=https://$own_domain/" >"$work/probe.env"
 install -o ff-status -g ff-status -m 0640 "$work/probe.env" "$status/probe.env"
 install -o ff-status -g ff-status -m 0640 "$work/roots.pem" "$status/roots.pem"
 install -d -m 0755 /usr/local/lib/ff-status

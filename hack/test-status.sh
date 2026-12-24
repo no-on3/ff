@@ -25,7 +25,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=api.$domain" -keyout "$work/server.key" 2>/dev/null |
   openssl x509 -req -CA "$status/roots.pem" -CAkey "$work/ca.key" -days 5 -out "$work/server.pem" 2>/dev/null -extfile <(
     printf 'subjectAltName=%s\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' \
-      "$(printf 'DNS:%s.'"$domain"',' api console login lambda s3 sqs email)DNS:*.fn.$domain,DNS:*.site.$domain")
+      "$(printf 'DNS:%s.'"$domain"',' api console login lambda s3 sqs email own-domain)DNS:*.fn.$domain,DNS:*.site.$domain")
 # A certificate's days left are whole days, rounded down: 4 for this one, from the second after it was made.
 made="$(date +%s)"
 key_id=AKFFSTATUSPROBE00001
@@ -33,7 +33,7 @@ printf 'user = "%s:%s"\n' "$key_id" "the-probe's-secret" >"$status/probe-key.cur
 settings() {
   printf '%s\n' "domain=$domain" region=tn-tunis-1 function=status-canary "bucket=ff-status-$account" \
     "queue_url=https://sqs.$domain/$account/status-probe" "canary_url=https://c4n4ry.fn.$domain/" \
-    "site_url=https://ff-status-$account.site.$domain/" >"$status/probe.env"
+    "site_url=https://ff-status-$account.site.$domain/" "own_domain_url=https://own-domain.$domain/" >"$status/probe.env"
 }
 settings
 
@@ -138,7 +138,7 @@ class Ff(http.server.BaseHTTPRequestHandler):
             return 403, b'{"message":"Missing Authentication Token"}', "application/json", {"x-amzn-errortype": "MissingAuthenticationTokenException"}
         if check == "canary" and url.path == "/":
             return 200, CANARY.encode(), "text/plain", {}
-        if check == "site" and url.path == "/":
+        if check in ("site", "own-domain") and url.path == "/":
             return 200, SITE, "text/html", {}
         return 403 if signed != "unsigned" or check in ("lambda", "s3", "sqs") else 404, f"refused: {signed}\n".encode(), "text/plain", {}
 
@@ -231,15 +231,15 @@ until [ "$(date +%s)" -gt "$made" ]; do sleep 0.1; done
 check "the probe ends well, saying nothing" "0 " "$(probed) $(cat "$work/out")"
 check "one line in the minutes, for this minute, in UTC" "1 true" \
   "$(wc -l <"$status/minutes.log") $(minute | jq --arg now "$(date -u +%Y-%m-%dT%H:%M)" '.at | startswith($now) and endswith(":00Z")')"
-check "each check, ok" "api true, canary true, console true, lambda true, login true, s3 true, ses true, site true, sqs true" "$(each .ok)"
+check "each check, ok" "api true, canary true, console true, lambda true, login true, own-domain true, s3 true, ses true, site true, sqs true" "$(each .ok)"
 check "each one's status: SES's refusal of an unsigned request is FF's answer" \
-  "api 200, canary 200, console 200, lambda 200, login 200, s3 200, ses 403, site 200, sqs 200" "$(each .code)"
+  "api 200, canary 200, console 200, lambda 200, login 200, own-domain 200, s3 200, ses 403, site 200, sqs 200" "$(each .code)"
 check "each one's time in milliseconds, and no error" "true" \
   "$(minute | jq '[.checks[] | (.ms | type == "number" and . >= 0) and (has("error") | not)] | all')"
 check "each one's certificate: 4 days left, a certificate about to expire" \
-  "api 4, canary 4, console 4, lambda 4, login 4, s3 4, ses 4, site 4, sqs 4" "$(each .days)"
+  "api 4, canary 4, console 4, lambda 4, login 4, own-domain 4, s3 4, ses 4, site 4, sqs 4" "$(each .days)"
 check "Lambda, S3 and SQS signed with the probe's key, for their service in FF's region, each signature right; the rest not signed" \
-  "api unsigned,canary unsigned,console unsigned,lambda $key_id/tn-tunis-1/lambda,login unsigned,s3 $key_id/tn-tunis-1/s3,ses unsigned,site unsigned,sqs $key_id/tn-tunis-1/sqs" \
+  "api unsigned,canary unsigned,console unsigned,lambda $key_id/tn-tunis-1/lambda,login unsigned,own-domain unsigned,s3 $key_id/tn-tunis-1/s3,ses unsigned,site unsigned,sqs $key_id/tn-tunis-1/sqs" \
   "$(requests)"
 check "SQS: the message sent, received, then deleted: the queue empty" "" "$(in_queue)"
 minute >"$work/recorded/up.json"
@@ -257,7 +257,7 @@ mode lambda down
 mode ses wrong
 check "the probe ends well: it says what it found in the minutes, not in its status" "0 3" "$(probed) $(wc -l <"$status/minutes.log")"
 check "the checks answered wrong, not ok, with their status; the others ok" \
-  "api false 503, canary true 200, console false 200, lambda false 503, login false 500, s3 true 200, ses false 403, site false 503, sqs true 200" \
+  "api false 503, canary true 200, console false 200, lambda false 503, login false 500, own-domain true 200, s3 true 200, ses false 403, site false 503, sqs true 200" \
   "$(each '"\(.ok) \(.code)"')"
 minute >"$work/recorded/wrong.json"
 modes_cleared
@@ -285,7 +285,7 @@ section "nothing listening: each check not ok, the minute written all the same"
 closed="$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 check "the probe ends well, a line more" "0 7" "$(probed "$closed") $(wc -l <"$status/minutes.log")"
 check "each check not ok, without a status or a certificate, with curl's error" "true" \
-  "$(minute | jq '[.checks[] | .ok == false and .code == 0 and .days == null and (.error | test("connect|Connection refused"; "i"))] | all and (length == 9)')"
+  "$(minute | jq '[.checks[] | .ok == false and .code == 0 and .days == null and (.error | test("connect|Connection refused"; "i"))] | all and (length == 10)')"
 minute >"$work/recorded/down.json"
 
 section "the minutes kept 90 days, by whole days"
@@ -406,7 +406,7 @@ day() { seen "[.checks[\"$1\"].bars[] | select(.[1] | startswith(\"$2\"))][0] | 
 section "the page: FF up, from 90 days of the minutes the probe recorded"
 check "made, saying nothing; FF up now, in the banner" "0 up All of FF is up." "$(rendered up) $(cat "$work/out")$(seen '.banner | join(" ")')"
 check "every check, in order, up now" \
-  "All of FF up, API up, Console up, Login up, Lambda endpoint up, S3 endpoint up, SQS endpoint up, SES endpoint up, Function URLs up, Sites up" \
+  "All of FF up, API up, Console up, Login up, Lambda endpoint up, S3 endpoint up, SQS endpoint up, SES endpoint up, Function URLs up, Sites up, Own domains up" \
   "$(seen '.checks | to_entries | map("\(.key) \(.value.now[1])") | join(", ")')"
 check "a bar a day for 90 days, each check, from the first day of the 90: the day before them left out" "90 2026-08-13: up, 100% of 24 minutes up" \
   "$(seen '[.checks[].bars | length] | unique | join(" ")') $(seen '.checks.API.bars[0][1]')"
@@ -423,8 +423,8 @@ check "a day slow: the API's minutes up, each after more than 2 s; the console's
 check "the month's uptime, rounded down, its minutes alone: FF's, the API's, the function URLs'" \
   "99.07% up this month, 99.07% up this month, 99.49% up this month" \
   "$(seen '[.checks["All of FF"], .checks.API, .checks["Function URLs"]] | map(.month) | join(", ")')"
-check "the certificates about to end, Let's Encrypt's: FF's fixed names', 4 days left; not the proxy's own, for URLs and sites" \
-  "api console login lambda s3 sqs email: ends in 4 days." \
+check "the certificates about to end, Let's Encrypt's: FF's fixed names' and the site's own domain's, 4 days left; not the proxy's own, for URLs and sites" \
+  "api console login lambda s3 sqs email own-domain: ends in 4 days." \
   "$(seen '.warnings | map(split(".")[0]) | join(" ")'): $(seen '.warnings[0] | split("certificate ")[1]')"
 check "the line that says the probe runs on the server itself, and the minute the page is made from" "true true" \
   "$(seen '.footer | contains("Probed every minute from the server FF runs on") and contains("so is this page")') $(seen '.footer | contains("Made at 2026-11-10 12:00 UTC, from the minute of 2026-11-10 12:00 UTC")')"

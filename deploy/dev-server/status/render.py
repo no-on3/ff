@@ -29,10 +29,12 @@ DAYS = 90
 SLOW_MS = 2000
 # A page whose last minute is older says that the probe stopped, not that FF is up.
 STALE = dt.timedelta(minutes=5)
-# Let's Encrypt's certificates, for FF's fixed names, are renewed with 30 days left: under 14, renewing is failing. The
-# proxy's own authority's, for function URLs and sites, last hours and are renewed as they go: no warning for those.
+# Let's Encrypt's certificates, for FF's fixed names and for the site's own domain, are renewed with 30 days left:
+# under 14, renewing is failing. The proxy's own authority's, for function URLs and sites, last hours and are renewed
+# as they go: no warning for those.
 CERTIFICATE_DAYS = 14
-LETS_ENCRYPTS = {"api": "api", "console": "console", "login": "login", "lambda": "lambda", "s3": "s3", "sqs": "sqs", "ses": "email"}
+LETS_ENCRYPTS = {"api": "api", "console": "console", "login": "login", "lambda": "lambda", "s3": "s3", "sqs": "sqs", "ses": "email",
+                 "own-domain": "own-domain"}
 
 # Each check, in the page's order: its name, and what the probe does, {domain} the server's.
 CHECKS = {
@@ -45,6 +47,7 @@ CHECKS = {
     "ses": ("SES endpoint", "email.{domain} answering, as it answers a request that isn't signed"),
     "canary": ("Function URLs", "a function called at its URL"),
     "site": ("Sites", "a bucket's site"),
+    "own-domain": ("Own domains", "that site at a domain of its own, own-domain.{domain}, as a customer's own domain is served"),
 }
 # The page's style and script, inline, and the policy that lets them alone run: no other script, style, frame or
 # request, as the page needs none (its icon is empty, a data: URL).

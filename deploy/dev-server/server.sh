@@ -505,7 +505,8 @@ check "FF's website: its bare name sends its callers to www, with their path" "3
   "$(at "$parent_domain" /pricing) $(header location)"
 # Customers' own domains: every hostname that no route names (ff.caddy's catch-all). One that is nobody's: FF says no
 # to the proxy's question, asked here of the edge as the proxy asks it, from this host, whose connections reach the
-# edge with the node's address as the proxy's do; and through the proxy, no certificate, so no handshake.
+# edge with the node's address as the proxy's do; and through the proxy, no certificate, so no handshake. One that is
+# proved is the status page's probe's, checked below, once that step has it.
 nobody="nobody-$(hex 4).example.net"
 check "the proxy's question before a certificate on demand, asked of the edge: no for a hostname that is nobody's" 404 \
   "$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' "$tls_ask?domain=$nobody" || true)"
@@ -549,6 +550,14 @@ docker build -q --provenance=false -t ff-status-web:dev-server "$src/deploy/dev-
 systemctl start ff-status-probe.service || fail "the status page's probe failed: journalctl -u ff-status-probe says why"
 check "the status page, through the proxy: made, never cached" "200 true no-cache" \
   "$(at "status.$domain" /) $(grep -q '<title>FF status</title>' "$work/body" && echo true || echo false) $(header cache-control)"
+# A customer's own domain, proved: the probe's site's (status/setup.sh), which no route names. FF says yes to the
+# proxy's question, and through the proxy the site answers there, with the certificate the proxy got from Let's
+# Encrypt at the domain's first request: checked against the system's roots alone.
+own_domain="own-domain.$domain"
+check "a site's own domain, proved, which no route names: yes to the proxy's question, and through the proxy the site, its certificate Let's Encrypt's" \
+  "200 200 true" "$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' "$tls_ask?domain=$own_domain" || true) $(
+    curl -s --max-time 20 --cacert /etc/ssl/certs/ca-certificates.crt --resolve "$own_domain:443:127.0.0.1" -o "$work/body" -w '%{http_code}' "https://$own_domain/" || true) $(
+    grep -F "FF's status probe" "$work/body" >/dev/null && echo true || echo false)"
 
 step "the updater: master's newest commit that passed, installed at night (updater/update.sh, $home/updater)"
 # Its settings: the admin allow list, which it gives this script; the server's mail and FF's inbox, for a failure.
