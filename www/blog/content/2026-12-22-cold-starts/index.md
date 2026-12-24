@@ -521,6 +521,12 @@ These seconds belong to Kubernetes and to the machine. Our plan had counted 1 to
 
 The two ways around this stage are the ones we set aside at the start: pods kept running, and a pool of pods started in advance.
 
+One more idea was on our list: snapshots. AWS Lambda offers them as [SnapStart](https://docs.aws.amazon.com/lambda/latest/dg/snapstart.html). Once a function's code is loaded, its memory is saved, and a later cold start restores that copy in place of starting the runtime and loading the code. gVisor can save and restore a sandbox in this way. We had planned a week of experiments on it. After the third fix we decided without them, from figures we already had.
+
+A restore replaces three things: the runtime's start, the load of the code and the sandbox's own start. The first two now take 114 ms for TypeScript and 203 ms for Python on the laptop at the median, and 249 and 392 ms on the server. The sandbox's own start is the 0.2 seconds the empty container showed. Together that is 0.3 to 0.6 seconds. The restored function still needs a new pod, and the pod's start is the stage this section is about. If a restore took no time at all, a cold start would still take about 1.7 seconds on the laptop, and 2.7 seconds for TypeScript and 2.4 for Python on the server. And a restore does take time. [gVisor's own article](https://gvisor.dev/blog/2026/11/12/checkpoint-restore/) gives 71 ms for a sandbox of 2 GiB whose saved copy is already in the server's memory, and 939 ms when it is read from a slow disk.
+
+So the answer is no. Snapshots would add a program of FF's on every server with the right to drive gVisor, and saved copies that hold each function's memory with the secrets in it, for a gain of about half a second at best. We would look at them again if a pod's own start became much shorter, because a restore would then save a larger part of what is left.
+
 ## Before and after
 
 This is the baseline's table again, with the same measure after the three fixes: 20 cold starts of each function on the laptop, at 128 MB inside gVisor.
