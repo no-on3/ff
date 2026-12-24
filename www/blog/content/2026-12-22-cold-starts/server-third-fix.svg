@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 265" width="540" height="358" class="csh" role="img" aria-labelledby="csh-title csh-desc">
+  <title id="csh-title">Each cold start on the server, with the second fix and with the third</title>
+  <desc id="csh-desc">Each dot is one cold start of 20 on the server, placed at the backend's count of its start, in seconds. TypeScript, second fix: median 5,077 ms, slowest 17,857 ms. TypeScript, third fix: median 3,164 ms, slowest 19,786 ms. Python, second fix: median 6,968 ms, slowest 33,328 ms. Python, third fix: median 2,998 ms, slowest 11,828 ms.</desc>
+  <style>
+    .csh text{font-family:var(--font-sans,ui-sans-serif,system-ui,sans-serif);font-size:12px;fill:#111a4a}
+    .csh .csh-run{font-weight:600}
+    .csh .csh-median{font-size:11px;fill:#575a64;font-variant-numeric:tabular-nums}
+    .csh .csh-note{font-size:11px;fill:#6b6e77}
+    .csh .csh-far{font-size:11px;fill:#575a64;font-variant-numeric:tabular-nums}
+    .csh-grid{fill:none;stroke:#e3e4e8}
+    .csh-floor{fill:none;stroke:#cfd1d7}
+    .csh-cut{fill:none;stroke:#6b6e77}
+    .csh-old{fill:#878a93}
+    .csh-new{fill:#111a4a}
+  </style>
+  <path class="csh-grid" d="M14 20V46M30 20V46M46 20V46M62 20V46M78 20V46M94 20V46M110 20V46M126 20V46M142 20V46M158 20V46M174 20V46M190 20V46M206 20V46M222 20V46M238 20V46M254 20V46M270 20V46M286 20V46M302 20V46M318 20V46M334 20V46M14 80V106M30 80V106M46 80V106M62 80V106M78 80V106M94 80V106M110 80V106M126 80V106M142 80V106M158 80V106M174 80V106M190 80V106M206 80V106M222 80V106M238 80V106M254 80V106M270 80V106M286 80V106M302 80V106M318 80V106M334 80V106M14 140V179.2M30 140V179.2M46 140V179.2M62 140V179.2M78 140V179.2M94 140V179.2M110 140V179.2M126 140V179.2M142 140V179.2M158 140V179.2M174 140V179.2M190 140V179.2M206 140V179.2M222 140V179.2M238 140V179.2M254 140V179.2M270 140V179.2M286 140V179.2M302 140V179.2M318 140V179.2M334 140V179.2M14 213.2V239.2M30 213.2V239.2M46 213.2V239.2M62 213.2V239.2M78 213.2V239.2M94 213.2V239.2M110 213.2V239.2M126 213.2V239.2M142 213.2V239.2M158 213.2V239.2M174 213.2V239.2M190 213.2V239.2M206 213.2V239.2M222 213.2V239.2M238 213.2V239.2M254 213.2V239.2M270 213.2V239.2M286 213.2V239.2M302 213.2V239.2M318 213.2V239.2M334 213.2V239.2"/>
+  <path class="csh-floor" d="M14 46H334M14 106H334M14 179.2H334M354 179.2H382M14 239.2H334"/>
+  <path class="csh-cut" d="M338 183.2l4 -8M343 183.2l4 -8"/>
+  <text class="csh-run" x="14" y="13">TypeScript, second fix</text>
+  <text class="csh-median" x="386" y="13" text-anchor="end">median 5,077 ms</text>
+  <circle class="csh-old" cx="64.7" cy="43" r="2"><title>4,088 ms</title></circle>
+  <circle class="csh-old" cx="70" cy="43" r="2"><title>4,346 ms</title></circle>
+  <circle class="csh-old" cx="70" cy="38.4" r="2"><title>4,486 ms</title></circle>
+  <circle class="csh-old" cx="70" cy="33.8" r="2"><title>4,532 ms</title></circle>
+  <circle class="csh-old" cx="70" cy="29.2" r="2"><title>4,556 ms</title></circle>
+  <circle class="csh-old" cx="75.3" cy="43" r="2"><title>4,691 ms</title></circle>
+  <circle class="csh-old" cx="75.3" cy="38.4" r="2"><title>4,820 ms</title></circle>
+  <circle class="csh-old" cx="75.3" cy="33.8" r="2"><title>4,992 ms</title></circle>
+  <circle class="csh-old" cx="80.7" cy="43" r="2"><title>5,007 ms</title></circle>
+  <circle class="csh-old" cx="80.7" cy="38.4" r="2"><title>5,067 ms</title></circle>
+  <circle class="csh-old" cx="80.7" cy="33.8" r="2"><title>5,087 ms</title></circle>
+  <circle class="csh-old" cx="86" cy="43" r="2"><title>5,476 ms</title></circle>
+  <circle class="csh-old" cx="86" cy="38.4" r="2"><title>5,625 ms</title></circle>
+  <circle class="csh-old" cx="96.7" cy="43" r="2"><title>6,020 ms</title></circle>
+  <circle class="csh-old" cx="96.7" cy="38.4" r="2"><title>6,138 ms</title></circle>
+  <circle class="csh-old" cx="107.3" cy="43" r="2"><title>6,676 ms</title></circle>
+  <circle class="csh-old" cx="112.7" cy="43" r="2"><title>7,168 ms</title></circle>
+  <circle class="csh-old" cx="112.7" cy="38.4" r="2"><title>7,191 ms</title></circle>
+  <circle class="csh-old" cx="166" cy="43" r="2"><title>10,401 ms</title></circle>
+  <circle class="csh-old" cx="283.3" cy="43" r="2"><title>17,857 ms</title></circle>
+  <path class="csh-old" d="M79.2 47.5l-3.2 5h6.4z"><title>median 5,077 ms</title></path>
+  <text class="csh-run" x="14" y="73">TypeScript, third fix</text>
+  <text class="csh-median" x="386" y="73" text-anchor="end">median 3,164 ms</text>
+  <circle class="csh-new" cx="22" cy="103" r="2"><title>1,492 ms</title></circle>
+  <circle class="csh-new" cx="22" cy="98.4" r="2"><title>1,543 ms</title></circle>
+  <circle class="csh-new" cx="27.3" cy="103" r="2"><title>1,883 ms</title></circle>
+  <circle class="csh-new" cx="27.3" cy="98.4" r="2"><title>1,913 ms</title></circle>
+  <circle class="csh-new" cx="27.3" cy="93.8" r="2"><title>1,988 ms</title></circle>
+  <circle class="csh-new" cx="32.7" cy="103" r="2"><title>2,015 ms</title></circle>
+  <circle class="csh-new" cx="43.3" cy="103" r="2"><title>2,752 ms</title></circle>
+  <circle class="csh-new" cx="43.3" cy="98.4" r="2"><title>2,878 ms</title></circle>
+  <circle class="csh-new" cx="43.3" cy="93.8" r="2"><title>2,905 ms</title></circle>
+  <circle class="csh-new" cx="48.7" cy="103" r="2"><title>3,138 ms</title></circle>
+  <circle class="csh-new" cx="48.7" cy="98.4" r="2"><title>3,189 ms</title></circle>
+  <circle class="csh-new" cx="59.3" cy="103" r="2"><title>3,682 ms</title></circle>
+  <circle class="csh-new" cx="64.7" cy="103" r="2"><title>4,008 ms</title></circle>
+  <circle class="csh-new" cx="64.7" cy="98.4" r="2"><title>4,030 ms</title></circle>
+  <circle class="csh-new" cx="75.3" cy="103" r="2"><title>4,861 ms</title></circle>
+  <circle class="csh-new" cx="123.3" cy="103" r="2"><title>7,717 ms</title></circle>
+  <circle class="csh-new" cx="128.7" cy="103" r="2"><title>8,004 ms</title></circle>
+  <circle class="csh-new" cx="278" cy="103" r="2"><title>17,419 ms</title></circle>
+  <circle class="csh-new" cx="278" cy="98.4" r="2"><title>17,489 ms</title></circle>
+  <circle class="csh-new" cx="315.3" cy="103" r="2"><title>19,786 ms</title></circle>
+  <path class="csh-new" d="M48.6 107.5l-3.2 5h6.4z"><title>median 3,164 ms</title></path>
+  <text class="csh-run" x="14" y="133">Python, second fix</text>
+  <text class="csh-median" x="386" y="133" text-anchor="end">median 6,968 ms</text>
+  <circle class="csh-old" cx="86" cy="176.2" r="2"><title>5,600 ms</title></circle>
+  <circle class="csh-old" cx="91.3" cy="176.2" r="2"><title>5,809 ms</title></circle>
+  <circle class="csh-old" cx="91.3" cy="171.6" r="2"><title>5,910 ms</title></circle>
+  <circle class="csh-old" cx="91.3" cy="167" r="2"><title>5,998 ms</title></circle>
+  <circle class="csh-old" cx="96.7" cy="176.2" r="2"><title>6,068 ms</title></circle>
+  <circle class="csh-old" cx="96.7" cy="171.6" r="2"><title>6,071 ms</title></circle>
+  <circle class="csh-old" cx="96.7" cy="167" r="2"><title>6,085 ms</title></circle>
+  <circle class="csh-old" cx="96.7" cy="162.4" r="2"><title>6,158 ms</title></circle>
+  <circle class="csh-old" cx="96.7" cy="157.8" r="2"><title>6,198 ms</title></circle>
+  <circle class="csh-old" cx="107.3" cy="176.2" r="2"><title>6,722 ms</title></circle>
+  <circle class="csh-old" cx="112.7" cy="176.2" r="2"><title>7,214 ms</title></circle>
+  <circle class="csh-old" cx="118" cy="176.2" r="2"><title>7,430 ms</title></circle>
+  <circle class="csh-old" cx="118" cy="171.6" r="2"><title>7,520 ms</title></circle>
+  <circle class="csh-old" cx="118" cy="167" r="2"><title>7,549 ms</title></circle>
+  <circle class="csh-old" cx="187.3" cy="176.2" r="2"><title>11,961 ms</title></circle>
+  <circle class="csh-old" cx="214" cy="176.2" r="2"><title>13,495 ms</title></circle>
+  <circle class="csh-old" cx="224.7" cy="176.2" r="2"><title>14,144 ms</title></circle>
+  <circle class="csh-old" cx="320.7" cy="176.2" r="2"><title>20,061 ms</title></circle>
+  <circle class="csh-old" cx="368" cy="176.2" r="2"><title>32,172 ms</title></circle>
+  <text class="csh-far" x="368" y="165" text-anchor="middle">32.2 s</text>
+  <circle class="csh-old" cx="368" cy="171.6" r="2"><title>33,328 ms</title></circle>
+  <text class="csh-far" x="368" y="152" text-anchor="middle">33.3 s</text>
+  <path class="csh-old" d="M109.5 180.7l-3.2 5h6.4z"><title>median 6,968 ms</title></path>
+  <text class="csh-run" x="14" y="206.2">Python, third fix</text>
+  <text class="csh-median" x="386" y="206.2" text-anchor="end">median 2,998 ms</text>
+  <circle class="csh-new" cx="22" cy="236.2" r="2"><title>1,486 ms</title></circle>
+  <circle class="csh-new" cx="22" cy="231.6" r="2"><title>1,516 ms</title></circle>
+  <circle class="csh-new" cx="27.3" cy="236.2" r="2"><title>1,698 ms</title></circle>
+  <circle class="csh-new" cx="27.3" cy="231.6" r="2"><title>1,747 ms</title></circle>
+  <circle class="csh-new" cx="32.7" cy="236.2" r="2"><title>2,041 ms</title></circle>
+  <circle class="csh-new" cx="32.7" cy="231.6" r="2"><title>2,295 ms</title></circle>
+  <circle class="csh-new" cx="32.7" cy="227" r="2"><title>2,332 ms</title></circle>
+  <circle class="csh-new" cx="38" cy="236.2" r="2"><title>2,556 ms</title></circle>
+  <circle class="csh-new" cx="38" cy="231.6" r="2"><title>2,623 ms</title></circle>
+  <circle class="csh-new" cx="38" cy="227" r="2"><title>2,636 ms</title></circle>
+  <circle class="csh-new" cx="54" cy="236.2" r="2"><title>3,360 ms</title></circle>
+  <circle class="csh-new" cx="59.3" cy="236.2" r="2"><title>3,934 ms</title></circle>
+  <circle class="csh-new" cx="70" cy="236.2" r="2"><title>4,368 ms</title></circle>
+  <circle class="csh-new" cx="96.7" cy="236.2" r="2"><title>6,023 ms</title></circle>
+  <circle class="csh-new" cx="112.7" cy="236.2" r="2"><title>7,171 ms</title></circle>
+  <circle class="csh-new" cx="123.3" cy="236.2" r="2"><title>7,831 ms</title></circle>
+  <circle class="csh-new" cx="160.7" cy="236.2" r="2"><title>10,034 ms</title></circle>
+  <circle class="csh-new" cx="160.7" cy="231.6" r="2"><title>10,320 ms</title></circle>
+  <circle class="csh-new" cx="171.3" cy="236.2" r="2"><title>10,732 ms</title></circle>
+  <circle class="csh-new" cx="187.3" cy="236.2" r="2"><title>11,828 ms</title></circle>
+  <path class="csh-new" d="M46 240.7l-3.2 5h6.4z"><title>median 2,998 ms</title></path>
+  <text class="csh-note" x="14" y="259.2" text-anchor="middle">1</text>
+  <text class="csh-note" x="46" y="259.2" text-anchor="middle">3</text>
+  <text class="csh-note" x="78" y="259.2" text-anchor="middle">5</text>
+  <text class="csh-note" x="110" y="259.2" text-anchor="middle">7</text>
+  <text class="csh-note" x="142" y="259.2" text-anchor="middle">9</text>
+  <text class="csh-note" x="174" y="259.2" text-anchor="middle">11</text>
+  <text class="csh-note" x="206" y="259.2" text-anchor="middle">13</text>
+  <text class="csh-note" x="238" y="259.2" text-anchor="middle">15</text>
+  <text class="csh-note" x="270" y="259.2" text-anchor="middle">17</text>
+  <text class="csh-note" x="302" y="259.2" text-anchor="middle">19</text>
+  <text class="csh-note" x="334" y="259.2" text-anchor="middle">21 s</text>
+</svg>

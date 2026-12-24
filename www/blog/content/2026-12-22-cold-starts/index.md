@@ -331,7 +331,7 @@ The third run separates the image's effect from the machine's. If the laptop had
 
 {{ <figure file="library-bytecode.svg" caption="Each dot is one cold start of the Python function that imports boto3, on a tenth of a CPU, placed at the time its code took to load. A ring is a start that passed the 10 second limit. Two starts show a load just over 10 seconds and were answered: the runtime begins its own count a moment after this stage begins." /> }}
 
-With the old image, 8 starts of 20 were answered, in both runs. With the new image, 19 were. The gain reaches further than boto3. The "booted" stage, the runtime's own start before it reads any of the function's code, took 2,025 ms at the median with the old image, 1,652 with the new one, and 2,021 with the old one again. The runtime imports parts of Python's library for itself, and had been compiling them at every start. So about 370 ms come off every Python cold start, also for a function that imports nothing.
+With the old image, 8 starts of 20 were answered, in both runs. With the new image, 19 were. The gain reaches further than boto3. The "booted" stage, the runtime's own start before it reads any of the function's code, took 2,025 ms at the median with the old image, 1,652 with the new one, and 2,021 with the old one again. The runtime imports parts of Python's library for itself, and had been compiling them at every start. So about 370 ms come off every Python cold start on the laptop, also for a function that imports nothing.
 
 These runs also correct a figure from the experiment. On 22 December, with the bytecode never checked, 2 starts of 20 passed the 10 second limit. A day later, with the same function, the same kind of bytecode and the same image, 12 of 20 passed it, in both runs. We have not found what changed between the two days. On a tenth of a CPU boto3's load sits so close to the limit that a small change in the machine moves many starts across it. That is why we made the three runs one after the other, and compare a run only with the runs beside it.
 
@@ -342,6 +342,34 @@ Code is now compiled in three places, each before a pod starts:
 | A function's TypeScript | FF's backend | At each deploy |
 | A function's Python files and libraries | `ff package`, on the developer's machine | When the package is built |
 | Python's own library | The build of FF's runtime image | When we release the runtime |
+
+Then the fix went to the server, and the third one followed it on the same afternoon. The server takes a new version once a night, so the two fixes would have arrived together and shared one figure. On 24 December we installed each one by hand, with the script that installs FF on the server, and ran the baseline's commands before the first install and after each.
+
+```bash
+deploy/dev-server/install.sh <the server's SSH name>
+```
+
+The first run after the install showed no gain. The TypeScript function's median was 9.0 seconds, where it had been 6.9 an hour earlier. The server was busier, with a load of 9.8 during the calls against 3.5, and that explains a slower run. It does not explain a load of the code as long as before.
+
+FF's runtime writes one line in a function's log each time it starts: how long its own start took, and how long the code's load took. Since this fix the line also says whether the TypeScript compiler was loaded. We read the lines of the 20 starts. All 20 had loaded the compiler.
+
+The reason is the way FF keeps code. The backend builds the image of a piece of code once, and uses that image again each time the same account deploys the same code. The benchmark deploys the same three lines at every run. Their image had been built before the install, by the backend without the fix, and it held no JavaScript.
+
+We added a comment to the three lines, which makes them new code for the backend, and ran again.
+
+| The server, TypeScript, median of 20 | Cold start | The code's load |
+|---|---:|---:|
+| First fix | 6,938 ms | 3,051 ms |
+| Second fix, image built before it | 9,024 ms | 3,301 ms |
+| Second fix, image built after it | 5,077 ms | 1,203 ms |
+
+{{ <figure file="server-second-fix.svg" caption="Each dot is one cold start of the TypeScript function on the server, placed at the backend's count, 20 in each row. The triangle under a row marks its median. In the middle row the fix was installed, and the functions still ran on an image built before it. One call of that row took 29.3 seconds and is drawn past the end of the axis." /> }}
+
+With an image built after the fix, no start loaded the compiler. The load fell from 3.1 seconds to 1.2, and the cold start by 1.9 seconds at the median, close to the 2 seconds the laptop had given. The server's load during the calls was 6.2 in this last run and 3.5 in the first, so the conditions did not help the result.
+
+The same holds for a customer. A function deployed before this fix keeps its image and loads the compiler at every cold start, until its code is deployed again. We have decided that an update of FF will build the old images again, at a function's next deploy and once in the background for the functions nobody deploys. That is not built yet.
+
+For Python the server shows no gain. The function's median was 6,968 ms, against 6,798 before the install. This function is not built with `ff package`, so a gain could only come from the runtime's image, the 370 ms of the laptop. On the server the runtime's own start took 2,411 ms before the install and 2,401 after. We checked that the pods ran the new image, and that Python read its library from the compiled files in it. Both were true. We have not found why the laptop gains 370 ms and the server nothing.
 
 The third fix is about the CPU a pod has while it starts.
 
@@ -407,6 +435,32 @@ The run also closes a question from the first fix: why the TypeScript function's
 The faster start had one effect we did not plan for. On GitHub's test machines a check began to fail. The first call to a new function waited 5 seconds and came back as a timeout, and the function's log showed that the call never arrived. The call had come 1.6 seconds after the function's Service was created. A Service is the fixed address that Kubernetes puts in front of a function's pods, and each server needs a moment to learn the route for a new one. The likely cause is that the backend connected before the route was there. Linux chooses a connection's route at its first packet, so every retry on that connection went the same wrong way. Before these fixes a pod needed several seconds to be ready, and the route was always there in time. Now a connection that is not made within a second is given up, and the call goes out on a new one. The check has passed in the one run since. It had failed in 2 of the 4 runs before, so one run is a good sign and no proof.
 
 On the laptop a cold start now takes 2.0 seconds for TypeScript and 2.1 for Python at the median. Of those, 1.9 seconds are one stage, "placed".
+
+On the server we installed this fix after the second fix's last run, and ran the two functions again.
+
+| The server, the backend's count, in ms | Second fix | Third fix |
+|---|---:|---:|
+| TypeScript: median | 5,077 | 3,164 |
+| Python: median | 6,968 | 2,998 |
+| TypeScript: 95th percentile | 10,401 | 17,489 |
+| Python: 95th percentile | 32,172 | 10,732 |
+
+At the median, a cold start is 1.9 seconds shorter for TypeScript and 4.0 for Python. The server's load during the calls was 6.2 and 10.1 for TypeScript, and 9.5 and 5.8 for Python. Python gains more because its runtime's start and its load were the longer ones: 3.7 seconds together, against 2.1 for TypeScript. The runtimes' own lines give both stages.
+
+| From the runtimes' lines, median, in ms | Second fix | Third fix |
+|---|---:|---:|
+| TypeScript: the runtime's start | 903 | 111 |
+| TypeScript: the code's load | 1,203 | 138 |
+| Python: the runtime's start | 2,401 | 256 |
+| Python: the code's load | 1,302 | 136 |
+
+{{ <figure file="server-third-fix.svg" caption="Each dot is one cold start on the server, placed at the backend's count, 20 in each row. The triangle under a row marks its median. The gray rows ran with the second fix and the dark rows with the third. Two Python calls of the second fix took over 32 seconds and are drawn past the end of the axis." /> }}
+
+The rest of the fix behaved on the server as it had on the laptop. Between the install and the end of the run the backend lowered the CPU of 88 pods, and found none left on a whole CPU past its time. TypeScript's first call ran for 3 ms at the median, where it had run for 101 with the first fix and 50 with the second. Calls without an answer had happened on the server too: with the first two fixes, 3 of the 99 calls that came right after a cold start hung. With the third fix and its new connection, none of 40 did.
+
+Two results are less good. The slow starts stayed slow: the 95th percentile is 17.5 seconds for TypeScript and 10.7 for Python. The backend's count of the stages shows that the runtime's start and the code's load now take under half a second together, and that "placed" took 5.0 and 4.1 seconds on average. And a delay appeared that we had not seen before. In 9 of the 40 cold starts, between half a second and 4 seconds passed after the code was loaded and before the call reached it. With the first two fixes that step took under 10 ms in 95 starts of 99. The likely cause is the repair described above. A connection that is not made within a second is given up, and the backend then waits for Kubernetes to mark the pod ready. Under gVisor a pod has its address a moment before its network answers, so a pod whose code is loaded within half a second can be called too early. We have not confirmed this, and the change that should remove the wait is not built yet.
+
+On the server a cold start now takes 3.2 seconds for TypeScript and 3.0 for Python at the median, where it took 8.9 and 8.1 before the first fix. Most of what is left is "placed".
 
 ## What we tried and did not keep
 
