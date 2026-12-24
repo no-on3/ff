@@ -39,25 +39,27 @@ describe('metricRows and metricTotals', () => {
       Errors: 4,
       Throttles: 7,
       ColdStarts: 2,
+      InitP50: 726,
+      InitP95: 803.4,
       p50: 30,
       p95: 48,
       p99: 49.6,
       Maximum: 50,
       Instances: 3,
     });
-    expect(metricRows(VIEW)[1]).toMatchObject({ Invocations: 0, p50: null, Instances: 0 });
+    expect(metricRows(VIEW)[1]).toMatchObject({ Invocations: 0, InitP50: null, p50: null, Instances: 0 });
   });
 
-  it("add up the range: the errors' share of the calls, the slowest call, the most instances", () => {
-    expect(metricTotals(VIEW)).toEqual({ invocations: 8, errors: 4, errorRate: 50, throttles: 8, coldStarts: 2, slowest: 50, peakInstances: 3 });
+  it("add up the range: the errors' share of the calls, the longest cold start, the slowest call, the most instances", () => {
+    expect(metricTotals(VIEW)).toEqual({ invocations: 8, errors: 4, errorRate: 50, throttles: 8, coldStarts: 2, longestColdStart: 812, slowest: 50, peakInstances: 3 });
   });
 
-  it('give no error rate and no slowest call for a range without calls', () => {
+  it('give no error rate, no longest cold start and no slowest call for a range without calls', () => {
     const quiet: Metrics = {
       ...VIEW,
       metrics: { ...VIEW.metrics, Invocations: [0], Errors: [0], Throttles: [0], ColdStarts: [0], InitDuration: { p50: [null], p95: [null], Maximum: [null] }, Duration: { Average: [null], Maximum: [null], p50: [null], p95: [null], p99: [null] }, Instances: { Maximum: [0], Average: [0] } },
     };
-    expect(metricTotals(quiet)).toMatchObject({ invocations: 0, errorRate: null, slowest: null, peakInstances: 0 });
+    expect(metricTotals(quiet)).toMatchObject({ invocations: 0, errorRate: null, longestColdStart: null, slowest: null, peakInstances: 0 });
   });
 
   it("give no instances for a view of the calls an alias or a version named, whose instances run others' too", () => {

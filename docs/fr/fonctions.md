@@ -88,7 +88,7 @@ ff delete-stack boutique --yes                     # la pile et ce qu'elle a cr�
 
 ## Sa vie
 
-- **Journaux et métriques :** `ff logs`, et `ff metrics`, sous les noms de CloudWatch : les appels, les erreurs, les refus, les démarrages à froid, la durée ; des alarmes comme celles de CloudWatch.
+- **Journaux et métriques :** `ff logs`, et `ff metrics`, sous les noms de CloudWatch : les appels, les erreurs, les refus, les démarrages à froid et leur attente, la durée ; des alarmes comme celles de CloudWatch.
 - **Le mois :** `ff usage`, ou la page « Usage » de la console : les requêtes et les GB-secondes de chaque fonction, et son coût. `ff usage --aws` donne les trois derniers mois aux prix d'AWS, une estimation.
 - **Sans crédit :** les appels continuent jusqu'à une marge de 1 dinar sous zéro, puis pendant un délai de grâce de 24 heures ; ensuite ils sont refusés : l'API de FF répond `402 InsufficientCreditException`, celle de Lambda `429 TooManyRequestsException`, en disant que le crédit est épuisé, et ils reprennent dès que du crédit arrive. AWS, lui, facture.
 - **Supprimer une fonction :** `ff delete bonjour`, après confirmation, avec son historique, ses journaux, ses versions et ses alias.

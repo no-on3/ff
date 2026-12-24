@@ -22,6 +22,9 @@ export interface MetricRow {
   Errors: number;
   Throttles: number;
   ColdStarts: number;
+  /** How long the period's cold starts waited, their median and 95th percentile in milliseconds; null without one. */
+  InitP50: number | null;
+  InitP95: number | null;
   p50: number | null;
   p95: number | null;
   p99: number | null;
@@ -39,6 +42,8 @@ export function metricRows(view: CallMetrics): MetricRow[] {
     Errors: m.Errors[i],
     Throttles: m.Throttles[i],
     ColdStarts: m.ColdStarts[i],
+    InitP50: m.InitDuration.p50[i],
+    InitP95: m.InitDuration.p95[i],
     p50: m.Duration.p50[i],
     p95: m.Duration.p95[i],
     p99: m.Duration.p99[i],
@@ -55,6 +60,8 @@ export interface MetricTotals {
   errorRate: number | null;
   throttles: number;
   coldStarts: number;
+  /** The longest a cold start of the range waited, in milliseconds; null without one. */
+  longestColdStart: number | null;
   /** The slowest call of the range, in milliseconds; null without one. */
   slowest: number | null;
   /** The most instances ready at once; null in a view of some calls without them. */
@@ -68,12 +75,14 @@ export function metricTotals(view: CallMetrics): MetricTotals {
   const invocations = sum(m.Invocations);
   const errors = sum(m.Errors);
   const measured = m.Duration.Maximum.filter((v): v is number => v !== null);
+  const waited = m.InitDuration.Maximum.filter((v): v is number => v !== null);
   return {
     invocations,
     errors,
     errorRate: invocations > 0 ? Math.round((errors / invocations) * 1000) / 10 : null,
     throttles: sum(m.Throttles),
     coldStarts: sum(m.ColdStarts),
+    longestColdStart: waited.length ? Math.max(...waited) : null,
     slowest: measured.length ? Math.max(...measured) : null,
     peakInstances: m.Instances ? Math.max(0, ...m.Instances.Maximum) : null,
   };

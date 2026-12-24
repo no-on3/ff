@@ -86,7 +86,8 @@ const Chart: React.FC<{
 
 /**
  * A function's metrics, as CloudWatch names Lambda's: its calls, errors and
- * throttles, its durations' percentiles and its instances, a point per period
+ * throttles, its durations' percentiles, how long its cold starts waited, and
+ * its instances, a point per period
  * of the range, from the usage records the bill is made of; every call's, or
  * some of them, by what they named or the version that ran them, as
  * CloudWatch's Resource and ExecutedVersion dimensions. The figures are also
@@ -169,7 +170,11 @@ export const MetricsDashboard: React.FC<{ functionId: string }> = ({ functionId 
               // The account's rate limit refuses a call before it chooses what it runs.
               note={some ? 'Refused: no instance free in time' : 'Refused: no instance free, or the rate limit'}
             />
-            <KeyNumber label="Cold starts" value={totals.coldStarts.toLocaleString('en')} />
+            <KeyNumber
+              label="Cold starts"
+              value={totals.coldStarts.toLocaleString('en')}
+              note={totals.longestColdStart === null ? undefined : `The longest waited ${milliseconds(totals.longestColdStart)}`}
+            />
             <KeyNumber label="Slowest call" value={milliseconds(totals.slowest)} />
             <KeyNumber
               label="Most instances"
@@ -180,11 +185,11 @@ export const MetricsDashboard: React.FC<{ functionId: string }> = ({ functionId 
           {totals.invocations === 0 && totals.throttles === 0 && <p className="text-gray-600">No call in this range.</p>}
           {asTable ? (
             <div className="relative overflow-x-auto rounded-lg border border-line bg-white shadow-sm">
-              <table className="w-full text-left text-[13px] tabular-nums" aria-label="Metrics per period">
+              <table className="w-full text-left text-[13px] whitespace-nowrap tabular-nums" aria-label="Metrics per period">
                 <thead className="bg-gray-50/70 text-xs text-gray-500">
                   <tr>
-                    {['Period', 'Invocations', 'Errors', 'Throttles', 'Cold starts', 'p50', 'p95', 'p99', ...(instances ? ['Instances'] : [])].map((label) => (
-                      <th key={label} className="px-3 py-2.5 font-medium whitespace-nowrap">
+                    {['Period', 'Invocations', 'Errors', 'Throttles', 'Cold starts', 'Cold start p50', 'Cold start p95', 'p50', 'p95', 'p99', ...(instances ? ['Instances'] : [])].map((label) => (
+                      <th key={label} className="px-3 py-2.5 font-medium">
                         {label}
                       </th>
                     ))}
@@ -193,11 +198,13 @@ export const MetricsDashboard: React.FC<{ functionId: string }> = ({ functionId 
                 <tbody>
                   {rows.map((row) => (
                     <tr key={row.time} className="border-t border-gray-100">
-                      <td className="whitespace-nowrap px-3 py-1">{pointLabel(row.time, view.period)}</td>
+                      <td className="px-3 py-1">{pointLabel(row.time, view.period)}</td>
                       <td className="px-3 py-1">{row.Invocations}</td>
                       <td className="px-3 py-1">{row.Errors}</td>
                       <td className="px-3 py-1">{row.Throttles}</td>
                       <td className="px-3 py-1">{row.ColdStarts}</td>
+                      <td className="px-3 py-1">{milliseconds(row.InitP50)}</td>
+                      <td className="px-3 py-1">{milliseconds(row.InitP95)}</td>
                       <td className="px-3 py-1">{milliseconds(row.p50)}</td>
                       <td className="px-3 py-1">{milliseconds(row.p95)}</td>
                       <td className="px-3 py-1">{milliseconds(row.p99)}</td>
@@ -230,6 +237,18 @@ export const MetricsDashboard: React.FC<{ functionId: string }> = ({ functionId 
                   { key: 'p99', name: 'p99' },
                 ]}
               />
+              {totals.coldStarts > 0 && (
+                <Chart
+                  title="Cold start wait (ms)"
+                  rows={rows}
+                  period={view.period}
+                  unit={milliseconds}
+                  series={[
+                    { key: 'InitP50', name: 'p50' },
+                    { key: 'InitP95', name: 'p95' },
+                  ]}
+                />
+              )}
               {instances && <Chart title="Most instances ready" rows={rows} period={view.period} series={[{ key: 'Instances', name: 'Instances' }]} />}
             </div>
           )}

@@ -31,7 +31,7 @@ ff metrics hello --period 3600 --since 2d
 ff metrics                               # the whole account
 ```
 
-A row has the period's invocations, errors, throttles and cold starts, the duration's median, 95th percentile and maximum, and the instances running. Queues and sites have their own: `ff queues metrics`, `ff sites metrics`.
+A row has the period's invocations, errors, throttles and cold starts, how long the cold starts waited (median and 95th percentile), the duration's median, 95th percentile and maximum, and the instances running. A cold start's wait runs from the call's arrival until its new instance has loaded the code; the last line names the longest of the window. Queues and sites have their own: `ff queues metrics`, `ff sites metrics`.
 
 ## Alarms
 

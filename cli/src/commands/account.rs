@@ -486,6 +486,9 @@ struct Series {
     errors: Vec<u64>,
     throttles: Vec<u64>,
     cold_starts: Vec<u64>,
+    /// How long the cold starts waited; absent from an API before it.
+    #[serde(default)]
+    init_duration: InitDurations,
     duration: Durations,
     instances: Instances,
     /// Lambda's metrics of calls that don't wait; absent from an API before them.
@@ -499,6 +502,15 @@ struct Series {
 
 #[derive(Deserialize, serde::Serialize)]
 struct Durations {
+    p50: Vec<Option<f64>>,
+    p95: Vec<Option<f64>>,
+    #[serde(rename = "Maximum")]
+    maximum: Vec<Option<f64>>,
+}
+
+/// The cold starts' waits, in milliseconds, from a call's arrival until its instance had loaded the code.
+#[derive(Default, Deserialize, serde::Serialize)]
+struct InitDurations {
     p50: Vec<Option<f64>>,
     p95: Vec<Option<f64>>,
     #[serde(rename = "Maximum")]
@@ -539,6 +551,8 @@ pub fn metrics(name: Option<&str>, period: u32, since: &str, context: &Context) 
     }
     let milliseconds = |value: Option<f64>| value.map(|value| format!("{value:.1}")).unwrap_or_else(|| "-".to_owned());
     let series = &metrics.metrics;
+    // A point of a series an older API doesn't give is none.
+    let at = |values: &[Option<f64>], index: usize| values.get(index).copied().flatten();
     let rows: Vec<Vec<String>> = metrics
         .timestamps
         .iter()
@@ -550,6 +564,8 @@ pub fn metrics(name: Option<&str>, period: u32, since: &str, context: &Context) 
                 series.errors[index].to_string(),
                 series.throttles[index].to_string(),
                 series.cold_starts[index].to_string(),
+                milliseconds(at(&series.init_duration.p50, index)),
+                milliseconds(at(&series.init_duration.p95, index)),
                 milliseconds(series.duration.p50[index]),
                 milliseconds(series.duration.p95[index]),
                 milliseconds(series.duration.maximum[index]),
@@ -574,8 +590,18 @@ pub fn metrics(name: Option<&str>, period: u32, since: &str, context: &Context) 
             "; calls without waiting: {kept} kept, {dropped} dropped, {refused} records their destination didn't take"
         ),
     };
+    // The longest a cold start waited: unlike a median, it holds over the periods.
+    let longest = series
+        .init_duration
+        .maximum
+        .iter()
+        .flatten()
+        .copied()
+        .reduce(f64::max)
+        .map(|most| format!(", the longest {most:.0} ms"))
+        .unwrap_or_default();
     let summary = format!(
-        "{} for {}, a point each {}: invocations {}, errors {}, throttles {}, cold starts {}{without_waiting}",
+        "{} for {}, a point each {}: invocations {}, errors {}, throttles {}, cold starts {}{longest}{without_waiting}",
         name.map(|name| format!("\"{name}\"")).unwrap_or_else(|| "the account".to_owned()),
         humantime::format_duration(Duration::from_secs(u64::from(period) * metrics.timestamps.len() as u64)),
         humantime::format_duration(Duration::from_secs(metrics.period)),
@@ -594,6 +620,8 @@ pub fn metrics(name: Option<&str>, period: u32, since: &str, context: &Context) 
                     "ERRORS",
                     "THROTTLES",
                     "COLD",
+                    "INIT P50 MS",
+                    "INIT P95 MS",
                     "P50 MS",
                     "P95 MS",
                     "MAX MS",

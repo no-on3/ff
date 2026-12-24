@@ -323,6 +323,7 @@ fn metrics() -> Value {
     json!({ "period": 60, "start": "2026-10-21T09:00:00.000Z", "end": "2026-10-21T09:02:00.000Z",
             "timestamps": ["2026-10-21T09:00:00.000Z", "2026-10-21T09:01:00.000Z"],
             "metrics": { "Invocations": [3, 0], "Errors": [1, 0], "Throttles": [0, 0], "ColdStarts": [1, 0],
+                         "InitDuration": { "p50": [1978.0, null], "p95": [1978.0, null], "Maximum": [1978.0, null] },
                          "Duration": { "Average": [12.5, null], "Maximum": [30.2, null], "p50": [10.0, null], "p95": [29.0, null], "p99": [30.0, null] },
                          "Instances": { "Maximum": [1, 1], "Average": [1.0, 1.0] } } })
 }
@@ -334,13 +335,30 @@ fn metrics_of_a_function_show_a_row_per_period_and_the_totals() {
     let api = Server::start(vec![Reply::json(200, json!([function])), Reply::json(200, metrics())]);
 
     ff(&with_key(&api.url)).args(["metrics", "hello", "--period", "60", "--since", "2m"]).assert().success().stdout(
-        "TIME (UTC)           INVOCATIONS  ERRORS  THROTTLES  COLD  P50 MS  P95 MS  MAX MS  INSTANCES\n\
-         2026-10-21 09:00:00  3            1       0          1     10.0    29.0    30.2    1\n\
-         2026-10-21 09:01:00  0            0       0          0     -       -       -       1\n\
-         \"hello\" for 2m, a point each 1m: invocations 3, errors 1, throttles 0, cold starts 1\n",
+        "TIME (UTC)           INVOCATIONS  ERRORS  THROTTLES  COLD  INIT P50 MS  INIT P95 MS  P50 MS  P95 MS  MAX MS  INSTANCES\n\
+         2026-10-21 09:00:00  3            1       0          1     1978.0       1978.0       10.0    29.0    30.2    1\n\
+         2026-10-21 09:01:00  0            0       0          0     -            -            -       -       -       1\n\
+         \"hello\" for 2m, a point each 1m: invocations 3, errors 1, throttles 0, cold starts 1, the longest 1978 ms\n",
     );
     let path = &api.requests()[1].path;
     assert!(path.starts_with("/functions/f1/metrics?period=60&start=20"), "{path}");
+}
+
+#[test]
+fn metrics_from_an_api_before_the_cold_starts_waits_show_none() {
+    let mut answer = metrics();
+    answer["metrics"].as_object_mut().unwrap().remove("InitDuration");
+    let api = Server::start(vec![Reply::json(200, answer)]);
+
+    let output = ff(&with_key(&api.url)).args(["metrics", "--since", "2m"]).output().unwrap();
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(
+        text.contains("2026-10-21 09:00:00  3            1       0          1     -            -            10.0"),
+        "{text}"
+    );
+    assert!(text.ends_with("cold starts 1\n"), "{text}");
 }
 
 #[test]
@@ -357,7 +375,7 @@ fn metrics_say_the_calls_that_didnt_wait_as_lambdas_metrics_count_them_when_ther
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
         text.ends_with(
-            "cold starts 1; calls without waiting: 5 kept, 3 dropped, 1 record its destination didn't take\n"
+            "cold starts 1, the longest 1978 ms; calls without waiting: 5 kept, 3 dropped, 1 record its destination didn't take\n"
         ),
         "{text}"
     );
@@ -372,7 +390,7 @@ fn metrics_of_the_account_and_a_wrong_period() {
         .args(["metrics", "--output", "json"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("\"Invocations\""));
+        .stdout(predicate::str::contains("\"Invocations\"").and(predicate::str::contains("\"InitDuration\"")));
     assert!(api.requests()[0].path.starts_with("/metrics?period=60&start="));
     ff(&dir)
         .args(["metrics", "--period", "120"])
