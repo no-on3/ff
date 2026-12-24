@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 385" width="540" height="520" class="csq" role="img" aria-labelledby="csq-title csq-desc">
+  <title id="csq-title">Each cold start on a tenth of a CPU, and starting on a whole CPU</title>
+  <desc id="csq-desc">Each dot is one cold start of 20 at 128 MB, placed at the caller's wait, in seconds. The triangle under a row marks its median. TypeScript, a tenth of a CPU: median 4,756 ms, slowest 5,269 ms. TypeScript, a whole CPU while it starts: median 1,981 ms, slowest 2,479 ms. TypeScript, a tenth of a CPU again: median 4,674 ms, slowest 5,258 ms. Python, a tenth of a CPU: median 5,132 ms, slowest 5,621 ms. Python, a whole CPU while it starts: median 2,072 ms, slowest 2,243 ms.</desc>
+  <style>
+    .csq text{font-family:var(--font-sans,ui-sans-serif,system-ui,sans-serif);font-size:12px;fill:#111a4a}
+    .csq .csq-run{font-weight:600}
+    .csq .csq-median{font-size:11px;fill:#575a64;font-variant-numeric:tabular-nums}
+    .csq .csq-note{font-size:11px;fill:#6b6e77}
+    .csq-grid{fill:none;stroke:#e3e4e8}
+    .csq-floor{fill:none;stroke:#cfd1d7}
+    .csq-old{fill:#878a93}
+    .csq-new{fill:#111a4a}
+  </style>
+  <path class="csq-grid" d="M14 20V46M88 20V46M162 20V46M236 20V46M310 20V46M384 20V46M14 80V137.2M88 80V137.2M162 80V137.2M236 80V137.2M310 80V137.2M384 80V137.2M14 171.2V197.2M88 171.2V197.2M162 171.2V197.2M236 171.2V197.2M310 171.2V197.2M384 171.2V197.2M14 231.2V260.8M88 231.2V260.8M162 231.2V260.8M236 231.2V260.8M310 231.2V260.8M384 231.2V260.8M14 294.8V342.8M88 294.8V342.8M162 294.8V342.8M236 294.8V342.8M310 294.8V342.8M384 294.8V342.8"/>
+  <path class="csq-floor" d="M14 46H384M14 137.2H384M14 197.2H384M14 260.8H384M14 342.8H384"/>
+  <text class="csq-run" x="14" y="13">TypeScript, a tenth of a CPU</text>
+  <text class="csq-median" x="386" y="13" text-anchor="end">median 4,756 ms</text>
+  <circle class="csq-old" cx="232.3" cy="43" r="2"><title>3,997 ms</title></circle>
+  <circle class="csq-old" cx="261.9" cy="43" r="2"><title>4,397 ms</title></circle>
+  <circle class="csq-old" cx="261.9" cy="38.4" r="2"><title>4,399 ms</title></circle>
+  <circle class="csq-old" cx="269.3" cy="43" r="2"><title>4,451 ms</title></circle>
+  <circle class="csq-old" cx="276.7" cy="43" r="2"><title>4,570 ms</title></circle>
+  <circle class="csq-old" cx="276.7" cy="38.4" r="2"><title>4,573 ms</title></circle>
+  <circle class="csq-old" cx="276.7" cy="33.8" r="2"><title>4,589 ms</title></circle>
+  <circle class="csq-old" cx="284.1" cy="43" r="2"><title>4,646 ms</title></circle>
+  <circle class="csq-old" cx="291.5" cy="43" r="2"><title>4,742 ms</title></circle>
+  <circle class="csq-old" cx="291.5" cy="38.4" r="2"><title>4,744 ms</title></circle>
+  <circle class="csq-old" cx="291.5" cy="33.8" r="2"><title>4,768 ms</title></circle>
+  <circle class="csq-old" cx="298.9" cy="43" r="2"><title>4,887 ms</title></circle>
+  <circle class="csq-old" cx="306.3" cy="43" r="2"><title>4,909 ms</title></circle>
+  <circle class="csq-old" cx="306.3" cy="38.4" r="2"><title>4,916 ms</title></circle>
+  <circle class="csq-old" cx="306.3" cy="33.8" r="2"><title>4,943 ms</title></circle>
+  <circle class="csq-old" cx="306.3" cy="29.2" r="2"><title>4,973 ms</title></circle>
+  <circle class="csq-old" cx="321.1" cy="43" r="2"><title>5,133 ms</title></circle>
+  <circle class="csq-old" cx="321.1" cy="38.4" r="2"><title>5,138 ms</title></circle>
+  <circle class="csq-old" cx="321.1" cy="33.8" r="2"><title>5,187 ms</title></circle>
+  <circle class="csq-old" cx="328.5" cy="43" r="2"><title>5,269 ms</title></circle>
+  <path class="csq-old" d="M291.9 47.5l-3.2 5h6.4z"><title>median 4,756 ms</title></path>
+  <text class="csq-run" x="14" y="73">TypeScript, a whole CPU while it starts</text>
+  <text class="csq-median" x="386" y="73" text-anchor="end">median 1,981 ms</text>
+  <circle class="csq-new" cx="84.3" cy="134.2" r="2"><title>1,929 ms</title></circle>
+  <circle class="csq-new" cx="84.3" cy="129.6" r="2"><title>1,931 ms</title></circle>
+  <circle class="csq-new" cx="84.3" cy="125" r="2"><title>1,948 ms</title></circle>
+  <circle class="csq-new" cx="84.3" cy="120.4" r="2"><title>1,956 ms</title></circle>
+  <circle class="csq-new" cx="84.3" cy="115.8" r="2"><title>1,957 ms</title></circle>
+  <circle class="csq-new" cx="84.3" cy="111.2" r="2"><title>1,961 ms</title></circle>
+  <circle class="csq-new" cx="84.3" cy="106.6" r="2"><title>1,963 ms</title></circle>
+  <circle class="csq-new" cx="84.3" cy="102" r="2"><title>1,964 ms</title></circle>
+  <circle class="csq-new" cx="84.3" cy="97.4" r="2"><title>1,973 ms</title></circle>
+  <circle class="csq-new" cx="84.3" cy="92.8" r="2"><title>1,973 ms</title></circle>
+  <circle class="csq-new" cx="84.3" cy="88.2" r="2"><title>1,988 ms</title></circle>
+  <circle class="csq-new" cx="84.3" cy="83.6" r="2"><title>1,998 ms</title></circle>
+  <circle class="csq-new" cx="91.7" cy="134.2" r="2"><title>2,001 ms</title></circle>
+  <circle class="csq-new" cx="91.7" cy="129.6" r="2"><title>2,010 ms</title></circle>
+  <circle class="csq-new" cx="91.7" cy="125" r="2"><title>2,017 ms</title></circle>
+  <circle class="csq-new" cx="91.7" cy="120.4" r="2"><title>2,023 ms</title></circle>
+  <circle class="csq-new" cx="99.1" cy="134.2" r="2"><title>2,104 ms</title></circle>
+  <circle class="csq-new" cx="106.5" cy="134.2" r="2"><title>2,225 ms</title></circle>
+  <circle class="csq-new" cx="121.3" cy="134.2" r="2"><title>2,425 ms</title></circle>
+  <circle class="csq-new" cx="121.3" cy="129.6" r="2"><title>2,479 ms</title></circle>
+  <path class="csq-new" d="M86.6 138.7l-3.2 5h6.4z"><title>median 1,981 ms</title></path>
+  <text class="csq-run" x="14" y="164.2">TypeScript, a tenth of a CPU again</text>
+  <text class="csq-median" x="386" y="164.2" text-anchor="end">median 4,674 ms</text>
+  <circle class="csq-old" cx="254.5" cy="194.2" r="2"><title>4,207 ms</title></circle>
+  <circle class="csq-old" cx="254.5" cy="189.6" r="2"><title>4,272 ms</title></circle>
+  <circle class="csq-old" cx="261.9" cy="194.2" r="2"><title>4,316 ms</title></circle>
+  <circle class="csq-old" cx="261.9" cy="189.6" r="2"><title>4,367 ms</title></circle>
+  <circle class="csq-old" cx="269.3" cy="194.2" r="2"><title>4,472 ms</title></circle>
+  <circle class="csq-old" cx="276.7" cy="194.2" r="2"><title>4,576 ms</title></circle>
+  <circle class="csq-old" cx="276.7" cy="189.6" r="2"><title>4,578 ms</title></circle>
+  <circle class="csq-old" cx="284.1" cy="194.2" r="2"><title>4,622 ms</title></circle>
+  <circle class="csq-old" cx="284.1" cy="189.6" r="2"><title>4,660 ms</title></circle>
+  <circle class="csq-old" cx="284.1" cy="185" r="2"><title>4,672 ms</title></circle>
+  <circle class="csq-old" cx="284.1" cy="180.4" r="2"><title>4,676 ms</title></circle>
+  <circle class="csq-old" cx="284.1" cy="175.8" r="2"><title>4,688 ms</title></circle>
+  <circle class="csq-old" cx="291.5" cy="194.2" r="2"><title>4,737 ms</title></circle>
+  <circle class="csq-old" cx="306.3" cy="194.2" r="2"><title>4,948 ms</title></circle>
+  <circle class="csq-old" cx="306.3" cy="189.6" r="2"><title>4,953 ms</title></circle>
+  <circle class="csq-old" cx="306.3" cy="185" r="2"><title>4,958 ms</title></circle>
+  <circle class="csq-old" cx="313.7" cy="194.2" r="2"><title>5,061 ms</title></circle>
+  <circle class="csq-old" cx="313.7" cy="189.6" r="2"><title>5,072 ms</title></circle>
+  <circle class="csq-old" cx="313.7" cy="185" r="2"><title>5,098 ms</title></circle>
+  <circle class="csq-old" cx="328.5" cy="194.2" r="2"><title>5,258 ms</title></circle>
+  <path class="csq-old" d="M285.9 198.7l-3.2 5h6.4z"><title>median 4,674 ms</title></path>
+  <text class="csq-run" x="14" y="224.2">Python, a tenth of a CPU</text>
+  <text class="csq-median" x="386" y="224.2" text-anchor="end">median 5,132 ms</text>
+  <circle class="csq-old" cx="284.1" cy="257.8" r="2"><title>4,695 ms</title></circle>
+  <circle class="csq-old" cx="291.5" cy="257.8" r="2"><title>4,778 ms</title></circle>
+  <circle class="csq-old" cx="298.9" cy="257.8" r="2"><title>4,873 ms</title></circle>
+  <circle class="csq-old" cx="306.3" cy="257.8" r="2"><title>4,974 ms</title></circle>
+  <circle class="csq-old" cx="313.7" cy="257.8" r="2"><title>5,048 ms</title></circle>
+  <circle class="csq-old" cx="313.7" cy="253.2" r="2"><title>5,058 ms</title></circle>
+  <circle class="csq-old" cx="313.7" cy="248.6" r="2"><title>5,072 ms</title></circle>
+  <circle class="csq-old" cx="313.7" cy="244" r="2"><title>5,082 ms</title></circle>
+  <circle class="csq-old" cx="313.7" cy="239.4" r="2"><title>5,089 ms</title></circle>
+  <circle class="csq-old" cx="313.7" cy="234.8" r="2"><title>5,093 ms</title></circle>
+  <circle class="csq-old" cx="321.1" cy="257.8" r="2"><title>5,170 ms</title></circle>
+  <circle class="csq-old" cx="328.5" cy="257.8" r="2"><title>5,222 ms</title></circle>
+  <circle class="csq-old" cx="328.5" cy="253.2" r="2"><title>5,253 ms</title></circle>
+  <circle class="csq-old" cx="335.9" cy="257.8" r="2"><title>5,338 ms</title></circle>
+  <circle class="csq-old" cx="335.9" cy="253.2" r="2"><title>5,374 ms</title></circle>
+  <circle class="csq-old" cx="350.7" cy="257.8" r="2"><title>5,505 ms</title></circle>
+  <circle class="csq-old" cx="350.7" cy="253.2" r="2"><title>5,508 ms</title></circle>
+  <circle class="csq-old" cx="350.7" cy="248.6" r="2"><title>5,516 ms</title></circle>
+  <circle class="csq-old" cx="350.7" cy="244" r="2"><title>5,560 ms</title></circle>
+  <circle class="csq-old" cx="358.1" cy="257.8" r="2"><title>5,621 ms</title></circle>
+  <path class="csq-old" d="M319.8 262.3l-3.2 5h6.4z"><title>median 5,132 ms</title></path>
+  <text class="csq-run" x="14" y="287.8">Python, a whole CPU while it starts</text>
+  <text class="csq-median" x="386" y="287.8" text-anchor="end">median 2,072 ms</text>
+  <circle class="csq-new" cx="84.3" cy="339.8" r="2"><title>1,979 ms</title></circle>
+  <circle class="csq-new" cx="91.7" cy="339.8" r="2"><title>2,002 ms</title></circle>
+  <circle class="csq-new" cx="91.7" cy="335.2" r="2"><title>2,015 ms</title></circle>
+  <circle class="csq-new" cx="91.7" cy="330.6" r="2"><title>2,033 ms</title></circle>
+  <circle class="csq-new" cx="91.7" cy="326" r="2"><title>2,036 ms</title></circle>
+  <circle class="csq-new" cx="91.7" cy="321.4" r="2"><title>2,039 ms</title></circle>
+  <circle class="csq-new" cx="91.7" cy="316.8" r="2"><title>2,052 ms</title></circle>
+  <circle class="csq-new" cx="91.7" cy="312.2" r="2"><title>2,052 ms</title></circle>
+  <circle class="csq-new" cx="91.7" cy="307.6" r="2"><title>2,060 ms</title></circle>
+  <circle class="csq-new" cx="91.7" cy="303" r="2"><title>2,061 ms</title></circle>
+  <circle class="csq-new" cx="91.7" cy="298.4" r="2"><title>2,083 ms</title></circle>
+  <circle class="csq-new" cx="99.1" cy="339.8" r="2"><title>2,119 ms</title></circle>
+  <circle class="csq-new" cx="99.1" cy="335.2" r="2"><title>2,129 ms</title></circle>
+  <circle class="csq-new" cx="99.1" cy="330.6" r="2"><title>2,154 ms</title></circle>
+  <circle class="csq-new" cx="99.1" cy="326" r="2"><title>2,168 ms</title></circle>
+  <circle class="csq-new" cx="99.1" cy="321.4" r="2"><title>2,198 ms</title></circle>
+  <circle class="csq-new" cx="106.5" cy="339.8" r="2"><title>2,221 ms</title></circle>
+  <circle class="csq-new" cx="106.5" cy="335.2" r="2"><title>2,223 ms</title></circle>
+  <circle class="csq-new" cx="106.5" cy="330.6" r="2"><title>2,228 ms</title></circle>
+  <circle class="csq-new" cx="106.5" cy="326" r="2"><title>2,243 ms</title></circle>
+  <path class="csq-new" d="M93.3 344.3l-3.2 5h6.4z"><title>median 2,072 ms</title></path>
+  <text class="csq-note" x="14" y="362.8" text-anchor="middle">1</text>
+  <text class="csq-note" x="88" y="362.8" text-anchor="middle">2</text>
+  <text class="csq-note" x="162" y="362.8" text-anchor="middle">3</text>
+  <text class="csq-note" x="236" y="362.8" text-anchor="middle">4</text>
+  <text class="csq-note" x="310" y="362.8" text-anchor="middle">5</text>
+  <text class="csq-note" x="384" y="362.8" text-anchor="middle">6 s</text>
+  <text class="csq-note" x="14" y="378.8">from the call's arrival to its answer</text>
+</svg>

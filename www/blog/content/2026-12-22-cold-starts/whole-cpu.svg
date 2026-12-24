@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 263" width="540" height="355" class="csu" role="img" aria-labelledby="csu-title csu-desc">
+  <title id="csu-title">A cold start of the TypeScript function on a tenth of a CPU, and starting on a whole CPU</title>
+  <desc id="csu-desc">The medians of 20 cold starts each, at 128 MB. Before, the pod's CPU limit is a tenth of a CPU from its first moment: the pod is placed in 2.6 seconds, the runtime boots in 0.8 and loads the code in 1.3, so the code is loaded 4.7 seconds after the call arrived. Now the limit is a whole CPU until the code is loaded: the pod is placed in 1.9 seconds, the runtime boots and loads the code in 0.1, and the code is loaded after 2.0 seconds. The limit then goes back to a tenth of a CPU.</desc>
+  <style>
+    /* At rest, and for a reader who asked for less motion, the drawing shows the whole story; the animation plays it at a third of its speed. */
+    .csu text{font-family:var(--font-sans,ui-sans-serif,system-ui,sans-serif);font-size:11.5px;fill:#111a4a}
+    .csu .csu-lane{font-size:12px;font-weight:600}
+    .csu .csu-note{font-size:11px;fill:#6b6e77}
+    .csu .csu-end{font-weight:600}
+    .csu-line,.csu-axis{fill:none;stroke:#cfd1d7}
+    .csu-guide{fill:none;stroke:#cfd1d7;stroke-dasharray:3 3}
+    .csu-area{fill:#e3e4e8}
+    .csu-edge{fill:#111a4a}
+    .csu-placed{fill:#4575cd}.csu-booted{fill:#00a888}.csu-loaded{fill:#6a4ce2}
+    .csu-ca,.csu-cb1,.csu-cb2{transform-box:fill-box;transform-origin:left center}
+    .csu-ca{animation:csu-ca 22s linear infinite}
+    .csu-cb1{animation:csu-cb1 22s linear infinite}
+    .csu-cb2{animation:csu-cb2 22s linear infinite}
+    .csu-a0{transform-box:fill-box;transform-origin:left center;animation:csu-a0 22s linear infinite}
+    .csu-a1{transform-box:fill-box;transform-origin:left center;animation:csu-a1 22s linear infinite}
+    .csu-a2{transform-box:fill-box;transform-origin:left center;animation:csu-a2 22s linear infinite}
+    .csu-b0{transform-box:fill-box;transform-origin:left center;animation:csu-b0 22s linear infinite}
+    .csu-b1{transform-box:fill-box;transform-origin:left center;animation:csu-b1 22s linear infinite}
+    .csu-b2{transform-box:fill-box;transform-origin:left center;animation:csu-b2 22s linear infinite}
+    .csu-clock{fill:none;stroke:#111a4a;stroke-dasharray:2 3;opacity:0;animation:csu-clock 22s linear infinite}
+    .csu-begin{animation:csu-begin 22s ease infinite}
+    .csu-ab{animation:csu-ab 22s ease infinite}
+    .csu-al{animation:csu-al 22s ease infinite}
+    .csu-ae{animation:csu-ae 22s ease infinite}
+    .csu-bb{animation:csu-bb 22s ease infinite}
+    .csu-be{animation:csu-be 22s ease infinite}
+    .csu-drop{animation:csu-drop 22s ease infinite}
+    @keyframes csu-begin{0%,4.55%{opacity:0}5.91%,97.73%{opacity:1}100%{opacity:0}}
+    @keyframes csu-ab{0%,40.64%{opacity:0}42%,97.73%{opacity:1}100%{opacity:0}}
+    @keyframes csu-al{0%,51.56%{opacity:0}52.93%,97.73%{opacity:1}100%{opacity:0}}
+    @keyframes csu-ae{0%,69.22%{opacity:0}70.59%,97.73%{opacity:1}100%{opacity:0}}
+    @keyframes csu-bb{0%,29.85%{opacity:0}31.22%,97.73%{opacity:1}100%{opacity:0}}
+    @keyframes csu-be{0%,31.41%{opacity:0}32.77%,97.73%{opacity:1}100%{opacity:0}}
+    @keyframes csu-drop{0%,51.86%{opacity:0}53.23%,97.73%{opacity:1}100%{opacity:0}}
+    @keyframes csu-ca{0%,4.55%{opacity:1;transform:scaleX(0)}72.73%,97.73%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+    @keyframes csu-cb1{0%,4.55%{opacity:1;transform:scaleX(0)}51.86%,97.73%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+    @keyframes csu-cb2{0%,51.86%{opacity:1;transform:scaleX(0)}72.73%,97.73%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+    @keyframes csu-a0{0%,4.55%{opacity:1;transform:scaleX(0)}40.64%,97.73%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+    @keyframes csu-a1{0%,40.64%{opacity:1;transform:scaleX(0)}51.56%,97.73%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+    @keyframes csu-a2{0%,51.56%{opacity:1;transform:scaleX(0)}69.22%,97.73%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+    @keyframes csu-b0{0%,4.55%{opacity:1;transform:scaleX(0)}29.85%,97.73%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+    @keyframes csu-b1{0%,29.85%{opacity:1;transform:scaleX(0)}30.39%,97.73%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+    @keyframes csu-b2{0%,30.39%{opacity:1;transform:scaleX(0)}31.41%,97.73%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+    @keyframes csu-clock{0%,3.18%{opacity:0;transform:translateX(0)}4.55%{opacity:1;transform:translateX(0)}72.73%{opacity:1;transform:translateX(345px)}75%,100%{opacity:0;transform:translateX(345px)}}
+  </style>
+  <text class="csu-lane" x="8" y="16">Before: a tenth of a CPU from the first moment</text>
+  <path class="csu-guide" d="M30 34H375"/>
+  <text class="csu-note" x="375" y="30" text-anchor="end">1 CPU</text>
+  <path class="csu-line" d="M30 58.5H375M30 178.5H375"/>
+  <rect class="csu-area csu-ca" x="30" width="345" y="55.6" height="2.4"/><rect class="csu-edge csu-ca" x="30" width="345" y="55" height="1.2"/>
+  <text class="csu-begin" x="34" y="50">the pod's CPU limit: a tenth of a CPU</text>
+  <rect class="csu-placed csu-a0" x="30" y="64" width="182.1" height="14" rx="1.5"/><rect class="csu-booted csu-a1" x="213.1" y="64" width="54.3" height="14" rx="1.5"/><rect class="csu-loaded csu-a2" x="268.4" y="64" width="88.4" height="14" rx="1.5"/>
+  <text class="csu-begin" x="121.3" y="93" text-anchor="middle">placed</text>
+  <text class="csu-ab" x="240.3" y="93" text-anchor="middle">booted</text>
+  <text class="csu-al" x="312.6" y="93" text-anchor="middle">loaded</text>
+  <text class="csu-ae csu-end" x="357.3" y="112" text-anchor="end">code loaded after 4.7 s</text>
+  <text class="csu-lane" x="8" y="136">Now: a whole CPU until the code is loaded</text>
+  <rect class="csu-area csu-cb1" x="30" width="239.4" y="154" height="24"/><rect class="csu-edge csu-cb1" x="30" width="239.4" y="153.4" height="1.2"/><rect class="csu-area csu-cb2" x="269.4" width="105.6" y="175.6" height="2.4"/><rect class="csu-edge csu-cb2" x="269.4" width="105.6" y="175" height="1.2"/>
+  <rect class="csu-edge csu-drop" x="268.8" y="153.4" width="1.2" height="22.8"/>
+  <text class="csu-begin" x="36" y="170">the pod's CPU limit: a whole CPU</text>
+  <text class="csu-drop" x="275.4" y="170">a tenth again</text>
+  <rect class="csu-placed csu-b0" x="30" y="184" width="127.6" height="14" rx="1.5"/><rect class="csu-booted csu-b1" x="158.6" y="184" width="1.7" height="14" rx="1.5"/><rect class="csu-loaded csu-b2" x="161.3" y="184" width="4.2" height="14" rx="1.5"/>
+  <text class="csu-begin" x="94" y="213" text-anchor="middle">placed</text>
+  <text class="csu-bb" x="162.1" y="213" text-anchor="middle">booted, loaded</text>
+  <text class="csu-be csu-end" x="172.9" y="195">code loaded after 2.0 s</text>
+  <path class="csu-clock" d="M30 24V222"/>
+  <path class="csu-axis" d="M30 222v4M99 222v4M168 222v4M237 222v4M306 222v4M375 222v4"/>
+  <text class="csu-note" x="30" y="240" text-anchor="middle">0 s</text>
+  <text class="csu-note" x="99" y="240" text-anchor="middle">1 s</text>
+  <text class="csu-note" x="168" y="240" text-anchor="middle">2 s</text>
+  <text class="csu-note" x="237" y="240" text-anchor="middle">3 s</text>
+  <text class="csu-note" x="306" y="240" text-anchor="middle">4 s</text>
+  <text class="csu-note" x="375" y="240" text-anchor="middle">5 s</text>
+  <text class="csu-note" x="200" y="256" text-anchor="middle">since the call arrived</text>
+</svg>

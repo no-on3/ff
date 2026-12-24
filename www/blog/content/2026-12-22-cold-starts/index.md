@@ -149,8 +149,10 @@ Before writing the change we looked for what could go wrong when the backend lea
 To measure the change we gave the benchmark a switch, `--view off`, that brings the once-a-second check back. The two runs use the same code on the same machine, one right after the other:
 
 ```bash
-hack/k8s/cold-start-benchmark.sh --case inline-ts,inline-python --calls 20 --view off
-hack/k8s/cold-start-benchmark.sh --case inline-ts,inline-python --calls 20
+hack/k8s/cold-start-benchmark.sh --case inline-ts,inline-python \
+  --calls 20 --view off
+hack/k8s/cold-start-benchmark.sh --case inline-ts,inline-python \
+  --calls 20
 ```
 
 | Median wait, in ms | Asking once a second | With the watch |
@@ -200,8 +202,10 @@ The readiness probe stays, and now runs every second. Kubernetes still needs it 
 To measure the early call alone, the benchmark got a second switch, `--early-call off`. Both runs have the new runtime and the probe every second, so the first column is not the watch's column from the table above:
 
 ```bash
-hack/k8s/cold-start-benchmark.sh --case inline-ts,inline-python --calls 20 --early-call off
-hack/k8s/cold-start-benchmark.sh --case inline-ts,inline-python --calls 20
+hack/k8s/cold-start-benchmark.sh --case inline-ts,inline-python \
+  --calls 20 --early-call off
+hack/k8s/cold-start-benchmark.sh --case inline-ts,inline-python \
+  --calls 20
 ```
 
 | Median, in ms | Waiting for "ready" | Call sent early |
@@ -341,6 +345,69 @@ Code is now compiled in three places, each before a pod starts:
 
 The third fix is about the CPU a pod has while it starts.
 
+## Third fix: a whole CPU while a pod starts
+
+The second fix ended on a table where a whole CPU did more for a start than any compiling. We had seen the same on the second day of the work, before the first two fixes were finished. A script ran the two functions with the same 128 MB and more and more CPU, 5 cold starts each, and timed a start from the call's arrival to the moment the code was loaded.
+
+```bash
+hack/spikes/start-by-cpu/run.sh
+```
+
+| Median, in ms, by CPU | A tenth | A half | One | Two |
+|---|---:|---:|---:|---:|
+| TypeScript | 6,570 | 2,406 | 2,115 | 2,016 |
+| Python | 5,098 | 2,214 | 2,303 | 2,151 |
+
+A whole CPU took 4.5 seconds off the TypeScript function's start and 2.8 off Python's. A second CPU added little.
+
+A 128 MB function has a tenth of a CPU, because that is what its size comes with. Its start is the one moment when it needs more. So the third fix lends every pod a whole CPU while it starts and takes it back when the code is loaded. After that the function runs on its tenth, as before.
+
+One question came first. Kubernetes can change the CPU of a running pod without restarting it, a feature that is [stable since Kubernetes 1.35](https://kubernetes.io/blog/2025/12/19/kubernetes-v1-35-in-place-pod-resize-ga/). FF's pods run inside gVisor, and we did not know whether the sandbox follows such a change. A second script starts a pod whose only program is a loop that counts the work it gets done, so the pod's CPU is read from inside the sandbox.
+
+```bash
+hack/spikes/cpu-resize/run.sh
+```
+
+On a whole CPU the loop did 8.9 times the work it did on a tenth. Then we lowered a running pod from a whole CPU to a tenth. The loop slowed down 686 ms after Kubernetes accepted the change, with no restart. The sandbox follows.
+
+Kubernetes keeps two numbers for a pod's CPU. The request is what the pod is promised, and Kubernetes uses it to choose a server with enough room. The limit is the most the pod may use. Until now FF set both to the size's CPU. A new pod now gets a limit of one CPU, and its request stays just under a tenth, so a server reserves no more CPU for a pod than it did before.
+
+The first fix gave the backend a watch on every function's pod, and the same watch now ends the loan. When it shows that a pod is ready, which means that its code is loaded, the backend asks Kubernetes to lower the pod's limit to its size's CPU. If the code is still loading 10 seconds after the container started, the limit comes down anyway. A request that fails is sent again, once a minute the backend lowers any pod it missed, and an alert goes out when a pod stays on its starting CPU. A function of 1,769 MB or more has a whole CPU already and is left alone.
+
+The backend needed one new right in the cluster for this, the right to resize a pod. On its own that right would also let it change a pod's memory. So a rule that Kubernetes checks on each such request allows the backend one change, a container's CPU limit, and only in a customer's namespace. We tested the rule with the backend's own credentials: a change of memory was refused, and so was a resize outside a customer's namespace.
+
+Each account also has a quota on the CPU its pods may hold, and that had to grow. Its limit is now the plan's CPU, plus one CPU for each pod the plan allows. The formula in our plan was the number of pods times one CPU. It would have refused the 15th start of an account with one 10 GB function and 17 small ones, and we caught that while building the change.
+
+The benchmark got a switch for the starting CPU, and it runs the backend's own code for the end of the loan. We ran three parts one after the other, 20 cold starts each: on a tenth of a CPU, starting on a whole CPU, and on a tenth again.
+
+```bash
+hack/k8s/cold-start-benchmark.sh --case inline-ts,inline-python \
+  --calls 20 --start-cpu 0,1000,0
+```
+
+| The caller's wait, in ms | A tenth of a CPU | A whole CPU at the start | A tenth again |
+|---|---:|---:|---:|
+| TypeScript: median | 4,756 | 1,981 | 4,674 |
+| TypeScript: 95th percentile | 5,187 | 2,425 | 5,098 |
+| Python: median | 5,132 | 2,072 | |
+| Python: 95th percentile | 5,560 | 2,228 | |
+
+Python's third part is missing. The run stopped after its sixth call, because a pod had not gone away 3 minutes after its function was scaled down to zero. That part ran without the whole CPU, and we do not know the cause.
+
+{{ <figure file="whole-cpu.svg" animated={true} caption="A cold start of the TypeScript function, drawn from the medians of 20 starts and played at a third of its speed. The gray band is the pod's CPU limit. The moment the limit goes back down is an example: the backend asks for it when the pod is ready, and the change takes about a second." /> }}
+
+The two stages that run FF's code nearly vanish. For TypeScript the runtime's start went from 801 ms to 39, and the load of the code from 1,295 ms to 75. For Python the start went from 1,676 ms to 130, and the load from 1,101 ms to 73. One gain we had not expected: "placed", the stage before any of FF's code runs, lost 0.8 seconds for TypeScript and 0.5 for Python. The likely reason is that part of a pod's making runs under the pod's own CPU limit, gVisor's start included. An empty container gains about as much, as a later section shows.
+
+{{ <figure file="whole-cpu-starts.svg" caption="Each dot is one cold start, placed at the caller's wait, 20 in each row. The triangle under a row marks its median. The gray rows ran on a tenth of a CPU, and the dark rows started on a whole one." /> }}
+
+One reading in the resize experiment had worried us. The pod that was lowered to a tenth of a CPU ran at a third of the speed of a pod made with a tenth. A function would have paid for its fast start with slow calls. We measured again inside a real function, over 2 seconds where the experiment had taken a fifth of a second. A handler in a pod made with a tenth of a CPU did 10.1 rounds of work per millisecond, and in a pod lowered to a tenth it did 9.1. The first reading was too short: the kernel counts a pod's CPU in periods of 100 ms, and a fifth of a second holds two of them. One figure of that test we cannot explain yet. On the whole CPU the handler did 204.5 rounds per millisecond, 20 times its speed on a tenth, where we expected 10.
+
+The run also closes a question from the first fix: why the TypeScript function's first call answers late. On a tenth of a CPU, 29 of the 40 first calls took about 100 ms or more to answer once the function had them. Starting on a whole CPU, 19 of 20 answered within 5 ms. With CPU to spare the delay is gone, so we take the suspicion as confirmed: the load had used up the pod's CPU for the current period of 100 ms, and the first call waited for the next one.
+
+The faster start had one effect we did not plan for. On GitHub's test machines a check began to fail. The first call to a new function waited 5 seconds and came back as a timeout, and the function's log showed that the call never arrived. The call had come 1.6 seconds after the function's Service was created. A Service is the fixed address that Kubernetes puts in front of a function's pods, and each server needs a moment to learn the route for a new one. The likely cause is that the backend connected before the route was there. Linux chooses a connection's route at its first packet, so every retry on that connection went the same wrong way. Before these fixes a pod needed several seconds to be ready, and the route was always there in time. Now a connection that is not made within a second is given up, and the call goes out on a new one. The check has passed in the one run since. It had failed in 2 of the 4 runs before, so one run is a good sign and no proof.
+
+On the laptop a cold start now takes 2.0 seconds for TypeScript and 2.1 for Python at the median. Of those, 1.9 seconds are one stage, "placed".
+
 ## What we tried and did not keep
 
 Two ideas were measured and dropped.
@@ -378,7 +445,7 @@ Since these two experiments we measure a change in the conditions it will run in
 
 ## The two seconds we did not remove
 
-One stage is as long as it was: "placed". Neither FF's runtime nor the customer's code runs in it. Kubernetes chooses a server for the pod, the sandbox is built, the pod gets its network address, and the function's code is attached. The baseline showed about 2 seconds for it, cut short by Kubernetes' whole seconds. Since the runtime reports its own start, the benchmark times this stage exactly: in the two runs of the early call it took between 2.4 and 2.6 seconds at the median.
+One stage is still about 2 seconds long: "placed". Neither FF's runtime nor the customer's code runs in it. Kubernetes chooses a server for the pod, the sandbox is built, the pod gets its network address, and the function's code is attached. The baseline showed about 2 seconds for it, cut short by Kubernetes' whole seconds. Since the runtime reports its own start, the benchmark times this stage exactly: in the two runs of the early call it took between 2.4 and 2.6 seconds at the median, on a tenth of a CPU.
 
 To learn how much of that is FF's, we started a container with nothing of FF in it: the pause image, a program that comes with Kubernetes and does nothing. No runtime starts in it and no code is attached. We timed it from the request to Kubernetes to the moment the pod was ready, 10 starts each way.
 
@@ -390,10 +457,10 @@ hack/spikes/start-by-cpu/run.sh
 
 An empty container needs about 2 seconds: 2.5 on a tenth of a CPU inside gVisor and 2.0 on a whole CPU. Without the sandbox it is ready about 0.2 seconds sooner.
 
-Our functions are close to that. On a whole CPU, in the run of gVisor's settings, the TypeScript function's code was loaded 2.1 seconds after the call arrived, and the Python function's 2.2 seconds after. With enough CPU, nearly all of the wait is the time Kubernetes needs to start any pod, an empty one included.
+Our functions are close to that. With the third fix, "placed" took 1.9 seconds at the median for both functions, and everything after it 0.1 to 0.2 seconds. Nearly all of the wait is now the time Kubernetes needs to start any pod, an empty one included.
 
 On the server this stage is longer. The backend now counts the stages of every cold start, in coarse steps. After the first fix it put "placed" between 2 and 4 seconds for 43 of 64 cold starts, and above 4 seconds for 16.
 
-These seconds belong to Kubernetes and to the machine. Our plan had counted 1 to 1.5 seconds for this stage, and the baseline corrected it. A median under 2 seconds, the second half of our target, cannot be reached while this stage alone takes 2.
+These seconds belong to Kubernetes and to the machine. Our plan had counted 1 to 1.5 seconds for this stage, and the baseline corrected it. On the laptop the stage now takes 1.9 seconds, which leaves 0.1 for everything else under a median of 2 seconds, the second half of our target. The TypeScript function is 19 ms under it and the Python function 72 ms over.
 
 The two ways around this stage are the ones we set aside at the start: pods kept running, and a pool of pods started in advance.
