@@ -96,7 +96,7 @@ Function pods are Guaranteed today, and Burstable once boosted. What changes is 
 - **No setting of gVisor's is taken:** none moves a start by 100 ms at a CPU, and at 100m their effects are within what one run varies by. `exclusive` would stop the database CA's Secret following its renewal, and KVM needs bare metal. The settings gVisor's documents say weaken the sandbox, `network = "host"` and `nvproxy`, are never taken.
 - **Node.js's compile cache for the runtime's own files is not taken:** built under Docker and mounted read-only, gVisor takes it, and it saves 150 ms at 100m and nothing at a CPU.
 - **The Node.js runtime's own start is left as it is:** at a CPU it takes 112 ms from its process's start to a handler loaded, so no change to it can gain 100 ms.
-- **Python's runtime start is profiled,** at the boost's CPU, in gVisor: it boots 0.1 to 0.3 s slower than Node.js's.
+- **Python's runtime start is left as it is too:** with the boost it boots in 130 ms, from its process's start to listening, and loads a handler in 73 ms (the development cluster's median, 128 MB in gVisor). Python's interpreter alone starts in 32 to 36 ms, measured in Docker without gVisor, which only adds to it, so the runtime's own code holds at most 98 ms of the boot, and no change to it can gain 100 ms.
 
 ### 7. A version's first call, and snapshots
 
@@ -107,7 +107,7 @@ The driver's work before a version's pod, done at once where nothing waits on it
 - **The first call to the starting pod (D3) is built:** its rule is met for Python.
 - **The boost (D5) is built:** gVisor follows a resize. Its size is one CPU. The quota's CPU limits are the plan's CPU and the boost for each pod, not the plan's pods times the boost and gVisor's overhead (section 3).
 - **TypeScript transpiled at the image (D6)** and **Python's bytecode (D7)** stand as planned, and D7's reason is the one above.
-- **The runtimes' and the sandbox's own start (D8):** no gVisor setting and no compile cache are taken; the Node.js runtime's start is dropped from its profiling, and Python's stays.
+- **The runtimes' and the sandbox's own start (D8):** no gVisor setting and no compile cache are taken; neither runtime's own start is changed, as with the boost no change to either can gain 100 ms.
 
 ## Consequences
 
