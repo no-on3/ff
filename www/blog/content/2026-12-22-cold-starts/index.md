@@ -464,7 +464,7 @@ On the server a cold start now takes 3.2 seconds for TypeScript and 3.0 for Pyth
 
 ## What we tried and did not keep
 
-Two ideas were measured and dropped.
+Two ideas were measured and dropped, and a third was dropped before any code was written.
 
 The first was gVisor's own settings. Four of them looked able to shorten a start.
 
@@ -497,6 +497,8 @@ The second idea was Node.js's compile cache. Node.js can save the compiled form 
 
 Since these two experiments we measure a change in the conditions it will run in, with enough starts to tell it from chance.
 
+The third idea was judged that way before it was built. The plan had a task to shorten the Python runtime's own start, for example by loading some of its modules later. We would have kept a change that saved 100 ms. With the third fix the Python runtime starts in 130 ms and loads the function in 73. The Python interpreter alone needs 32 to 36 ms to start, measured outside the sandbox. So at most 98 ms of the start are the runtime's own code, and no change to that code could save 100. We closed the task with nothing changed.
+
 ## The two seconds we did not remove
 
 One stage is still about 2 seconds long: "placed". Neither FF's runtime nor the customer's code runs in it. Kubernetes chooses a server for the pod, the sandbox is built, the pod gets its network address, and the function's code is attached. The baseline showed about 2 seconds for it, cut short by Kubernetes' whole seconds. Since the runtime reports its own start, the benchmark times this stage exactly: in the two runs of the early call it took between 2.4 and 2.6 seconds at the median, on a tenth of a CPU.
@@ -513,8 +515,49 @@ An empty container needs about 2 seconds: 2.5 on a tenth of a CPU inside gVisor 
 
 Our functions are close to that. With the third fix, "placed" took 1.9 seconds at the median for both functions, and everything after it 0.1 to 0.2 seconds. Nearly all of the wait is now the time Kubernetes needs to start any pod, an empty one included.
 
-On the server this stage is longer. The backend now counts the stages of every cold start, in coarse steps. After the first fix it put "placed" between 2 and 4 seconds for 43 of 64 cold starts, and above 4 seconds for 16.
+On the server this stage is longer. The backend now counts the stages of every cold start, in coarse steps. After the first fix it put "placed" between 2 and 4 seconds for 43 of 64 cold starts, and above 4 seconds for 16. With the third fix it was under 2 seconds for 17 of 40 cold starts, between 2 and 4 for 10, and above 4 for 13, in runs where the server's load was 10.1 and 5.8.
 
 These seconds belong to Kubernetes and to the machine. Our plan had counted 1 to 1.5 seconds for this stage, and the baseline corrected it. On the laptop the stage now takes 1.9 seconds, which leaves 0.1 for everything else under a median of 2 seconds, the second half of our target. The TypeScript function is 19 ms under it and the Python function 72 ms over.
 
 The two ways around this stage are the ones we set aside at the start: pods kept running, and a pool of pods started in advance.
+
+## Before and after
+
+This is the baseline's table again, with the same measure after the three fixes: 20 cold starts of each function on the laptop, at 128 MB inside gVisor.
+
+| The laptop, median of 20, in ms | asked | placed | booted | loaded | seen | Whole wait |
+|---|---:|---:|---:|---:|---:|---:|
+| TypeScript, before | 5 | 2,035 | 1,412 | 2,651 | 939 | 7,057 |
+| TypeScript, after | 4 | 1,856 | 39 | 75 | 1 | 1,981 |
+| Python, before | 5 | 1,916 | 2,400 | 898 | 1,188 | 7,045 |
+| Python, after | 4 | 1,852 | 130 | 73 | 0 | 2,072 |
+
+{{ <figure file="before-after.svg" animated={true} caption="A cold start of the TypeScript function before the work and after the three fixes, drawn from the medians of 20 starts and played at a third of its speed." /> }}
+
+A cold start went from 7.1 seconds to 2.0 for TypeScript, and from 7.0 to 2.1 for Python. The three stages the fixes worked on, "booted", "loaded" and "seen", added up to 5.0 seconds for TypeScript and take 115 ms now. For Python they added up to 4.5 seconds and take 203 ms. In the baseline the line between "placed" and "booted" came from Kubernetes in whole seconds, so the baseline's figures for those two stages are rough. The whole wait is exact in every row.
+
+On the laptop the 95th percentile is now 2.4 seconds for TypeScript and 2.2 for Python, under the target's 3 seconds. The median sits at the target's 2 seconds, as the last section showed.
+
+The server has the three fixes since the afternoon of 24 December.
+
+| The server, the backend's count, in ms | Before | After the three fixes |
+|---|---:|---:|
+| TypeScript: median | 8,891 | 3,164 |
+| Python: median | 8,056 | 2,998 |
+| TypeScript: 95th percentile | 15,107 | 17,489 |
+| Python: 95th percentile | 13,093 | 10,732 |
+
+At the median a cold start is 5.7 seconds shorter for TypeScript and 5.1 for Python. A caller at our desk waited 9.4 and 9.3 seconds before, and 3.9 and 3.6 after.
+
+The server meets neither half of the target. Its medians are about a second over, and its 95th percentiles are 17.5 and 10.7 seconds against 3. The server was busier during the last run: its load was 3.5 at the median during the first, and 10.1 and 5.8 during the calls of the last. In the slow starts most of the time is in "placed", and some of it in the delay after the load that came with the third fix.
+
+## Run it yourself
+
+FF's code is public at [github.com/no-on3/ff](https://github.com/no-on3/ff), with the benchmark and the experiments of this post. The benchmark runs against FF's development cluster, which `docs/getting-started.md` shows how to start on a Linux machine with Docker. This is the command of the third fix's table: 20 cold starts of each function on a tenth of a CPU, then with a whole CPU while the pod starts, then on a tenth again.
+
+```bash
+hack/k8s/cold-start-benchmark.sh --case inline-ts,inline-python \
+  --calls 20 --start-cpu 0,1000,0
+```
+
+Each experiment has a folder in `hack/spikes/`, with the script that ran it and a README that holds its results: `early-call`, `prepared-code`, `start-by-cpu`, `cpu-resize` and `gvisor-start`.

@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 183" width="540" height="247" class="csz" role="img" aria-labelledby="csz-title csz-desc">
+  <title id="csz-title">A cold start of the TypeScript function before the work and after the three fixes</title>
+  <desc id="csz-desc">The medians of 20 cold starts each, at 128 MB, on the laptop. Before the work: asked 5 ms, placed 2,035 ms, booted 1,412 ms, loaded 2,651 ms, seen 939 ms; the caller had the answer after 7,057 ms. After the three fixes: asked 4 ms, placed 1,856 ms, booted 39 ms, loaded 75 ms, seen 1 ms; the caller had the answer after 1,981 ms.</desc>
+  <style>
+    /* At rest, and for a reader who asked for less motion, the drawing shows the whole story; the animation plays it at a third of its speed. */
+    .csz text{font-family:var(--font-sans,ui-sans-serif,system-ui,sans-serif);font-size:11.5px;fill:#111a4a}
+    .csz .csz-lane{font-size:12px;font-weight:600}
+    .csz .csz-note{font-size:11px;fill:#6b6e77}
+    .csz .csz-end{font-weight:600}
+    .csz-line,.csz-axis{fill:none;stroke:#cfd1d7}
+    .csz-placed{fill:#4575cd}.csz-booted{fill:#00a888}.csz-loaded{fill:#6a4ce2}.csz-seen{fill:#ec652b}
+    .csz-a0{transform-box:fill-box;transform-origin:left center;animation:csz-a0 30s linear infinite}
+    .csz-a1{transform-box:fill-box;transform-origin:left center;animation:csz-a1 30s linear infinite}
+    .csz-a2{transform-box:fill-box;transform-origin:left center;animation:csz-a2 30s linear infinite}
+    .csz-a3{transform-box:fill-box;transform-origin:left center;animation:csz-a3 30s linear infinite}
+    .csz-b0{transform-box:fill-box;transform-origin:left center;animation:csz-b0 30s linear infinite}
+    .csz-b1{transform-box:fill-box;transform-origin:left center;animation:csz-b1 30s linear infinite}
+    .csz-b2{transform-box:fill-box;transform-origin:left center;animation:csz-b2 30s linear infinite}
+    .csz-clock{fill:none;stroke:#111a4a;stroke-dasharray:2 3;opacity:0;animation:csz-clock 30s linear infinite}
+    .csz-an-placed{animation:csz-an-placed 30s ease infinite}
+    .csz-an-booted{animation:csz-an-booted 30s ease infinite}
+    .csz-an-loaded{animation:csz-an-loaded 30s ease infinite}
+    .csz-an-seen{animation:csz-an-seen 30s ease infinite}
+    .csz-ae{animation:csz-ae 30s ease infinite}
+    .csz-bn-placed{animation:csz-bn-placed 30s ease infinite}
+    .csz-bn-short{animation:csz-bn-short 30s ease infinite}
+    .csz-be{animation:csz-be 30s ease infinite}
+    @keyframes csz-a0{0%,3.38%{opacity:1;transform:scaleX(0)}23.73%,98.33%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+    @keyframes csz-a1{0%,23.73%{opacity:1;transform:scaleX(0)}37.85%,98.33%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+    @keyframes csz-a2{0%,37.85%{opacity:1;transform:scaleX(0)}64.36%,98.33%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+    @keyframes csz-a3{0%,64.36%{opacity:1;transform:scaleX(0)}73.75%,98.33%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+    @keyframes csz-an-placed{0%,3.38%{opacity:0}4.38%,98.33%{opacity:1}100%{opacity:0}}
+    @keyframes csz-an-booted{0%,23.73%{opacity:0}24.73%,98.33%{opacity:1}100%{opacity:0}}
+    @keyframes csz-an-loaded{0%,37.85%{opacity:0}38.85%,98.33%{opacity:1}100%{opacity:0}}
+    @keyframes csz-an-seen{0%,64.36%{opacity:0}65.36%,98.33%{opacity:1}100%{opacity:0}}
+    @keyframes csz-ae{0%,73.75%{opacity:0}74.75%,98.33%{opacity:1}100%{opacity:0}}
+    @keyframes csz-b0{0%,3.37%{opacity:1;transform:scaleX(0)}21.93%,98.33%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+    @keyframes csz-b1{0%,21.93%{opacity:1;transform:scaleX(0)}22.32%,98.33%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+    @keyframes csz-b2{0%,22.32%{opacity:1;transform:scaleX(0)}23.07%,98.33%{opacity:1;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1)}}
+    @keyframes csz-bn-placed{0%,3.37%{opacity:0}4.37%,98.33%{opacity:1}100%{opacity:0}}
+    @keyframes csz-bn-short{0%,21.93%{opacity:0}22.93%,98.33%{opacity:1}100%{opacity:0}}
+    @keyframes csz-be{0%,23.08%{opacity:0}24.08%,98.33%{opacity:1}100%{opacity:0}}
+    @keyframes csz-clock{0%,2.33%{opacity:0;transform:translateX(0)}3.33%{opacity:1;transform:translateX(0)}83.33%{opacity:1;transform:translateX(352px)}85%,100%{opacity:0;transform:translateX(352px)}}
+  </style>
+  <text class="csz-lane" x="8" y="16">Before the work</text>
+  <path class="csz-line" d="M30 42.5H382"/>
+  <rect class="csz-placed csz-a0" x="30.2" y="28" width="89" height="14" rx="1.5"/>
+  <rect class="csz-booted csz-a1" x="120.3" y="28" width="61.1" height="14" rx="1.5"/>
+  <rect class="csz-loaded csz-a2" x="182.4" y="28" width="115.6" height="14" rx="1.5"/>
+  <rect class="csz-seen csz-a3" x="299" y="28" width="40.3" height="14" rx="1.5"/>
+  <text class="csz-an-placed" x="75" y="57" text-anchor="middle">placed</text>
+  <text class="csz-an-booted" x="150.8" y="57" text-anchor="middle">booted</text>
+  <text class="csz-an-loaded" x="240.2" y="57" text-anchor="middle">loaded</text>
+  <text class="csz-an-seen" x="319.2" y="57" text-anchor="middle">seen</text>
+  <text class="csz-ae csz-end" x="345.8" y="39">7.1 s</text>
+  <text class="csz-lane" x="8" y="92">After the three fixes</text>
+  <path class="csz-line" d="M30 118.5H382"/>
+  <rect class="csz-placed csz-b0" x="30.2" y="104" width="81.2" height="14" rx="1.5"/>
+  <rect class="csz-booted csz-b1" x="112.3" y="104" width="1" height="14" rx="1.5"/>
+  <rect class="csz-loaded csz-b2" x="114.1" y="104" width="2.3" height="14" rx="1.5"/>
+  <text class="csz-bn-placed" x="71" y="133" text-anchor="middle">placed</text>
+  <text class="csz-bn-short" x="113.8" y="133">booted, loaded</text>
+  <text class="csz-be csz-end" x="122.9" y="115">2.0 s</text>
+  <path class="csz-clock" d="M30 22V142"/>
+  <path class="csz-axis" d="M30 142H382M30 142v4M74 142v4M118 142v4M162 142v4M206 142v4M250 142v4M294 142v4M338 142v4M382 142v4"/>
+  <text class="csz-note" x="30" y="160" text-anchor="middle">0 s</text>
+  <text class="csz-note" x="74" y="160" text-anchor="middle">1 s</text>
+  <text class="csz-note" x="118" y="160" text-anchor="middle">2 s</text>
+  <text class="csz-note" x="162" y="160" text-anchor="middle">3 s</text>
+  <text class="csz-note" x="206" y="160" text-anchor="middle">4 s</text>
+  <text class="csz-note" x="250" y="160" text-anchor="middle">5 s</text>
+  <text class="csz-note" x="294" y="160" text-anchor="middle">6 s</text>
+  <text class="csz-note" x="338" y="160" text-anchor="middle">7 s</text>
+  <text class="csz-note" x="382" y="160" text-anchor="middle">8 s</text>
+  <text class="csz-note" x="206" y="176" text-anchor="middle">since the call arrived</text>
+</svg>
