@@ -29,9 +29,10 @@
  * read of the Deployment each second. A cold start's call goes to its pod as soon as the view shows the pod's address
  * and its runtime holds a call for its load (protocol 4), as the backend's does; --early-call off sends it once a pod is
  * ready, as before. The CPU a pod starts with is lowered as the view tells of the pod: with --view off, none is boosted.
- * With --api, through an FF's API instead (scripts/cold-start-api.ts): one inline case at 128 MB, its calls' whole wait.
+ * With --api, through an FF's API instead (scripts/cold-start-api.ts): one inline case, its calls' whole wait, a cell
+ * for each size and target; --at-once calls that many functions from zero together.
  *   hack/k8s/cold-start-benchmark.sh --api https://api.example --key-file <file> [--case inline-ts] [--calls 20]
- *     [--idle-wait 150]
+ *     [--memory 128,512] [--target latest,version] [--at-once 1] [--idle-wait 150]
  */
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -189,6 +190,9 @@ function parseArgs(args: string[]): Options {
   }
   if (options.api && (options.cases.length !== 1 || options.ownPackages.length > 0 || CASES[options.cases[0]].inline === undefined)) {
     throw new Error('--api measures one inline case at a time: --case inline-ts or --case inline-python');
+  }
+  if (options.api && (options.cpus.length > 0 || options.sandboxes.join() !== 'gvisor' || options.startCpus.join() !== '1000' || !options.view || !options.earlyCall)) {
+    throw new Error("--api measures the FF as it runs: --cpu, --sandbox, --start-cpu, --view and --early-call are its settings, not the benchmark's");
   }
   return options;
 }
@@ -510,30 +514,44 @@ function write(out: string, date: string, record: object, markdown: string[]): v
   console.log(`\nwritten: ${base}.json and .md`);
 }
 
-/** Through an FF's API: one inline case, its calls' whole wait and a warm call's, beside whether each was cold. */
+/**
+ * Through an FF's API: one inline case, a cell for each size and target, each call's whole wait and a warm call's,
+ * beside whether each was cold.
+ */
 async function mainThroughApi(options: Options & { api: string }): Promise<void> {
   const name = options.cases[0];
   const spec = CASES[name];
   const date = new Date().toISOString();
   // The address's host alone: a path or a query could hold what isn't to be published.
-  const meta = { date, commit: gitCommit(), api: new URL(options.api).host, case: name, memory: 128, calls: options.calls, precision: "milliseconds on this machine's clock, from the request's start to its answer" };
-  console.log(`Cold starts through ${meta.api}, ${date}, ${name}, 128 MB, ${options.calls} call(s). Milliseconds.`);
+  const meta = { date, commit: gitCommit(), api: new URL(options.api).host, case: name, calls: options.calls, atOnce: options.atOnce, precision: "milliseconds on this machine's clock, from the request's start to its answer" };
+  console.log(`Cold starts through ${meta.api}, ${date}, ${name}, ${options.calls} call(s) a cell, ${options.atOnce} at once. Milliseconds.`);
   const runtime = spec.runtime === Runtime.NODEJS ? 'nodejs' : 'python';
-  const calls: ApiCall[] = await measureThroughApi(
-    { api: options.api, keyFile: options.keyFile, devAccount: options.devAccount, runtime, code: codeOfThisRun(spec.inline ?? '', runtime, date), calls: options.calls, idleWaitSeconds: options.idleWaitSeconds },
-    (line) => console.log(line),
-  );
-  const { waited, warm } = apiSummary(calls);
-  const summary = [
-    `| median | ${waited.median ?? '?'} | ${warm.median ?? '?'} | ${waited.count} of ${calls.length} |`,
-    `| slowest | ${waited.slowest ?? '?'} | ${warm.slowest ?? '?'} | |`,
-    ...(waited.p95 !== undefined ? [`| 95th percentile | ${waited.p95} | ${warm.p95 ?? '?'} | |`] : []),
-  ];
-  console.log(`${API_HEADER.join('\n')}\n${summary.join('\n')}`);
-  write(options.out, date, { meta, calls }, [`# Cold starts through ${meta.api}, ${date}`, '', `${name}, 128 MB, commit ${meta.commit}. ${meta.precision}.`, '', ...API_HEADER, ...calls.map(apiRow), ...summary, '']);
+  const cells: Array<{ memory: number; target: Target; calls: ApiCall[] }> = [];
+  const markdown = [`# Cold starts through ${meta.api}, ${date}`, '', `${name}, commit ${meta.commit}; ${options.calls} call(s) a cell, ${options.atOnce} at once. ${meta.precision}.`, ''];
+  for (const memory of options.memories) {
+    for (const target of options.targets) {
+      const title = `${name}, ${memory} MB, ${target === 'latest' ? '$LATEST from zero' : "a version's first call"}`;
+      console.log(`\n${title}`);
+      const calls = await measureThroughApi(
+        { api: options.api, keyFile: options.keyFile, devAccount: options.devAccount, runtime, code: codeOfThisRun(spec.inline ?? '', runtime, date), calls: options.calls, idleWaitSeconds: options.idleWaitSeconds, memory, target, atOnce: options.atOnce },
+        (line) => console.log(line),
+      );
+      const { waited, warm } = apiSummary(calls);
+      const summary = [
+        `| median | ${waited.median ?? '?'} | ${warm.median ?? '?'} | ${waited.count} of ${calls.length} |`,
+        `| slowest | ${waited.slowest ?? '?'} | ${warm.slowest ?? '?'} | |`,
+        ...(waited.p95 !== undefined ? [`| 95th percentile | ${waited.p95} | ${warm.p95 ?? '?'} | |`] : []),
+      ];
+      console.log(`${API_HEADER.join('\n')}\n${summary.join('\n')}`);
+      cells.push({ memory, target, calls });
+      markdown.push(`## ${title}`, '', ...API_HEADER, ...calls.map(apiRow), ...summary, '');
+    }
+  }
+  write(options.out, date, { meta, cells }, markdown);
+  // Written down first, with the cold calls' figures: the run then fails, as a call failed.
+  const calls = cells.flatMap((cell) => cell.calls);
   const uncounted = calls.filter((call) => call.error || !call.cold);
   if (uncounted.length > 0) throw new Error(`${uncounted.length} of ${calls.length} call(s) failed or weren't cold: ${uncounted[0].error ?? 'its cold start not counted'}`);
-  // Written down first, with the cold calls' figures: the run then fails, as a call failed.
   const warmFailed = calls.filter((call) => call.warmError);
   if (warmFailed.length > 0) throw new Error(`${warmFailed.length} of ${calls.length} warm call(s) failed: ${warmFailed[0].warmError}`);
 }

@@ -1,10 +1,12 @@
 /**
  * The cold start benchmark through FF's API, for an FF it doesn't run beside (the development server's): what a
  * caller waits for a function at zero, as a customer calls one. Copies of one function are made in an account of its
- * own, whose plan's idle window is a few seconds; they go idle together, the backend's sweep scaling each to zero;
- * then each is called once, one after the other, so that many cold calls cost one wait, and once more warm. A call
- * counts only if the function's metrics count its cold start. The stages need the cluster's view, which the API
- * doesn't give: through it, only the whole wait. Each function is deleted at the end.
+ * own, whose plan's idle window is a few seconds, at one size; each published as its version 1 when the versions are
+ * measured; they go idle together, the backend's sweep scaling each to zero; then each is called once, `atOnce` at a
+ * time, the others after, so that many cold calls cost one wait, and once more warm: $LATEST from zero, or the
+ * version's first call, which makes its pods. A call counts only if the function's metrics count its cold start. The
+ * stages need the cluster's view, which the API doesn't give: through it, only the whole wait. Each function is
+ * deleted at the end.
  */
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -21,7 +23,16 @@ export interface ApiOptions {
   calls: number;
   /** How long to leave the functions idle before looking at whether they are at zero. */
   idleWaitSeconds: number;
+  /** The functions' memory, in MB. */
+  memory: number;
+  /** What each call names: $LATEST, from zero; or version 1, whose pods its first call makes. */
+  target: 'latest' | 'version';
+  /** How many functions are called from zero at once, each a cold start of its own. */
+  atOnce: number;
 }
+
+/** The version a run publishes of each function, and calls when the versions are measured. */
+const VERSION = '1';
 
 export interface ApiCall {
   call: number;
@@ -87,10 +98,25 @@ async function idle(api: Api, id: string): Promise<boolean> {
   return instances.length >= 2 && instances.slice(-2).every((count) => count === 0);
 }
 
-async function coldStartsSince(api: Api, id: string, since: number): Promise<number> {
+/** The cold starts the function's metrics count since `since`: of the calls its version ran, when `version` is given. */
+async function coldStartsSince(api: Api, id: string, since: number, version?: string): Promise<number> {
   const start = new Date(Math.floor(since / 60_000) * 60_000).toISOString();
-  const { metrics } = await api.expect<Metrics>(200, 'GET', `/functions/${id}/metrics?period=60&start=${encodeURIComponent(start)}`);
+  const ran = version === undefined ? '' : `&executedVersion=${version}`;
+  const { metrics } = await api.expect<Metrics>(200, 'GET', `/functions/${id}/metrics?period=60&start=${encodeURIComponent(start)}${ran}`);
   return metrics.ColdStarts.reduce((sum, count) => sum + count, 0);
+}
+
+/** Publishes $LATEST as a version, once the change its create made has ended: a publish waits for it, refused 409 meanwhile. */
+async function publish(api: Api, id: string): Promise<void> {
+  const deadline = Date.now() + 5 * 60_000;
+  for (;;) {
+    const published = await api.call<{ version?: number; message?: unknown }>('POST', `/functions/${id}/versions`, {});
+    if (published.status === 201 && String(published.body?.version) === VERSION) return;
+    if (published.status !== 409 || Date.now() > deadline) {
+      throw new Error(`publishing function ${id} answered ${published.status}: ${JSON.stringify(published.body?.message ?? published.body)}`);
+    }
+    await sleep(2_000);
+  }
 }
 
 /** Makes the functions, leaves them to go idle, calls each from zero, and deletes them. */
@@ -98,18 +124,21 @@ export async function measureThroughApi(options: ApiOptions, log: (line: string)
   const api = new Api(options);
   const run = randomUUID().slice(0, 8);
   const ids: string[] = [];
+  const version = options.target === 'version' ? VERSION : undefined;
   try {
     for (let i = 0; i < options.calls; i++) {
       const made = await api.expect<{ id: string }>(201, 'POST', '/functions', {
         name: `cold-start-${run}-${i}`,
         runtime: options.runtime,
         code: options.code,
-        memory: 128,
+        memory: options.memory,
         timeout: 10,
       });
       ids.push(made.id);
     }
-    log(`${ids.length} function(s) made; left idle ${options.idleWaitSeconds} s, then until each is at zero`);
+    if (version) for (const id of ids) await publish(api, id);
+    const what = version ? `, each published as version ${version}` : '';
+    log(`${ids.length} function(s) made${what}; left idle ${options.idleWaitSeconds} s, then until each is at zero`);
     await sleep(options.idleWaitSeconds * 1000);
     const deadline = Date.now() + 10 * 60_000;
     for (const id of ids) {
@@ -118,14 +147,15 @@ export async function measureThroughApi(options: ApiOptions, log: (line: string)
         await sleep(15_000);
       }
     }
-    const calls: ApiCall[] = [];
-    for (const [index, id] of ids.entries()) {
+    const body = { input: { name: 'benchmark' }, ...(version ? { qualifier: version } : {}) };
+    /** A function's call from zero, then a warm one. */
+    const callOf = async (index: number, id: string): Promise<ApiCall> => {
       const arrived = Date.now();
       let error: string | undefined;
       let warmMs: number | undefined;
       let warmError: string | undefined;
       try {
-        await api.expect(201, 'POST', `/functions/${id}/invoke`, { input: { name: 'benchmark' } });
+        await api.expect(201, 'POST', `/functions/${id}/invoke`, body);
       } catch (failure) {
         error = describeError(failure);
       }
@@ -134,17 +164,22 @@ export async function measureThroughApi(options: ApiOptions, log: (line: string)
         // A warm call that fails is a finding, kept beside the cold one, not the run's end.
         const warm = Date.now();
         try {
-          await api.expect(201, 'POST', `/functions/${id}/invoke`, { input: { name: 'benchmark' } });
+          await api.expect(201, 'POST', `/functions/${id}/invoke`, body);
           warmMs = Date.now() - warm;
         } catch (failure) {
           warmError = describeError(failure);
         }
       }
-      calls.push({ call: index + 1, waitedMs, warmMs, cold: false, ...(error ? { error } : {}), ...(warmError ? { warmError } : {}) });
+      return { call: index + 1, waitedMs, warmMs, cold: false, ...(error ? { error } : {}), ...(warmError ? { warmError } : {}) };
+    };
+    const calls: ApiCall[] = [];
+    for (let first = 0; first < ids.length; first += options.atOnce) {
+      const together = ids.slice(first, first + options.atOnce);
+      calls.push(...(await Promise.all(together.map((id, offset) => callOf(first + offset, id)))));
     }
     // The metrics count a call's cold start from its record, a moment after it.
     await sleep(5_000);
-    for (const [index, id] of ids.entries()) calls[index].cold = (await coldStartsSince(api, id, Date.now() - 30 * 60_000)) >= 1;
+    for (const [index, id] of ids.entries()) calls[index].cold = (await coldStartsSince(api, id, Date.now() - 30 * 60_000, version)) >= 1;
     for (const call of calls) log(apiRow(call));
     return calls;
   } finally {
