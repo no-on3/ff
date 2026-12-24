@@ -83,6 +83,114 @@ tests:
         alertname: FFPlatformErrors
         exp_alerts: []
 
+  # Cold starts slower than 8 s, one a minute, every one between 8 and 15 s: pending from the fifth, at 5 minutes, an alert 15 minutes later, not before.
+  - interval: 1m
+    input_series:
+      - series: 'ff_cold_start_seconds_bucket{le="0.1"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="0.25"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="0.5"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="1"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="2"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="4"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="8"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="15"}'
+        values: '0+1x40'
+      - series: 'ff_cold_start_seconds_bucket{le="30"}'
+        values: '0+1x40'
+      - series: 'ff_cold_start_seconds_bucket{le="60"}'
+        values: '0+1x40'
+      - series: 'ff_cold_start_seconds_bucket{le="+Inf"}'
+        values: '0+1x40'
+      - series: 'ff_cold_start_seconds_count'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 15m
+        groupname: ff-backend
+        alertname: FFColdStartsSlow
+        exp_alerts: []
+      - eval_time: 25m
+        groupname: ff-backend
+        alertname: FFColdStartsSlow
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: Cold starts are slow
+              description: 'The slowest 5 % of cold starts in the last 30 minutes took more than 14.65 s, a call''s whole wait from its arrival until its new instance had loaded the code. The objective is under 3 s for the console''s inline functions; the dashboard''s "Cold starts by stage" shows where the time goes.'
+
+  # Cold starts of 4 to 8 s, under the line: no alert, however many.
+  - interval: 1m
+    input_series:
+      - series: 'ff_cold_start_seconds_bucket{le="0.1"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="0.25"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="0.5"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="1"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="2"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="4"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="8"}'
+        values: '0+6x40'
+      - series: 'ff_cold_start_seconds_bucket{le="15"}'
+        values: '0+6x40'
+      - series: 'ff_cold_start_seconds_bucket{le="30"}'
+        values: '0+6x40'
+      - series: 'ff_cold_start_seconds_bucket{le="60"}'
+        values: '0+6x40'
+      - series: 'ff_cold_start_seconds_bucket{le="+Inf"}'
+        values: '0+6x40'
+      - series: 'ff_cold_start_seconds_count'
+        values: '0+6x40'
+    alert_rule_test:
+      - eval_time: 20m
+        groupname: ff-backend
+        alertname: FFColdStartsSlow
+        exp_alerts: []
+
+  # Too few to judge: four slow cold starts in half an hour, one each 7.5 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'ff_cold_start_seconds_bucket{le="0.1"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="0.25"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="0.5"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="1"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="2"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="4"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="8"}'
+        values: '0+0x40'
+      - series: 'ff_cold_start_seconds_bucket{le="15"}'
+        values: '0+0.1334x40'
+      - series: 'ff_cold_start_seconds_bucket{le="30"}'
+        values: '0+0.1334x40'
+      - series: 'ff_cold_start_seconds_bucket{le="60"}'
+        values: '0+0.1334x40'
+      - series: 'ff_cold_start_seconds_bucket{le="+Inf"}'
+        values: '0+0.1334x40'
+      - series: 'ff_cold_start_seconds_count'
+        values: '0+0.1334x40'
+    alert_rule_test:
+      - eval_time: 30m
+        groupname: ff-backend
+        alertname: FFColdStartsSlow
+        exp_alerts: []
+
+
   # Pods left on the CPU they started with: two backends each count the same two pods, an alert after 5 minutes, of 2.
   - interval: 1m
     input_series:

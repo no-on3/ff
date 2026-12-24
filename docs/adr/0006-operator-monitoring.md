@@ -40,7 +40,7 @@ In a namespace of its own, `ff-monitoring` (Pod Security `restricted`), `deploy/
 - the backend down;
 - FF's own failures (`platform_error`, `lost`) above 5 % of the calls;
 - the API's 5xx above 5 %;
-- slow cold starts;
+- slow cold starts: the 95th percentile of the last half hour's above 8 s, from a call's arrival until its new instance had loaded the code (the objective is under 3 s for the console's inline functions), on one of the histogram's bucket edges so that it means more than 5 % of them took longer; and pods left on the CPU they started with;
 - the rating, the alarms or the notifications behind;
 - e-mails failing;
 - a month that doesn't reconcile;

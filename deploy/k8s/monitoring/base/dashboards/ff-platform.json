@@ -510,7 +510,7 @@
       "id": 10,
       "type": "timeseries",
       "title": "Cold starts",
-      "description": "The time to load a function's code, for the calls that waited for it. The alert FFColdStartsSlow is a p95 above 15 s.",
+      "description": "The wait of the calls that scaled from zero, from their arrival until the new instance had loaded the code; the objective is under 3 s for the console's inline functions. The alert FFColdStartsSlow is a p95 above 8 s, its line here.",
       "datasource": {
         "type": "prometheus",
         "uid": "victoria-metrics"
@@ -543,7 +543,25 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 8
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -571,7 +589,7 @@
       "gridPos": {
         "x": 0,
         "y": 21,
-        "w": 24,
+        "w": 16,
         "h": 8
       },
       "targets": [
@@ -597,6 +615,61 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "The start's CPU",
+      "description": "A pod starts with a whole CPU, lowered to its size's once its code has loaded: the resizes in 5 minutes, by result (failed ones are tried again), and the pods still on the CPU they started with a minute after their container started. The alert FFStartCpuNotLowered is any such pod for 5 minutes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoria-metrics"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 21,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoria-metrics"
+          },
+          "expr": "sum by (result) (increase(ff_start_cpu_resizes_total[5m]))",
+          "legendFormat": "resizes {{result}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoria-metrics"
+          },
+          "expr": "max(ff_start_cpu_overdue_pods)",
+          "legendFormat": "pods not lowered"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0
         },
         "overrides": []
       },

@@ -24,10 +24,10 @@ export const invocationSeconds = new Histogram({
   registers: [registry],
 });
 
-/** How long a call waited for an instance to load the code. */
+/** How long a call that scaled from zero waited, from its arrival until its new instance had loaded the code: the usage record's init_ms. */
 export const coldStartSeconds = new Histogram({
   name: 'ff_cold_start_seconds',
-  help: "Cold starts: the time to load the function's code",
+  help: 'Cold starts: the wait of a call that scaled from zero, from its arrival until its new instance had loaded the code',
   buckets: [0.1, 0.25, 0.5, 1, 2, 4, 8, 15, 30, 60],
   registers: [registry],
 });
@@ -132,13 +132,18 @@ export const podWatchObserver = {
   restarted: (relist: boolean, failed: boolean) => podWatchRestarts.inc({ reason: relist ? 'relist' : failed ? 'failure' : 'time' }),
 };
 
-/** The CPU a function's pod starts with, lowered to its size's once its code has loaded (StartCpu). */
+/**
+ * The CPU a function's pod starts with, lowered to its size's once its code has loaded (StartCpu). Both results' series
+ * are there from the start, at zero, as the stages' are: the store then holds them before the first resize.
+ */
+export const RESIZE_RESULTS = ['lowered', 'failed'] as const;
 export const startCpuResizes = new Counter({
   name: 'ff_start_cpu_resizes_total',
   help: "Resizes of a function's pod's CPU limit, from the CPU it started with down to its size's, by result: lowered, failed (tried again)",
   labelNames: ['result'],
   registers: [registry],
 });
+for (const result of RESIZE_RESULTS) startCpuResizes.inc({ result }, 0);
 export const startCpuOverduePods = new Gauge({
   name: 'ff_start_cpu_overdue_pods',
   help: "Functions' pods still running with the CPU they started with a minute after their container started, at the backend's last sweep",

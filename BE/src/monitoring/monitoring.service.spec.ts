@@ -11,7 +11,17 @@ import { DataSource } from 'typeorm';
 import { PricingService } from '../billing/pricing.service';
 import { MonitoringService } from './monitoring.service';
 import { STAGES } from '../orchestrator/kubernetes/cold-start-stages';
-import { alarmLagSeconds, databaseDiskBytes, databaseSizeBytes, deliveriesPending, invocations, observeColdStartStages, ratingLagSeconds } from './operator-metrics';
+import {
+  alarmLagSeconds,
+  databaseDiskBytes,
+  databaseSizeBytes,
+  deliveriesPending,
+  invocations,
+  observeColdStartStages,
+  RESIZE_RESULTS,
+  ratingLagSeconds,
+  startCpuObserver,
+} from './operator-metrics';
 import { valueOf } from './test-fixtures';
 
 const HOUR = 3_600_000;
@@ -85,6 +95,21 @@ describe("the operator's metrics", () => {
       observeColdStartStages({ asked: 5, placed: 1800, booted: undefined, loaded: undefined, seen: undefined, total: 4100 });
 
       expect((await Promise.all(STAGES.map(count))).map((value, i) => value - before[i])).toEqual([1, 1, 0, 0, 0]);
+    });
+
+    it("serves the start's CPU from the start: each result's resizes at zero, and the pods not lowered, then counts each resize by its result", async () => {
+      const value = async (series: string) =>
+        Number(/ (\d+)$/.exec((await (await fetch(`${url}/metrics`)).text()).split('\n').find((line) => line.startsWith(`${series} `)) ?? '')?.[1]);
+      const resizes = (result: string) => value(`ff_start_cpu_resizes_total{result="${result}"}`);
+      const before = await Promise.all(RESIZE_RESULTS.map(resizes));
+      expect(before.every((count) => Number.isInteger(count))).toBe(true);
+      expect(Number.isInteger(await value('ff_start_cpu_overdue_pods'))).toBe(true);
+
+      startCpuObserver.resized(true);
+      startCpuObserver.resized(true);
+      startCpuObserver.resized(false);
+
+      expect((await Promise.all(RESIZE_RESULTS.map(resizes))).map((count, i) => count - before[i])).toEqual([2, 1]);
     });
 
     it('answers nothing else: another path, or another method', async () => {

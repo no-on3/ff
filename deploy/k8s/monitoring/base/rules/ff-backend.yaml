@@ -38,15 +38,17 @@ groups:
           description: '{{ $value | humanizePercentage }} of the API''s answers in the last 10 minutes were 5xx. The backend''s log has each one''s request ID.'
 
       - alert: FFColdStartsSlow
+        # On one of the histogram's bucket edges, so that the alert says exactly that more than 5 % of the cold starts
+        # took longer: between two edges the 95th percentile is a straight line's guess.
         expr: |
-          histogram_quantile(0.95, sum by (le) (rate(ff_cold_start_seconds_bucket[30m]))) > 15
+          histogram_quantile(0.95, sum by (le) (rate(ff_cold_start_seconds_bucket[30m]))) > 8
           and sum(increase(ff_cold_start_seconds_count[30m])) >= 5
         for: 15m
         labels:
           severity: warning
         annotations:
           summary: Cold starts are slow
-          description: 'The slowest 5 % of cold starts in the last 30 minutes took more than {{ $value | humanize }} s.'
+          description: 'The slowest 5 % of cold starts in the last 30 minutes took more than {{ $value | humanize }} s, a call''s whole wait from its arrival until its new instance had loaded the code. The objective is under 3 s for the console''s inline functions; the dashboard''s "Cold starts by stage" shows where the time goes.'
 
       - alert: FFStartCpuNotLowered
         # A pod starts with a whole CPU, lowered to its size's once its code has loaded: every backend counts every pod,
