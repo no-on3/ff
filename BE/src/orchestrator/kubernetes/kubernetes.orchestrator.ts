@@ -1054,13 +1054,14 @@ export class KubernetesOrchestrator implements Orchestrator {
   /**
    * A cold start's call sent to its pod while the pod starts, rather than once it is ready: as soon as the view shows a
    * pod of the workload with its address whose runtime holds a call for its load (protocol 4), with the start-up limit
-   * left before `deadline` for that hold. A refused connection, the runtime not listening yet, is tried again every
-   * 50 ms, for the start-up limit at most. The call's own limits count from the deadline, so that the whole wait is no
-   * longer than before. Undefined when the call never reached a runtime, which leaves it to the wait for a ready
-   * instance: the early call turned off, the view not current, an instance ready, the pods on protocol 3, no address
-   * within the time; the pod gone or told to stop, or out of reach, or no connection to it made in time; still refused
-   * at the limit; or refused unrun, as its runtime stops. A connection broken once the call was sent fails the call, as
-   * a ready pod's does: it may have run.
+   * left before `deadline` for that hold. A connection not made is tried again on a new one, 50 ms after, for the
+   * start-up limit at most: refused, the runtime not listening yet; out of reach or not made in time, the pod's network
+   * not up yet, as under gVisor, whose sandbox answers for the pod's address only once it has started. The call's own
+   * limits count from the deadline, so that the whole wait is no longer than before. Undefined when the call never
+   * reached a runtime, which leaves it to the wait for a ready instance: the early call turned off, the view not
+   * current, an instance ready, the pods on protocol 3, no address within the time; the pod gone or told to stop; still
+   * not reached at the limit; or refused unrun, as its runtime stops. A connection broken once the call was sent fails
+   * the call, as a ready pod's does: it may have run.
    */
   private async callAsItStarts(
     fn: FunctionWorkload,
@@ -1094,6 +1095,7 @@ export class KubernetesOrchestrator implements Orchestrator {
     const direct = this.settings.invokeMode === 'direct';
     const refusedUntil = Math.min(Date.now() + initLimitMs(fn), deadline - initLimitMs(fn));
     this.logger.log(`Cold start: calling ${fn.id} at its pod ${pod.name} as it starts`);
+    let notReached = '';
     for (;;) {
       const timeoutMs = deadline - Date.now() + callTimeoutMs(fn);
       const sentAt = Date.now();
@@ -1105,17 +1107,19 @@ export class KubernetesOrchestrator implements Orchestrator {
           ? await postJson(`http://${pod.address}:${RUNTIME_PORT}/invoke`, body, { timeoutMs, headers, fresh: true, connectTimeoutMs: this.connectTimeoutMs })
           : await this.postThroughProxy(paths.podProxy(ns, pod.name, RUNTIME_PORT, '/invoke'), body, timeoutMs, headers);
       } catch (error) {
-        // A call that may have reached the runtime is not sent again: it may have run.
+        // A call that may have reached the runtime is not sent again: it may have run. One that never connected is
+        // tried again below, on a new connection: giving the pod up for the Service would wait for it to be ready.
         if (!direct || !neverConnected(error)) throw error;
-        // Refused, the runtime not listening yet, it is tried again below; out of reach or not made in time, it goes
-        // through the Service once a pod is ready.
-        if (error.code !== 'ECONNREFUSED') return undefined;
+        notReached = error.code ?? '';
       }
       if (res && !proxyReachedNoPod(res)) {
         return res.headers[NOT_RUN_HEADER] !== undefined || proxyNeverReachedPod(res) ? undefined : { res, sentAt };
       }
-      // Refused: its runtime doesn't listen yet.
-      if (Date.now() + STARTING_POD_RETRY_MS > refusedUntil) return undefined;
+      // Not reached: its runtime doesn't listen yet, or its network isn't up.
+      if (Date.now() + STARTING_POD_RETRY_MS > refusedUntil) {
+        this.logger.log(`Cold start: ${fn.id}'s pod ${pod.name} not reached as it starts (${notReached || 'refused'}): its call waits for a ready instance`);
+        return undefined;
+      }
       await sleep(STARTING_POD_RETRY_MS);
       if (!this.stillStarting(fn, pod)) return undefined;
     }

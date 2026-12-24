@@ -1213,14 +1213,14 @@ describe('KubernetesOrchestrator', () => {
 
     /**
      * Sends direct calls, which name the function's Service or pod, to a local port instead, or to a connection that is
-     * never made, which `targetFor` picks for each attempt (1, 2…).
+     * never made, which `targetFor` picks for each attempt (1, 2…), by the address it was sent to.
      */
-    const sendDirectCallsTo = (targetFor: (attempt: number) => number | Unmade) => {
+    const sendDirectCallsTo = (targetFor: (attempt: number, url: string) => number | Unmade) => {
       const send = http.request;
       const urls: string[] = [];
       const spy = jest.spyOn(http, 'request').mockImplementation((url: string, options: http.RequestOptions, callback: () => void) => {
         urls.push(url);
-        const target = targetFor(urls.length);
+        const target = targetFor(urls.length, url);
         const { pathname } = new URL(url);
         return typeof target === 'number'
           ? send(`http://127.0.0.1:${target}${pathname}`, options, callback)
@@ -1492,16 +1492,37 @@ describe('KubernetesOrchestrator', () => {
         }
       });
 
-      it("leaves a call whose connection to the pod isn't made in time to the wait for a ready instance, then sends it through the Service", async () => {
+      it("tries the starting pod again, on a new connection, when its connection isn't made in time or is out of reach, its network not up yet, as when refused", async () => {
         view.change([starting()]);
         const pod = await podAnswering((_req, res) => answered(res));
-        const calls = sendDirectCallsTo((attempt) => (attempt === 1 ? 'never made' : pod.port));
+        const calls = sendDirectCallsTo((attempt) => (attempt === 1 ? 'never made' : attempt === 2 ? 'out of reach' : pod.port));
         try {
           const result = await early({ invokeMode: 'direct' }, { connectTimeoutMs: 100 }).invoke(fn, {});
 
           expect(result.output).toBe('answered');
-          expect(calls.urls).toEqual([`http://10.42.0.9:${RUNTIME_PORT}/invoke`, serviceUrl]);
+          expect(calls.urls).toEqual(Array(3).fill(`http://10.42.0.9:${RUNTIME_PORT}/invoke`));
         } finally {
+          calls.restore();
+          await pod.close();
+        }
+      });
+
+      it('leaves a call whose starting pod it never reached at the limit to the wait for a ready instance, then sends it through the Service, saying why', async () => {
+        view.change([starting()]);
+        const pod = await podAnswering((_req, res) => answered(res));
+        const calls = sendDirectCallsTo((_attempt, url) => (url === serviceUrl ? pod.port : 'never made'));
+        const logged = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+        try {
+          // A wait of 10.3 s leaves the early call 0.3 s, the rest kept for the start-up limit the runtime may hold it for.
+          const result = await early({ invokeMode: 'direct', readyTimeoutSeconds: 10.3 }, { connectTimeoutMs: 100 }).invoke(fn, {});
+
+          expect(result.output).toBe('answered');
+          expect(calls.urls.length).toBeGreaterThanOrEqual(3);
+          expect(calls.urls.slice(0, -1)).toEqual(Array(calls.urls.length - 1).fill(`http://10.42.0.9:${RUNTIME_PORT}/invoke`));
+          expect(calls.urls.at(-1)).toBe(serviceUrl);
+          expect(logged).toHaveBeenCalledWith(expect.stringContaining("'s pod pod-1 not reached as it starts (ETIMEDOUT): its call waits for a ready instance"));
+        } finally {
+          logged.mockRestore();
           calls.restore();
           await pod.close();
         }
