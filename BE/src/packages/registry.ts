@@ -133,14 +133,34 @@ export class Registry {
    * the image.
    */
   async hasImage(repository: string, digest: string): Promise<boolean> {
+    return (await this.wholeImage(repository, digest)) !== undefined;
+  }
+
+  /**
+   * The labels of the image of this digest, as its configuration has them, when the repository has it whole, as
+   * hasImage says; none of its own: {}.
+   */
+  async imageLabels(repository: string, digest: string): Promise<Record<string, string> | undefined> {
+    const config = await this.wholeImage(repository, digest);
+    if (config === undefined) return undefined;
+    const response = await this.request('GET', `/v2/${repository}/blobs/${config}`);
+    if (response.status === 404) return undefined;
+    if (response.status !== 200) return Registry.refused(response, `a read of blob ${config}`);
+    const { config: settings } = (await response.json()) as { config?: { Labels?: Record<string, string> | null } };
+    return settings?.Labels ?? {};
+  }
+
+  /** The digest of the image's configuration, when the repository has its manifest and every blob it names. */
+  private async wholeImage(repository: string, digest: string): Promise<string | undefined> {
     const response = await this.request('GET', `/v2/${repository}/manifests/${digest}`, { accept: MEDIA_TYPES.manifest });
-    if (response.status === 404) return false;
+    if (response.status === 404) return undefined;
     if (response.status !== 200) return Registry.refused(response, `a check of manifest ${digest}`);
     const manifest = (await response.json()) as { config?: { digest?: string }; layers?: Array<{ digest?: string }> };
-    for (const blob of [manifest.config?.digest, ...(manifest.layers ?? []).map((layer) => layer.digest)]) {
-      if (!blob || !(await this.hasBlob(repository, blob))) return false;
+    const config = manifest.config?.digest;
+    for (const blob of [config, ...(manifest.layers ?? []).map((layer) => layer.digest)]) {
+      if (!blob || !(await this.hasBlob(repository, blob))) return undefined;
     }
-    return true;
+    return config;
   }
 
   /** Deletes the manifest of this digest, which the registry's garbage collection follows; one already gone is no error. */

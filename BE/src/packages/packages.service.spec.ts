@@ -27,6 +27,7 @@ const SAVED: Package = {
   files: [],
   inline: false,
   imageDigest: null,
+  imageFormat: null,
   createdAt: new Date('2026-10-21T12:00:00Z'),
   usedAt: new Date('2026-10-21T12:00:00Z'),
 };

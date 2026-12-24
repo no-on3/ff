@@ -50,6 +50,10 @@ export class Package {
   @Column({ type: 'varchar', length: 71, nullable: true })
   imageDigest: string | null;
 
+  /** What its image holds, as CODE_IMAGE_FORMAT counts it: none for one made before records kept it, the package's files alone. */
+  @Column({ type: 'smallint', nullable: true })
+  imageFormat: number | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 

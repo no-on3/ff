@@ -110,15 +110,17 @@ const RESTORE_LOCK = 'ff_code_images_restore';
 /** A package, by its account and SHA-256, as a key. */
 const packageRef = (accountId: string, codeSha256: string): string => `${accountId}/${codeSha256}`;
 
-/** What one restore of lost code images did (FunctionsService.restoreCodeImages). */
+/** What one restore of code images did (FunctionsService.restoreCodeImages). */
 export interface CodeImagesRestore {
   /** The packages that functions name, each checked in the registry. */
   packages: number;
   /** Their images made again: the registry hadn't them whole. */
   imagesMade: number;
+  /** Their images made again as this backend makes them: they held less, made before an update that puts more in one. */
+  imagesUpdated: number;
   /** One-file packages' zips made again of their function's code: object storage had lost them. */
   zipsMade: number;
-  /** Working functions rolled out with their package's image: their pods mounted one the registry had lost. */
+  /** Working functions rolled out with their package's image: their pods mounted one the registry had lost, or an older one. */
   rolledOut: number;
   /** Packages and functions that couldn't be restored, each logged: the next run tries again. */
   failures: number;
@@ -1116,44 +1118,48 @@ export class FunctionsService {
 
   /**
    * Makes again what the registry has lost of functions' code images (ADR
-   * 0003), so that a function's new pods can start on any node. The retention
-   * job runs it hourly and at the backend's start, one backend at a time
-   * (PostgreSQL's advisory lock); nothing where this FF has no registry.
+   * 0003), so that a function's new pods can start on any node, and what an
+   * update of the backend puts in them, so that it reaches every function and
+   * not only the code deployed after it. The retention job runs it hourly and
+   * at the backend's start, one backend at a time (PostgreSQL's advisory
+   * lock); nothing where this FF has no registry.
    * - Each package a function names gets its image made again from its zip,
-   *   as a deploy makes it, when the registry hasn't it whole. A one-file
-   *   package whose zip object storage has lost too is made again first, of its
-   *   function's code: the same code makes the same zip.
-   * - Then each working function whose pods mount an image the registry hasn't
-   *   is rolled out with its package's image, its record unchanged: an image
-   *   made again with another digest, by a later backend or for another
-   *   function of the same package, isn't the one its pods name. Pods mounting
-   *   another image the registry has, as an update under way does, are left.
+   *   as a deploy makes it, when the registry hasn't it whole, or when it holds
+   *   less than this backend puts in one. A one-file package whose zip object
+   *   storage has lost too is made again first, of its function's code: the
+   *   same code makes the same zip.
+   * - Then each working function whose pods mount another image than its
+   *   package's is rolled out with its package's, its record unchanged: when
+   *   the registry hasn't the image they mount, and when that image is an
+   *   older one of the same package, made before an update or by another
+   *   backend. Pods mounting another package's image, as an update under way
+   *   does, are left.
    * A failure is logged, and the next package or function tried; the next run
    * tries again.
    */
   async restoreCodeImages(): Promise<CodeImagesRestore> {
-    const report: CodeImagesRestore = { packages: 0, imagesMade: 0, zipsMade: 0, rolledOut: 0, failures: 0 };
+    const report: CodeImagesRestore = { packages: 0, imagesMade: 0, imagesUpdated: 0, zipsMade: 0, rolledOut: 0, failures: 0 };
     if (!this.codeImages.available) return report;
     // Another backend's turn leaves the report as it is: nothing done, nothing to log.
     await withJobLock(this.functionsRepository.manager.connection, RESTORE_LOCK, async () =>
-      this.rollOutLostImages(await this.restorePackageImages(report), report),
+      this.rollOutOtherImages(await this.restorePackageImages(report), report),
     );
-    if (report.imagesMade || report.zipsMade || report.rolledOut || report.failures) {
+    if (report.imagesMade || report.imagesUpdated || report.zipsMade || report.rolledOut || report.failures) {
       this.logger.log(
-        `Lost code images restored: of ${report.packages} package(s) in use, ${report.imagesMade} image(s) made again, ${report.zipsMade} zip(s) made again of inline code; ` +
-          `${report.rolledOut} function(s) rolled out with their image; ${report.failures} failure(s)`,
+        `Code images restored: of ${report.packages} package(s) in use, ${report.imagesMade} image(s) made again, ${report.imagesUpdated} made again of an older format, ` +
+          `${report.zipsMade} zip(s) made again of inline code; ${report.rolledOut} function(s) rolled out with their image; ${report.failures} failure(s)`,
       );
     }
     return report;
   }
 
-  /** Each package a function names, its image made again where the registry lost it: their references, by package. */
+  /** Each package a function names, its image made again where the registry lost it, or where it is older: their references, by package. */
   private async restorePackageImages(report: CodeImagesRestore): Promise<Map<string, string>> {
     const references = new Map<string, string>();
     for (const { accountId, codeSha256, inline } of await this.packages.named()) {
       report.packages++;
       try {
-        let image: { reference: string; made: boolean };
+        let image: { reference: string; made: boolean; older: boolean };
         try {
           image = await this.codeImages.ensureImage(accountId, codeSha256);
         } catch (error) {
@@ -1161,7 +1167,10 @@ export class FunctionsService {
           report.zipsMade++;
           image = await this.codeImages.ensureImage(accountId, codeSha256);
         }
-        if (image.made) {
+        if (image.older) {
+          report.imagesUpdated++;
+          this.logger.log(`The code image of package ${codeSha256} of account ${accountId} held less than this backend puts in one: made again, ${image.reference}`);
+        } else if (image.made) {
           report.imagesMade++;
           this.logger.warn(`The registry hadn't the code image of package ${codeSha256} of account ${accountId} whole: made again, ${image.reference}`);
         }
@@ -1194,8 +1203,8 @@ export class FunctionsService {
     return false;
   }
 
-  /** Rolls each working function whose pods mount an image the registry hasn't out with its package's image. */
-  private async rollOutLostImages(references: Map<string, string>, report: CodeImagesRestore): Promise<void> {
+  /** Rolls each working function whose pods mount a lost image, or an older one of its package, out with its package's image. */
+  private async rollOutOtherImages(references: Map<string, string>, report: CodeImagesRestore): Promise<void> {
     const mounted = await this.orchestrator.codeImagesByFunction();
     if (mounted.size === 0) return;
     const working = await this.functionsRepository.find({
@@ -1207,7 +1216,9 @@ export class FunctionsService {
       const image = references.get(packageRef(accountId, packageSha256 as string));
       if (!current || !image || current === image) continue;
       try {
-        if (await this.codeImages.hasMounted(current)) continue;
+        // Another package's image, whole: an update under way, which rolls out its own.
+        const mountedPackage = await this.codeImages.mountedPackage(current);
+        if (mountedPackage !== undefined && mountedPackage !== packageSha256) continue;
         // As its record is now, if it still runs that package and no change is under way: a change rolls out its own image.
         const function_ = await this.functionsRepository.findOne({
           where: { id, accountId, status: FunctionStatus.ACTIVE, packageSha256: packageSha256 as string, updateStatus: Not(UpdateStatus.IN_PROGRESS) },
@@ -1217,7 +1228,8 @@ export class FunctionsService {
         await this.plans.withTenant(accountId, (tenant) => this.orchestrator.update(workload, tenant));
         await this.orchestrator.waitUntilReady(function_, this.readyTimeoutMs());
         report.rolledOut++;
-        this.logger.warn(`Function ${id}'s pods mounted ${current}, which the registry has lost: rolled out with ${image}`);
+        if (mountedPackage === undefined) this.logger.warn(`Function ${id}'s pods mounted ${current}, which the registry has lost: rolled out with ${image}`);
+        else this.logger.log(`Function ${id}'s pods mounted ${current}, an older image of its package: rolled out with ${image}`);
       } catch (error) {
         report.failures++;
         this.logger.error(`Could not roll function ${id} out with its code image ${image}: ${describeError(error)}`);

@@ -73,7 +73,7 @@ describe('RetentionService', () => {
     } as unknown as DataSource;
     functions = {
       remove: jest.fn(async (accountId: string, id: string) => void steps.push(`function ${accountId}/${id}`)),
-      restoreCodeImages: jest.fn(async () => ({ packages: 0, imagesMade: 0, zipsMade: 0, rolledOut: 0, failures: 0 })),
+      restoreCodeImages: jest.fn(async () => ({ packages: 0, imagesMade: 0, imagesUpdated: 0, zipsMade: 0, rolledOut: 0, failures: 0 })),
     };
     packages = {
       purgeUnused: jest.fn(async () => 0),
@@ -353,7 +353,7 @@ describe('RetentionService', () => {
       service.onModuleInit();
       await jest.advanceTimersByTimeAsync(0);
       expect(order).toEqual(['unused packages', 'closed accounts', 'lost code images']);
-      expect(errors).toHaveBeenCalledWith('Could not restore the lost code images: the registry answered 503');
+      expect(errors).toHaveBeenCalledWith('Could not restore the code images: the registry answered 503');
     });
 
     it('logs a purge of the unused packages that fails, and still looks for closed accounts', async () => {

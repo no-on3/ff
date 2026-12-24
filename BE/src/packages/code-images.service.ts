@@ -21,9 +21,22 @@ export interface CodeImagesSettings {
   password: string;
 }
 
+/**
+ * What this backend puts in a code image, as a number that grows each time it puts more: 1, the package's files; 2,
+ * the JavaScript of its TypeScript too, in a layer of its own. A package's record keeps the number its image was made
+ * with, and an image made with a smaller one is made again, at the function's next deploy or start, and by the hourly
+ * restore, so that an update reaches every function, not only the code deployed after it.
+ */
+export const CODE_IMAGE_FORMAT = 2;
+
+/** The format of an image whose record says none: made before the records kept one, of the package's files alone. */
+const FORMAT_BEFORE_RECORDS = 1;
+
 /** An account's code images: one repository each, a tag per package, its SHA-256 in hex. */
 export const codeRepository = (accountId: string): string => `ff-code/${accountId}`;
 const tagOf = (codeSha256: string): string => Buffer.from(codeSha256, 'base64').toString('hex');
+/** The label of a code image's configuration that names its package, by its SHA-256 in base64. */
+const CODE_SHA256_LABEL = 'ff.dev/code-sha256';
 
 /** A pushed image: its digest, the size of the package's own layer, and what was made of its TypeScript, in a layer of its own of `javascriptSize` bytes. */
 export interface PushedImage {
@@ -56,7 +69,7 @@ export async function pushCodeImage(registry: Registry, accountId: string, codeS
       JSON.stringify({
         architecture: 'amd64',
         os: 'linux',
-        config: { Labels: { 'ff.dev/account': accountId, 'ff.dev/code-sha256': codeSha256 } },
+        config: { Labels: { 'ff.dev/account': accountId, [CODE_SHA256_LABEL]: codeSha256 } },
         rootfs: { type: 'layers', diff_ids: layers.map((layer) => layer.diffId) },
       }),
     ),
@@ -78,10 +91,11 @@ export async function pushCodeImage(registry: Registry, accountId: string, codeS
  * Functions' code images (ADR 0003): a package's files as an image of one
  * layer, which the function's pods mount at /var/task on their runtime's image.
  * Made the first time a function names the package, from its zip in object
- * storage, pushed to the registry, and its digest kept with the package; made
- * again when the registry has lost it, or part of it: at a deploy, and by the
- * hourly restore of lost images (FunctionsService.restoreCodeImages). The same
- * backend makes the same image of a package.
+ * storage, pushed to the registry, and its digest kept with the package, with
+ * what it holds (CODE_IMAGE_FORMAT); made again when the registry has lost it,
+ * or part of it, or when it holds less than this backend puts in one: at a
+ * deploy, and by the hourly restore (FunctionsService.restoreCodeImages). The
+ * same backend makes the same image of a package.
  */
 @Injectable()
 export class CodeImagesService {
@@ -125,33 +139,39 @@ export class CodeImagesService {
     return (await this.ensureImage(accountId, codeSha256)).reference;
   }
 
-  /** The package's image, as imageFor gives it, and whether it was made now: the first time, or because the registry had lost it. */
-  async ensureImage(accountId: string, codeSha256: string): Promise<{ reference: string; made: boolean }> {
+  /**
+   * The package's image, as imageFor gives it, and whether it was made now: the first time, because the registry had
+   * lost it, or, `older`, because it held less than this backend puts in one. An image a later backend made, of a
+   * larger format, is kept: two backends of an update, side by side, don't make it in turn.
+   */
+  async ensureImage(accountId: string, codeSha256: string): Promise<{ reference: string; made: boolean; older: boolean }> {
     this.assertAvailable();
     const registry = this.registry as Registry;
     const repository = codeRepository(accountId);
-    const record = await this.packages.findOne({ where: { accountId, codeSha256 }, select: { id: true, imageDigest: true } });
+    const record = await this.packages.findOne({ where: { accountId, codeSha256 }, select: { id: true, imageDigest: true, imageFormat: true } });
     if (!record) throw new Error(`Account ${accountId} has no package ${codeSha256}`);
-    if (record.imageDigest && (await registry.hasImage(repository, record.imageDigest))) {
-      return { reference: `${this.settings.pullHost}/${repository}@${record.imageDigest}`, made: false };
+    const older = record.imageDigest !== null && (record.imageFormat ?? FORMAT_BEFORE_RECORDS) < CODE_IMAGE_FORMAT;
+    if (record.imageDigest && !older && (await registry.hasImage(repository, record.imageDigest))) {
+      return { reference: `${this.settings.pullHost}/${repository}@${record.imageDigest}`, made: false, older: false };
     }
     const digest = await this.make(registry, accountId, codeSha256);
-    await this.packages.update({ id: record.id }, { imageDigest: digest });
-    return { reference: `${this.settings.pullHost}/${repository}@${digest}`, made: true };
+    await this.packages.update({ id: record.id }, { imageDigest: digest, imageFormat: CODE_IMAGE_FORMAT });
+    return { reference: `${this.settings.pullHost}/${repository}@${digest}`, made: true, older };
   }
 
   /**
-   * Whether the registry has, whole, the image a function's pods mount, by the
-   * reference its nodes pull it with. No for one it lost, and for one it can't
-   * have: another registry's, or not a code image at all.
+   * The package whose image a function's pods mount, by the reference its nodes pull it with, as the image's own
+   * labels name it, when the registry has the image whole. None for one it lost, and for one it can't have: another
+   * registry's, or not a code image at all.
    */
-  async hasMounted(reference: string): Promise<boolean> {
+  async mountedPackage(reference: string): Promise<string | undefined> {
     this.assertAvailable();
     const prefix = `${this.settings.pullHost}/`;
-    if (!reference.startsWith(prefix)) return false;
+    if (!reference.startsWith(prefix)) return undefined;
     const [repository, digest] = reference.slice(prefix.length).split('@');
-    if (!repository.startsWith('ff-code/') || !/^sha256:[0-9a-f]{64}$/.test(digest ?? '')) return false;
-    return (this.registry as Registry).hasImage(repository, digest);
+    if (!repository.startsWith('ff-code/') || !/^sha256:[0-9a-f]{64}$/.test(digest ?? '')) return undefined;
+    const labels = await (this.registry as Registry).imageLabels(repository, digest);
+    return labels?.[CODE_SHA256_LABEL];
   }
 
   /** Makes the package's image from its zip in object storage, and pushes it (pushCodeImage). Answers its digest. */

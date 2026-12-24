@@ -5,7 +5,7 @@ import { copyFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { gunzipSync } from 'node:zlib';
 import { JavaScriptLimits } from './code-javascript';
-import { CodeImagesService, CodeImagesSettings, codeRepository } from './code-images.service';
+import { CODE_IMAGE_FORMAT, CodeImagesService, CodeImagesSettings, codeRepository } from './code-images.service';
 import { packageKey } from './package.entity';
 import { MEDIA_TYPES } from './registry';
 import { FakeRegistry, SOURCE_MAP, tarEntries, zipOf } from './test-fixtures';
@@ -25,11 +25,11 @@ const TYPESCRIPT_SHA = createHash('sha256').update(TYPESCRIPT).digest('base64');
 
 describe('CodeImagesService: a package as the image its pods mount', () => {
   const fake = new FakeRegistry();
-  /** The package's row: its image's digest, as the service keeps it. */
-  let row: { id: string; imageDigest: string | null };
+  /** The package's row: its image's digest and format, as the service keeps them. */
+  let row: { id: string; imageDigest: string | null; imageFormat: number | null };
   const packages = {
     findOne: jest.fn(async () => row),
-    update: jest.fn(async (_where: unknown, changes: { imageDigest: string }) => void (row.imageDigest = changes.imageDigest)),
+    update: jest.fn(async (_where: unknown, changes: { imageDigest: string; imageFormat: number }) => void Object.assign(row, changes)),
   };
   /** Object storage, which holds the package's zip: the package of JavaScript, or of TypeScript by its key. */
   const storage = { getFile: jest.fn(async (key: string, file: string) => writeFileSync(file, key === packageKey(ACCOUNT, TYPESCRIPT_SHA) ? TYPESCRIPT : ZIP)) };
@@ -49,7 +49,7 @@ describe('CodeImagesService: a package as the image its pods mount', () => {
   afterAll(() => fake.stop());
   beforeEach(() => {
     jest.clearAllMocks();
-    row = { id: 'p-1', imageDigest: null };
+    row = { id: 'p-1', imageDigest: null, imageFormat: null };
     fake.requests.length = 0;
   });
 
@@ -76,13 +76,14 @@ describe('CodeImagesService: a package as the image its pods mount', () => {
     expect(fake.blobs.has(manifest.layers[0].digest)).toBe(true);
     expect(image).toBe(`ff-dev-registry:5000/${repository}@${row.imageDigest}`);
     expect(row.imageDigest).toBe(`sha256:${createHash('sha256').update(fake.manifests.get(`${repository}:${tag}`)!).digest('hex')}`);
+    expect(row.imageFormat).toBe(CODE_IMAGE_FORMAT);
   });
 
   it('asks the registry for it after, its manifest and each blob, and makes nothing again while the registry has it whole', async () => {
     const first = await service().imageFor(ACCOUNT, SHA);
     fake.requests.length = 0;
 
-    expect(await service().ensureImage(ACCOUNT, SHA)).toEqual({ reference: first, made: false });
+    expect(await service().ensureImage(ACCOUNT, SHA)).toEqual({ reference: first, made: false, older: false });
     expect(fake.requests.map((request) => request.method)).toEqual(['GET', 'HEAD', 'HEAD']);
     expect(storage.getFile).toHaveBeenCalledTimes(1);
   });
@@ -91,12 +92,12 @@ describe('CodeImagesService: a package as the image its pods mount', () => {
     const first = await service().imageFor(ACCOUNT, SHA);
     for (const key of [...fake.manifests.keys()]) fake.manifests.delete(key);
 
-    expect(await service().ensureImage(ACCOUNT, SHA)).toEqual({ reference: first, made: true });
+    expect(await service().ensureImage(ACCOUNT, SHA)).toEqual({ reference: first, made: true, older: false });
     expect(storage.getFile).toHaveBeenCalledTimes(2);
 
     const manifest = JSON.parse(fake.manifests.get(`${codeRepository(ACCOUNT)}@${row.imageDigest}`)!.toString());
     fake.blobs.delete(manifest.layers[0].digest);
-    expect(await service().ensureImage(ACCOUNT, SHA)).toEqual({ reference: first, made: true });
+    expect(await service().ensureImage(ACCOUNT, SHA)).toEqual({ reference: first, made: true, older: false });
     expect(fake.blobs.has(manifest.layers[0].digest)).toBe(true);
   });
 
@@ -120,7 +121,7 @@ describe('CodeImagesService: a package as the image its pods mount', () => {
     const before = await service({}, { maxFiles: 0 }).imageFor(ACCOUNT, TYPESCRIPT_SHA);
     expect(imageOf(row.imageDigest!).manifest.layers).toHaveLength(1);
 
-    expect(await service().ensureImage(ACCOUNT, TYPESCRIPT_SHA)).toEqual({ reference: before, made: false });
+    expect(await service().ensureImage(ACCOUNT, TYPESCRIPT_SHA)).toEqual({ reference: before, made: false, older: false });
     for (const key of [...fake.manifests.keys()]) fake.manifests.delete(key);
     const after = await service().ensureImage(ACCOUNT, TYPESCRIPT_SHA);
     expect(after.made).toBe(true);
@@ -128,17 +129,44 @@ describe('CodeImagesService: a package as the image its pods mount', () => {
     expect(imageOf(row.imageDigest!).manifest.layers).toHaveLength(2);
 
     for (const key of [...fake.manifests.keys()]) fake.manifests.delete(key);
-    expect(await service().ensureImage(ACCOUNT, TYPESCRIPT_SHA)).toEqual({ reference: after.reference, made: true });
+    expect(await service().ensureImage(ACCOUNT, TYPESCRIPT_SHA)).toEqual({ reference: after.reference, made: true, older: false });
   });
 
-  it("says whether the registry has the image a function's pods mount, by the reference its nodes pull: not one it lost, nor another registry's", async () => {
-    const image = await service().imageFor(ACCOUNT, SHA);
+  it('makes an image again, as this backend makes it, when its record says it holds less: made before records kept it, or of an older format; one of a later backend stays', async () => {
+    // An image of the package's files alone, as images were before the JavaScript's layer, its record saying no format.
+    const before = await service({}, { maxFiles: 0 }).imageFor(ACCOUNT, TYPESCRIPT_SHA);
+    row.imageFormat = null;
+    fake.requests.length = 0;
 
-    expect(await service().hasMounted(image)).toBe(true);
-    expect(await service().hasMounted(image.replace('ff-dev-registry:5000/', 'registry.example:5000/'))).toBe(false);
-    expect(await service().hasMounted('ff-dev-registry:5000/library/busybox@sha256:' + 'b'.repeat(64))).toBe(false);
+    const after = await service().ensureImage(ACCOUNT, TYPESCRIPT_SHA);
+
+    expect(after).toEqual({ reference: expect.any(String), made: true, older: true });
+    expect(after.reference).not.toBe(before);
+    expect(imageOf(row.imageDigest!).manifest.layers).toHaveLength(2);
+    expect(row.imageFormat).toBe(CODE_IMAGE_FORMAT);
+    // Its record says what it holds: nothing asked of the registry about the old one.
+    expect(fake.requests.filter((request) => request.method === 'GET' && request.path.includes('/manifests/'))).toEqual([]);
+    expect(await service().ensureImage(ACCOUNT, TYPESCRIPT_SHA)).toEqual({ reference: after.reference, made: false, older: false });
+
+    row.imageFormat = CODE_IMAGE_FORMAT - 1;
+    expect(await service().ensureImage(ACCOUNT, TYPESCRIPT_SHA)).toEqual({ reference: after.reference, made: true, older: true });
+    row.imageFormat = CODE_IMAGE_FORMAT + 1;
+    expect(await service().ensureImage(ACCOUNT, TYPESCRIPT_SHA)).toEqual({ reference: after.reference, made: false, older: false });
+    expect(row.imageFormat).toBe(CODE_IMAGE_FORMAT + 1);
+  });
+
+  it("names the package whose image a function's pods mount, by the reference its nodes pull, as the image's labels say: none for one the registry lost, nor another registry's", async () => {
+    const image = await service().imageFor(ACCOUNT, SHA);
+    // The other package's row.
+    row = { id: 'p-2', imageDigest: null, imageFormat: null };
+    const typescript = await service().imageFor(ACCOUNT, TYPESCRIPT_SHA);
+
+    expect(await service().mountedPackage(image)).toBe(SHA);
+    expect(await service().mountedPackage(typescript)).toBe(TYPESCRIPT_SHA);
+    expect(await service().mountedPackage(image.replace('ff-dev-registry:5000/', 'registry.example:5000/'))).toBeUndefined();
+    expect(await service().mountedPackage('ff-dev-registry:5000/library/busybox@sha256:' + 'b'.repeat(64))).toBeUndefined();
     for (const key of [...fake.manifests.keys()]) fake.manifests.delete(key);
-    expect(await service().hasMounted(image)).toBe(false);
+    expect(await service().mountedPackage(image)).toBeUndefined();
   });
 
   it('deletes an image by its digest, which the registry collects after', async () => {

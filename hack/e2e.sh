@@ -3231,7 +3231,7 @@ PY
 section_def monitoring section_monitoring usage_lost balance alarms budget=5
 
 section_lost_images() {
-section "code images the registry lost, made again (CLI plan, C-29)"
+section "code images the registry lost, made again (CLI plan, C-29), and those made before an update that puts more in one"
 node="k3d-$FF_CLUSTER_NAME-server-0"
 registry="http://127.0.0.1:$FF_REGISTRY_PORT"
 small_ns="$(tenant_namespace "$small")"
@@ -3244,6 +3244,31 @@ on_node() { docker exec "$node" crictl inspecti "$1" >/dev/null 2>&1 && echo tru
 meter_image="$(code_image_of "$meter_id")"
 meter_layer="$(curl -s -H 'accept: application/vnd.oci.image.manifest.v1+json' "$registry/v2/$(repository_of "$meter_image")/manifests/${meter_image##*@}" | jq -r '.layers[0].digest')"
 small_image="$(code_image_in "$small_ns" "$small_id")"
+# A third function, of TypeScript, its image then made again as images were before their JavaScript's layer: the
+# package's files alone, its configuration's labels as they were. Its record names that image, and no format, as the
+# records of images made before the backend counted what they hold; its pods mount it.
+created="$(http POST /functions "$(jq -n --arg code 'export const handler = async () => ({ older: true });' '{name: "e2e-older", runtime: "nodejs", code: $code, memory: 128, timeout: 3}')")"
+older_id="$(jq -r .id <<<"$created")"
+older_new="$(code_image_of "$older_id")"
+older_repository="$(repository_of "$older_new")"
+older_manifest="$(curl -s -H 'accept: application/vnd.oci.image.manifest.v1+json' "$registry/v2/$older_repository/manifests/${older_new##*@}")"
+older_config="$(curl -s "$registry/v2/$older_repository/blobs/$(jq -r .config.digest <<<"$older_manifest")" | jq -c '.rootfs.diff_ids |= .[:1]')"
+older_config_digest="sha256:$(printf '%s' "$older_config" | sha256sum | cut -d' ' -f1)"
+upload="$(curl -s -D - -o /dev/null -X POST "$registry/v2/$older_repository/blobs/uploads/" | tr -d '\r' | awk 'tolower($1) == "location:" {print $2}')"
+case "$upload" in /*) upload="$registry$upload" ;; esac
+case "$upload" in *\?*) upload="$upload&digest=$older_config_digest" ;; *) upload="$upload?digest=$older_config_digest" ;; esac
+config_put="$(printf '%s' "$older_config" | curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'content-type: application/octet-stream' --data-binary @- "$upload")"
+older_manifest="$(jq -c --arg digest "$older_config_digest" --argjson size "${#older_config}" '.layers |= .[:1] | .config.digest = $digest | .config.size = $size' <<<"$older_manifest")"
+manifest_put="$(printf '%s' "$older_manifest" | curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'content-type: application/vnd.oci.image.manifest.v1+json' --data-binary @- "$registry/v2/$older_repository/manifests/e2e-older")"
+older_image="${older_new%@*}@sha256:$(printf '%s' "$older_manifest" | sha256sum | cut -d' ' -f1)"
+older_package="(SELECT account_id, package_sha256 FROM functions WHERE id = '$older_id')"
+sql "UPDATE packages SET image_digest = '${older_image##*@}', image_format = NULL WHERE (account_id, code_sha256) = $older_package"
+kubectl -n "$tenant_ns" patch deployment "fn-$older_id" \
+  -p "{\"spec\":{\"template\":{\"spec\":{\"volumes\":[{\"name\":\"code\",\"image\":{\"reference\":\"$older_image\"}}]}}}}" >/dev/null
+check "a third function's pods mount an older image of its package, of one layer where this backend makes two, which its record names with no format" \
+  "201 201 2 1 $older_image ${older_image##*@} null" \
+  "$config_put $manifest_put $(jq '.layers | length' <<<"$(curl -s -H 'accept: application/vnd.oci.image.manifest.v1+json' "$registry/v2/$older_repository/manifests/${older_new##*@}")") \
+$(jq '.layers | length' <<<"$older_manifest") $(code_image_of "$older_id") $(q "SELECT image_digest, coalesce(image_format::text, 'null') FROM packages WHERE (account_id, code_sha256) = $older_package")"
 # Stopped, to be restarted below as the runbook says after losing the registry: until then no autoscaler's minute
 # steps a function called in the last one, as the balance section's calls are, back up from zero.
 kill "$restarted_pid"
@@ -3268,12 +3293,12 @@ be_ready_timeout=90
 e2e_start_backend "$work/backend-restored.log" "$api" "${be_env[@]}" "${alarm_env[@]}"
 restored=""
 for _ in $(seq 1 180); do
-  restored="$(grep -o 'Lost code images restored: [^"]*' "$work/backend-restored.log" | head -1 || true)"
+  restored="$(grep -o 'Code images restored: [^"]*' "$work/backend-restored.log" | head -1 || true)"
   [ -n "$restored" ] && break
   sleep 1
 done
 check "the restarted backend restores them at once, and says what it did" \
-  "1 image(s) made again, 0 zip(s) made again of inline code; 1 function(s) rolled out with their image; 0 failure(s)" "${restored#*in use, }"
+  "1 image(s) made again, 1 made again of an older format, 0 zip(s) made again of inline code; 2 function(s) rolled out with their image; 0 failure(s)" "${restored#*in use, }"
 check "the meter function's image whole again, by the digest its pods name" "200 $meter_image" \
   "$(layer_status "$meter_image" "$meter_layer") $(code_image_of "$meter_id")"
 kubectl -n "$tenant_ns" scale deployment "fn-$meter_id" --replicas=1 >/dev/null
@@ -3281,8 +3306,13 @@ check "a new pod of it starts on the node, which had no copy: pulled from the re
   "$(kubectl -n "$tenant_ns" rollout status deployment "fn-$meter_id" --timeout=120s >/dev/null 2>&1 && echo true || echo false) $(on_node "$meter_image")"
 check "the other function rolled out with its package's image, which its new pod pulled; its record as it was" "$small_image true true ACTIVE" \
   "$(code_image_in "$small_ns" "$small_id") $(kubectl -n "$small_ns" rollout status deployment "fn-$small_id" --timeout=120s >/dev/null 2>&1 && echo true || echo false) $(on_node "$small_image") $(as_small GET "/functions/$small_id" | jq -r .status)"
+check "the third rolled out with its package's image as this backend makes it, which its record now names with its format; it answers" \
+  "$older_new ${older_new##*@} 2 201 true" \
+  "$(code_image_of "$older_id") $(q "SELECT image_digest, image_format FROM packages WHERE (account_id, code_sha256) = $older_package") \
+$(http POST "/functions/$older_id/invoke" '{}' >/dev/null; status) $(jq -r '.output.older' "$work/body")"
+http DELETE "/functions/$older_id" >/dev/null
 }
-section_def lost_images section_lost_images plans usage_records budget=35
+section_def lost_images section_lost_images plans usage_records budget=50
 
 sections_run
 checks_done e2e

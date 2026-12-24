@@ -195,6 +195,10 @@ export class FakeRegistry {
         const upload = /^\/v2\/(.+)\/blobs\/uploads\/([0-9a-f-]*)$/.exec(url.pathname);
         const manifest = /^\/v2\/(.+)\/manifests\/(.+)$/.exec(url.pathname);
         if (blob && request.method === 'HEAD') return response.writeHead(this.blobs.has(blob[2]) ? 200 : 404).end();
+        if (blob && request.method === 'GET') {
+          const found = this.blobs.get(blob[2]);
+          return found ? response.writeHead(200, { 'content-type': 'application/octet-stream' }).end(found) : response.writeHead(404).end();
+        }
         if (upload && request.method === 'POST') {
           const id = randomUUID();
           this.uploads.add(id);

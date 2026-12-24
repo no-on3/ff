@@ -97,7 +97,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
   const credit = { admit: jest.fn(async (_accountId: string) => undefined) };
   /** The account's packages, and the registry their images go to. */
   const packages = { name: jest.fn(), storeInline: jest.fn(), named: jest.fn(), restoreInlineZip: jest.fn(), namedBytes: jest.fn() };
-  const codeImages = { available: true, assertAvailable: jest.fn(), imageFor: jest.fn(), ensureImage: jest.fn(), hasMounted: jest.fn() };
+  const codeImages = { available: true, assertAvailable: jest.fn(), imageFor: jest.fn(), ensureImage: jest.fn(), mountedPackage: jest.fn() };
   /** The image the registry gives a package, by its SHA-256. */
   const imageOf = (codeSha256: string) => `ff-dev-registry:5000/ff-code/user-1@sha256:${Buffer.from(codeSha256, 'base64').toString('hex')}`;
   /** The transaction that ends an invocation: it locks the row, saves the final state, then writes the usage record (D6). */
@@ -607,7 +607,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
         // The functions whose code makes a one-file package; or the working functions' packages.
         where.packageType === PackageType.INLINE ? [activeFunction()] : working,
       );
-      codeImages.ensureImage.mockImplementation(async (_accountId: string, codeSha256: string) => ({ reference: imageOf(codeSha256), made: false }));
+      codeImages.ensureImage.mockImplementation(async (_accountId: string, codeSha256: string) => ({ reference: imageOf(codeSha256), made: false, older: false }));
       orchestrator.codeImagesByFunction.mockResolvedValue(new Map());
     });
 
@@ -616,11 +616,11 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
         { accountId: 'user-1', codeSha256: UPLOADED, inline: false },
         { accountId: 'user-1', codeSha256: INLINE.codeSha256, inline: true },
       ]);
-      codeImages.ensureImage.mockImplementation(async (_accountId: string, codeSha256: string) => ({ reference: imageOf(codeSha256), made: codeSha256 === UPLOADED }));
+      codeImages.ensureImage.mockImplementation(async (_accountId: string, codeSha256: string) => ({ reference: imageOf(codeSha256), made: codeSha256 === UPLOADED, older: false }));
       working = [{ id: 'fn-1', accountId: 'user-1', packageSha256: UPLOADED }];
       orchestrator.codeImagesByFunction.mockResolvedValue(new Map([['fn-1', imageOf(UPLOADED)]]));
 
-      expect(await service.restoreCodeImages()).toEqual({ packages: 2, imagesMade: 1, zipsMade: 0, rolledOut: 0, failures: 0 });
+      expect(await service.restoreCodeImages()).toEqual({ packages: 2, imagesMade: 1, imagesUpdated: 0, zipsMade: 0, rolledOut: 0, failures: 0 });
       expect(codeImages.ensureImage.mock.calls).toEqual([
         ['user-1', UPLOADED],
         ['user-1', INLINE.codeSha256],
@@ -634,9 +634,9 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
       expect(runner.release).toHaveBeenCalled();
     });
 
-    it("rolls a working function whose pods mount a lost image out with its package's, as its record has it; one mounting an image the registry has stays", async () => {
+    it("rolls a working function whose pods mount a lost image out with its package's, as its record has it; one mounting another package's image the registry has stays", async () => {
       packages.named.mockResolvedValue([{ accountId: 'user-1', codeSha256: INLINE.codeSha256, inline: true }]);
-      codeImages.ensureImage.mockResolvedValue({ reference: imageOf(INLINE.codeSha256), made: true });
+      codeImages.ensureImage.mockResolvedValue({ reference: imageOf(INLINE.codeSha256), made: true, older: false });
       working = [
         { id: 'fn-1', accountId: 'user-1', packageSha256: INLINE.codeSha256 },
         { id: 'fn-2', accountId: 'user-1', packageSha256: INLINE.codeSha256 },
@@ -644,7 +644,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
       // fn-2's pods mount the image of an update under way, which the registry has whole.
       const UPDATING = imageOf(UPLOADED);
       orchestrator.codeImagesByFunction.mockResolvedValue(new Map([['fn-1', LOST], ['fn-2', UPDATING]]));
-      codeImages.hasMounted.mockImplementation(async (reference: string) => reference === UPDATING);
+      codeImages.mountedPackage.mockImplementation(async (reference: string) => (reference === UPDATING ? UPLOADED : undefined));
       functionsRepo.findOne.mockResolvedValue(activeFunction());
       await environments.save({ id: 'fn-1', accountId: 'user-1' }, { variables: { TABLE: 'orders' }, secrets: {}, revision: 'r1' });
 
@@ -663,6 +663,33 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
       expect(audit.record).not.toHaveBeenCalled();
     });
 
+    it("makes again the image of a package that holds less than this backend puts in one, and rolls the functions whose pods mount its older image out with the new, saying so; one already on it stays", async () => {
+      packages.named.mockResolvedValue([{ accountId: 'user-1', codeSha256: INLINE.codeSha256, inline: true }]);
+      codeImages.ensureImage.mockResolvedValue({ reference: imageOf(INLINE.codeSha256), made: true, older: true });
+      working = [
+        { id: 'fn-1', accountId: 'user-1', packageSha256: INLINE.codeSha256 },
+        { id: 'fn-2', accountId: 'user-1', packageSha256: INLINE.codeSha256 },
+      ];
+      // fn-1's pods mount the package's image as it was made before, which the registry still has; fn-2's, the new one.
+      const OLDER = 'ff-dev-registry:5000/ff-code/user-1@sha256:' + '1'.repeat(64);
+      orchestrator.codeImagesByFunction.mockResolvedValue(new Map([['fn-1', OLDER], ['fn-2', imageOf(INLINE.codeSha256)]]));
+      codeImages.mountedPackage.mockImplementation(async (reference: string) => (reference === OLDER ? INLINE.codeSha256 : undefined));
+      functionsRepo.findOne.mockResolvedValue(activeFunction());
+      const said = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+      const warned = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      expect(await service.restoreCodeImages()).toEqual({ packages: 1, imagesMade: 0, imagesUpdated: 1, zipsMade: 0, rolledOut: 1, failures: 0 });
+      expect(orchestrator.update).toHaveBeenCalledTimes(1);
+      expect(orchestrator.update).toHaveBeenCalledWith(expect.objectContaining({ id: 'fn-1', codeImage: imageOf(INLINE.codeSha256) }), TENANT);
+      expect(said).toHaveBeenCalledWith(expect.stringContaining(`The code image of package ${INLINE.codeSha256} of account user-1 held less than this backend puts in one: made again`));
+      expect(said).toHaveBeenCalledWith(`Function fn-1's pods mounted ${OLDER}, an older image of its package: rolled out with ${imageOf(INLINE.codeSha256)}`);
+      expect(said).toHaveBeenCalledWith(expect.stringContaining('1 made again of an older format, 0 zip(s) made again of inline code; 1 function(s) rolled out with their image; 0 failure(s)'));
+      // Nothing was lost: no warning.
+      expect(warned).not.toHaveBeenCalled();
+      said.mockRestore();
+      warned.mockRestore();
+    });
+
     it("makes a one-file package's zip again of its function's code when object storage lost it too; an upload's lost zip is a failure, saying where it comes back from", async () => {
       packages.named.mockResolvedValue([
         { accountId: 'user-1', codeSha256: INLINE.codeSha256, inline: true },
@@ -671,10 +698,10 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
       const zipLost = () => new StoredObjectMissingError('Object storage has no packages/user-1/….zip');
       codeImages.ensureImage
         .mockRejectedValueOnce(zipLost())
-        .mockResolvedValueOnce({ reference: imageOf(INLINE.codeSha256), made: true })
+        .mockResolvedValueOnce({ reference: imageOf(INLINE.codeSha256), made: true, older: false })
         .mockRejectedValueOnce(zipLost());
 
-      expect(await service.restoreCodeImages()).toEqual({ packages: 2, imagesMade: 1, zipsMade: 1, rolledOut: 0, failures: 1 });
+      expect(await service.restoreCodeImages()).toEqual({ packages: 2, imagesMade: 1, imagesUpdated: 0, zipsMade: 1, rolledOut: 0, failures: 1 });
       expect(packages.restoreInlineZip).toHaveBeenCalledWith('user-1', INLINE);
       expect(functionsRepo.find).toHaveBeenCalledWith({ where: { accountId: 'user-1', packageType: PackageType.INLINE, packageSha256: INLINE.codeSha256 } });
       expect(logged).toHaveBeenCalledWith(expect.stringContaining(`package ${UPLOADED} of account user-1 again: its zip is lost too; restore the packages from the second site`));
@@ -702,7 +729,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
         { id: 'fn-2', accountId: 'user-1', packageSha256: INLINE.codeSha256 },
       ];
       orchestrator.codeImagesByFunction.mockResolvedValue(new Map([['fn-1', LOST], ['fn-2', LOST]]));
-      codeImages.hasMounted.mockResolvedValue(false);
+      codeImages.mountedPackage.mockResolvedValue(undefined);
       functionsRepo.findOne.mockImplementation(async ({ where }: { where: { id: string } }) => ({ ...activeFunction(), id: where.id }));
       orchestrator.waitUntilReady.mockRejectedValueOnce(new OrchestratorError('fn-1 did not become ready'));
 
@@ -713,7 +740,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
 
     it('does nothing while another backend runs it, nor where this FF has no registry', async () => {
       lockFree = false;
-      expect(await service.restoreCodeImages()).toEqual({ packages: 0, imagesMade: 0, zipsMade: 0, rolledOut: 0, failures: 0 });
+      expect(await service.restoreCodeImages()).toEqual({ packages: 0, imagesMade: 0, imagesUpdated: 0, zipsMade: 0, rolledOut: 0, failures: 0 });
       expect(packages.named).not.toHaveBeenCalled();
       expect(runner.release).toHaveBeenCalled();
 

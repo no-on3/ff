@@ -42,8 +42,9 @@ export const EMAIL_DAYS = 30;
  *   has passed.
  * Usage records, the ledger, invoices and the audit log are not touched: the
  * law requires keeping them for years. Last, the same job makes again the code
- * images the registry has lost (FunctionsService.restoreCodeImages): hourly,
- * and at once when the backend restarts.
+ * images the registry has lost, and those that hold less than this backend puts
+ * in one (FunctionsService.restoreCodeImages): hourly, and at once when the
+ * backend restarts, as after an update.
  */
 @Injectable()
 export class RetentionService implements OnModuleInit, OnModuleDestroy {
@@ -76,7 +77,7 @@ export class RetentionService implements OnModuleInit, OnModuleDestroy {
     clearInterval(this.timer);
   }
 
-  /** The purges, then the closed accounts, then the lost code images: a failure of any is logged, and the next run tries again. */
+  /** The purges, then the closed accounts, then the code images lost or older: a failure of any is logged, and the next run tries again. */
   private runInBackground(): void {
     if (this.running) return;
     this.running = (async () => {
@@ -86,7 +87,7 @@ export class RetentionService implements OnModuleInit, OnModuleDestroy {
       await this.purgeEmails().catch((error: unknown) => this.logger.error(`Could not purge the customers' old mail: ${describeError(error)}`));
       await this.packages.purgeUnused().catch((error: unknown) => this.logger.error(`Could not purge the unused packages: ${describeError(error)}`));
       await this.deleteClosedAccounts().catch((error: unknown) => this.logger.error(`Could not look for closed accounts to delete: ${describeError(error)}`));
-      await this.functions.restoreCodeImages().catch((error: unknown) => this.logger.error(`Could not restore the lost code images: ${describeError(error)}`));
+      await this.functions.restoreCodeImages().catch((error: unknown) => this.logger.error(`Could not restore the code images: ${describeError(error)}`));
     })().finally(() => (this.running = undefined));
   }
 

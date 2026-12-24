@@ -97,9 +97,12 @@ describe('Registry: the OCI distribution API, as code images need it', () => {
     expect(digest).toBe(sha256(manifest));
     expect(fake.requests.at(-1)?.contentType).toBe(MEDIA_TYPES.manifest);
     expect(await registry().hasImage(REPO, digest)).toBe(true);
+    // A configuration without labels has none.
+    expect(await registry().imageLabels(REPO, digest)).toEqual({});
     // Its layer lost: the registry still has the manifest, but no node could pull the image.
     fake.blobs.delete(layer.digest);
     expect(await registry().hasImage(REPO, digest)).toBe(false);
+    expect(await registry().imageLabels(REPO, digest)).toBeUndefined();
     fake.blobs.set(layer.digest, layerBytes);
     await registry().deleteManifest(REPO, digest);
     expect(await registry().hasImage(REPO, digest)).toBe(false);
