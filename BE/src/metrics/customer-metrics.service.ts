@@ -386,13 +386,26 @@ export class CustomerMetricsService {
 
   private async calls(window: MetricsWindow, scope: Scope): Promise<PeriodRow[]> {
     const rows = await this.dataSource.query<
-      Array<{ bucket: string; invocations: string; errors: string; throttles: string; cold_starts: string; average: string | null; maximum: string | null; percentiles: number[] | null }>
+      Array<{
+        bucket: string;
+        invocations: string;
+        errors: string;
+        throttles: string;
+        cold_starts: string;
+        init_maximum: number | null;
+        init_percentiles: number[] | null;
+        average: string | null;
+        maximum: string | null;
+        percentiles: number[] | null;
+      }>
     >(
       `SELECT floor(extract(epoch FROM t."started_at") / $3)::bigint * $3 AS "bucket",
               count(*) FILTER (WHERE t."status" <> 'throttled') AS "invocations",
               count(*) FILTER (WHERE t."status" IN ${FAILED}) AS "errors",
               count(*) FILTER (WHERE t."status" = 'throttled') AS "throttles",
               count(*) FILTER (WHERE t."init_ms" IS NOT NULL) AS "cold_starts",
+              max(t."init_ms") AS "init_maximum",
+              percentile_cont(ARRAY[0.5, 0.95]) WITHIN GROUP (ORDER BY t."init_ms") FILTER (WHERE t."init_ms" IS NOT NULL) AS "init_percentiles",
               avg(t."duration_ms") FILTER (WHERE t."status" IN ${RAN}) AS "average",
               max(t."duration_ms") FILTER (WHERE t."status" IN ${RAN}) AS "maximum",
               percentile_cont(ARRAY[0.5, 0.95, 0.99]) WITHIN GROUP (ORDER BY t."duration_ms") FILTER (WHERE t."status" IN ${RAN}) AS "percentiles"
@@ -407,6 +420,9 @@ export class CustomerMetricsService {
       errors: Number(row.errors),
       throttles: Number(row.throttles),
       coldStarts: Number(row.cold_starts),
+      initP50: row.init_percentiles?.[0] ?? null,
+      initP95: row.init_percentiles?.[1] ?? null,
+      initMaximum: row.init_maximum,
       durationAverage: row.average === null ? null : Number(row.average),
       durationMaximum: row.maximum === null ? null : Number(row.maximum),
       durationP50: row.percentiles?.[0] ?? null,
@@ -448,6 +464,9 @@ const emptyRow = (bucket: number, throttles: number): PeriodRow => ({
   errors: 0,
   throttles,
   coldStarts: 0,
+  initP50: null,
+  initP95: null,
+  initMaximum: null,
   durationAverage: null,
   durationMaximum: null,
   durationP50: null,

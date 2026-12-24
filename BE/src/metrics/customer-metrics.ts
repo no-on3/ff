@@ -1,7 +1,8 @@
 /**
  * A function's or an account's metrics, as CloudWatch names Lambda's:
- * Invocations, Errors, Throttles and Duration, with FF's ColdStarts and
- * Instances. They come from the usage records, so that they are exact,
+ * Invocations, Errors, Throttles and Duration, with FF's ColdStarts, how
+ * long they waited (InitDuration), and Instances. They come from the usage
+ * records, so that they are exact,
  * outlive restarts and deleted functions, and agree with the bill; the
  * instances from the capacity samples; its asynchronous calls' from their
  * counts by the minute. A period is one series point; quiet periods are
@@ -32,6 +33,10 @@ export interface PeriodRow {
   errors: number;
   throttles: number;
   coldStarts: number;
+  /** The cold starts' waits, in milliseconds: null when the period had none. */
+  initP50: number | null;
+  initP95: number | null;
+  initMaximum: number | null;
   /** null when no call in the period was measured. */
   durationAverage: number | null;
   durationMaximum: number | null;
@@ -71,6 +76,8 @@ export interface MetricsView {
     Errors: number[];
     Throttles: number[];
     ColdStarts: number[];
+    /** How long each cold start's call waited for its instance, from its arrival until the instance had loaded its code. */
+    InitDuration: { p50: Array<number | null>; p95: Array<number | null>; Maximum: Array<number | null> };
     Duration: { Average: Array<number | null>; Maximum: Array<number | null>; p50: Array<number | null>; p95: Array<number | null>; p99: Array<number | null> };
     Instances: { Maximum: number[]; Average: number[] };
     /** Lambda's metrics of asynchronous calls: events kept, their age at each attempt (null without one), events dropped, records a destination didn't take. */
@@ -120,6 +127,7 @@ export function metricsView(window: MetricsWindow, rows: PeriodRow[], instances:
       Errors: [],
       Throttles: [],
       ColdStarts: [],
+      InitDuration: { p50: [], p95: [], Maximum: [] },
       Duration: { Average: [], Maximum: [], p50: [], p95: [], p99: [] },
       Instances: { Maximum: [], Average: [] },
       AsyncEventsReceived: [],
@@ -137,6 +145,9 @@ export function metricsView(window: MetricsWindow, rows: PeriodRow[], instances:
     m.Errors.push(row?.errors ?? 0);
     m.Throttles.push(row?.throttles ?? 0);
     m.ColdStarts.push(row?.coldStarts ?? 0);
+    m.InitDuration.p50.push(round3(row?.initP50 ?? null));
+    m.InitDuration.p95.push(round3(row?.initP95 ?? null));
+    m.InitDuration.Maximum.push(row?.initMaximum ?? null);
     m.Duration.Average.push(round3(row?.durationAverage ?? null));
     m.Duration.Maximum.push(round3(row?.durationMaximum ?? null));
     m.Duration.p50.push(round3(row?.durationP50 ?? null));
@@ -167,14 +178,17 @@ export function metricsView(window: MetricsWindow, rows: PeriodRow[], instances:
  * account's rate limit, which come before a call chooses what it runs.
  */
 export interface CallMetricsView extends Omit<MetricsView, 'metrics'> {
-  metrics: Pick<MetricsView['metrics'], 'Invocations' | 'Errors' | 'Throttles' | 'ColdStarts' | 'Duration'> & Partial<Pick<MetricsView['metrics'], 'Instances'>>;
+  metrics: Pick<MetricsView['metrics'], (typeof CALL_SERIES)[number]> & Partial<Pick<MetricsView['metrics'], 'Instances'>>;
 }
+
+/** The series each call's usage record measures, which a view of some calls has. */
+const CALL_SERIES = ['Invocations', 'Errors', 'Throttles', 'ColdStarts', 'InitDuration', 'Duration'] as const;
 
 /** The series of some calls, and their Deployment's instances when given. */
 export function callMetricsView(window: MetricsWindow, rows: PeriodRow[], instances?: InstancesRow[]): CallMetricsView {
   const { metrics, ...view } = metricsView(window, rows, instances ?? []);
-  const { Invocations, Errors, Throttles, ColdStarts, Duration, Instances } = metrics;
-  return { ...view, metrics: { Invocations, Errors, Throttles, ColdStarts, Duration, ...(instances ? { Instances } : {}) } };
+  const measured = Object.fromEntries(CALL_SERIES.map((name) => [name, metrics[name]])) as Pick<MetricsView['metrics'], (typeof CALL_SERIES)[number]>;
+  return { ...view, metrics: { ...measured, ...(instances ? { Instances: metrics.Instances } : {}) } };
 }
 
 /** A database's metrics have a point an hour: its samples' (ADR 0008). */

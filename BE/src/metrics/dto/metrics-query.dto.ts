@@ -40,6 +40,12 @@ class DurationSeries {
   @ApiProperty({ type: [Number], nullable: true }) p99: Array<number | null>;
 }
 
+class InitDurationSeries {
+  @ApiProperty({ type: [Number], nullable: true, description: 'Milliseconds; null for a period without a cold start. The median, interpolated' }) p50: Array<number | null>;
+  @ApiProperty({ type: [Number], nullable: true }) p95: Array<number | null>;
+  @ApiProperty({ type: [Number], nullable: true }) Maximum: Array<number | null>;
+}
+
 class InstancesSeries {
   @ApiProperty({ type: [Number], description: 'The most instances ready at once, in one of the period\'s minutes' }) Maximum: number[];
   @ApiProperty({ type: [Number], description: 'The mean over the period\'s minutes, a minute without one counting 0' }) Average: number[];
@@ -56,6 +62,11 @@ class MetricSeries {
   @ApiProperty({ type: [Number], description: "Calls refused: no instance free in time, or the account's rate limit, which a view by resource or executedVersion leaves out" })
   Throttles: number[];
   @ApiProperty({ type: [Number], description: 'Calls that started an instance first' }) ColdStarts: number[];
+  @ApiProperty({
+    type: InitDurationSeries,
+    description: "How long those calls waited for their instance, from their arrival until it had loaded the function's code: the pod's making, the runtime's start and the code's load. Not billed",
+  })
+  InitDuration: InitDurationSeries;
   @ApiProperty({ type: DurationSeries }) Duration: DurationSeries;
   @ApiProperty({
     required: false,

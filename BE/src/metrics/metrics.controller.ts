@@ -31,10 +31,10 @@ export class MetricsController {
   @Get('functions/:id/metrics')
   @RequireScope('metrics:read')
   @ApiOperation({
-    summary: "A function's Invocations, Errors, Throttles, Duration, ColdStarts and Instances, a point per period",
+    summary: "A function's Invocations, Errors, Throttles, Duration, ColdStarts, InitDuration and Instances, a point per period",
     description:
       'resource and executedVersion give the calls that named a version or an alias, and those a version ran, as CloudWatch\'s dimensions of ' +
-      "Lambda's: their Invocations, Errors, Throttles, ColdStarts and Duration alone, which each call's record measures.",
+      "Lambda's: their Invocations, Errors, Throttles, ColdStarts, InitDuration and Duration alone, which each call's record measures.",
   })
   @ApiResponse({ status: 200, type: MetricsView })
   forFunction(@Param('id', ParseUUIDPipe) id: string, @Query() query: FunctionMetricsQuery, @Principal() principal: Principal) {

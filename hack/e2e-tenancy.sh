@@ -475,6 +475,9 @@ check "  ... which its history through live keeps alone, as CloudWatch's Resourc
 metrics_live="$(as_a GET "/functions/$id/metrics?resource=live&executedVersion=1")"
 check "  ... and its metrics through live of version 1 count, with no instances, which no call's record names" "200 1 false" \
   "$(status) $(jq -r '"\([.metrics.Invocations[]] | add) \(.metrics | has("Instances"))"' <<<"$metrics_live")"
+waited_live="$(sql_value "SELECT max(init_ms) FROM usage_records WHERE function_id = '$id' AND alias = 'live' AND version = 1")"
+check "  ... its one cold start, version 1's first call, and how long it waited, InitDuration's Maximum, as its record says" "1 $waited_live" \
+  "$(jq -r '"\([.metrics.ColdStarts[]] | add) \([.metrics.InitDuration.Maximum[] | select(. != null)] | max)"' <<<"$metrics_live")"
 as_a POST "/functions/$id/invoke" '{"input": {}, "qualifier": "live", "invocationType": "DryRun"}' >/dev/null
 dry_live="$(status)"
 as_a POST "/functions/$id/invoke" '{"input": {}, "qualifier": "9", "invocationType": "DryRun"}' >/dev/null
@@ -2227,6 +2230,10 @@ recorded_1="$(sql_value \
   "SELECT count(*) FROM usage_records WHERE function_id = '$fn_1' AND status <> 'throttled' AND started_at >= date_trunc('hour', '$since'::timestamptz)")"
 check "the function's Invocations, by the hour, are its usage records' calls, exactly" "200 $recorded_1 true" \
   "$metrics_status $(jq -r '[.metrics.Invocations[]] | add' <<<"$metrics_1") $(jq '[.metrics.Duration.p50[] | select(. != null)] | length > 0' <<<"$metrics_1")"
+cold_1="$(sql_value \
+  "SELECT count(init_ms) || ' ' || coalesce(max(init_ms)::text, 'null') FROM usage_records WHERE function_id = '$fn_1' AND started_at >= date_trunc('hour', '$since'::timestamptz)")"
+check "  ... its ColdStarts and their longest wait, InitDuration's Maximum, its records' cold starts" "$cold_1" \
+  "$(jq -r '"\([.metrics.ColdStarts[]] | add) \([.metrics.InitDuration.Maximum[] | select(. != null)] | max)"' <<<"$metrics_1")"
 as_user_1 GET "/functions/$fn_1/metrics?period=60&start=2026-01-01T00:00:00Z" >/dev/null
 check "a window of more points than an answer gives is refused, saying why" 400 "$(status)"
 }

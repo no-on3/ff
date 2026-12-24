@@ -862,6 +862,7 @@ export const METRIC_NAMES = [
   'Errors',
   'Throttles',
   'ColdStarts',
+  'InitDuration',
   'Duration',
   'Instances',
   'AsyncEventsReceived',
@@ -887,6 +888,8 @@ export interface Metrics {
     /** Calls refused: no instance free in time, or the account's rate limit. */
     Throttles: number[];
     ColdStarts: number[];
+    /** How long those calls waited for their instance, from their arrival until it had loaded the code: milliseconds, null for a period without a cold start. */
+    InitDuration: { p50: Array<number | null>; p95: Array<number | null>; Maximum: Array<number | null> };
     /** Milliseconds; null for a period without a measured call. */
     Duration: { Average: Array<number | null>; Maximum: Array<number | null>; p50: Array<number | null>; p95: Array<number | null>; p99: Array<number | null> };
     Instances: { Maximum: number[]; Average: number[] };
@@ -906,7 +909,7 @@ export interface Metrics {
  * calls of every alias that names it.
  */
 export interface CallMetrics extends Omit<Metrics, 'metrics'> {
-  metrics: Pick<Metrics['metrics'], 'Invocations' | 'Errors' | 'Throttles' | 'ColdStarts' | 'Duration'> & Partial<Pick<Metrics['metrics'], 'Instances'>>;
+  metrics: Pick<Metrics['metrics'], 'Invocations' | 'Errors' | 'Throttles' | 'ColdStarts' | 'InitDuration' | 'Duration'> & Partial<Pick<Metrics['metrics'], 'Instances'>>;
 }
 
 export const metricsApi = {

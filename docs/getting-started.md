@@ -235,7 +235,7 @@ curl -s -X POST "$FF/functions/$ID/invoke" -H 'content-type: application/json' -
 curl -s "$FF/functions/$ID/invocations?resource=live" | jq -c '{total, ran: [.invocations[] | .version]}'
 # {"total":1,"ran":[1]}
 curl -s "$FF/functions/$ID/metrics?resource=live&executedVersion=1" | jq -c '{calls: [.metrics.Invocations[]] | add, series: .metrics | keys}'
-# {"calls":1,"series":["ColdStarts","Duration","Errors","Invocations","Throttles"]}
+# {"calls":1,"series":["ColdStarts","Duration","Errors","InitDuration","Invocations","Throttles"]}
 curl -s "$FF/functions/$ID/metrics?executedVersion=1" | jq -c '{most: [.metrics.Instances.Maximum[]] | max}' # a minute on, once sampled
 # {"most":1}
 ```
@@ -256,6 +256,7 @@ curl -s "$FF/functions/$ID/invocations?limit=1" | jq -c '.invocations[0] | {stat
 - `Errors`: its errors and timeouts, and the calls FF failed or lost;
 - `Throttles`: the calls refused, because no instance was free in time or the plan's rate limit was reached;
 - `ColdStarts`: the calls that waited for an instance to load the code;
+- `InitDuration`: how long those calls waited, from their arrival until the instance had loaded the code, its `p50`, `p95` and `Maximum` in milliseconds, `null` in a period without a cold start. The wait is recorded, not billed;
 - `Duration`: the `Average`, `Maximum`, `p50`, `p95` and `p99` in milliseconds, `null` in a period without a measured call;
 - `Instances`: the `Maximum` ready in one minute of the period, and the `Average` over its minutes.
 

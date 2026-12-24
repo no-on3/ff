@@ -96,9 +96,9 @@ run('metrics (L2)', () => {
     // Outside the window, on both sides.
     await record(f1, '2026-10-01T09:59:59.999Z', 'success', 1000);
     await record(f1, '2026-10-01T10:15:00Z', 'success', 1000);
-    // Another function of the account, and another account's.
-    await record(f2, '2026-10-01T10:02:00Z', 'success', 100);
-    await record(g, '2026-10-01T10:02:00Z', 'error', 999);
+    // Another function of the account, and another account's, each call a cold start.
+    await record(f2, '2026-10-01T10:02:00Z', 'success', 100, 1500);
+    await record(g, '2026-10-01T10:02:00Z', 'error', 999, 9000);
     await query(`INSERT INTO rate_limited_invocations (function_id, minute, account_id, count) VALUES ($1, '2026-10-01T10:03:00Z', $2, 50)`, [g.id, B]);
     // Ready instances: f1 2 then 3, f2 1 at the second minute; g 9.
     await sample(f1, '2026-10-01T10:00:00Z', 2);
@@ -124,6 +124,8 @@ run('metrics (L2)', () => {
       // Two no instance took, three and two the rate limit refused; then one refused alone.
       Throttles: [7, 0, 1],
       ColdStarts: [2, 0, 0],
+      // Their waits, 640 and 812 ms: the median 726; p95 at 0.95 of the one step, 803.4.
+      InitDuration: { p50: [726, null, null], p95: [803.4, null, null], Maximum: [812, null, null] },
       Duration: {
         // 10, 20, 30, 40, 50: the mean 30, the median 30; p95 at 3.8 of 4 steps, 48; p99 at 3.96, 49.6.
         Average: [30, null, 7.5],
@@ -174,6 +176,8 @@ run('metrics (L2)', () => {
     expect(view.metrics.Invocations).toEqual([8, 0, 1]);
     expect(view.metrics.Errors).toEqual([4, 0, 0]);
     expect(view.metrics.Throttles).toEqual([7, 0, 1]);
+    // f1's two cold starts and f2's, 640, 812 and 1,500 ms: the median 812; p95 at 1.9 of 2 steps, 1,431.2. Not g's.
+    expect([view.metrics.ColdStarts, view.metrics.InitDuration]).toEqual([[3, 0, 0], { p50: [812, null, null], p95: [1431.2, null, null], Maximum: [1500, null, null] }]);
     // 10, 20, 30, 40, 50 and f2's 100: the mean 41.667, the median 35 (2.5 of 5 steps); p95 at 4.75, 87.5; p99 at 4.95, 97.5.
     expect(view.metrics.Duration).toEqual({ Average: [41.667, null, 7.5], Maximum: [100, null, 7.5], p50: [35, null, 7.5], p95: [87.5, null, 7.5], p99: [97.5, null, 7.5] });
     // Each minute's instances added up first: 2, then 3 + 1: at most 4, 6 instance-minutes over 5 minutes.
@@ -404,6 +408,7 @@ run('metrics (L2)', () => {
       const { metrics: m } = await metrics.forCalls(B, v.id, WINDOW, filter);
       return { Invocations: m.Invocations, Errors: m.Errors, Throttles: m.Throttles, ColdStarts: m.ColdStarts, Average: m.Duration.Average };
     };
+    const waited = async (filter: { resource?: string; executedVersion?: string }) => (await metrics.forCalls(B, v.id, WINDOW, filter)).metrics.InitDuration.Maximum;
 
     expect(await calls({ resource: 'live' })).toEqual({ Invocations: [1, 1, 0], Errors: [0, 0, 0], Throttles: [0, 1, 0], ColdStarts: [0, 0, 0], Average: [40, 50, null] });
     expect(await calls({ resource: '1' })).toEqual({ Invocations: [1, 0, 0], Errors: [1, 0, 0], Throttles: [0, 0, 0], ColdStarts: [1, 0, 0], Average: [30, null, null] });
@@ -411,6 +416,12 @@ run('metrics (L2)', () => {
     // What ran, through an alias or not: $LATEST twice, and version 1 twice, failed once.
     expect(await calls({ executedVersion: '$LATEST' })).toEqual({ Invocations: [2, 0, 0], Errors: [0, 0, 0], Throttles: [0, 0, 0], ColdStarts: [0, 0, 0], Average: [15, null, null] });
     expect(await calls({ executedVersion: '1' })).toEqual({ Invocations: [2, 0, 0], Errors: [1, 0, 0], Throttles: [0, 0, 0], ColdStarts: [1, 0, 0], Average: [35, null, null] });
+    // The cold start's wait goes with its call: version 1's, none through live or of $LATEST.
+    expect([await waited({ executedVersion: '1' }), await waited({ resource: 'live' }), await waited({ executedVersion: '$LATEST' })]).toEqual([
+      [500, null, null],
+      [null, null, null],
+      [null, null, null],
+    ]);
     // An alias's two versions apart, as a weighted alias's are compared.
     expect(await calls({ resource: 'live', executedVersion: '2' })).toEqual({ Invocations: [0, 1, 0], Errors: [0, 0, 0], Throttles: [0, 1, 0], ColdStarts: [0, 0, 0], Average: [null, 50, null] });
     expect((await calls({ resource: 'live', executedVersion: '1' })).Invocations).toEqual([1, 0, 0]);
@@ -425,7 +436,7 @@ run('metrics (L2)', () => {
     expect(await instances({ executedVersion: '1' })).toEqual([3, 0, 0]);
     expect(await instances({ executedVersion: '2' })).toEqual([0, 1, 0]);
     expect(await instances({ executedVersion: '3' })).toEqual([0, 0, 0]); // never sampled: no instance
-    expect(Object.keys((await metrics.forCalls(B, v.id, WINDOW, { resource: 'live' })).metrics)).toEqual(['Invocations', 'Errors', 'Throttles', 'ColdStarts', 'Duration']);
+    expect(Object.keys((await metrics.forCalls(B, v.id, WINDOW, { resource: 'live' })).metrics)).toEqual(['Invocations', 'Errors', 'Throttles', 'ColdStarts', 'InitDuration', 'Duration']);
     expect(await instances({ resource: '1' })).toBeUndefined();
     expect(await instances({ resource: 'live', executedVersion: '1' })).toBeUndefined();
     const whole = await metrics.forFunction(B, v.id, WINDOW);

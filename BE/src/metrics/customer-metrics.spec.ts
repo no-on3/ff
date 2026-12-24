@@ -119,7 +119,7 @@ describe('metricsView', () => {
   const window: MetricsWindow = { start: new Date('2026-10-19T09:00:00Z'), end: new Date('2026-10-19T09:15:00Z'), period: 300 };
   const at = (iso: string) => new Date(iso).getTime() / 1000;
 
-  it('gives a point per period, oldest first: quiet periods at zero, no duration where none was measured, and the instances', () => {
+  it('gives a point per period, oldest first: quiet periods at zero, no duration or cold start wait where none was measured, and the instances', () => {
     const view = metricsView(
       window,
       [
@@ -129,6 +129,9 @@ describe('metricsView', () => {
           errors: 1,
           throttles: 2,
           coldStarts: 1,
+          initP50: 1978.2504,
+          initP95: 2422,
+          initMaximum: 2475,
           durationAverage: 12.34567,
           durationMaximum: 30,
           durationP50: 10,
@@ -145,6 +148,7 @@ describe('metricsView', () => {
       Errors: [0, 1, 0],
       Throttles: [0, 2, 0],
       ColdStarts: [0, 1, 0],
+      InitDuration: { p50: [null, 1978.25, null], p95: [null, 2422, null], Maximum: [null, 2475, null] },
       Duration: { Average: [null, 12.346, null], Maximum: [null, 30, null], p50: [null, 10, null], p95: [null, 28.5, null], p99: [null, 29.7, null] },
       // The mean over the period's five minutes: 7 instance-minutes, 1.4 instances.
       Instances: { Maximum: [0, 3, 0], Average: [0, 1.4, 0] },
@@ -176,7 +180,7 @@ describe('callMetricsView', () => {
   const window: MetricsWindow = { start: new Date('2026-10-19T09:00:00Z'), end: new Date('2026-10-19T09:10:00Z'), period: 300 };
 
   it("gives some calls' series alone, those their records measure: no asynchronous events, which no record says the version of, and no instances unless given", () => {
-    const row = { bucket: new Date('2026-10-19T09:05:00Z').getTime() / 1000, invocations: 3, errors: 1, throttles: 1, coldStarts: 1 };
+    const row = { bucket: new Date('2026-10-19T09:05:00Z').getTime() / 1000, invocations: 3, errors: 1, throttles: 1, coldStarts: 1, initP50: 2100, initP95: 2100, initMaximum: 2100 };
     const view = callMetricsView(window, [{ ...row, durationAverage: 5, durationMaximum: 9, durationP50: 4, durationP95: 8.5, durationP99: 8.9 }]);
 
     expect(view.metrics).toEqual({
@@ -184,6 +188,7 @@ describe('callMetricsView', () => {
       Errors: [0, 1],
       Throttles: [0, 1],
       ColdStarts: [0, 1],
+      InitDuration: { p50: [null, 2100], p95: [null, 2100], Maximum: [null, 2100] },
       Duration: { Average: [null, 5], Maximum: [null, 9], p50: [null, 4], p95: [null, 8.5], p99: [null, 8.9] },
     });
     expect([view.period, view.start, view.end, view.timestamps.length]).toEqual([300, window.start, window.end, 2]);
@@ -193,7 +198,7 @@ describe('callMetricsView', () => {
     const view = callMetricsView(window, [], [{ bucket: new Date('2026-10-19T09:00:00Z').getTime() / 1000, maximum: 3, minuteSum: 10 }]);
 
     expect(view.metrics.Instances).toEqual({ Maximum: [3, 0], Average: [2, 0] });
-    expect(Object.keys(view.metrics)).toEqual(['Invocations', 'Errors', 'Throttles', 'ColdStarts', 'Duration', 'Instances']);
+    expect(Object.keys(view.metrics)).toEqual(['Invocations', 'Errors', 'Throttles', 'ColdStarts', 'InitDuration', 'Duration', 'Instances']);
   });
 });
 

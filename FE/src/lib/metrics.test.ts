@@ -12,6 +12,7 @@ const VIEW: Metrics = {
     Errors: [4, 0, 0],
     Throttles: [7, 0, 1],
     ColdStarts: [2, 0, 0],
+    InitDuration: { p50: [726, null, null], p95: [803.4, null, null], Maximum: [812, null, null] },
     Duration: { Average: [30, null, 7.5], Maximum: [50, null, 7.5], p50: [30, null, 7.5], p95: [48, null, 7.5], p99: [49.6, null, 7.5] },
     Instances: { Maximum: [3, 0, 1], Average: [1, 0, 0.2] },
     AsyncEventsReceived: [0, 0, 0],
@@ -54,14 +55,14 @@ describe('metricRows and metricTotals', () => {
   it('give no error rate and no slowest call for a range without calls', () => {
     const quiet: Metrics = {
       ...VIEW,
-      metrics: { ...VIEW.metrics, Invocations: [0], Errors: [0], Throttles: [0], ColdStarts: [0], Duration: { Average: [null], Maximum: [null], p50: [null], p95: [null], p99: [null] }, Instances: { Maximum: [0], Average: [0] } },
+      metrics: { ...VIEW.metrics, Invocations: [0], Errors: [0], Throttles: [0], ColdStarts: [0], InitDuration: { p50: [null], p95: [null], Maximum: [null] }, Duration: { Average: [null], Maximum: [null], p50: [null], p95: [null], p99: [null] }, Instances: { Maximum: [0], Average: [0] } },
     };
     expect(metricTotals(quiet)).toMatchObject({ invocations: 0, errorRate: null, slowest: null, peakInstances: 0 });
   });
 
   it("give no instances for a view of the calls an alias or a version named, whose instances run others' too", () => {
-    const { Invocations, Errors, Throttles, ColdStarts, Duration } = VIEW.metrics;
-    const someCalls: CallMetrics = { ...VIEW, metrics: { Invocations, Errors, Throttles, ColdStarts, Duration } };
+    const { Invocations, Errors, Throttles, ColdStarts, InitDuration, Duration } = VIEW.metrics;
+    const someCalls: CallMetrics = { ...VIEW, metrics: { Invocations, Errors, Throttles, ColdStarts, InitDuration, Duration } };
     expect(metricRows(someCalls).map((row) => row.Instances)).toEqual([null, null, null]);
     expect(metricTotals(someCalls)).toMatchObject({ invocations: 8, errors: 4, peakInstances: null });
   });
