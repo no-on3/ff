@@ -41,7 +41,7 @@ import * as path from 'node:path';
 import { Readable } from 'node:stream';
 import { Logger } from '@nestjs/common';
 import { describeError } from '../src/common/describe-error';
-import { API_HEADER, ApiCall, apiRow, apiSummary, measureThroughApi } from './cold-start-api';
+import { API_HEADER, ApiCall, apiRow, apiSummary, codeOfThisRun, measureThroughApi } from './cold-start-api';
 import { EventFormat, Runtime } from '../src/functions/entities/function.entity';
 import { inlineCodeImage, pushToDevRegistry } from '../src/functions/test-fixtures';
 import { initMsOf } from '../src/orchestrator/orchestrator.errors';
@@ -518,8 +518,9 @@ async function mainThroughApi(options: Options & { api: string }): Promise<void>
   // The address's host alone: a path or a query could hold what isn't to be published.
   const meta = { date, commit: gitCommit(), api: new URL(options.api).host, case: name, memory: 128, calls: options.calls, precision: "milliseconds on this machine's clock, from the request's start to its answer" };
   console.log(`Cold starts through ${meta.api}, ${date}, ${name}, 128 MB, ${options.calls} call(s). Milliseconds.`);
+  const runtime = spec.runtime === Runtime.NODEJS ? 'nodejs' : 'python';
   const calls: ApiCall[] = await measureThroughApi(
-    { api: options.api, keyFile: options.keyFile, devAccount: options.devAccount, runtime: spec.runtime === Runtime.NODEJS ? 'nodejs' : 'python', code: spec.inline ?? '', calls: options.calls, idleWaitSeconds: options.idleWaitSeconds },
+    { api: options.api, keyFile: options.keyFile, devAccount: options.devAccount, runtime, code: codeOfThisRun(spec.inline ?? '', runtime, date), calls: options.calls, idleWaitSeconds: options.idleWaitSeconds },
     (line) => console.log(line),
   );
   const { waited, warm } = apiSummary(calls);
@@ -532,6 +533,9 @@ async function mainThroughApi(options: Options & { api: string }): Promise<void>
   write(options.out, date, { meta, calls }, [`# Cold starts through ${meta.api}, ${date}`, '', `${name}, 128 MB, commit ${meta.commit}. ${meta.precision}.`, '', ...API_HEADER, ...calls.map(apiRow), ...summary, '']);
   const uncounted = calls.filter((call) => call.error || !call.cold);
   if (uncounted.length > 0) throw new Error(`${uncounted.length} of ${calls.length} call(s) failed or weren't cold: ${uncounted[0].error ?? 'its cold start not counted'}`);
+  // Written down first, with the cold calls' figures: the run then fails, as a call failed.
+  const warmFailed = calls.filter((call) => call.warmError);
+  if (warmFailed.length > 0) throw new Error(`${warmFailed.length} of ${calls.length} warm call(s) failed: ${warmFailed[0].warmError}`);
 }
 
 async function main(): Promise<void> {

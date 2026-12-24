@@ -30,6 +30,16 @@ export interface ApiCall {
   /** Whether the function's metrics count this call's cold start. */
   cold: boolean;
   error?: string;
+  /** Why the warm call after it failed: the cold call answered, and still counts. */
+  warmError?: string;
+}
+
+/**
+ * The inline code with the run's moment in a comment: code the account never deployed, so that the FF measured makes
+ * its package and its code image now, with what it now puts in one, and never reuses an image an earlier version made.
+ */
+export function codeOfThisRun(code: string, runtime: ApiOptions['runtime'], date: string): string {
+  return `${code.replace(/\n*$/, '\n')}${runtime === 'nodejs' ? '//' : '#'} the cold start benchmark's run of ${date}\n`;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -113,6 +123,7 @@ export async function measureThroughApi(options: ApiOptions, log: (line: string)
       const arrived = Date.now();
       let error: string | undefined;
       let warmMs: number | undefined;
+      let warmError: string | undefined;
       try {
         await api.expect(201, 'POST', `/functions/${id}/invoke`, { input: { name: 'benchmark' } });
       } catch (failure) {
@@ -120,11 +131,16 @@ export async function measureThroughApi(options: ApiOptions, log: (line: string)
       }
       const waitedMs = Date.now() - arrived;
       if (!error) {
+        // A warm call that fails is a finding, kept beside the cold one, not the run's end.
         const warm = Date.now();
-        await api.expect(201, 'POST', `/functions/${id}/invoke`, { input: { name: 'benchmark' } });
-        warmMs = Date.now() - warm;
+        try {
+          await api.expect(201, 'POST', `/functions/${id}/invoke`, { input: { name: 'benchmark' } });
+          warmMs = Date.now() - warm;
+        } catch (failure) {
+          warmError = describeError(failure);
+        }
       }
-      calls.push({ call: index + 1, waitedMs, warmMs, cold: false, ...(error ? { error } : {}) });
+      calls.push({ call: index + 1, waitedMs, warmMs, cold: false, ...(error ? { error } : {}), ...(warmError ? { warmError } : {}) });
     }
     // The metrics count a call's cold start from its record, a moment after it.
     await sleep(5_000);
@@ -139,7 +155,8 @@ export async function measureThroughApi(options: ApiOptions, log: (line: string)
 export const API_HEADER = ['| call | waited | warm | cold start counted |', '| --- | --- | --- | --- |'];
 
 export function apiRow(call: ApiCall): string {
-  return `| ${call.call} | ${call.waitedMs} | ${call.warmMs ?? '?'} | ${call.cold ? 'yes' : 'no'} |${call.error ? ` ${call.error.replace(/\|/g, '/')}` : ''}`;
+  const said = (text: string) => text.replace(/\|/g, '/');
+  return `| ${call.call} | ${call.waitedMs} | ${call.warmMs ?? '?'} | ${call.cold ? 'yes' : 'no'} |${call.error ? ` ${said(call.error)}` : ''}${call.warmError ? ` the warm call: ${said(call.warmError)}` : ''}`;
 }
 
 /** The summary of the calls whose cold start was counted and that answered. */
