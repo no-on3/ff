@@ -193,8 +193,11 @@ const LOAD_FAILED_HEADER = 'x-ff-load-failed';
 const FIRST_RETRY_MS = 25;
 /** How often a call to a pod still starting is tried again while its runtime refuses the connection, not listening yet. */
 const STARTING_POD_RETRY_MS = 50;
-/** A direct call's errors that say its connection was never made, so that the call never reached a runtime. */
-const NEVER_CONNECTED = new Set(['EHOSTUNREACH', 'ENETUNREACH', 'EHOSTDOWN']);
+/**
+ * A direct call's errors, as its connection was being made, that say it never was, so that the call never reached a
+ * runtime: refused, out of reach, or not made in time (postJson's own). Node names them for the `connect` call.
+ */
+const CONNECT_FAILURES = new Set(['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'EHOSTDOWN', 'ETIMEDOUT']);
 /** What a call asks of both runtimes, as Lambda's LogType and ClientContext, and the log they give back (since their protocol 3). */
 const LOG_TYPE_HEADER = 'x-ff-log-type';
 const CLIENT_CONTEXT_HEADER = 'x-ff-client-context';
@@ -263,6 +266,8 @@ export interface DriverOptions {
   loadCheckIntervalMs?: number;
   /** How long a call the function never got keeps being tried, from its first refusal (post()). */
   refusedRetryMs?: number;
+  /** How long a direct call waits for its connection to be made before it counts the call as never sent (postJson()). */
+  connectTimeoutMs?: number;
   /**
    * How long a pod told to stop may still answer, from when the backend sees it told: the time it goes on answering,
    * and a second for the kubelet, which runs the pod's stop, to learn of it.
@@ -294,6 +299,7 @@ export class KubernetesOrchestrator implements Orchestrator {
   private readonly pollIntervalMs: number;
   private readonly loadCheckIntervalMs: number;
   private readonly refusedRetryMs: number;
+  private readonly connectTimeoutMs: number;
   private readonly stopAnsweringMs: number;
   private readonly view?: PodWatch;
   private readonly coldStartStages?: (stages: ColdStartStages) => void;
@@ -311,6 +317,7 @@ export class KubernetesOrchestrator implements Orchestrator {
     this.pollIntervalMs = options.pollIntervalMs ?? 1000;
     this.loadCheckIntervalMs = options.loadCheckIntervalMs ?? 3000;
     this.refusedRetryMs = options.refusedRetryMs ?? 5000;
+    this.connectTimeoutMs = options.connectTimeoutMs ?? 1000;
     this.stopAnsweringMs = options.stopAnsweringMs ?? (STOP_DELAY_SECONDS + 1) * 1000;
     this.view = options.view;
     this.coldStartStages = options.coldStartStages;
@@ -1012,13 +1019,16 @@ export class KubernetesOrchestrator implements Orchestrator {
     // Direct: the Service's own address; tried again, on a connection of its own, since one kept alive could lead back to
     // the pod that refused.
     const send = direct
-      ? (again: boolean) => postJson(`http://${name}.${ns}.svc:${RUNTIME_PORT}/invoke`, body, timeoutMs, headers, again)
+      ? (again: boolean) =>
+          postJson(`http://${name}.${ns}.svc:${RUNTIME_PORT}/invoke`, body, { timeoutMs, headers, fresh: again, connectTimeoutMs: this.connectTimeoutMs })
       : () => this.postThroughProxy(paths.serviceProxy(ns, name, 'http', '/invoke'), body, timeoutMs, headers);
     // A call the function never got is tried again, a little later each time, for a few seconds from the first refusal,
     // before it fails. A pod that has just become ready joins the Service's endpoints on each node a moment later, and
     // until then the Service refuses a direct call's connection: the first try again comes soon, as that moment is
-    // short. A pod that stops refuses, saying the call never ran, what still reaches it (both runtimes), while the others
-    // take it.
+    // short. A Service just made isn't known on each node for a moment either, and a connection made then goes out of
+    // the cluster, out of reach or never made: the node keeps routing it as it routed its first packet, so it is tried
+    // again on a connection of its own. A pod that stops refuses, saying the call never ran, what still reaches it (both
+    // runtimes), while the others take it.
     let deadline: number | undefined;
     for (let wait = FIRST_RETRY_MS; ; wait = Math.min(2 * wait, 1000)) {
       let res: KubeResponse | undefined;
@@ -1031,7 +1041,7 @@ export class KubernetesOrchestrator implements Orchestrator {
       }
       const refused = res
         ? (res.status === 503 && res.headers[NOT_RUN_HEADER] !== undefined) || (!direct && proxyReachedNoPod(res))
-        : direct && (failure as NodeJS.ErrnoException).code === 'ECONNREFUSED';
+        : direct && neverConnected(failure);
       deadline ??= Date.now() + this.refusedRetryMs;
       if (!refused || Date.now() + wait > deadline) {
         if (res) return res;
@@ -1048,8 +1058,9 @@ export class KubernetesOrchestrator implements Orchestrator {
    * 50 ms, for the start-up limit at most. The call's own limits count from the deadline, so that the whole wait is no
    * longer than before. Undefined when the call never reached a runtime, which leaves it to the wait for a ready
    * instance: the early call turned off, the view not current, an instance ready, the pods on protocol 3, no address
-   * within the time; the pod gone or told to stop, or out of reach; still refused at the limit; or refused unrun, as
-   * its runtime stops. A connection broken once the call was sent fails the call, as a ready pod's does: it may have run.
+   * within the time; the pod gone or told to stop, or out of reach, or no connection to it made in time; still refused
+   * at the limit; or refused unrun, as its runtime stops. A connection broken once the call was sent fails the call, as
+   * a ready pod's does: it may have run.
    */
   private async callAsItStarts(
     fn: FunctionWorkload,
@@ -1091,13 +1102,14 @@ export class KubernetesOrchestrator implements Orchestrator {
       try {
         // Direct, on a connection of its own: the pod's address is its alone, and none is kept for it.
         res = direct
-          ? await postJson(`http://${pod.address}:${RUNTIME_PORT}/invoke`, body, timeoutMs, headers, true)
+          ? await postJson(`http://${pod.address}:${RUNTIME_PORT}/invoke`, body, { timeoutMs, headers, fresh: true, connectTimeoutMs: this.connectTimeoutMs })
           : await this.postThroughProxy(paths.podProxy(ns, pod.name, RUNTIME_PORT, '/invoke'), body, timeoutMs, headers);
       } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
         // A call that may have reached the runtime is not sent again: it may have run.
-        if (!direct || (code !== 'ECONNREFUSED' && !NEVER_CONNECTED.has(code ?? ''))) throw error;
-        if (code !== 'ECONNREFUSED') return undefined;
+        if (!direct || !neverConnected(error)) throw error;
+        // Refused, the runtime not listening yet, it is tried again below; out of reach or not made in time, it goes
+        // through the Service once a pod is ready.
+        if (error.code !== 'ECONNREFUSED') return undefined;
       }
       if (res && !proxyReachedNoPod(res)) {
         return res.headers[NOT_RUN_HEADER] !== undefined || proxyNeverReachedPod(res) ? undefined : { res, sentAt };
@@ -1291,15 +1303,30 @@ function measure(header: string | string[] | undefined): number | undefined {
   return Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
-/** Direct (in-cluster) call to a function Service: on a connection kept alive, or on one of its own (`fresh`). */
-function postJson(url: string, body: string, timeoutMs: number, headers: Record<string, string>, fresh: boolean): Promise<KubeResponse> {
+/** How a direct call is sent: its limits, its headers, and whether on a connection of its own rather than one kept alive. */
+interface DirectCall {
+  /** How long it waits for the answer, from when its connection is made. */
+  timeoutMs: number;
+  /** How long it waits for its connection to be made. */
+  connectTimeoutMs: number;
+  headers: Record<string, string>;
+  fresh: boolean;
+}
+
+/**
+ * Direct (in-cluster) call to a function's Service or pod. A connection not made within `connectTimeoutMs` fails the call
+ * with the error Node gives a connection the system gave up on, ETIMEDOUT, the call never sent: inside the cluster one
+ * is made within milliseconds, and some never are, as one made before its node knew of a Service just made. Without it a
+ * connection's time would count only once made, and one never made would wait for the system to give up, two minutes on.
+ */
+function postJson(url: string, body: string, call: DirectCall): Promise<KubeResponse> {
   return new Promise((resolve, reject) => {
     const req = http.request(
       url,
       {
         method: 'POST',
-        agent: fresh ? false : functionConnections,
-        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...headers },
+        agent: call.fresh ? false : functionConnections,
+        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...call.headers },
       },
       (res) => {
         const chunks: Buffer[] = [];
@@ -1310,8 +1337,26 @@ function postJson(url: string, body: string, timeoutMs: number, headers: Record<
         res.on('error', reject);
       },
     );
-    req.setTimeout(timeoutMs, () => req.destroy(noResponseWithin(timeoutMs)));
+    req.once('socket', (socket) => {
+      // A connection kept alive is made already.
+      if (!socket.connecting) return;
+      const timer = setTimeout(() => req.destroy(noConnectionWithin(url, call.connectTimeoutMs)), call.connectTimeoutMs);
+      const made = () => clearTimeout(timer);
+      socket.once('connect', made).once('close', made);
+    });
+    req.setTimeout(call.timeoutMs, () => req.destroy(noResponseWithin(call.timeoutMs)));
     req.on('error', reject);
     req.end(body);
   });
+}
+
+/** The error of a direct call whose connection wasn't made in time, named as Node names a connection the system gave up on. */
+function noConnectionWithin(url: string, timeoutMs: number): NodeJS.ErrnoException {
+  return Object.assign(new Error(`connect ETIMEDOUT ${new URL(url).host}: no connection within ${timeoutMs} ms`), { code: 'ETIMEDOUT', syscall: 'connect' });
+}
+
+/** Whether a direct call failed before its connection was made: the call never reached a runtime, and may be sent again. */
+function neverConnected(error: unknown): error is NodeJS.ErrnoException {
+  const { code, syscall } = error as NodeJS.ErrnoException;
+  return syscall === 'connect' && CONNECT_FAILURES.has(code ?? '');
 }

@@ -17,7 +17,7 @@ import {
 } from '../orchestrator.errors';
 import { ColdStartStages } from './cold-start-stages';
 import { KubeApi, KubeApiError, KubeRequestTimeoutError, KubeResponse, RequestOptions } from './kube-client';
-import { KubernetesOrchestrator, isRolledOut, loadErrorIn } from './kubernetes.orchestrator';
+import { DriverOptions, KubernetesOrchestrator, isRolledOut, loadErrorIn } from './kubernetes.orchestrator';
 import { KubernetesSettings } from './kubernetes.settings';
 import { StoredLine, decodeCursor, pageQuery, tailQuery } from './log-store';
 import { FunctionPod, PodWatch } from './pod-view';
@@ -1172,8 +1172,12 @@ describe('KubernetesOrchestrator', () => {
   describe('invoke', () => {
     /** A direct call's address: the function's Service. */
     const serviceUrl = `http://${name}.${ns}.svc:${RUNTIME_PORT}/invoke`;
-    /** An orchestrator that calls functions' Services directly, as production does, trying a refused call again for `refusedRetryMs`. */
-    const directly = (refusedRetryMs = 5000) => new KubernetesOrchestrator(settings({ invokeMode: 'direct' }), api, { pollIntervalMs: 5, refusedRetryMs });
+    /**
+     * An orchestrator that calls functions' Services directly, as production does, trying a refused call again for
+     * `refusedRetryMs`, and waiting `connectTimeoutMs` for a connection.
+     */
+    const directly = (refusedRetryMs = 5000, connectTimeoutMs = 1000) =>
+      new KubernetesOrchestrator(settings({ invokeMode: 'direct' }), api, { pollIntervalMs: 5, refusedRetryMs, connectTimeoutMs });
 
     /** A local server standing in for a function's pod: `answer` gets each request once its body is read. */
     const podAnswering = async (answer: (req: http.IncomingMessage, res: http.ServerResponse, body: string) => void) => {
@@ -1195,13 +1199,32 @@ describe('KubernetesOrchestrator', () => {
       return port;
     };
 
-    /** Sends direct calls, which name the function's Service, to a local port instead, which `portFor` picks for each attempt (1, 2…). */
-    const sendDirectCallsTo = (portFor: (attempt: number) => number) => {
+    /**
+     * A connection, in place of a pod's port, that is never made, as one whose first packet left before its node knew of
+     * a Service just made, or that is out of reach, as Node says such a packet answered by a router.
+     */
+    type Unmade = 'never made' | 'out of reach';
+    /** A lookup that never answers, so that its connection is never made; and one that answers as Node does a connection out of reach. */
+    const unmade: Record<Unmade, http.RequestOptions['lookup']> = {
+      'never made': () => undefined,
+      'out of reach': (_host, _options, callback) =>
+        callback(Object.assign(new Error('connect EHOSTUNREACH 10.43.55.91:8080'), { code: 'EHOSTUNREACH', syscall: 'connect' }), ''),
+    };
+
+    /**
+     * Sends direct calls, which name the function's Service or pod, to a local port instead, or to a connection that is
+     * never made, which `targetFor` picks for each attempt (1, 2…).
+     */
+    const sendDirectCallsTo = (targetFor: (attempt: number) => number | Unmade) => {
       const send = http.request;
       const urls: string[] = [];
       const spy = jest.spyOn(http, 'request').mockImplementation((url: string, options: http.RequestOptions, callback: () => void) => {
         urls.push(url);
-        return send(`http://127.0.0.1:${portFor(urls.length)}${new URL(url).pathname}`, options, callback);
+        const target = targetFor(urls.length);
+        const { pathname } = new URL(url);
+        return typeof target === 'number'
+          ? send(`http://127.0.0.1:${target}${pathname}`, options, callback)
+          : send(`http://unmade.test:${RUNTIME_PORT}${pathname}`, { ...options, lookup: unmade[target] }, callback);
       });
       return { urls, restore: () => spy.mockRestore() };
     };
@@ -1235,8 +1258,13 @@ describe('KubernetesOrchestrator', () => {
         ...over,
       });
       /** A driver whose wait for an instance leaves room for the start-up limit, 10 s, which the runtime may hold the call for. */
-      const early = (over: Partial<KubernetesSettings> = {}) =>
-        new KubernetesOrchestrator(settings({ readyTimeoutSeconds: 30, ...over }), api, { pollIntervalMs: 5, view, coldStartStages: (stages) => told.push(stages) });
+      const early = (over: Partial<KubernetesSettings> = {}, options: DriverOptions = {}) =>
+        new KubernetesOrchestrator(settings({ readyTimeoutSeconds: 30, ...over }), api, {
+          pollIntervalMs: 5,
+          view,
+          coldStartStages: (stages) => told.push(stages),
+          ...options,
+        });
       /** The API server's answer, through a pod's proxy, while the pod's runtime doesn't listen yet. */
       const refusedByPod: KubeResponse = {
         status: 503,
@@ -1458,6 +1486,21 @@ describe('KubernetesOrchestrator', () => {
 
           expect(result.output).toBe('answered');
           expect(calls.urls).toEqual([`http://10.42.0.9:${RUNTIME_PORT}/invoke`, `http://10.42.0.9:${RUNTIME_PORT}/invoke`]);
+        } finally {
+          calls.restore();
+          await pod.close();
+        }
+      });
+
+      it("leaves a call whose connection to the pod isn't made in time to the wait for a ready instance, then sends it through the Service", async () => {
+        view.change([starting()]);
+        const pod = await podAnswering((_req, res) => answered(res));
+        const calls = sendDirectCallsTo((attempt) => (attempt === 1 ? 'never made' : pod.port));
+        try {
+          const result = await early({ invokeMode: 'direct' }, { connectTimeoutMs: 100 }).invoke(fn, {});
+
+          expect(result.output).toBe('answered');
+          expect(calls.urls).toEqual([`http://10.42.0.9:${RUNTIME_PORT}/invoke`, serviceUrl]);
         } finally {
           calls.restore();
           await pod.close();
@@ -1788,6 +1831,49 @@ describe('KubernetesOrchestrator', () => {
           expect([calls.urls.length >= 5 && calls.urls.length <= 6, Date.now() - started < 1000]).toEqual([true, true]);
         } finally {
           calls.restore();
+        }
+      });
+
+      it("tries again, on a connection of its own, a direct call whose connection was never made or was out of reach, as for a moment after the function's Service was made, until its node knows of it", async () => {
+        const connections: Array<string | undefined> = [];
+        const pod = await podAnswering((req, res) => {
+          connections.push(req.headers.connection);
+          answered(res);
+        });
+        const calls = sendDirectCallsTo((attempt) => (attempt === 1 ? 'never made' : attempt === 2 ? 'out of reach' : pod.port));
+        try {
+          api.objects.set(deploymentPath, rolledOut(1));
+          const started = Date.now();
+
+          const result = await directly(5000, 100).invoke(fn, {}, { requestId: 'inv-8' });
+
+          expect(result.output).toBe('answered');
+          expect(calls.urls).toEqual(Array(3).fill(serviceUrl));
+          // The first waited the 100 ms given for its connection; the third came on a connection of its own.
+          expect(Date.now() - started).toBeGreaterThanOrEqual(100);
+          expect(connections).toEqual(['close']);
+        } finally {
+          calls.restore();
+          await pod.close();
+        }
+      });
+
+      it("sends once a call whose answer takes longer than its connection's limit: the limit ends as the connection is made", async () => {
+        let attempts = 0;
+        const pod = await podAnswering((_req, res) => {
+          attempts += 1;
+          setTimeout(() => answered(res), 200);
+        });
+        const calls = sendDirectCallsTo(() => pod.port);
+        try {
+          api.objects.set(deploymentPath, rolledOut(1));
+
+          const result = await directly(5000, 50).invoke(fn, {}, { requestId: 'inv-9' });
+
+          expect([result.output, attempts]).toEqual(['answered', 1]);
+        } finally {
+          calls.restore();
+          await pod.close();
         }
       });
 
