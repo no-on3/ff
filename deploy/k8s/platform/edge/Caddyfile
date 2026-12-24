@@ -38,9 +38,23 @@
 }
 
 # Plain HTTP: to HTTPS, on its standard port, a 308 keeping the method and the body. Let's Encrypt's checks on
-# port 80 are answered before this.
+# port 80 are answered before this. One question is answered here too: a proxy in front that terminates the
+# internet's TLS itself (deploy/dev-server) asks, before it gets a certificate for a customer's own domain, what the
+# edge asks before its own, and Caddy asks it over plain HTTP, following no redirect. Passed on to the backend as
+# the edge's own question, from the addresses FF_EDGE_TRUSTED_PROXIES names alone: from nobody in production.
 http:// {
-	redir https://{host}{uri} 308
+	@proxy_asks {
+		path /tls/allowed
+		remote_ip {$FF_EDGE_TRUSTED_PROXIES}
+	}
+	handle @proxy_asks {
+		reverse_proxy ff-backend.ff-system.svc.cluster.local:3001 {
+			header_up Host {upstream_hostport}
+		}
+	}
+	handle {
+		redir https://{host}{uri} 308
+	}
 }
 
 (common) {

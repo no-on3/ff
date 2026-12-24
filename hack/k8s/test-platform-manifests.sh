@@ -20,7 +20,8 @@
 #     functions alone, functions' address for it ff-storage's, its host sent there;
 #   - the edge's Caddyfile, with its settings, valid for Caddy, in the edge's image, both ways to function URLs' and
 #     buckets' certificates; behind a proxy, its allowlist believing X-Forwarded-For from FF_EDGE_TRUSTED_PROXIES
-#     alone, the edge run and asked on a Docker network of its own;
+#     alone, and that proxy's question before a certificate passed on to the backend, nobody else's, the edge run
+#     and asked on a Docker network of its own;
 #   - the code registry: Zot's settings valid for its pinned image, where its volume and its users' Secret are
 #     mounted, its fixed address and port the backend's settings name, and the backend alone reaching it;
 #   - all of it valid for the dev cluster's API, no field unknown (a server dry run, which writes nothing).
@@ -31,7 +32,7 @@ source "$FF_REPO_ROOT/hack/lib/checks.sh"
 platform="$FF_REPO_ROOT/deploy/k8s/platform"
 work="$(mktemp -d)"
 edge_test="ff-edge-proxies-$$" # the edge behind a proxy: a container and its network, both by this name
-on_exit 'rm -rf "$work"; docker rm -f "$edge_test" >/dev/null 2>&1 || true; docker network rm "$edge_test" >/dev/null 2>&1 || true'
+on_exit 'rm -rf "$work"; docker rm -f "$edge_test" "$edge_test-backend" >/dev/null 2>&1 || true; docker network rm "$edge_test" >/dev/null 2>&1 || true'
 # The platform, and the mirror to the second site (deploy/k8s/backup), which runs beside it.
 { kubectl kustomize "$platform"; echo ---; kubectl kustomize "$FF_REPO_ROOT/deploy/k8s/backup"; } >"$work/platform.yaml"
 
@@ -209,9 +210,10 @@ edge = len(reaching) == 1 and all(peer.get('podSelector', {}).get('matchLabels',
 print(service['port'], container['name'], 'edge-only' if edge else 'open')
 PY
 )"
-check "the edge sends them there, function URLs' hosts and customers' own domains, and asks there before a certificate on demand" \
-  "ask http://ff-backend.ff-system.svc.cluster.local:$url_port/tls/allowed 2" \
-  "$(grep -oE 'ask http://[^ ]+' "$platform/edge/Caddyfile") $(grep -c "reverse_proxy ff-backend.ff-system.svc.cluster.local:$url_port$" "$platform/edge/Caddyfile")"
+check "the edge sends them there, function URLs' hosts and customers' own domains, asks there before a certificate on demand, and passes on there the same question of a proxy in front" \
+  "ask http://ff-backend.ff-system.svc.cluster.local:$url_port/tls/allowed 2 1" \
+  "$(grep -oE 'ask http://[^ ]+' "$platform/edge/Caddyfile") $(grep -c "reverse_proxy ff-backend.ff-system.svc.cluster.local:$url_port$" "$platform/edge/Caddyfile") $(
+    grep -c "reverse_proxy ff-backend.ff-system.svc.cluster.local:$url_port {$" "$platform/edge/Caddyfile")"
 
 section "buckets' S3 front door"
 # The edge serves the backend's S3 endpoint and each bucket's host under it, on the backend's port for them, which
@@ -348,13 +350,31 @@ edge_trusting() { # <proxies>: the edge started anew, trusting them, 198.51.100.
     -v "$platform/edge/Caddyfile:/etc/caddy/Caddyfile:ro" ff-edge:test >/dev/null
   for _ in $(seq 1 30); do [ -n "$(admin_status)" ] && return; sleep 1; done
 }
+# Such a proxy terminates the internet's TLS itself, and asks the edge, over plain HTTP, what the edge asks the
+# backend before a certificate on demand: whether a host is a customer's own domain, proved. The backend here is a
+# stand-in at its name on the network, which says yes for one domain, and at which host it was asked.
+printf '%s\n' '{' '	admin off' '	auto_https off' '}' ':3001 {' '	header Asked-At {hostport}' '	@proved query domain=shop.example.tn' \
+  '	respond @proved 200' '	respond 404' '}' >"$work/backend.caddy"
+docker run -d --name "$edge_test-backend" --network "$edge_test" --network-alias ff-backend.ff-system.svc.cluster.local --read-only \
+  --tmpfs /tmp --tmpfs /data --cap-drop ALL --security-opt no-new-privileges -v "$work/backend.caddy:/etc/caddy/Caddyfile:ro" ff-edge:test >/dev/null
+proxy_asks() { # <domain>: the answer's status and, of a yes, the host the backend was asked at, from another container on the network
+  docker run --rm --network "$edge_test" ff-edge:test sh -c \
+    "wget -q -S -O /dev/null 'http://admin.example.tn:8080/tls/allowed?domain=$1' 2>&1 || true" | tr -d '\r' |
+    awk '/^ *HTTP\// && !status {status = $2} tolower($1) == "asked-at:" {at = " " $2} END {print status at}'
+}
 edge_trusting ""
 untrusted="$(admin_status 198.51.100.7)"
+unasked="$(proxy_asks shop.example.tn)"
 edge_trusting "$subnet"
 check "behind a proxy, the allowlist believes X-Forwarded-For from FF_EDGE_TRUSTED_PROXIES alone, its last address but theirs" \
   "403 502 403 403 403" \
   "$untrusted $(admin_status 198.51.100.7) $(admin_status 203.0.113.9) $(admin_status) $(admin_status '198.51.100.7, 203.0.113.9')"
-docker rm -f "$edge_test" >/dev/null
+check "that proxy's question before a certificate gets the backend's answer: yes for a domain proved, asked at the backend's own name, no for another" \
+  "200 ff-backend.ff-system.svc.cluster.local:3001, 404" \
+  "$(proxy_asks shop.example.tn), $(proxy_asks blog.example.tn)"
+check "from an address that is no proxy of the edge's, as every address is in production, the question is sent to HTTPS as any plain request is, the backend not asked" \
+  "308" "$unasked"
+docker rm -f "$edge_test" "$edge_test-backend" >/dev/null
 
 section "the code registry"
 # Zot's own check of its settings, in the image the Deployment pins, its storage and its users' file where the
