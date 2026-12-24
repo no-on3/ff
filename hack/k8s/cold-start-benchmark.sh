@@ -6,6 +6,9 @@
 # namespace of their own, deleted at the end; its tables go to hack/.cold-start, or --out.
 #   hack/k8s/cold-start-benchmark.sh [--case inline-ts,inline-python|all] [--memory 128,512,1024]
 #     [--sandbox gvisor,none] [--target latest,version] [--calls 5] [--at-once 1] [--out <folder>]
+#     [--start-cpu 0,1000]
+# Each pod starts at a whole CPU and is lowered to its size's once its code has loaded, as the backend's: --start-cpu 0
+# makes them at their size's CPU throughout, as before.
 # The cases: inline-ts and inline-python, as the console makes a function; zip-js, zip-js-s3 (the AWS SDK's S3
 # client) and zip-python-boto3, as ff package makes a zip. The dev node's memory (FF_NODE_MEMORY) may not hold the
 # larger sizes several at once.

@@ -17,15 +17,18 @@
  * cluster and the registry up; K8S_RUNTIME_IMAGE_NODEJS and K8S_RUNTIME_IMAGE_PYTHON measure other images.
  *   hack/k8s/cold-start-benchmark.sh [--case inline-ts,inline-python|all] [--memory 128,512,1024]
  *     [--sandbox gvisor,none] [--target latest,version] [--calls 5] [--at-once 1] [--out hack/.cold-start]
- *     [--cpu 100m,250m,500m,1,2] [--view on|off] [--early-call on|off]
+ *     [--start-cpu 0,1000] [--cpu 100m,250m,500m,1,2] [--view on|off] [--early-call on|off]
+ * --start-cpu starts each pod at that CPU, in millicores, and lowers it in place to its size's once its code has loaded
+ * or 10 s after its container started, as the backend does (K8S_START_CPU_MILLICORES): 1000 by default, as the
+ * backend's; 0 makes each pod at its size's CPU throughout, as before; each value a cell of its own.
  * --cpu sets $LATEST's pods to each CPU given, its request and its limit, in place of its size's share, for the curve of
- * a start's time by CPU; the size's memory stays.
+ * a start's time by CPU; the size's memory stays, and its cells start at that CPU, not --start-cpu's.
  * --package <zip>:<nodejs|python>:<handler>[,...] times a zip of your own, a case named after its file; alone unless
  * --case is given too.
  * The driver's waits follow a view of the pods, as the backend's do; --view off times them as they were before it, a
  * read of the Deployment each second. A cold start's call goes to its pod as soon as the view shows the pod's address
  * and its runtime holds a call for its load (protocol 4), as the backend's does; --early-call off sends it once a pod is
- * ready, as before.
+ * ready, as before. The CPU a pod starts with is lowered as the view tells of the pod: with --view off, none is boosted.
  * With --api, through an FF's API instead (scripts/cold-start-api.ts): one inline case at 128 MB, its calls' whole wait.
  *   hack/k8s/cold-start-benchmark.sh --api https://api.example --key-file <file> [--case inline-ts] [--calls 20]
  *     [--idle-wait 150]
@@ -48,6 +51,7 @@ import { KubeApi, KubeClient, KubeResponse, RequestOptions, paths } from '../src
 import { KubernetesOrchestrator } from '../src/orchestrator/kubernetes/kubernetes.orchestrator';
 import { KubernetesSettings } from '../src/orchestrator/kubernetes/kubernetes.settings';
 import { PodView, PodWatch } from '../src/orchestrator/kubernetes/pod-view';
+import { StartCpu } from '../src/orchestrator/kubernetes/start-cpu';
 import { LABELS, accountNamespace, isVersionLabelled, workloadResourceName } from '../src/orchestrator/kubernetes/naming';
 
 const REPO = path.resolve(__dirname, '../..');
@@ -83,6 +87,8 @@ interface Case {
   zip?: string;
 }
 const TARGETS = ['latest', 'version'] as const;
+/** How long after its container started a pod still loading keeps the CPU it started with: the backend's default. */
+const START_CPU_SECONDS = 10;
 type Target = (typeof TARGETS)[number];
 
 interface Options {
@@ -92,6 +98,8 @@ interface Options {
   memories: number[];
   /** CPUs to set the pods to, in Kubernetes' quantities; none for the size's own. */
   cpus: string[];
+  /** The CPUs pods start with, in millicores, lowered to their size's once started; 0 for none. */
+  startCpus: number[];
   /** RuntimeClass names; '' for none. */
   sandboxes: string[];
   targets: Target[];
@@ -116,6 +124,7 @@ function parseArgs(args: string[]): Options {
     ownPackages: [],
     memories: [128],
     cpus: [],
+    startCpus: [1000],
     sandboxes: ['gvisor'],
     targets: ['latest'],
     calls: 5,
@@ -150,6 +159,9 @@ function parseArgs(args: string[]): Options {
     } else if (name === '--cpu') {
       options.cpus = list(value);
       if (options.cpus.length === 0 || !options.cpus.every((cpu) => /^(\d+m|\d+(\.\d+)?)$/.test(cpu))) throw bad(name, value);
+    } else if (name === '--start-cpu') {
+      options.startCpus = list(value).map(Number);
+      if (options.startCpus.length === 0 || !options.startCpus.every((m) => Number.isInteger(m) && m >= 0 && m <= 4000)) throw bad(name, value);
     } else if (name === '--sandbox') {
       options.sandboxes = list(value).map((item) => (item === 'none' ? '' : item));
       if (options.sandboxes.length === 0) throw bad(name, value);
@@ -170,6 +182,8 @@ function parseArgs(args: string[]): Options {
     else throw bad(name, value);
   }
   if (options.ownPackages.length > 0 && !casesGiven) options.cases = [];
+  // The boost ends as the view tells of each pod: without it, a pod would keep the CPU it started with.
+  if (!options.view) options.startCpus = [0];
   if (options.cpus.length > 0 && options.targets.includes('version')) {
     throw new Error("--cpu sets $LATEST's pods: a version's are made again at each of its first calls");
   }
@@ -251,6 +265,7 @@ interface Call {
   sandbox: string;
   target: Target;
   cpu?: string;
+  startCpu: number;
   call: number;
   stages: ColdStartStages;
   waitedMs: number;
@@ -342,13 +357,19 @@ interface Cell {
   memory: number;
   /** The CPU its pods were set to, else its size's own. */
   cpu?: string;
+  /** The CPU, in millicores, its pods start with, lowered to their size's once started; 0 for none. */
+  startCpu: number;
   sandbox: string;
   target: Target;
 }
 
 async function measure(cell: Cell, spec: Case, options: Options, settings: KubernetesSettings, client: KubeClient, accountId: string, codeImage: string, view?: PodWatch): Promise<Call[]> {
   const api = new NotingApi(client);
-  const orchestrator = new KubernetesOrchestrator({ ...settings, runtimeClass: cell.sandbox }, api, { view });
+  const orchestrator = new KubernetesOrchestrator(
+    { ...settings, runtimeClass: cell.sandbox, startCpu: { millicores: cell.startCpu, seconds: START_CPU_SECONDS } },
+    api,
+    { view },
+  );
   const ns = accountNamespace(settings.namespacePrefix, accountId);
   const tenant: TenantLimits = { quota: { pods: 10, cpu: '8', memory: '8Gi' }, internetEgress: false };
   const latest: FunctionWorkload[] = Array.from({ length: options.atOnce }, (_, i) => ({
@@ -442,7 +463,7 @@ function row(call: Call): string {
 }
 
 function cellTitle(cell: Cell): string {
-  return `${cell.case}, ${cell.memory} MB${cell.cpu ? ` at ${cell.cpu} CPU` : ''}, ${cell.sandbox ? `RuntimeClass ${cell.sandbox}` : 'no sandbox'}, ${cell.target === 'latest' ? '$LATEST from zero' : "a version's first call"}`;
+  return `${cell.case}, ${cell.memory} MB${cell.cpu ? ` at ${cell.cpu} CPU` : ''}${cell.startCpu ? `, starting at ${cell.startCpu}m CPU` : ''}, ${cell.sandbox ? `RuntimeClass ${cell.sandbox}` : 'no sandbox'}, ${cell.target === 'latest' ? '$LATEST from zero' : "a version's first call"}`;
 }
 
 function summaries(calls: Call[]): Record<(typeof COLUMNS)[number], Summary> {
@@ -534,9 +555,8 @@ async function main(): Promise<void> {
     runtimeClass: '',
     readyTimeoutSeconds: 120,
     earlyCall: options.earlyCall,
-    // Each pod at its size's CPU: the driver alone lowers no pod's CPU once its code has loaded, the backend does
-    // (StartCpu), and --api measures it.
-    startCpu: { millicores: 0, seconds: 10 },
+    // Each cell's own, as it says.
+    startCpu: { millicores: 0, seconds: START_CPU_SECONDS },
     egressInternet: false,
     ingressAllowCidrs: [],
     logStoreDeleteKeyFile: '/nonexistent',
@@ -569,6 +589,8 @@ async function main(): Promise<void> {
   const markdown: string[] = [`# Cold starts, ${meta.date}`, '', `Commit ${meta.commit}; ${meta.machine}; Kubernetes ${kubernetes}; images ${Object.values(settings.runtimeImages).join(', ')}; ${options.calls} call(s) a cell, ${options.atOnce} at once; the driver's waits ${meta.waits}. ${meta.precision}.`, ''];
   // On the plain client: the view's reads are not the driver's writes, which the stages note.
   const view = options.view ? new PodView(client, settings.namespacePrefix) : undefined;
+  // The boost's end, as the backend runs it: told of each pod by the view, from its first list.
+  const startCpu = view ? new StartCpu(client, view, START_CPU_SECONDS) : undefined;
   try {
     if (view) await watching(view);
     for (const spec of cases) {
@@ -578,19 +600,22 @@ async function main(): Promise<void> {
         for (const sandbox of options.sandboxes) {
           for (const target of options.targets) {
             for (const cpu of options.cpus.length > 0 ? options.cpus : [undefined]) {
-              const cell: Cell = { case: name, memory, sandbox, target, ...(cpu ? { cpu } : {}) };
-              console.log(`\n${cellTitle(cell)}\n${HEADER.join('\n')}`);
-              const calls = await measure(cell, spec, options, settings, client, accountId, codeImage, view);
-              all.push(...calls);
-              const summary = summaryRows(summaries(calls));
-              console.log(summary.join('\n'));
-              markdown.push(`## ${cellTitle(cell)}`, '', ...HEADER, ...calls.map(row), ...summary, '');
+              for (const startsWith of cpu ? [0] : options.startCpus) {
+                const cell: Cell = { case: name, memory, sandbox, target, ...(cpu ? { cpu } : {}), startCpu: startsWith };
+                console.log(`\n${cellTitle(cell)}\n${HEADER.join('\n')}`);
+                const calls = await measure(cell, spec, options, settings, client, accountId, codeImage, view);
+                all.push(...calls);
+                const summary = summaryRows(summaries(calls));
+                console.log(summary.join('\n'));
+                markdown.push(`## ${cellTitle(cell)}`, '', ...HEADER, ...calls.map(row), ...summary, '');
+              }
             }
           }
         }
       }
     }
   } finally {
+    startCpu?.onModuleDestroy();
     await view?.stop();
     await client.delete(paths.namespace(ns)).catch(() => undefined);
     if (all.length > 0) write(options.out, meta.date, { meta, calls: all }, markdown);
