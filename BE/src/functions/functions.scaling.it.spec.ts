@@ -1,5 +1,5 @@
 /**
- * L3: the beta's scaling model (client-readiness plan, P-06 and D14) on the
+ * L3: the beta's scaling model, instances on calls in flight, on the
  * live dev cluster: FunctionsService and MetricsService with the real
  * Kubernetes driver and the least-privilege ff-controller token. Records live
  * in memory: what is under test is how calls in flight drive Kubernetes.
@@ -7,13 +7,12 @@
  */
 import { ConfigService } from '@nestjs/config';
 import { randomInt } from 'node:crypto';
-import * as path from 'node:path';
 import { Account, AccountStatus } from '../accounts/entities/account.entity';
 import { MetricsService } from '../metrics/metrics.service';
-import { KubeClient, paths } from '../orchestrator/kubernetes/kube-client';
+import { paths } from '../orchestrator/kubernetes/kube-client';
 import { KubernetesOrchestrator } from '../orchestrator/kubernetes/kubernetes.orchestrator';
 import { accountNamespace } from '../orchestrator/kubernetes/naming';
-import { settings } from '../orchestrator/kubernetes/test-fixtures';
+import { devCluster } from '../orchestrator/kubernetes/test-fixtures';
 import { Function, FunctionStatus, Runtime } from './entities/function.entity';
 import { FunctionsService } from './functions.service';
 import { recordingAudit } from '../audit/test-fixtures';
@@ -22,7 +21,6 @@ import { onePlan } from '../plans/test-fixtures';
 import { clusterImages, eventually, FUNCTION_DEFAULTS, memoryEnvironments, MemoryRepository, noFunctionKeys } from './test-fixtures';
 
 const run = process.env.K8S_IT === '1' ? describe : describe.skip;
-const kubeDir = path.resolve(__dirname, '../../../hack/.kube');
 
 // Sleeps, then says which instance served the call.
 const sleeper = `
@@ -32,23 +30,15 @@ export async function handler(event: { ms?: number }) {
   return { pod: os.hostname() };
 }`;
 
-run('scaling on concurrency against the dev cluster (L3, P-06)', () => {
+run('scaling on concurrency against the dev cluster (L3)', () => {
   jest.setTimeout(300_000);
 
-  const s = settings({
-    apiUrl: process.env.K8S_API_URL ?? 'https://127.0.0.1:6550',
-    tokenFile: process.env.K8S_TOKEN_FILE ?? path.join(kubeDir, 'ff-controller.token'),
-    caFile: process.env.K8S_CA_FILE ?? path.join(kubeDir, 'ca.crt'),
-    invokeMode: 'proxy',
-    readyTimeoutSeconds: 90,
-    ingressAllowCidrs: (process.env.K8S_INGRESS_ALLOW_CIDRS ?? '').split(',').filter(Boolean),
-  });
-  const client = new KubeClient({ server: s.apiUrl, tokenFile: s.tokenFile, caFile: s.caFile });
+  const { settings: s, client } = devCluster();
   const orchestrator = new KubernetesOrchestrator(s, client);
   const account = String(randomInt(1e12)).padStart(12, '0');
   const ns = accountNamespace(s.namespacePrefix, account);
   // Their account is active, as the database's relation would load it: the minute's tick scales only an active
-  // account's functions (P-71), so without it the function never steps down.
+  // account's functions, so without it the function never steps down.
   const functions = new MemoryRepository<Function>({
     ...FUNCTION_DEFAULTS,
     account: { id: account, status: AccountStatus.ACTIVE } as Account,
@@ -65,7 +55,7 @@ run('scaling on concurrency against the dev cluster (L3, P-06)', () => {
     onePlan(),
     recordingAudit().audit,
     recordingUsage().usage,
-    { admit: async () => undefined } as never, // D9's balance check (P-33): every call admitted
+    { admit: async () => undefined } as never, // the account's balance checked before a call: every call admitted
     memoryEnvironments(),
     ...clusterImages(),
     noFunctionKeys(),

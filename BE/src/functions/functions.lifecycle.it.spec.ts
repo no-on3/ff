@@ -1,5 +1,5 @@
 /**
- * L3: the function lifecycle (client-readiness plan, P-03 and P-08) on the live dev
+ * L3: the function lifecycle, from its create to its calls and their records, on the live dev
  * cluster: FunctionsService with the real Kubernetes driver and the
  * least-privilege ff-controller token. Records live in memory: what is under
  * test is how the service drives Kubernetes, and the database is not.
@@ -7,11 +7,10 @@
  */
 import { BadRequestException } from '@nestjs/common';
 import { randomInt } from 'node:crypto';
-import * as path from 'node:path';
-import { KubeClient, paths } from '../orchestrator/kubernetes/kube-client';
+import { paths } from '../orchestrator/kubernetes/kube-client';
 import { KubernetesOrchestrator } from '../orchestrator/kubernetes/kubernetes.orchestrator';
 import { LABELS, functionResourceName, accountNamespace } from '../orchestrator/kubernetes/naming';
-import { settings } from '../orchestrator/kubernetes/test-fixtures';
+import { devCluster } from '../orchestrator/kubernetes/test-fixtures';
 import { FunctionInvocation, InvocationStatus } from './entities/function-invocation.entity';
 import { FunctionStatus, Function, Runtime } from './entities/function.entity';
 import { FunctionsService } from './functions.service';
@@ -21,7 +20,6 @@ import { onePlan } from '../plans/test-fixtures';
 import { clusterImages, eventually, FUNCTION_DEFAULTS, memoryEnvironments, MemoryRepository, noFunctionKeys } from './test-fixtures';
 
 const run = process.env.K8S_IT === '1' ? describe : describe.skip;
-const kubeDir = path.resolve(__dirname, '../../../hack/.kube');
 const READY_TIMEOUT_SECONDS = 30;
 
 const greeter = (version: string) => `
@@ -31,18 +29,10 @@ export async function handler(event: { name?: string }) {
 // Loads, then throws: the pod runs but never becomes ready.
 const broken = 'throw new Error("boom at init");';
 
-run('function lifecycle against the dev cluster (L3, P-03)', () => {
+run('function lifecycle against the dev cluster (L3)', () => {
   jest.setTimeout(240_000);
 
-  const s = settings({
-    apiUrl: process.env.K8S_API_URL ?? 'https://127.0.0.1:6550',
-    tokenFile: process.env.K8S_TOKEN_FILE ?? path.join(kubeDir, 'ff-controller.token'),
-    caFile: process.env.K8S_CA_FILE ?? path.join(kubeDir, 'ca.crt'),
-    invokeMode: 'proxy',
-    readyTimeoutSeconds: 90,
-    ingressAllowCidrs: (process.env.K8S_INGRESS_ALLOW_CIDRS ?? '').split(',').filter(Boolean),
-  });
-  const client = new KubeClient({ server: s.apiUrl, tokenFile: s.tokenFile, caFile: s.caFile });
+  const { settings: s, client } = devCluster();
   const orchestrator = new KubernetesOrchestrator(s, client);
   const account = String(randomInt(1e12)).padStart(12, '0');
   const ns = accountNamespace(s.namespacePrefix, account);
@@ -63,7 +53,7 @@ run('function lifecycle against the dev cluster (L3, P-03)', () => {
     onePlan(),
     recordingAudit().audit,
     usage.usage,
-    { admit: async () => undefined } as never, // D9's balance check (P-33): every call admitted
+    { admit: async () => undefined } as never, // the account's balance checked before a call: every call admitted
     memoryEnvironments(),
     ...clusterImages(),
     noFunctionKeys(),
@@ -116,7 +106,7 @@ run('function lifecycle against the dev cluster (L3, P-03)', () => {
 
     expect(failure).toBeInstanceOf(BadRequestException);
     const fn = functions.byName('it-broken-create');
-    // The function's own error, from its runtime's log, as its owner sees it (P-10).
+    // The function's own error, from its runtime's log, as its owner sees it.
     expect(fn).toMatchObject({ status: FunctionStatus.ERROR, error: 'The function failed to load: Runtime.ImportModuleError: Error: boom at init' });
     expect(await desiredReplicas(fn)).toBe(0);
     await eventually(async () => (await pods(fn)).length === 0, 90_000);
@@ -157,7 +147,7 @@ run('function lifecycle against the dev cluster (L3, P-03)', () => {
     expect((await service.invoke(account, fn.id, {})).output).toEqual({ version: 'v2', message: 'Hello world' });
   });
 
-  it('records a call the runtime never answers as TIMEOUT through the API server proxy too, as in direct mode (P-08)', async () => {
+  it('records a call the runtime never answers as TIMEOUT through the API server proxy too, as in direct mode', async () => {
     const fn = await service.create(account, spec('it-silent', greeter('v1')));
     // A hung runtime: it answers its probes, but never an invocation.
     const silent = "require('http').createServer((req, res) => { if (req.url !== '/invoke') res.end('ok'); }).listen(8080)";
@@ -174,7 +164,7 @@ run('function lifecycle against the dev cluster (L3, P-03)', () => {
     expect(await invocations.find({ where: { functionId: fn.id } })).toEqual([
       expect.objectContaining({ status: InvocationStatus.TIMEOUT, error: 'Sandbox.Timedout: No response within 8000 ms' }),
     ]);
-    // Without an answer there is no measure from the runtime: billed as a timeout, the function's 3 s (P-20, D7).
+    // Without an answer there is no measure from the runtime: billed as a timeout, the function's 3 s.
     expect(usage.records.filter((record) => record.functionId === fn.id)).toEqual([
       expect.objectContaining({ status: 'timeout', billedMs: 3_000, memoryMb: 128, initMs: null }),
     ]);

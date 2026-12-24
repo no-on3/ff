@@ -1,8 +1,9 @@
 // Shared fixtures for the Kubernetes driver specs (not part of the build output's runtime paths).
+import * as path from 'node:path';
 import { Readable } from 'node:stream';
 import { EventFormat, Runtime } from '../../functions/entities/function.entity';
 import { FunctionWorkload, TenantLimits } from '../orchestrator.types';
-import { KubeApi, KubeResponse } from './kube-client';
+import { KubeApi, KubeClient, KubeResponse } from './kube-client';
 import { KubernetesSettings } from './kubernetes.settings';
 
 export const settings = (overrides: Partial<KubernetesSettings> = {}): KubernetesSettings => ({
@@ -24,6 +25,26 @@ export const settings = (overrides: Partial<KubernetesSettings> = {}): Kubernete
   dataDbCa: '',
   ...overrides,
 });
+
+/** The development cluster's files: its API server's CA and the backend's token, which hack/k8s/env.sh writes. */
+export const DEV_KUBE_DIR = path.resolve(__dirname, '../../../../hack/.kube');
+
+/**
+ * The L3 suites' driver settings against the development cluster (hack/k8s/test-it.sh): its API server, the backend's
+ * least-privilege token, calls through the API server's proxy; and a client of the same.
+ */
+export function devCluster(overrides: Partial<KubernetesSettings> = {}): { settings: KubernetesSettings; client: KubeClient } {
+  const s = settings({
+    apiUrl: process.env.K8S_API_URL ?? 'https://127.0.0.1:6550',
+    tokenFile: process.env.K8S_TOKEN_FILE ?? path.join(DEV_KUBE_DIR, 'ff-controller.token'),
+    caFile: process.env.K8S_CA_FILE ?? path.join(DEV_KUBE_DIR, 'ca.crt'),
+    invokeMode: 'proxy',
+    readyTimeoutSeconds: 90,
+    ingressAllowCidrs: (process.env.K8S_INGRESS_ALLOW_CIDRS ?? '').split(',').filter(Boolean),
+    ...overrides,
+  });
+  return { settings: s, client: new KubeClient({ server: s.apiUrl, tokenFile: s.tokenFile, caFile: s.caFile }) };
+}
 
 /** An account's limits as the beta plan sets them, internet egress off unless given. */
 export const tenant = (quota: Partial<TenantLimits['quota']> = {}, internetEgress = false): TenantLimits => ({

@@ -6,20 +6,19 @@
  */
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
-import * as path from 'node:path';
 import { Runtime } from '../../functions/entities/function.entity';
 import { FunctionLoadError, OrchestratorError } from '../orchestrator.errors';
 import { ColdStartStages } from './cold-start-stages';
-import { KubeClient, paths } from './kube-client';
+import { paths } from './kube-client';
 import { KubernetesOrchestrator } from './kubernetes.orchestrator';
 import { LABELS, functionResourceName, accountNamespace } from './naming';
 import { TENANT_QUOTA_NAME } from './manifests';
 import { PodView } from './pod-view';
 import { FunctionWorkload } from '../orchestrator.types';
 import { runtimeProtocolOf } from '../runtime-protocol';
-import { inlineCodeImage } from '../../functions/test-fixtures';
+import { eventually, inlineCodeImage } from '../../functions/test-fixtures';
 import { TRANSPILE_CASES } from '../../packages/test-fixtures';
-import { settings, tenant as limits, workload } from './test-fixtures';
+import { DEV_KUBE_DIR, devCluster, tenant as limits, workload } from './test-fixtures';
 
 const run = process.env.K8S_IT === '1' ? describe : describe.skip;
 // Set by hack/k8s/test-it.sh when the gvisor RuntimeClass exists (hack/k8s/gvisor-up.sh).
@@ -36,7 +35,6 @@ const itBesidePrevious = previousNodejs ? it : it.skip;
 const dataDbAddress = process.env.K8S_IT_DATA_DB;
 const dataDbRuns = process.env.K8S_IT === '1' && Boolean(dataDbAddress);
 const runDataDb = dataDbRuns ? describe : describe.skip;
-const kubeDir = path.resolve(__dirname, '../../../../hack/.kube');
 
 const greeter = (version: number) => `
 export async function handler(event: { name?: string }) {
@@ -158,26 +156,10 @@ export async function handler() {
   };
 }`;
 
-async function eventually(check: () => Promise<boolean>, timeoutMs: number): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!(await check())) {
-    if (Date.now() > deadline) throw new Error('condition not met in time');
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-  }
-}
-
 run('KubernetesOrchestrator against the dev cluster (L3)', () => {
   jest.setTimeout(180_000);
 
-  const s = settings({
-    apiUrl: process.env.K8S_API_URL ?? 'https://127.0.0.1:6550',
-    tokenFile: process.env.K8S_TOKEN_FILE ?? path.join(kubeDir, 'ff-controller.token'),
-    caFile: process.env.K8S_CA_FILE ?? path.join(kubeDir, 'ca.crt'),
-    invokeMode: 'proxy',
-    readyTimeoutSeconds: 90,
-    ingressAllowCidrs: (process.env.K8S_INGRESS_ALLOW_CIDRS ?? '').split(',').filter(Boolean),
-  });
-  const client = new KubeClient({ server: s.apiUrl, tokenFile: s.tokenFile, caFile: s.caFile });
+  const { settings: s, client } = devCluster();
   const orchestrator = new KubernetesOrchestrator(s, client);
   const tenant = `it-${randomUUID()}`;
   const ns = accountNamespace(s.namespacePrefix, tenant);
@@ -213,7 +195,7 @@ run('KubernetesOrchestrator against the dev cluster (L3)', () => {
     expect(result.memoryUsedMb).toBeGreaterThan(0);
   });
 
-  it("sizes the account namespace's quota from its plan, and a plan change rewrites it at once (P-15)", async () => {
+  it("sizes the account namespace's quota from its plan, and a plan change rewrites it at once", async () => {
     const hard = async () =>
       (await client.get<{ spec: { hard: Record<string, string> } }>(paths.core(ns, 'resourcequotas', TENANT_QUOTA_NAME)))?.spec.hard;
     expect(await hard()).toMatchObject({ pods: '20', 'requests.cpu': '8', 'limits.cpu': '8', 'limits.memory': '8Gi' });
@@ -691,7 +673,7 @@ export async function handler() {
 
   it('turns a Node.js heap hog into Runtime.OutOfMemory without restarting the container', async () => {
     // 30 s, not 10: at 0.1 CPU, V8's last collections near the heap limit once took
-    // longer than 10 s, and the invocation timed out first (P-04).
+    // longer than 10 s, and the invocation timed out first.
     const hog = await imaged({ id: randomUUID(), accountId: tenant, name: 'it-node-hog', code: nodeHog, memory: 128, timeout: 30 });
     try {
       await orchestrator.deploy(hog, limits());
@@ -739,7 +721,7 @@ export async function handler() {
     try {
       await misconfigured.deploy(lost, limits());
       const failure = misconfigured.waitUntilReady(lost, 15_000);
-      // A platform failure: the details are for the server log (D4).
+      // A platform failure: the details are for the server's log, not its caller.
       await expect(failure).rejects.toBeInstanceOf(OrchestratorError);
       await expect(failure).rejects.toThrow(/no pods were created: .*RuntimeClass "ff-missing" not found/);
     } finally {
@@ -760,18 +742,11 @@ runDataDb("functions and customers' database server (ADR 0008, L3)", () => {
   jest.setTimeout(180_000);
 
   const address = dataDbAddress as string;
-  const s = settings({
-    apiUrl: process.env.K8S_API_URL ?? 'https://127.0.0.1:6550',
-    tokenFile: process.env.K8S_TOKEN_FILE ?? path.join(kubeDir, 'ff-controller.token'),
-    caFile: process.env.K8S_CA_FILE ?? path.join(kubeDir, 'ca.crt'),
-    invokeMode: 'proxy',
-    readyTimeoutSeconds: 90,
-    ingressAllowCidrs: (process.env.K8S_INGRESS_ALLOW_CIDRS ?? '').split(',').filter(Boolean),
+  const { settings: s, client } = devCluster({
     platformEgress: [{ cidrs: [`${address}/32`], port: 5432 }],
     // Read only when the case runs: Jest builds a skipped describe's body too, and without the server there is no CA.
-    dataDbCa: dataDbRuns ? fs.readFileSync(process.env.K8S_IT_DATA_DB_CA ?? path.resolve(kubeDir, '../.data-db/ca.crt'), 'utf8') : '',
+    dataDbCa: dataDbRuns ? fs.readFileSync(process.env.K8S_IT_DATA_DB_CA ?? `${DEV_KUBE_DIR}/../.data-db/ca.crt`, 'utf8') : '',
   });
-  const client = new KubeClient({ server: s.apiUrl, tokenFile: s.tokenFile, caFile: s.caFile });
   const orchestrator = new KubernetesOrchestrator(s, client);
   const tenant = `it-${randomUUID()}`;
   const fn = workload({ id: randomUUID(), accountId: tenant, name: 'it-data-db', code: dataDbProbe(address), memory: 128, timeout: 10 });

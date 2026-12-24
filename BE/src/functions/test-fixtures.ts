@@ -146,11 +146,12 @@ export class MemoryRepository<T extends { id?: string }> {
   }
 }
 
-export async function eventually(check: () => Promise<boolean>, timeoutMs: number): Promise<void> {
+/** Waits for a check to pass, trying it each `everyMs`, until `timeoutMs`. */
+export async function eventually(check: () => Promise<boolean>, timeoutMs: number, everyMs = 1000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!(await check())) {
     if (Date.now() > deadline) throw new Error('condition not met in time');
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await new Promise((resolve) => setTimeout(resolve, everyMs));
   }
 }
 
