@@ -4,8 +4,8 @@
 # own authority, function URLs' and buckets' on demand; PostgreSQL, S3 and mail beside the cluster, which Services
 # without a selector name (external.yaml), and customers' database, cache and mail servers beside it too. server.sh
 # makes, on the server, the overlay of this one that adds what is the server's own: where those services listen, the
-# addresses the admin app answers, the images' tag, the realm with its mail to the server's Mailpit, and the CAs of
-# customers' servers.
+# server's public address, which a customer's bare domain must point to, the addresses the admin app answers, the
+# images' tag, the realm with its mail to the server's Mailpit, and the CAs of customers' servers.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:

@@ -26,6 +26,9 @@ k3s_version="$(sed -n 's/^export FF_K3S_IMAGE="${FF_K3S_IMAGE:-rancher\/k3s:\(.*
 gvisor_release="$(sed -n 's/^GVISOR_RELEASE="${GVISOR_RELEASE:-\(.*\)}"$/\1/p' "$src/hack/k8s/gvisor-up.sh")"
 k3s_data=/data/kubernetes/k3s
 edge_address=10.43.0.252 # the edge's Service, as the overlay fixes it (k8s/kustomization.yaml)
+# What the proxy asks before it gets a certificate for a hostname that no route names, a customer's own domain: the
+# edge passes it on to the backend, from the proxy alone (deploy/k8s/platform/edge/Caddyfile).
+tls_ask="http://$edge_address/tls/allowed"
 # The services beside the cluster (docker-compose.yml), <Service>:<port name>:<port docker0's address publishes>.
 beside=(ff-dev-postgres:postgres:5433 ff-dev-s3:s3:8333 ff-dev-smtp:smtp:1025)
 # Customers' database, cache and mail servers' network beside the cluster, and their addresses there: functions reach
@@ -70,9 +73,17 @@ RequiresMountsFor=$2" 0644; then
 [ -n "$cache_ports" ] || fail "no FF_CACHE_PORTS=<first>-<last> in $src/deploy/dev-server/k8s/backend.env"
 [ -n "$operator_inbox" ] || fail "no FF_OPERATOR_EMAIL=<address> in $src/deploy/dev-server/k8s/backend.env"
 [ -d "$proxy/sites" ] || fail "no proxy at $proxy: on this server, the projects' sites reach ports 80 and 443 through it"
+# Customers' own domains take one thing of the server's own: that question, which Caddy takes for the whole proxy, in
+# its main file alone. That file is the server's, which no project writes: looked for here, before anything changes.
+grep -E "^[[:space:]]*ask $tls_ask[[:space:]]*\$" "$proxy/Caddyfile" >/dev/null ||
+  fail "$proxy/Caddyfile lacks the question the proxy asks before a certificate for a customer's own domain: add, before its import line, { on_demand_tls { ask $tls_ask } }, each brace on a line of its own, and reload the proxy (README.md, \"Customers' own domains\")"
 id deploy >/dev/null 2>&1 || fail "no user deploy, which owns /data/<project>"
 host_address="$(ip -4 -o addr show docker0 | awk '{print $4}' | cut -d/ -f1)"
 [ -n "$host_address" ] || fail "no address on docker0, where the services beside the cluster listen"
+# The server's public address, where FF's names point: a customer's bare domain, which can't be a CNAME to a site's or
+# a URL's host, must point there too, and the backend says so and checks it (FF_EDGE_ADDRESSES).
+public_address="$(getent ahostsv4 "api.$domain" | awk 'NR == 1 {print $1}' || true)"
+[ -n "$public_address" ] || fail "api.$domain has no address in the DNS: FF's names need their records (README.md, \"Reaching it\")"
 # The mailbox FF's own mail is sent on through, which install.sh carries (mail-relay.sh): none, its relay off.
 relay_env="$(mail_relay_env "$secrets/mail-relay" "$domain")" ||
   fail "$secrets/mail-relay can't be used: the line above says why"
@@ -362,6 +373,7 @@ configMapGenerator:
       - FF_DATA_DB_ADMIN_HOST=$host_address
       - FF_DATA_DB_CIDRS=$data_db_address/32
       - FF_CACHE_CIDRS=$cache_address/32
+      - FF_EDGE_ADDRESSES=$public_address
   - name: ff-edge
     namespace: ff-edge
     behavior: merge
@@ -491,6 +503,14 @@ check "Lambda's endpoint: Lambda's refusal of an unsigned request" "403 MissingA
   "$(at "lambda.$domain" /2015-03-31/functions/) $(header x-amzn-errortype)"
 check "FF's website: its bare name sends its callers to www, with their path" "301 https://www.$parent_domain/pricing" \
   "$(at "$parent_domain" /pricing) $(header location)"
+# Customers' own domains: every hostname that no route names (ff.caddy's catch-all). One that is nobody's: FF says no
+# to the proxy's question, asked here of the edge as the proxy asks it, from this host, whose connections reach the
+# edge with the node's address as the proxy's do; and through the proxy, no certificate, so no handshake.
+nobody="nobody-$(hex 4).example.net"
+check "the proxy's question before a certificate on demand, asked of the edge: no for a hostname that is nobody's" 404 \
+  "$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' "$tls_ask?domain=$nobody" || true)"
+check "a hostname that is nobody's gets no certificate from the proxy: its handshake fails" 000 \
+  "$(curl -s --max-time 20 --cacert "$work/roots.pem" --resolve "$nobody:443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$nobody/" || true)"
 echo "server.sh: $passed checks passed; FF $version is up at https://console.$domain"
 
 step "ff, built here as one static binary, which the smoke test deploys a template with"

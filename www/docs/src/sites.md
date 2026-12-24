@@ -32,7 +32,7 @@ ff sites deploy my-shop ./dist --spa
 The bucket's name is in the site's address, and is unique across FF: choose it as you would a subdomain.
 
 > [!NOTE]
-> **On the beta server**, a site's address answers with a certificate browsers don't know, so a browser warns before it shows the page: [the beta's limits](beta.md#certificates).
+> **On the beta server**, a site's address answers with a certificate browsers don't know, so a browser warns before it shows the page: [the beta's limits](beta.md#certificates). At [a domain of yours](#your-own-domain), it has a public one.
 
 ## A page that calls a function
 
@@ -52,7 +52,9 @@ ff sites domains add my-shop www.example.tn
 ff sites domains verify my-shop www.example.tn
 ```
 
-Publish the CNAME record at your DNS, then verify: the site answers at your domain, with a certificate of its own. The beta server doesn't serve custom domains yet ([limits](beta.md)).
+Publish the CNAME record at your DNS, then verify: the site answers at your domain over HTTPS, with a public certificate of its own, made at the first visit, which waits a few seconds for it.
+
+A bare domain, `example.tn`, can't be a CNAME: for it, `ff` shows a TXT record that proves the domain is yours and an A record to FF's address. Add both names, `example.tn` and `www.example.tn`, for the site to answer at both. The beta plan has 5 domains, sites' and functions' together.
 
 ## Its life
 

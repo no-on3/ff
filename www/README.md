@@ -120,7 +120,7 @@ The pages say what `ff` does and what the development server is, from where FF k
 - **The beta plan's limits,** in `beta.md` and each service's table: the plan's, as the migrations write it (`BE/src/plans/test-fixtures.ts` has them in one place).
 - **The prices, the free tiers and the rate,** in `billing.md`: the price book, as [the landing page's](#its-facts).
 - **The addresses:** the development server's, under `dev.ffunc.cloud` ([its README](../deploy/dev-server/README.md#reaching-it)); `theme/ff.js` has the console's.
-- **What the development server doesn't do as production will,** in `beta.md`, with a note on the pages it touches (`quickstart.md`, `tutorial-rest-api.md`, `sites.md`, `email.md`, `databases.md`, `caches.md`): functions' addresses, sites and buckets' hosts certified by the proxy's own authority, customers' domains not routed, customers' mail handed to Mailpit, databases and caches reached by functions alone, no backup, and billing in shadow mode, the platform's setting at its default. Each of those sentences goes when the server changes.
+- **What the development server doesn't do as production will,** in `beta.md`, with a note on the pages it touches (`quickstart.md`, `tutorial-rest-api.md`, `sites.md`, `email.md`, `databases.md`, `caches.md`): functions' addresses, sites and buckets' hosts certified by the proxy's own authority, which a customer's own domain does without, customers' mail handed to Mailpit, databases and caches reached by functions alone, no backup, and billing in shadow mode, the platform's setting at its default. Each of those sentences goes when the server changes.
 - **How an account opens:** `quickstart.md`'s first step, the console's sign-up.
 
 ### Deploying it

@@ -15,7 +15,6 @@ The beta server is not in Tunisia.
 | | On the beta server | When FF opens |
 |---|---|---|
 | Certificates of functions' addresses, sites and buckets' own hosts | From the server's own authority, which browsers and curl don't know | Public ones, trusted everywhere |
-| Your own domains | Can be added and proved, but aren't served | Served, each with its certificate |
 | E-mail your app sends | Accepted, counted and listed, never delivered | Delivered |
 | Databases and caches | Reached by your functions alone | Reached from your machine too, over TLS |
 | A function calling the internet | Off for a new account | The same: on at your request |
@@ -30,15 +29,17 @@ The fixed addresses (the API, the console, `lambda`, `s3`, `sqs`, `email`) have 
 - a site's address, `https://<bucket>.site.dev.ffunc.cloud`;
 - a bucket's own host, `https://<bucket>.s3.dev.ffunc.cloud`.
 
+A domain of your own is different: a site or a function's address put at one ([Sites](sites.md#your-own-domain), [Functions](functions.md)) answers there with a public certificate, as it will when FF opens.
+
 What that means in practice:
 
 | You want to | Do this |
 |---|---|
 | Call a function's address from a terminal | `ff invoke <name> --http GET /path`, or `curl -k` |
-| Open a site or an address in a browser | Accept the browser's warning |
-| Have a page call a function from the browser | Open the function's address once in that browser and accept its warning first, or the page's calls fail |
+| Open a site or an address in a browser | Accept the browser's warning, or put it at a domain of yours |
+| Have a page call a function from the browser | Open the function's address once in that browser and accept its warning first, or the page's calls fail; or put the function's address at a domain of yours |
 | Use a bucket with the AWS CLI | Nothing: it goes through `s3.dev.ffunc.cloud` |
-| Receive a webhook from another service (a payment provider, GitHub) | Not possible yet: the sender refuses the certificate. Try it with `ff local` |
+| Receive a webhook from another service (a payment provider, GitHub) | Put the function's address at a domain of yours, whose certificate the sender trusts. Or try it with `ff local` |
 
 ### Calling the internet from a function
 

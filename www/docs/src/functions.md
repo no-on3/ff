@@ -89,7 +89,7 @@ export const handler = async (event) => ({
 });
 ```
 
-Each request counts and is billed as one call. `ff domains add hello api.example.tn` puts the address at a domain of yours, once a DNS record proves it is yours; the beta server doesn't serve custom domains yet ([limits](beta.md)).
+Each request counts and is billed as one call. `ff domains add hello api.example.tn` puts the address at a domain of yours, once a DNS record proves it is yours: the function answers there with a public certificate of its own.
 
 ## A schedule
 

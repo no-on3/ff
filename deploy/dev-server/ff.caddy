@@ -51,9 +51,23 @@ www.@PARENT_DOMAIN@, docs.@PARENT_DOMAIN@ {
 	redir https://www.@PARENT_DOMAIN@{uri} permanent
 }
 
+# Customers' own domains, for a site or a function's URL, each proved to FF by its DNS: every hostname that no route
+# names, this file's and the other projects'. The proxy gets each one's certificate from Let's Encrypt at its first
+# request, once FF says that the domain is proved: it asks the edge, which asks the backend, by the question this
+# server's proxy has in its main file (README.md, "Customers' own domains"), which server.sh looks for before it
+# installs this route. Of any other hostname FF says no, and its handshake fails, as it did before this block.
+# Without HSTS, as at the edge: the domain is the customer's, and its other names too.
+https:// {
+	tls {
+		on_demand
+	}
+	import ff-edge
+}
+
 # Function URLs, buckets and sites, a host each: one certificate for each wildcard, from this proxy's own authority,
 # whose root a browser must trust (README.md). Let's Encrypt's would take a DNS-01 challenge, through a key that can
-# change every record of the domain, or a certificate per host on demand, through the proxy's main file.
+# change every record of the domain, or a certificate per host on demand, as customers' own domains have above: 50 a
+# week for the whole of FF's domain, Let's Encrypt's limit, where a customer's domain counts for itself.
 *.s3.@DOMAIN@, *.fn.@DOMAIN@, *.site.@DOMAIN@ {
 	tls internal
 	import ff-edge
