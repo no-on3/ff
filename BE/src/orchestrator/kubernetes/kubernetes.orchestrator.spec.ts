@@ -2109,6 +2109,142 @@ describe('KubernetesOrchestrator', () => {
         }
       });
     });
+
+    describe("a call the function's Service didn't take, sent at once to a ready pod the view shows", () => {
+      let view: HandView;
+      beforeEach(() => {
+        view = new HandView();
+        api.objects.set(deploymentPath, rolledOut(1));
+      });
+      const podUrl = `http://10.42.0.9:${RUNTIME_PORT}/invoke`;
+      const podPath = `/api/v1/namespaces/${ns}/pods/pod-1:${RUNTIME_PORT}/proxy/invoke`;
+      const servicePath = `/api/v1/namespaces/${ns}/services/${name}:http/proxy/invoke`;
+      /** A pod of the function's that the view shows ready, at its address. */
+      const readyPod = (over: Partial<FunctionPod> = {}): FunctionPod => ({
+        namespace: ns,
+        name: 'pod-1',
+        workload: name,
+        phase: 'Running',
+        address: '10.42.0.9',
+        protocol: 4,
+        ready: true,
+        stopping: false,
+        seenAt: Date.now(),
+        ...over,
+      });
+      const withView = (over: Partial<KubernetesSettings> = {}) =>
+        new KubernetesOrchestrator(settings(over), api, { pollIntervalMs: 5, refusedRetryMs: 5000, connectTimeoutMs: 1000, view });
+
+      it('sends a direct call that the Service refused to the ready pod, on a connection of its own, without the pause', async () => {
+        view.change([readyPod()]);
+        const connections: Array<string | undefined> = [];
+        const pod = await podAnswering((req, res) => {
+          connections.push(req.headers.connection);
+          answered(res);
+        });
+        const refusing = await refusingPort();
+        const calls = sendDirectCallsTo((_attempt, url) => (url === serviceUrl ? refusing : pod.port));
+        const logged = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+        try {
+          const result = await withView({ invokeMode: 'direct' }).invoke(fn, {});
+
+          expect(result.output).toBe('answered');
+          expect(calls.urls).toEqual([serviceUrl, podUrl]);
+          expect(connections).toEqual(['close']);
+          expect(logged).toHaveBeenCalledWith(`Calling ${fn.id} at its ready pod pod-1: its Service didn't take the call`);
+        } finally {
+          logged.mockRestore();
+          calls.restore();
+          await pod.close();
+        }
+      });
+
+      it('sends it to the ready pod when its connection to the Service was never made, as for a moment after a Service is made', async () => {
+        view.change([readyPod()]);
+        const pod = await podAnswering((_req, res) => answered(res));
+        const calls = sendDirectCallsTo((_attempt, url) => (url === serviceUrl ? 'never made' : pod.port));
+        try {
+          const result = await new KubernetesOrchestrator(settings({ invokeMode: 'direct' }), api, { pollIntervalMs: 5, connectTimeoutMs: 100, view }).invoke(fn, {});
+
+          expect(result.output).toBe('answered');
+          expect(calls.urls).toEqual([serviceUrl, podUrl]);
+        } finally {
+          calls.restore();
+          await pod.close();
+        }
+      });
+
+      it('goes back to the Service after the pause when the ready pod refuses it too', async () => {
+        view.change([readyPod()]);
+        const pod = await podAnswering((_req, res) => answered(res));
+        const refusing = await refusingPort();
+        // The Service, then the pod, refuse; the Service then reaches the pod.
+        const calls = sendDirectCallsTo((attempt) => (attempt <= 2 ? refusing : pod.port));
+        try {
+          const result = await withView({ invokeMode: 'direct' }).invoke(fn, {});
+
+          expect(result.output).toBe('answered');
+          expect(calls.urls).toEqual([serviceUrl, podUrl, serviceUrl]);
+        } finally {
+          calls.restore();
+          await pod.close();
+        }
+      });
+
+      it('leaves the call to the Service when the view shows no ready pod, only one told to stop or none with an address', async () => {
+        for (const shown of [[], [readyPod({ stopping: true })], [readyPod({ ready: false })], [readyPod({ address: undefined })]]) {
+          view.change(shown);
+          const pod = await podAnswering((_req, res) => answered(res));
+          const refusing = await refusingPort();
+          const calls = sendDirectCallsTo((attempt) => (attempt === 1 ? refusing : pod.port));
+          try {
+            const result = await withView({ invokeMode: 'direct' }).invoke(fn, {});
+
+            expect([result.output, calls.urls]).toEqual(['answered', [serviceUrl, serviceUrl]]);
+          } finally {
+            calls.restore();
+            await pod.close();
+          }
+        }
+      });
+
+      it('gives a call a runtime refused as never run, its pod stopping, back to the Service, not to a pod', async () => {
+        view.change([readyPod()]);
+        let attempts = 0;
+        const pod = await podAnswering((_req, res) => {
+          attempts += 1;
+          if (attempts === 1) refusedAsNotRun(res);
+          else answered(res);
+        });
+        const calls = sendDirectCallsTo(() => pod.port);
+        try {
+          const result = await withView({ invokeMode: 'direct' }).invoke(fn, {});
+
+          expect(result.output).toBe('answered');
+          expect(calls.urls).toEqual([serviceUrl, serviceUrl]);
+        } finally {
+          calls.restore();
+          await pod.close();
+        }
+      });
+
+      it("sends a proxied call that reached no pod through the ready pod's own proxy, development's path", async () => {
+        view.change([readyPod()]);
+        api.responses.push(
+          {
+            status: 503,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ kind: 'Status', apiVersion: 'v1', metadata: {}, status: 'Failure', message: 'no endpoints available for service "fn-1"', reason: 'ServiceUnavailable', code: 503 }),
+          },
+          { status: 200, headers: {}, body: '"answered"' },
+        );
+
+        const result = await withView().invoke(fn, {});
+
+        expect(result.output).toBe('answered');
+        expect(api.requests.map((request) => request.path)).toEqual([servicePath, podPath]);
+      });
+    });
   });
 
   describe('removeTenant: closing an account (P-45)', () => {

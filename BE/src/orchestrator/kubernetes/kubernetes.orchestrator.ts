@@ -653,10 +653,7 @@ export class KubernetesOrchestrator implements Orchestrator {
    */
   /** `limitMs`, the whole wait's, which a wait that began elsewhere says in its error: `timeoutMs` by default. */
   private async waitForAnInstance(fn: FunctionWorkload, timeoutMs: number, limitMs = timeoutMs): Promise<void> {
-    const ns = this.namespaceOf(fn);
-    const name = workloadResourceName(fn);
-    const seenReady = () => this.view?.current === true && this.view.podsOf(ns, name).some((pod) => pod.ready && !pod.stopping);
-    await this.waitFor(fn, timeoutMs, (deployment) => seenReady() || (deployment.status?.readyReplicas ?? 0) >= 1, limitMs);
+    await this.waitFor(fn, timeoutMs, (deployment) => this.readyInView(fn).length > 0 || (deployment.status?.readyReplicas ?? 0) >= 1, limitMs);
   }
 
   /**
@@ -816,11 +813,11 @@ export class KubernetesOrchestrator implements Orchestrator {
     await this.api.scaleDeployment(this.namespaceOf(fn), workloadResourceName(fn), Math.max(0, Math.floor(replicas)));
   }
 
-  /** Whether the pod view shows a ready pod of the workload, not stopping; none when the view isn't current. */
-  private readyInView(fn: FunctionWorkload): boolean {
+  /** The workload's ready pods that the view shows, none told to stop; none when the view isn't current. */
+  private readyInView(fn: FunctionWorkload): FunctionPod[] {
     const view = this.view;
-    if (!view?.current) return false;
-    return view.podsOf(this.namespaceOf(fn), workloadResourceName(fn)).some((pod) => pod.ready && !pod.stopping);
+    if (!view?.current) return [];
+    return view.podsOf(this.namespaceOf(fn), workloadResourceName(fn)).filter((pod) => pod.ready && !pod.stopping);
   }
 
   /**
@@ -945,7 +942,7 @@ export class KubernetesOrchestrator implements Orchestrator {
     try {
       const { desired, ready, exists, resourceVersion } = await this.instances(fn);
       // The Deployment's status counts a pod ready a moment after the view shows it: a call in that moment is warm.
-      if (ready === 0 && !(desired > 0 && this.readyInView(fn))) {
+      if (ready === 0 && !(desired > 0 && this.readyInView(fn).length > 0)) {
         moments = { arrived };
         // A cold start: how long it takes is recorded, even when it fails (D7 doesn't bill it).
         const waitStarted = Date.now();
@@ -1032,32 +1029,51 @@ export class KubernetesOrchestrator implements Orchestrator {
       ? (again: boolean) =>
           postJson(`http://${name}.${ns}.svc:${RUNTIME_PORT}/invoke`, body, { timeoutMs, headers, fresh: again, connectTimeoutMs: this.connectTimeoutMs })
       : () => this.postThroughProxy(paths.serviceProxy(ns, name, 'http', '/invoke'), body, timeoutMs, headers);
+    // To one pod, on a connection of its own, as a cold start's call goes to its starting pod.
+    const sendToPod = (pod: FunctionPod) =>
+      direct
+        ? postJson(`http://${pod.address}:${RUNTIME_PORT}/invoke`, body, { timeoutMs, headers, fresh: true, connectTimeoutMs: this.connectTimeoutMs })
+        : this.postThroughProxy(paths.podProxy(ns, pod.name, RUNTIME_PORT, '/invoke'), body, timeoutMs, headers);
     // A call the function never got is tried again, a little later each time, for a few seconds from the first refusal,
     // before it fails. A pod that has just become ready joins the Service's endpoints on each node a moment later, and
     // until then the Service refuses a direct call's connection: the first try again comes soon, as that moment is
     // short. A Service just made isn't known on each node for a moment either, and a connection made then goes out of
     // the cluster, out of reach or never made: the node keeps routing it as it routed its first packet, so it is tried
     // again on a connection of its own. A pod that stops refuses, saying the call never ran, what still reaches it (both
-    // runtimes), while the others take it.
+    // runtimes), while the others take it. A call that the Service didn't take, as no runtime refused it, goes at once to
+    // a ready pod the view shows, which needs no endpoint: the Service's endpoints follow a pod's ready a moment later on
+    // each node, a longer moment on a busy server. Refused there too, it goes back to the Service after the pause.
     let deadline: number | undefined;
-    for (let wait = FIRST_RETRY_MS; ; wait = Math.min(2 * wait, 1000)) {
+    let pod: FunctionPod | undefined;
+    for (let wait = FIRST_RETRY_MS; ; ) {
       let res: KubeResponse | undefined;
       let failure: unknown;
       try {
         sent?.(Date.now());
-        res = await send(deadline !== undefined);
+        res = await (pod ? sendToPod(pod) : send(deadline !== undefined));
       } catch (error) {
         failure = error;
       }
+      const notRun = res !== undefined && res.status === 503 && res.headers[NOT_RUN_HEADER] !== undefined;
       const refused = res
-        ? (res.status === 503 && res.headers[NOT_RUN_HEADER] !== undefined) || (!direct && proxyReachedNoPod(res))
+        ? notRun || (!direct && (proxyReachedNoPod(res) || (pod !== undefined && proxyNeverReachedPod(res))))
         : direct && neverConnected(failure);
       deadline ??= Date.now() + this.refusedRetryMs;
+      if (refused && !notRun && pod === undefined && Date.now() <= deadline) {
+        const ready = this.readyInView(fn).filter((one) => one.address !== undefined);
+        pod = ready[Math.floor(Math.random() * ready.length)];
+        if (pod) {
+          this.logger.log(`Calling ${fn.id} at its ready pod ${pod.name}: its Service didn't take the call`);
+          continue;
+        }
+      }
       if (!refused || Date.now() + wait > deadline) {
         if (res) return res;
         throw failure;
       }
+      pod = undefined;
       await sleep(wait);
+      wait = Math.min(2 * wait, 1000);
     }
   }
 
