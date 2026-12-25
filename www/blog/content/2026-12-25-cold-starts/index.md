@@ -1,7 +1,6 @@
 +++
 title = "How we made FF's cold starts faster"
 description = "A function with no instance running took about 9 seconds to answer on FF, and takes about 2 now. How we measured a cold start, what we changed, and what we tried and dropped."
-draft = true
 +++
 
 FF is a serverless platform that works like AWS Lambda. You deploy a function, which is a small program in Node.js or Python, and FF runs it each time a call arrives: a web request, a message from a queue, a schedule. It uses Lambda's handler and Lambda's events, so a function written for one can run on the other.
@@ -597,7 +596,7 @@ On the server a version's first call is about a second slower than another cold 
 
 We then changed the backend so that steps that do not depend on each other run at the same time, and measured a version's first call again in the evening of the same day. The time before the pod is asked went down to 1.3 seconds for TypeScript and 0.7 for Python, about a quarter less. We think most of what is left is three writes to Kubernetes, one after the other, on a server where Kubernetes keeps its data on a slow disk. We have not timed these steps one by one. By the backend's count the wait was 3.1 seconds at the median for TypeScript, about the same as in the night's measure, and 2.2 for Python, against 2.8. The server was busier that evening, with a load between 1 and 11, which makes these waits hard to compare.
 
-One more thing showed on the server only. A call that follows a cold start within a moment sometimes waits a second or more, because on the server a new pod starts getting calls through its Service only a moment after it is ready. FF will send such a call straight to the ready pod, as it already does for the first call of a cold start. This is decided and not built yet.
+One more thing showed on the server only. A call that follows a cold start within a moment sometimes waits a second or more, because on the server a new pod starts getting calls through its Service only a moment after it is ready. FF will send such a call straight to the ready pod, as it already does for the first call of a cold start. That change is not on the server yet.
 
 ## Run it yourself
 
