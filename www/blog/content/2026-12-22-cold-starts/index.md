@@ -1,12 +1,12 @@
 +++
 title = "How we made FF's cold starts faster"
-description = "A function with no instance running took about 9 seconds to answer on FF. How we measured a cold start, what we changed, and what we tried and dropped."
+description = "A function with no instance running took about 9 seconds to answer on FF, and takes about 2 now. How we measured a cold start, what we changed, and what we tried and dropped."
 draft = true
 +++
 
 FF is a serverless platform that works like AWS Lambda. You deploy a function, which is a small program in Node.js or Python, and FF runs it each time a call arrives: a web request, a message from a queue, a schedule. It uses Lambda's handler and Lambda's events, so a function written for one can run on the other.
 
-A function that nobody is calling does not keep running. FF stops it after 15 minutes, so that it takes no memory on our servers. The next caller pays for that: they wait while the function starts again. This wait is called a cold start, and AWS Lambda has it too. On our server ours took about 9 seconds, which is too long for a web page or an API.
+A function that nobody is calling does not keep running. FF stops it after 15 minutes, so that it takes no memory on our servers. The next caller pays for that: they wait while the function starts again. This wait is called a cold start, and AWS Lambda has it too. On our server ours took about 9 seconds, which is too long for a web page or an API. It now takes about 2 seconds.
 
 This post tells how we measured that wait, where the time went, and what we changed.
 
