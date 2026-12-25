@@ -228,6 +228,7 @@ A function that threw or timed out answers 200 with `X-Amz-Function-Error: Unhan
   - `$LATEST` of a function not `Active`: `409 ResourceConflictException`, naming its state, `Pending` or `Failed`. A version runs as it was published, whatever `$LATEST`'s state.
   - Past the plan's invocations per second, which count Lambda's calls with the API's and the URLs': `429 TooManyRequestsException`, `Reason: CallerRateLimitExceeded`, with `Retry-After`, and counted in the function's throttles.
   - No instance free within a timeout: 429, `Reason: ReservedFunctionConcurrentInvocationLimitExceeded`, since a function's `maxInstances` bounds it as reserved concurrency does.
+  - A cold start that the account's plan has no room for, when none of the account's instances that run no call can be stopped to make it: 429, `Reason: ConcurrentInvocationLimitExceeded`, the account's limit, as Lambda's account concurrency ([ADR 0019](0019-cold-starts.md), section 2).
   - The account's credit run out: 429 too, saying so, where FF's API answers 402, which no Lambda client knows.
   - The platform's failure: `500 ServiceException`, its details in the server's log under the request's ID.
 - **The history keeps such a call as one through FF's API** (`source: api`), under the front door's request ID, which `x-amzn-RequestId` answers and the call's log lines carry. A source of its own would need a migration of the column's type, for nothing a reader of the history needs.

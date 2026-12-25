@@ -20,6 +20,7 @@ interface Life {
   runningCpu?: string;
   cpuAfterStart?: string;
   stopping?: boolean;
+  overhead?: { cpu?: string; memory?: string };
 }
 
 /** A function's pod as Kubernetes gives it, at one point of its life. */
@@ -37,7 +38,7 @@ function k8sPod(name: string, life: Life = {}) {
       ...(life.cpuAfterStart ? { annotations: { [ANNOTATIONS.cpuAfterStart]: life.cpuAfterStart } } : {}),
       ...(life.stopping ? { deletionTimestamp: '2026-12-21T10:00:30Z' } : {}),
     },
-    spec: { containers: [{ name: FUNCTION_CONTAINER, resources: { limits: { cpu: life.cpu ?? '100m' } } }] },
+    spec: { containers: [{ name: FUNCTION_CONTAINER, resources: { limits: { cpu: life.cpu ?? '100m' } } }], ...(life.overhead ? { overhead: life.overhead } : {}) },
     status: {
       phase: life.phase ?? 'Pending',
       ...(life.ip ? { podIP: life.ip } : {}),
@@ -119,6 +120,9 @@ describe('PodView', () => {
     expect(view.podsOf(NS, LATEST).map((pod) => pod.name)).toEqual(['fn-old', 'fn-new']);
     expect(view.podsOf(NS, V3).map((pod) => pod.name)).toEqual(['fn-v3']);
     expect(view.podsOf('kube-system', LATEST)).toEqual([]);
+    // An account's pods, every workload's; and none of another namespace whose name begins with its own.
+    expect(view.podsIn(NS).map((pod) => pod.name)).toEqual(['fn-old', 'fn-new', 'fn-v3']);
+    expect(view.podsIn('ff-t-ab')).toEqual([]);
 
     // A change to $LATEST's pods tells $LATEST's waiters only.
     let versionTold = false;
@@ -167,6 +171,11 @@ describe('PodView', () => {
     expect(functionPod(k8sPod('fn-a', { started: '2026-12-21T10:00:03Z', cpu: '1' }), 'ff-t-')?.cpuLimit).toBe('1');
     expect(functionPod(k8sPod('fn-a', { cpu: '1', cpuAfterStart: '100m' }), 'ff-t-')?.cpuAfterStart).toBe('100m');
     expect(functionPod(k8sPod('fn-a'), 'ff-t-')).not.toHaveProperty('cpuAfterStart');
+  });
+
+  it("gives what the pod's RuntimeClass adds to it, which its quota counts, and nothing without one", () => {
+    expect(functionPod(k8sPod('fn-a', { overhead: { memory: '40Mi', cpu: '25m' } }), 'ff-t-')?.overhead).toEqual({ memory: '40Mi', cpu: '25m' });
+    expect(functionPod(k8sPod('fn-a'), 'ff-t-')).not.toHaveProperty('overhead');
   });
 
   it('tells its listeners of each pod listed, changed and gone, a listener that fails leaving the others told', async () => {

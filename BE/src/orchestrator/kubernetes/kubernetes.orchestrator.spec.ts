@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import {
+  ACCOUNT_AT_ITS_LIMIT,
   FunctionLoadError,
   FunctionRuntimeError,
   FunctionThrottledError,
@@ -21,7 +22,17 @@ import { DriverOptions, KubernetesOrchestrator, isRolledOut, loadErrorIn } from 
 import { KubernetesSettings } from './kubernetes.settings';
 import { StoredLine, decodeCursor, pageQuery, tailQuery } from './log-store';
 import { FunctionPod, PodWatch } from './pod-view';
-import { BLOCKED_EGRESS_CIDRS, DATA_DB_CA_SECRET, INTERNET_PORTS, RUNTIME_PORT, TENANT_NETWORK_POLICY_NAME, TENANT_QUOTA_NAME } from './manifests';
+import {
+  BLOCKED_EGRESS_CIDRS,
+  DATA_DB_CA_SECRET,
+  INTERNET_PORTS,
+  RUNTIME_PORT,
+  TENANT_NETWORK_POLICY_NAME,
+  TENANT_QUOTA_NAME,
+  deploymentManifest,
+  functionResources,
+} from './manifests';
+import { podCharge } from './quota-room';
 import { ANNOTATIONS, LABELS, functionResourceName, accountNamespace } from './naming';
 import { settings, tenant, workload } from './test-fixtures';
 
@@ -161,11 +172,16 @@ class HandView implements PodWatch {
   /** How many pauses asked it for a change. */
   waits = 0;
   private pods: FunctionPod[] = [];
+  /** The pods of the account's other workloads, which only an account's list shows. */
+  others: FunctionPod[] = [];
   private changes = 0;
   private readonly wakers = new Set<() => void>();
 
   podsOf(): FunctionPod[] {
     return this.pods;
+  }
+  podsIn(): FunctionPod[] {
+    return [...this.pods, ...this.others];
   }
   mark(): number {
     return this.changes;
@@ -2247,6 +2263,190 @@ describe('KubernetesOrchestrator', () => {
     });
   });
 
+  describe("a cold start at its account's quota: room asked for before its pod, made from instances that run no call, else the call refused at once", () => {
+    const MIB = 1024 ** 2;
+    const GVISOR = { memory: '40Mi', cpu: '25m' };
+    const quotaPath = `/api/v1/namespaces/${ns}/resourcequotas/${TENANT_QUOTA_NAME}`;
+    /** The account's quota as Kubernetes keeps it: 2 GiB, `usedMi` of it counted. */
+    const quota = (usedMi: number) => ({
+      metadata: { name: TENANT_QUOTA_NAME },
+      status: {
+        hard: { pods: '20', 'requests.cpu': '8', 'limits.cpu': '8', 'requests.memory': '2Gi', 'limits.memory': '2Gi' },
+        used: { pods: '3', 'requests.cpu': '942m', 'limits.cpu': '942m', 'requests.memory': `${usedMi}Mi`, 'limits.memory': `${usedMi}Mi` },
+      },
+    });
+    /** A pod of another function of the account's, ready, in gVisor. */
+    const other: FunctionPod = { namespace: ns, name: 'fn-other-1', workload: 'fn-other', phase: 'Running', ready: true, stopping: false, seenAt: 0, overhead: GVISOR };
+    const refusedByQuota = {
+      metadata: { name: 'd', generation: 2 },
+      spec: { replicas: 1 },
+      status: {
+        observedGeneration: 2,
+        replicas: 0,
+        readyReplicas: 0,
+        conditions: [{ type: 'ReplicaFailure', status: 'True', message: 'pods "fn-x" is forbidden: exceeded quota: ff-tenant-quota, requested: limits.memory=552Mi' }],
+      },
+    };
+    let view: HandView;
+    let driver: KubernetesOrchestrator;
+    /** When each scale was written, from the test's start. */
+    let scaledAt: number[];
+    let began: number;
+    let logged: jest.SpyInstance;
+    let warned: jest.SpyInstance;
+    beforeEach(() => {
+      logged = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+      warned = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      view = new HandView();
+      view.others = [other];
+      driver = new KubernetesOrchestrator(settings(), api, { pollIntervalMs: 5, view });
+      api.objects.set(deploymentPath, atZero('1'));
+      scaledAt = [];
+      began = Date.now();
+      const scale = api.scaleDeployment.bind(api);
+      api.scaleDeployment = async (...args: Parameters<FakeKubeApi['scaleDeployment']>) => {
+        scaledAt.push(Date.now() - began);
+        await scale(...args);
+      };
+    });
+    afterEach(() => {
+      logged.mockRestore();
+      warned.mockRestore();
+    });
+
+    it('asks for the pod at once where the quota has room, its room held for it, and stops nothing', async () => {
+      api.objects.set(quotaPath, quota(1024));
+      const makeRoom = jest.fn(async () => true);
+
+      await driver.invoke(fn, {}, { makeRoom });
+
+      expect(makeRoom).not.toHaveBeenCalled();
+      expect(api.scaled).toEqual([1]);
+    });
+
+    it("stops instances that run no call where the quota lacks room, and asks for the pod once their pods have gone, which the quota counts until then", async () => {
+      api.objects.set(quotaPath, quota(1700));
+      const makeRoom = jest.fn(async () => {
+        // The stopped instances' pods go a moment later.
+        setTimeout(() => api.objects.set(quotaPath, quota(1100)), 300);
+        return true;
+      });
+
+      await driver.invoke(fn, {}, { makeRoom });
+
+      // 348 MiB free, 552 MiB needed.
+      expect(makeRoom).toHaveBeenCalledWith({ 'requests.memory': 204 * MIB, 'limits.memory': 204 * MIB });
+      expect(api.scaled).toEqual([1]);
+      expect(scaledAt[0]).toBeGreaterThanOrEqual(300);
+      expect(logged).toHaveBeenCalledWith(
+        `Cold start: ${fn.id} waits for room in its account's quota, requests.memory 204Mi, limits.memory 204Mi short, instances that ran no call stopped`,
+      );
+    });
+
+    it("refuses the call at once as Lambda's account limit where no instance can give room, or where nothing is there to ask: no pod asked for", async () => {
+      api.objects.set(quotaPath, quota(1700));
+      const makeRoom = jest.fn(async () => false);
+
+      const refusals = [await driver.invoke(fn, {}, { makeRoom }).catch((error: unknown) => error), await driver.invoke(fn, {}).catch((error: unknown) => error)];
+
+      for (const refusal of refusals) {
+        expect(refusal).toBeInstanceOf(FunctionThrottledError);
+        expect(refusal).toMatchObject({ limit: 'account', message: ACCOUNT_AT_ITS_LIMIT });
+      }
+      expect(makeRoom).toHaveBeenCalledTimes(1);
+      expect(api.scaled).toEqual([]);
+      expect(Date.now() - began).toBeLessThan(500);
+    });
+
+    it("refuses it where the stopped instances' pods haven't gone by the cold start's deadline", async () => {
+      const quick = new KubernetesOrchestrator(settings({ readyTimeoutSeconds: 1 }), api, { pollIntervalMs: 5, view });
+      api.objects.set(quotaPath, quota(1700));
+
+      await expect(quick.invoke(fn, {}, { makeRoom: async () => true })).rejects.toMatchObject({ limit: 'account' });
+
+      expect(api.scaled).toEqual([]);
+      expect(Date.now() - began).toBeGreaterThanOrEqual(700);
+    });
+
+    it("holds the room one cold start found until its pod shows, so that another at the same moment doesn't count it too", async () => {
+      const second = workload({ id: '0e1d2c3b-4a59-4687-9a0b-1c2d3e4f5a6b', name: 'second' });
+      const secondPath = `/apis/apps/v1/namespaces/${ns}/deployments/${functionResourceName(second.id)}`;
+      api.objects.set(secondPath, atZero('1'));
+      // Room for one 512 MB pod: 600 MiB free.
+      api.objects.set(quotaPath, quota(1448));
+      const makeRoom = jest.fn(async () => false);
+
+      const [first, then] = await Promise.allSettled([driver.invoke(fn, {}, { makeRoom }), driver.invoke(second, {}, { makeRoom })]);
+
+      expect(first.status).toBe('fulfilled');
+      expect(then).toMatchObject({ status: 'rejected', reason: { limit: 'account' } });
+      expect(makeRoom).toHaveBeenCalledWith({ 'requests.memory': 504 * MIB, 'limits.memory': 504 * MIB });
+      expect(api.scaled).toEqual([1]);
+    });
+
+    it('lets the room go once the view shows the pod it was held for, which the quota then counts', async () => {
+      api.objects.set(quotaPath, quota(1448));
+      await driver.invoke(fn, {});
+      // The function's pod shows, and the quota counts it; another function's cold start finds the room that is left.
+      view.change([{ ...other, name: 'fn-new', workload: name }]);
+      api.objects.set(quotaPath, quota(1448 + 552));
+      api.objects.set(deploymentPath, atZero('2'));
+      const makeRoom = jest.fn(async () => false);
+
+      await expect(driver.invoke(workload({ memory: 128 }), {}, { makeRoom })).rejects.toMatchObject({ limit: 'account' });
+
+      // 48 MiB left, 168 MiB needed: the room held for the first pod isn't counted again.
+      expect(makeRoom).toHaveBeenCalledWith({ 'requests.memory': 120 * MIB, 'limits.memory': 120 * MIB });
+    });
+
+    it("reads nothing in an account with no pod, where nothing holds room, or without the view", async () => {
+      view.others = [];
+      api.objects.set(quotaPath, quota(2048));
+      const get = jest.spyOn(api, 'get');
+
+      await driver.invoke(fn, {});
+      api.objects.set(deploymentPath, atZero('2'));
+      view.others = [other];
+      view.current = false;
+      await driver.invoke(fn, {});
+
+      expect(get.mock.calls.map(([path]) => path)).not.toContain(quotaPath);
+      expect(api.scaled).toEqual([1, 1]);
+    });
+
+    it("refuses at once a call whose pod the quota refused though its check found room, rather than waiting for the ReplicaSet's next try", async () => {
+      api.scaleDeployment = async () => {
+        api.objects.set(deploymentPath, refusedByQuota);
+      };
+      // Its wait for a starting pod, for as long as its runtime may hold the call, reads the Deployment too.
+      const holding = new KubernetesOrchestrator(settings({ readyTimeoutSeconds: 30 }), api, { pollIntervalMs: 5, view });
+
+      for (const driving of [driver, holding]) {
+        api.objects.set(deploymentPath, atZero('1'));
+        await expect(driving.invoke(fn, {})).rejects.toMatchObject({ limit: 'account', message: ACCOUNT_AT_ITS_LIMIT });
+      }
+      expect(Date.now() - began).toBeLessThan(1000);
+      expect(warned).toHaveBeenCalledWith(`Cold start: ${fn.id}'s pod was refused by its account's quota: ${refusedByQuota.status.conditions[0].message}`);
+      expect(warned).toHaveBeenCalledTimes(2);
+    });
+
+    it("waits on where the Deployment's controller hasn't seen its last change, or a pod was made: a refusal reported before isn't this one", async () => {
+      api.scaleDeployment = async () => {
+        api.objects.set(deploymentPath, { ...refusedByQuota, status: { ...refusedByQuota.status, observedGeneration: 1 } });
+        setTimeout(() => api.objects.set(deploymentPath, rolledOut(1)), 50);
+      };
+
+      await driver.invoke(fn, {});
+
+      api.objects.set(deploymentPath, atZero('2'));
+      api.scaleDeployment = async () => {
+        api.objects.set(deploymentPath, { ...refusedByQuota, status: { ...refusedByQuota.status, replicas: 1 } });
+        setTimeout(() => api.objects.set(deploymentPath, rolledOut(1)), 50);
+      };
+      await driver.invoke(fn, {});
+    });
+  });
+
   describe('removeTenant: closing an account (P-45)', () => {
     const nsPath = `/api/v1/namespaces/${ns}`;
     /** The namespace answers GET `times` more times once deleted, then is gone. */
@@ -2530,6 +2730,38 @@ describe('KubernetesOrchestrator', () => {
 
       expect(await orchestrator.podRevisions(fn)).toEqual(['0123456789abcdef.AKFFNEW', '0123456789abcdef.AKFFOLD', '']);
       expect(api.listed).toEqual([{ path: `/api/v1/namespaces/${ns}/pods`, selector: `ff.dev/function-id=${fn.id}` }]);
+    });
+  });
+
+  describe("accountWorkloads: an account's Deployments, each with what one of its instances counts against its quota, for the room a cold start needs", () => {
+    const overhead = { memory: '40Mi', cpu: '25m' };
+    const listed = (over: Partial<typeof fn>, settingsUsed = settings()) => ({
+      ...deploymentManifest(workload(over), ns, 'h', settingsUsed, 2),
+      status: { readyReplicas: 2 },
+    });
+
+    it("lists the account's Deployments in its namespace, each instance's charge its template's resources with the overhead its pods show", async () => {
+      const view = new HandView();
+      view.others = [{ namespace: ns, name: 'p', workload: 'w', phase: 'Running', ready: true, stopping: false, seenAt: 0, overhead }];
+      const driver = new KubernetesOrchestrator(settings(), api, { view });
+      api.lists.set(`/apis/apps/v1/namespaces/${ns}/deployments`, [listed({ memory: 1024 }), listed({ id: 'f-2', memory: 128, version: 3 })]);
+
+      const workloads = await driver.accountWorkloads(fn.accountId);
+
+      expect(workloads.map(({ functionId, version, desired, ready, charge }) => ({ functionId, version, desired, ready, charge }))).toEqual([
+        { functionId: fn.id, version: undefined, desired: 2, ready: 2, charge: podCharge(functionResources(1024, 0), overhead) },
+        { functionId: 'f-2', version: 3, desired: 2, ready: 2, charge: podCharge(functionResources(128, 0), overhead) },
+      ]);
+      expect(api.listed).toEqual([{ path: `/apis/apps/v1/namespaces/${ns}/deployments`, selector: 'app.kubernetes.io/managed-by=ff-controller' }]);
+    });
+
+    it("counts a pod that started with more CPU at its size's, as it runs once its code has loaded; and no overhead without a pod that shows one", async () => {
+      const starting = settings({ startCpu: { millicores: 1000, seconds: 10 } });
+      api.lists.set(`/apis/apps/v1/namespaces/${ns}/deployments`, [listed({ memory: 128 }, starting)]);
+
+      const [only] = await new KubernetesOrchestrator(starting, api).accountWorkloads(fn.accountId);
+
+      expect(only.charge).toEqual({ ...podCharge(functionResources(128, 1000)), 'limits.cpu': 100 });
     });
   });
 

@@ -4,7 +4,8 @@ import { In, Repository } from 'typeorm';
 import { AccountStatus } from '../accounts/entities/account.entity';
 import { Function, FunctionStatus, UpdateStatus } from '../functions/entities/function.entity';
 import { describeError } from '../common/describe-error';
-import { ORCHESTRATOR, Orchestrator, WorkloadInstances } from '../orchestrator/orchestrator.types';
+import { ORCHESTRATOR, Orchestrator, QuotaAmounts, WorkloadInstances } from '../orchestrator/orchestrator.types';
+import { covers, describeAmounts, sumOf } from '../orchestrator/quota-amounts';
 import { PlansService } from '../plans/plans.service';
 import { ConcurrencyTracker } from './concurrency';
 import { FunctionMetrics } from './entities/function-metrics.entity';
@@ -310,6 +311,61 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
         this.logger.error(`Error removing the pods of idle version ${version} of function ${functionId}: ${describeError(error)}`);
       }
     }
+  }
+
+  /**
+   * Room in an account's quota for a cold start that has none: the account's instances that run no call stopped, the
+   * longest idle first, as many as give back what the quota lacks, `short`, and no more. $LATEST keeps its
+   * minInstances, and a change rolling out keeps its own; a version's last instance goes with its objects, as its idle
+   * sweep removes them. Nothing is stopped when they couldn't give it all: false, and the call is refused. The
+   * workload the call is for, `calling`, is left as it is.
+   */
+  async makeRoom(accountId: string, short: QuotaAmounts, calling: WorkloadRef): Promise<boolean> {
+    const workloads = (await this.orchestrator.accountWorkloads(accountId)).filter((workload) => workload.desired > 0 && workload.charge);
+    const functions = new Map((await this.functionRepository.find({ where: { id: In([...new Set(workloads.map((workload) => workload.functionId))]) } })).map((found) => [found.id, found]));
+    const spare: Array<{ function_: Function; workload: WorkloadInstances; key: string; keep: number; idleSince: number }> = [];
+    for (const workload of workloads) {
+      const function_ = functions.get(workload.functionId);
+      const key = workloadKey({ id: workload.functionId, version: workload.version });
+      if (!function_ || key === workloadKey(calling) || this.concurrency.current(key) > 0) continue;
+      const latest = workload.version === undefined;
+      if (latest && function_.updateStatus === UpdateStatus.IN_PROGRESS) continue;
+      const keep = latest ? function_.minInstances : 0;
+      if (workload.desired <= keep) continue;
+      // Without a recorded call (after a restart), idle since the backend's start, or $LATEST's last change.
+      const idleSince = Math.max(this.lastActiveAt.get(key) ?? 0, this.startedAt, latest ? (function_.updatedAt?.getTime() ?? 0) : 0);
+      spare.push({ function_, workload, key, keep, idleSince });
+    }
+    spare.sort((a, b) => a.idleSince - b.idleSince);
+
+    const stopping: Array<{ one: (typeof spare)[number]; count: number }> = [];
+    let given: QuotaAmounts = {};
+    for (const one of spare) {
+      let count = 0;
+      while (!covers(given, short) && one.workload.desired - count > one.keep) {
+        given = sumOf([given, one.workload.charge!]);
+        count += 1;
+      }
+      if (count > 0) stopping.push({ one, count });
+      if (covers(given, short)) break;
+    }
+    if (!covers(given, short)) return false;
+
+    for (const { one, count } of stopping) {
+      const { function_, workload, key } = one;
+      const target = workload.desired - count;
+      if (workload.version !== undefined && target === 0) {
+        await this.orchestrator.removeVersion({ id: function_.id, accountId: function_.accountId, version: workload.version });
+        this.lastActiveAt.delete(key);
+      } else {
+        const running: Running = workload.version === undefined ? function_ : { ...function_, version: workload.version, minInstances: 0 };
+        await this.orchestrator.scale(running, target);
+      }
+      if (target <= Math.max(1, one.keep)) this.scaledUp.delete(key);
+      this.logger.log(`Stopped ${count} of the instances of ${describeWorkload({ id: function_.id, version: workload.version })} that ran no call: room for a cold start in its account's quota`);
+    }
+    this.logger.log(`Made room in account ${accountId}'s quota: ${describeAmounts(short)} short, ${describeAmounts(given)} given back`);
+    return true;
   }
 
   /**

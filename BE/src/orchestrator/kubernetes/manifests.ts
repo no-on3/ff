@@ -84,11 +84,17 @@ export function cpuMillicores(memoryMb: number): number {
 
 const QUANTITY_FACTORS: Record<string, number> = { '': 1, m: 1e-3, k: 1e3, M: 1e6, G: 1e9, T: 1e12, Ki: 1024, Mi: 1024 ** 2, Gi: 1024 ** 3, Ti: 1024 ** 4 };
 
+/** A quantity as Kubernetes writes one (`8`, `500m`, `2.5`, `1064Mi`), in its unit: cores, bytes or a count; none for another form. */
+export function quantityValue(quantity: string): number | undefined {
+  const match = /^(\d+(?:\.\d+)?)(m|k|M|G|T|Ki|Mi|Gi|Ti)?$/.exec(quantity);
+  return match ? Number(match[1]) * QUANTITY_FACTORS[match[2] ?? ''] : undefined;
+}
+
 /** A CPU quantity, as a plan's quota gives one (`8`, `500m`, `2.5`), in millicores. */
 export function cpuQuantityMillicores(quantity: string): number {
-  const match = /^(\d+(?:\.\d+)?)(m|k|M|G|T|Ki|Mi|Gi|Ti)?$/.exec(quantity);
-  if (!match) throw new Error(`Not a CPU quantity: "${quantity}"`);
-  return Math.round(Number(match[1]) * QUANTITY_FACTORS[match[2] ?? ''] * 1000);
+  const value = quantityValue(quantity);
+  if (value === undefined) throw new Error(`Not a CPU quantity: "${quantity}"`);
+  return Math.round(value * 1000);
 }
 
 /**
@@ -101,6 +107,18 @@ export function containerCpu(memoryMb: number, startMillicores: number): { reque
   const size = cpuMillicores(memoryMb);
   if (startMillicores <= size) return { request: `${size}m`, limit: `${size}m` };
   return { request: `${size - 1}m`, limit: `${startMillicores}m`, afterStart: `${size}m` };
+}
+
+/** A function's container's requests and limits: its memory, and its CPU as containerCpu gives it. */
+export function functionResources(memoryMb: number, startMillicores: number): ContainerResources {
+  const memory = `${memoryMb}Mi`;
+  const cpu = containerCpu(memoryMb, startMillicores);
+  return { requests: { cpu: cpu.request, memory }, limits: { cpu: cpu.limit, memory } };
+}
+
+export interface ContainerResources {
+  requests: { cpu: string; memory: string };
+  limits: { cpu: string; memory: string };
 }
 
 function managedLabels(extra: Record<string, string> = {}): Record<string, string> {
@@ -330,7 +348,6 @@ export function deploymentManifest(
   if (!image) throw new Error(`No runtime image configured for runtime "${fn.runtime}"`);
   const codeImage = fn.codeImage;
   if (!codeImage) throw new Error(`Function ${fn.id} has no code image: its code reaches its pods as one (ADR 0003)`);
-  const memory = `${fn.memory}Mi`;
   const cpu = containerCpu(fn.memory, settings.startCpu.millicores);
   const labels = functionLabels(fn);
   const environment = environmentSecret && hasEnvironment(fn) ? fn.environment : undefined;
@@ -398,7 +415,7 @@ export function deploymentManifest(
               ],
               // The function's own variables and secrets. FF's names above are reserved, so none of them is overridden.
               ...(environment ? { envFrom: [{ secretRef: { name: environmentSecret } }] } : {}),
-              resources: { requests: { cpu: cpu.request, memory }, limits: { cpu: cpu.limit, memory } },
+              resources: functionResources(fn.memory, settings.startCpu.millicores),
               securityContext: {
                 allowPrivilegeEscalation: false,
                 readOnlyRootFilesystem: true,

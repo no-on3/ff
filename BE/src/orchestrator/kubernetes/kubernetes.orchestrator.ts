@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { readFile } from 'node:fs/promises';
 import * as http from 'node:http';
 import {
+  ACCOUNT_AT_ITS_LIMIT,
   CallReport,
   FunctionLoadError,
   FunctionRuntimeError,
@@ -12,12 +13,14 @@ import {
 } from '../orchestrator.errors';
 import { describeError } from '../../common/describe-error';
 import { REQUEST_ID_HEADER } from '../../common/request-context';
-import { FunctionLogLine, FunctionLogsPage, FunctionRef, FunctionWorkload, InvokeOptions, InvokeResult, LogsFilter, LogsQuery, Orchestrator, PublishedVersion, TenantLimits, WorkloadInstances } from '../orchestrator.types';
+import { FunctionLogLine, FunctionLogsPage, FunctionRef, FunctionWorkload, InvokeOptions, InvokeResult, LogsFilter, LogsQuery, Orchestrator, PublishedVersion, QuotaAmounts, TenantLimits, WorkloadInstances } from '../orchestrator.types';
 import { ColdStartMoments, ColdStartStages, RuntimeStart, startMoments, stagesOf } from './cold-start-stages';
 import { KubeApi, KubeRequestTimeoutError, KubeResponse, isConflict, paths } from './kube-client';
 import { KubernetesSettings } from './kubernetes.settings';
 import { LogStore, namespaceFilter, pageQuery, quoted, tailQuery, toLine, toPage } from './log-store';
 import { FunctionPod, PodWatch } from './pod-view';
+import { describeAmounts, sumOf } from '../quota-amounts';
+import { Resources, podCharge, shortOf } from './quota-room';
 import { EARLY_CALL_PROTOCOL } from '../runtime-protocol';
 import {
   K8sObject,
@@ -31,6 +34,7 @@ import {
   dataDbCaSecretManifest,
   deploymentManifest,
   environmentSecretManifest,
+  functionResources,
   RUNTIME_CALLS_AT_ONCE,
   hasEnvironment,
   initLimitMs,
@@ -44,6 +48,7 @@ import {
 import {
   ANNOTATIONS,
   EnvironmentSlot,
+  FUNCTION_CONTAINER,
   LABELS,
   LATEST_VERSION,
   MANAGED_BY,
@@ -62,14 +67,15 @@ import {
 interface PodTemplate {
   metadata?: Pick<K8sObject['metadata'], 'labels' | 'annotations'>;
   spec?: {
-    containers?: Array<{ envFrom?: Array<{ secretRef?: { name?: string } }> }>;
+    containers?: Array<{ name?: string; envFrom?: Array<{ secretRef?: { name?: string } }>; resources?: Resources }>;
     volumes?: Array<{ name: string; configMap?: { name?: string }; image?: { reference?: string } }>;
   };
 }
 
-/** An account's quota, of what FF reads of it. */
+/** An account's quota, of what FF reads of it: its limits as written, and as Kubernetes compares a new pod with them. */
 interface ResourceQuota extends K8sObject {
   spec?: { hard?: Record<string, string> };
+  status?: { hard?: Record<string, string>; used?: Record<string, string> };
 }
 
 interface Deployment extends K8sObject {
@@ -90,6 +96,43 @@ interface Deployment extends K8sObject {
 
 /** How many times a cold start writes its raise from zero, each refused because the Deployment changed with its count still at zero. */
 const RAISE_FROM_ZERO_ATTEMPTS = 3;
+
+/**
+ * A cold start's wait for room in its account's quota, its instances that ran no call stopped: each pod goes on
+ * answering for the stop's delay, then ends, and the quota counts it until it has gone. The wait reads the quota
+ * every `ROOM_READ_MS`, for `ROOM_WAIT_MS` at most.
+ */
+const ROOM_READ_MS = 250;
+const ROOM_WAIT_MS = (STOP_DELAY_SECONDS + 10) * 1000;
+/** How long the room a cold start found is held for it, at most, before its pod shows in the view, which the quota then counts. */
+const ROOM_HELD_MS = 10_000;
+
+/** The room a cold start found in its account's quota, held for it until its pod shows: a pod the view didn't show as it was found. */
+interface HeldRoom {
+  workload: string;
+  need: QuotaAmounts;
+  podsBefore: Set<string>;
+  until: number;
+}
+
+/**
+ * The quota's refusal of each pod the Deployment asks for, as its ReplicaSet's controller reports it, once the
+ * Deployment's controller has seen its last change; none while it has a pod, or for another failure.
+ */
+function quotaRefusal(deployment: Deployment | null): string | undefined {
+  if (!deployment || (deployment.status?.replicas ?? 0) > 0) return undefined;
+  if ((deployment.status?.observedGeneration ?? 0) < (deployment.metadata.generation ?? 0)) return undefined;
+  const failure = deployment.status?.conditions?.find((c) => c.type === 'ReplicaFailure' && c.status === 'True');
+  return failure?.message?.includes('exceeded quota') ? failure.message : undefined;
+}
+
+/** What one of a template's pods counts against its quota once its code has loaded: its CPU limit lowered to its size's, where it started with more. */
+function chargeOf(template: PodTemplate | undefined, overhead: FunctionPod['overhead']): QuotaAmounts | undefined {
+  const resources = template?.spec?.containers?.find((container) => container.name === FUNCTION_CONTAINER)?.resources;
+  if (!resources) return undefined;
+  const afterStart = template?.metadata?.annotations?.[ANNOTATIONS.cpuAfterStart];
+  return podCharge(afterStart ? { ...resources, limits: { ...resources.limits, cpu: afterStart } } : resources, overhead);
+}
 
 /** How long closing an account waits for its namespace to go, and for its log lines' deletion (P-45). */
 export const TENANT_REMOVAL_TIMEOUT_MS = 120_000;
@@ -308,6 +351,10 @@ export class KubernetesOrchestrator implements Orchestrator {
    * to the starting pod with the fewest, up to what its runtime takes at once.
    */
   private readonly heldByPod = new Map<string, number>();
+  /** Each account's room checks, by namespace: one at a time, so that two cold starts don't count the same room. */
+  private readonly roomTurns = new Map<string, Promise<void>>();
+  /** The room each account's cold starts found, by namespace, until their pods show. */
+  private readonly heldRoom = new Map<string, HeldRoom[]>();
 
   constructor(
     private readonly settings: KubernetesSettings,
@@ -653,7 +700,27 @@ export class KubernetesOrchestrator implements Orchestrator {
    */
   /** `limitMs`, the whole wait's, which a wait that began elsewhere says in its error: `timeoutMs` by default. */
   private async waitForAnInstance(fn: FunctionWorkload, timeoutMs: number, limitMs = timeoutMs): Promise<void> {
-    await this.waitFor(fn, timeoutMs, (deployment) => this.readyInView(fn).length > 0 || (deployment.status?.readyReplicas ?? 0) >= 1, limitMs);
+    await this.waitFor(
+      fn,
+      timeoutMs,
+      (deployment) => {
+        this.throwIfRefusedRoom(fn, deployment);
+        return this.readyInView(fn).length > 0 || (deployment.status?.readyReplicas ?? 0) >= 1;
+      },
+      limitMs,
+    );
+  }
+
+  /**
+   * A cold start whose pod the account's quota refused, though its check found room: another's pod took it first,
+   * or the room stopped instances gave back was counted short. The call is refused at once, as Lambda's past its
+   * account's limit, rather than waiting for the ReplicaSet's controller, whose pause before it tries again doubles.
+   */
+  private throwIfRefusedRoom(fn: FunctionWorkload, deployment: Deployment | null): void {
+    const refusal = quotaRefusal(deployment);
+    if (!refusal) return;
+    this.logger.warn(`Cold start: ${fn.id}'s pod was refused by its account's quota: ${refusal}`);
+    throw new FunctionThrottledError(ACCOUNT_AT_ITS_LIMIT, 'account');
   }
 
   /**
@@ -835,6 +902,75 @@ export class KubernetesOrchestrator implements Orchestrator {
   }
 
   /**
+   * Before a cold start asks for its pod: room for it in its account's quota. Where the quota lacks it, beside the
+   * room other cold starts found a moment ago for pods it doesn't count yet, `makeRoom` stops instances of the
+   * account's that run no call, and the call waits for their pods to go, which the quota counts until then; where
+   * nothing can give it, the call is refused at once, as Lambda refuses a call past its account's limit. Asked for
+   * without room, the pod would be refused by the quota, and the ReplicaSet's controller would try again after a pause
+   * that doubles each time, whatever room came meanwhile. An account's checks run one at a time. Nothing is read
+   * without the view, which knows what a pod's RuntimeClass adds to it, or in an account with no pod, where nothing
+   * holds room.
+   */
+  private async roomFor(fn: FunctionWorkload, makeRoom: InvokeOptions['makeRoom'], deadline: number): Promise<void> {
+    const view = this.view;
+    const ns = this.namespaceOf(fn);
+    const pods = view?.current ? view.podsIn(ns) : [];
+    if (pods.length === 0) return;
+    const need = podCharge(functionResources(fn.memory, this.settings.startCpu.millicores), pods.find((pod) => pod.overhead)?.overhead);
+    const quota = paths.core(ns, 'resourcequotas', TENANT_QUOTA_NAME);
+    const lacking = async () => shortOf((await this.api.get<ResourceQuota>(quota))?.status, need, this.roomHeld(ns));
+    await this.inTurn(ns, async () => {
+      const short = await lacking();
+      if (short) {
+        if (!(await makeRoom?.(short))) {
+          this.logger.log(`Cold start: ${fn.id} refused, its account's quota ${describeAmounts(short)} short, and no instance of the account's free to stop`);
+          throw new FunctionThrottledError(ACCOUNT_AT_ITS_LIMIT, 'account');
+        }
+        this.logger.log(`Cold start: ${fn.id} waits for room in its account's quota, ${describeAmounts(short)} short, instances that ran no call stopped`);
+        const until = Math.min(deadline, Date.now() + ROOM_WAIT_MS);
+        for (let left: QuotaAmounts | undefined = short; left; left = await lacking()) {
+          if (Date.now() + ROOM_READ_MS > until) {
+            this.logger.warn(`Cold start: ${fn.id} refused, its account's quota still ${describeAmounts(left)} short after its instances were stopped`);
+            throw new FunctionThrottledError(ACCOUNT_AT_ITS_LIMIT, 'account');
+          }
+          await sleep(ROOM_READ_MS);
+        }
+      }
+      this.holdRoom(ns, workloadResourceName(fn), need);
+    });
+  }
+
+  /** `work`, once the namespace's room checks before it have ended, whatever their outcome. */
+  private inTurn<T>(ns: string, work: () => Promise<T>): Promise<T> {
+    const mine = (this.roomTurns.get(ns) ?? Promise.resolve()).then(work);
+    const ended = mine.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.roomTurns.set(ns, ended);
+    void ended.then(() => {
+      if (this.roomTurns.get(ns) === ended) this.roomTurns.delete(ns);
+    });
+    return mine;
+  }
+
+  /** The room the account's cold starts found and hold, for pods the view doesn't show yet, which the quota doesn't count yet. */
+  private roomHeld(ns: string): QuotaAmounts {
+    const now = Date.now();
+    const held = (this.heldRoom.get(ns) ?? []).filter(
+      (room) => room.until > now && (this.view?.podsOf(ns, room.workload) ?? []).every((pod) => room.podsBefore.has(pod.name)),
+    );
+    if (held.length > 0) this.heldRoom.set(ns, held);
+    else this.heldRoom.delete(ns);
+    return sumOf(held.map((room) => room.need));
+  }
+
+  private holdRoom(ns: string, workload: string, need: QuotaAmounts): void {
+    const podsBefore = new Set((this.view?.podsOf(ns, workload) ?? []).map((pod) => pod.name));
+    this.heldRoom.set(ns, [...(this.heldRoom.get(ns) ?? []), { workload, need, podsBefore, until: Date.now() + ROOM_HELD_MS }]);
+  }
+
+  /**
    * Raises $LATEST's Deployment, read at zero at `resourceVersion`, to one instance, by a write that Kubernetes refuses
    * when the Deployment has changed since that read: an instance asked for meanwhile, by the burst scaler or another
    * call's cold start, is never taken back. A refused write is followed by a read. A count above zero is left as it is,
@@ -884,25 +1020,37 @@ export class KubernetesOrchestrator implements Orchestrator {
     const deployments = fn
       ? await this.api.list<Deployment>(paths.apps(this.namespaceOf(fn), 'deployments'), `${LABELS.managedBy}=${MANAGED_BY},${LABELS.functionId}=${fn.id}`)
       : await this.api.list<Deployment>(paths.allApps('deployments'), `${LABELS.managedBy}=${MANAGED_BY}`);
-    const workloads: WorkloadInstances[] = [];
-    for (const deployment of deployments) {
-      const labels = deployment.metadata.labels;
-      const functionId = labels?.[LABELS.functionId];
-      // Only FF's tenant namespaces: a label is easy to copy.
-      if (!functionId || !deployment.metadata.namespace?.startsWith(this.settings.namespacePrefix)) continue;
-      const version = isVersionLabelled(labels) ? Number(labels?.[LABELS.version]) : undefined;
-      if (version !== undefined && !(Number.isInteger(version) && version > 0)) continue; // no version FF names
-      const template = deployment.spec?.template;
-      workloads.push({
-        functionId,
-        version,
-        desired: deployment.spec?.replicas ?? 0,
-        ready: deployment.status?.readyReplicas ?? 0,
-        revision: template?.metadata?.annotations?.[ANNOTATIONS.environmentRevision],
-        codeImage: codeImageOf(template),
-      });
-    }
-    return workloads;
+    return deployments.flatMap((deployment) => this.workloadIn(deployment) ?? []);
+  }
+
+  async accountWorkloads(accountId: string): Promise<WorkloadInstances[]> {
+    const ns = this.namespaceOf({ accountId });
+    const deployments = await this.api.list<Deployment>(paths.apps(ns, 'deployments'), `${LABELS.managedBy}=${MANAGED_BY}`);
+    // Every pod of an account runs in the same RuntimeClass: what it adds to one, it adds to each.
+    const overhead = this.view?.podsIn(ns).find((pod) => pod.overhead)?.overhead;
+    return deployments.flatMap((deployment) => {
+      const workload = this.workloadIn(deployment);
+      return workload ? [{ ...workload, charge: chargeOf(deployment.spec?.template, overhead) }] : [];
+    });
+  }
+
+  /** One of FF's Deployments, as a workload: none outside an account's namespace, or for a version FF doesn't name. */
+  private workloadIn(deployment: Deployment): WorkloadInstances | undefined {
+    const labels = deployment.metadata.labels;
+    const functionId = labels?.[LABELS.functionId];
+    // Only FF's tenant namespaces: a label is easy to copy.
+    if (!functionId || !deployment.metadata.namespace?.startsWith(this.settings.namespacePrefix)) return undefined;
+    const version = isVersionLabelled(labels) ? Number(labels?.[LABELS.version]) : undefined;
+    if (version !== undefined && !(Number.isInteger(version) && version > 0)) return undefined; // no version FF names
+    const template = deployment.spec?.template;
+    return {
+      functionId,
+      version,
+      desired: deployment.spec?.replicas ?? 0,
+      ready: deployment.status?.readyReplicas ?? 0,
+      revision: template?.metadata?.annotations?.[ANNOTATIONS.environmentRevision],
+      codeImage: codeImageOf(template),
+    };
   }
 
   async podRevisions(fn: FunctionRef): Promise<string[]> {
@@ -953,12 +1101,14 @@ export class KubernetesOrchestrator implements Orchestrator {
             // A version's first call, or its first since it went idle: its objects made, with one instance.
             const workload = await start?.();
             if (!workload) throw new OrchestratorError(`Version ${fn.version} of function ${fn.id} has no Deployment, and the call gave no way to make one`);
+            await this.roomFor(fn, options.makeRoom, deadline);
             this.logger.log(`Cold start: deploying version ${fn.version} of ${fn.id}`);
             await this.deployVersion(workload);
             moments.podAsked = Date.now();
           } else if (desired === 0) {
             // Only raise from zero: an instance may already be starting, perhaps asked for by the scaler for a burst of
             // calls, and setting 1 here would take the others away again.
+            await this.roomFor(fn, options.makeRoom, deadline);
             await this.raiseFromZero(fn, resourceVersion, start);
             moments.podAsked = Date.now();
           }
@@ -1177,7 +1327,9 @@ export class KubernetesOrchestrator implements Orchestrator {
         return fewest;
       }
       if (pods.length > 0 && pods.every((pod) => (pod.protocol ?? 0) < EARLY_CALL_PROTOCOL)) return undefined;
-      await view.nextChange(ns, name, Math.min(deadline - holdMs - Date.now(), this.pollIntervalMs), { since: mark });
+      const changed = await view.nextChange(ns, name, Math.min(deadline - holdMs - Date.now(), this.pollIntervalMs), { since: mark });
+      // No pod for a while: the quota may have refused it.
+      if (!changed && pods.length === 0) this.throwIfRefusedRoom(fn, await this.api.get<Deployment>(paths.apps(ns, 'deployments', name)));
     }
   }
 

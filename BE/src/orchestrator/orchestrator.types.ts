@@ -56,7 +56,15 @@ export interface WorkloadInstances {
   revision?: string;
   /** The code image its template mounts. */
   codeImage?: string;
+  /** What one of its instances counts against its account's quota, once its code has loaded: given by accountWorkloads. */
+  charge?: QuotaAmounts;
 }
+
+/**
+ * Amounts of an account's quota, by the names of the resources it limits (`pods`, `requests.cpu`, `limits.memory`):
+ * CPU in millicores, memory in bytes, pods by number.
+ */
+export type QuotaAmounts = Record<string, number>;
 
 /** What a function's process gets besides FF's own variables: its variables and its secrets' values. */
 export interface WorkloadEnvironment {
@@ -148,6 +156,12 @@ export interface InvokeOptions {
   logTail?: boolean;
   /** Lambda's ClientContext, the base64 of a JSON object, for the handler's context. */
   clientContext?: string;
+  /**
+   * For a cold start that its account's quota has no room for: stops instances of the account's that run no call,
+   * enough to give back what the quota lacks, `short`, and says whether it could. Without it, or when it couldn't, the
+   * call is refused at once, as Lambda refuses a call past its account's limit.
+   */
+  makeRoom?: (short: QuotaAmounts) => Promise<boolean>;
 }
 
 export interface Orchestrator {
@@ -227,6 +241,8 @@ export interface Orchestrator {
    * each one's ready instances apart.
    */
   workloads(fn?: FunctionRef): Promise<WorkloadInstances[]>;
+  /** The Deployments of every function of the account, as `workloads` gives them, each with what one of its instances counts against the account's quota. */
+  accountWorkloads(accountId: string): Promise<WorkloadInstances[]>;
   /**
    * The revision of the environment each of the function's pods runs with, $LATEST's and its versions', those told to
    * stop among them, which answer the call they run first, with the key they have; none for a pod that has ended.

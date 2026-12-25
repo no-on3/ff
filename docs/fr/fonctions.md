@@ -9,7 +9,7 @@ Les fonctions de FF sont **celles d'AWS Lambda** : le même handler, `handler(ev
 | Le code | Un fichier en ligne, jusqu'à 3 Mio, ou un zip comme Lambda le prend : 50 Mo, 250 Mo et 20 000 fichiers décompressé | Les mêmes, plus les images de conteneur et les couches |
 | Les runtimes | Node.js 24 (`nodejs24.x`) et Python 3.13 (`python3.13`) | Ceux-ci et d'autres |
 | Mémoire et délai | Ceux de l'offre : sur la bêta, 25 fonctions, chacune de 128 à 1 024 Mo et de 1 à 300 s | De 128 à 10 240 Mo, 900 s |
-| La montée en charge | Une instance par appel en cours, jusqu'à `maxInstances` (3 par défaut, 10 au plus sur la bêta) ; `minInstances` gardées chaudes | La concurrence réservée et la concurrence provisionnée |
+| La montée en charge | Une instance par appel en cours, jusqu'à `maxInstances` (3 par défaut, 10 au plus sur la bêta) ; `minInstances` gardées chaudes ; les instances de toutes les fonctions du compte dans les limites de son offre, une instance sans appel en cours arrêtée pour faire place à une nouvelle, sinon l'appel refusé aussitôt (`429`) | La concurrence réservée et la concurrence provisionnée |
 | Versions et alias | Ceux de Lambda : une version publiée ne change plus, un alias en nomme une et peut donner une part de ses appels à une seconde | Les mêmes |
 | L'API | Celle de Lambda : ses 41 opérations qu'appellent les outils d'AWS ; les 47 autres refusées, en le disant | Toutes |
 | Une adresse web | Comme les URL de fonction : à tout le monde, ou aux requêtes signées par une clé du compte (l'`AWS_IAM` de Lambda), son CORS, vos domaines | Les mêmes, les domaines derrière CloudFront |

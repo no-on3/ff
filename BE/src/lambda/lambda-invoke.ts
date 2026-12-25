@@ -167,7 +167,7 @@ const traced = (traceId: string): Record<string, string> => ({ [TRACE_HEADER]: r
 /**
  * A call's answer, as Lambda's: the function's answer, or its error as the call's outcome, 200 both, with its trace;
  * no instance free, 429, its Reason the function's instances, which its maxInstances bounds as Lambda's reserved
- * concurrency does; the platform's failure, ServiceException, its details in the server's log with the request's ID.
+ * concurrency does, or its account's, whose plan bounds them all as Lambda's account concurrency does; the platform's failure, ServiceException, its details in the server's log with the request's ID.
  */
 function answerOf(outcome: CallOutcome, target: CallTarget, traceId: string): LambdaAnswer {
   const headers: Record<string, string> = {
@@ -181,7 +181,8 @@ function answerOf(outcome: CallOutcome, target: CallTarget, traceId: string): La
     return { status: 200, document: { errorType: error.errorType, errorMessage: error.message }, headers: { ...headers, 'x-amz-function-error': 'Unhandled' } };
   }
   if (error instanceof FunctionThrottledError) {
-    throw new LambdaError(429, 'TooManyRequestsException', error.message, { Reason: 'ReservedFunctionConcurrentInvocationLimitExceeded' });
+    const reason = error.limit === 'account' ? 'ConcurrentInvocationLimitExceeded' : 'ReservedFunctionConcurrentInvocationLimitExceeded';
+    throw new LambdaError(429, 'TooManyRequestsException', error.message, { Reason: reason });
   }
   throw serviceException();
 }

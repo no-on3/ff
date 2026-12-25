@@ -30,7 +30,7 @@ import {
   LogStoreUnavailableError,
   initMsOf,
 } from '../orchestrator/orchestrator.errors';
-import { FunctionWorkload, InvokeOptions, ORCHESTRATOR, Orchestrator, WorkloadInstances } from '../orchestrator/orchestrator.types';
+import { FunctionWorkload, InvokeOptions, ORCHESTRATOR, Orchestrator, QuotaAmounts, WorkloadInstances } from '../orchestrator/orchestrator.types';
 import { PlanView } from '../plans/plan-limits';
 import { PlansService } from '../plans/plans.service';
 import { AuditService } from '../audit/audit.service';
@@ -1365,7 +1365,9 @@ export class FunctionsService {
       // A version's first call, or its first since it went idle, makes its pods of its workload whole; $LATEST at
       // zero starts with a fresh key when its key is due a renewal.
       const start = version ? () => this.versionWorkload(running, version.version) : () => this.withFreshKey(function_.id);
-      const result = await this.orchestrator.invoke(running, payload, { requestId: invocation.requestId, traceId, start, ...options.asks });
+      // A cold start its account's plan has no room for stops the account's instances that run no call, if it can.
+      const makeRoom = (short: QuotaAmounts) => this.metricsService.makeRoom(function_.accountId, short, running);
+      const result = await this.orchestrator.invoke(running, payload, { requestId: invocation.requestId, traceId, start, makeRoom, ...options.asks });
       const duration = Date.now() - startTime;
 
       // Record metrics (end-to-end latency, as seen by callers)

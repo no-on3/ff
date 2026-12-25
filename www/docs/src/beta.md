@@ -53,6 +53,7 @@ Every account is on the beta plan. `ff account` shows these, and a request past 
 |---|---|
 | Functions | 25, each with 128 to 1,024 MB and a timeout of 1 to 300 s |
 | Instances of one function | 10 at most; 3 unless you say |
+| Instances of all your functions | 20 together, with 8 GB of memory among them, each counting its memory and 40 MB for its sandbox |
 | Calls | 100 a second |
 | Schedules | 20 |
 | A function's code | 3 MiB for one file; a zip of 50 MB, 250 MB unpacked |
@@ -67,6 +68,8 @@ Every account is on the beta plan. `ff account` shows these, and a request past 
 | E-mail | 2 domains or addresses; 200 recipients a day, 1 a second |
 | Access keys for AWS's tools | 10 |
 | Your own domains | 5 |
+
+When a function needs a new instance and your instances already fill the plan, the ones that aren't running a call stop to make room, the one idle the longest first, and the call waits about 6 seconds for them to go. When every instance is running a call, the call is refused at once with `429 TooManyRequestsException` (on Lambda's API, `Reason: ConcurrentInvocationLimitExceeded`), and nothing is charged for it: send it again a moment later. AWS's SDKs do that by themselves.
 
 ## What FF doesn't have
 

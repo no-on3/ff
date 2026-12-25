@@ -200,6 +200,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
       readyInstances: jest.fn(),
       desiredInstances: jest.fn(),
       workloads: jest.fn(),
+      accountWorkloads: jest.fn(),
       podRevisions: jest.fn(),
       codeImagesByFunction: jest.fn(),
       renewEnvironment: jest.fn(),
@@ -1202,7 +1203,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
 
       expect(outcome.invocation).toMatchObject({ requestId: 'req-3', attempt: 2, traceId, source: InvocationSource.ASYNC, status: InvocationStatus.COMPLETED });
       expect(outcome.invocation.id).toMatch(UUID);
-      expect(orchestrator.invoke).toHaveBeenCalledWith(expect.objectContaining({ id: 'fn-1' }), { n: 1 }, { requestId: 'req-3', traceId, start: expect.any(globalThis.Function) });
+      expect(orchestrator.invoke).toHaveBeenCalledWith(expect.objectContaining({ id: 'fn-1' }), { n: 1 }, { requestId: 'req-3', traceId, start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function) });
       expect(usage.record).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'req-3' }), ending);
     });
 
@@ -1226,7 +1227,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
       expect(orchestrator.invoke).toHaveBeenCalledWith(expect.objectContaining({ id: 'fn-1' }), event, {
         requestId: 'req-1',
         traceId: outcome.invocation.traceId,
-        start: expect.any(globalThis.Function),
+        start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function),
       });
       expect(outcome.invocation.traceId).toMatch(/^1-[0-9a-f]{8}-[0-9a-f]{24}$/);
       expect(outcome).toMatchObject({ ok: true, output: { statusCode: 204 }, invocation: { id: 'req-1', status: InvocationStatus.COMPLETED } });
@@ -1250,8 +1251,8 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
       const failed = await service.call(activeFunction(), {}, { source: InvocationSource.API, requestId: 'req-5', asks: { logTail: true } });
 
       expect(orchestrator.invoke.mock.calls.map(([, , options]) => options)).toEqual([
-        { requestId: 'req-4', traceId: answered.invocation.traceId, start: expect.any(globalThis.Function), logTail: true, clientContext: 'e30=' },
-        { requestId: 'req-5', traceId: failed.invocation.traceId, start: expect.any(globalThis.Function), logTail: true },
+        { requestId: 'req-4', traceId: answered.invocation.traceId, start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function), logTail: true, clientContext: 'e30=' },
+        { requestId: 'req-5', traceId: failed.invocation.traceId, start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function), logTail: true },
       ]);
       expect(answered).toMatchObject({ ok: true, output: { n: 1 }, outputJson: '{ "n": 1 }', logResult: 'U1RBUlQK' });
       expect(failed).toMatchObject({ ok: false, visible: 'TypeError: bad input', logResult: 'RU5ECg==' });
@@ -1275,7 +1276,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
 
       const invocation = await service.invoke('user-1', 'fn-1', { a: 1 });
 
-      expect(orchestrator.invoke).toHaveBeenCalledWith(fn, { a: 1 }, { requestId: created().requestId, traceId: created().traceId, start: expect.any(globalThis.Function) });
+      expect(orchestrator.invoke).toHaveBeenCalledWith(fn, { a: 1 }, { requestId: created().requestId, traceId: created().traceId, start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function) });
       expect(invocation).toMatchObject({
         status: InvocationStatus.COMPLETED,
         output: { hello: 'world' },
@@ -1314,7 +1315,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
 
       const invocation = await service.invoke('user-1', 'fn-1');
 
-      expect(orchestrator.invoke).toHaveBeenCalledWith(expect.anything(), {}, { requestId: created().requestId, traceId: created().traceId, start: expect.any(globalThis.Function) });
+      expect(orchestrator.invoke).toHaveBeenCalledWith(expect.anything(), {}, { requestId: created().requestId, traceId: created().traceId, start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function) });
       expect(invocation.duration).toBeGreaterThanOrEqual(0);
     });
 
@@ -1897,7 +1898,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
       expect(orchestrator.invoke).toHaveBeenCalledWith(expect.objectContaining({ id: 'fn-1' }), { name: 'x' }, {
         requestId: created().requestId,
         traceId: created().traceId,
-        start: expect.any(globalThis.Function),
+        start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function),
       });
       expect(usage.record).toHaveBeenCalledWith(
         {

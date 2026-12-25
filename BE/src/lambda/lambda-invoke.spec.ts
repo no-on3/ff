@@ -22,7 +22,7 @@ import { Function, FunctionStatus } from '../functions/entities/function.entity'
 import { CallOutcome, CallTarget, FunctionsService } from '../functions/functions.service';
 import { TRACE_HEADER } from '../functions/trace';
 import { RefusedInvocationsService } from '../metrics/refused-invocations.service';
-import { FunctionRuntimeError, FunctionThrottledError, FunctionTimeoutError, OrchestratorError } from '../orchestrator/orchestrator.errors';
+import { ACCOUNT_AT_ITS_LIMIT, FunctionRuntimeError, FunctionThrottledError, FunctionTimeoutError, OrchestratorError } from '../orchestrator/orchestrator.errors';
 import { plan } from '../plans/test-fixtures';
 import { LambdaError } from './lambda-error';
 import { CLIENT_CONTEXT_BYTES, LambdaInvoke } from './lambda-invoke';
@@ -216,6 +216,13 @@ describe("Lambda's Invoke (L1)", () => {
     it("answers no instance free as Lambda's throttle, its Reason the function's instances; the platform's failure as ServiceException", async () => {
       // The platform's details stay in the server's log.
       await answersAsItSays(table.throttles);
+    });
+
+    it("answers a cold start its account's plan has no room for as Lambda's throttle, its Reason the account's limit", async () => {
+      // FF's alone: ff local, which shares the table above, has no account to fill.
+      outcomes.push({ ok: false, error: new FunctionThrottledError(ACCOUNT_AT_ITS_LIMIT, 'account') });
+
+      expect(await refused(send({}))).toEqual([429, 'TooManyRequestsException', ACCOUNT_AT_ITS_LIMIT, 'ConcurrentInvocationLimitExceeded']);
     });
   });
 

@@ -573,4 +573,59 @@ describe('MetricsService', () => {
       expect(orchestrator.scale).toHaveBeenCalledWith(expect.objectContaining({ id: 'fn-1' }), 0);
     });
   });
+
+  describe("makeRoom: a cold start's room in its account's quota, from the account's instances that run no call", () => {
+    const MIB = 1024 ** 2;
+    /** What one 512 MB instance counts against the quota, in gVisor. */
+    const charge = { pods: 1, 'requests.memory': 552 * MIB, 'limits.memory': 552 * MIB };
+    const short = (mib: number) => ({ 'requests.memory': mib * MIB, 'limits.memory': mib * MIB });
+    const deployment = (functionId: string, desired: number, version?: number) => ({ functionId, version, desired, ready: desired, charge });
+    /** The workload the cold start is for, which is left as it is. */
+    const calling = { id: 'calling' };
+    let began: number;
+    beforeEach(() => {
+      began = Date.now();
+      orchestrator.accountWorkloads = jest.fn();
+    });
+    /** A call to `running` that ended `ms` after the test began: its workload idle since then. */
+    const calledAt = (ms: number, running: Function | ReturnType<typeof version>) => callFrom(began + ms, began + ms, running);
+
+    it('stops the instances idle the longest, as many as the room needs and no more, leaving those that run a call', async () => {
+      functionRepository.find.mockResolvedValue([fn({ id: 'a' }), fn({ id: 'b' }), fn({ id: 'busy' }), fn({ id: 'calling' })]);
+      orchestrator.accountWorkloads.mockResolvedValue([deployment('busy', 1), deployment('b', 1), deployment('a', 1), deployment('calling', 1)]);
+      calledAt(5_000, fn({ id: 'b' }));
+      calledAt(1_000, fn({ id: 'a' }));
+      // Called before the others, and still running.
+      service.invocationStarted(fn({ id: 'busy' }));
+
+      expect(await service.makeRoom('123456789012', short(500), calling)).toBe(true);
+
+      expect(orchestrator.accountWorkloads).toHaveBeenCalledWith('123456789012');
+      expect(orchestrator.scale.mock.calls.map(([workload, count]) => [workload.id, count])).toEqual([['a', 0]]);
+      expect(orchestrator.removeVersion).not.toHaveBeenCalled();
+    });
+
+    it("takes a $LATEST down to its minInstances, and a version's last instance with its objects, as its idle sweep does", async () => {
+      functionRepository.find.mockResolvedValue([fn({ id: 'warm', minInstances: 1 }), fn({ id: 'f' })]);
+      orchestrator.accountWorkloads.mockResolvedValue([deployment('f', 1, 2), deployment('warm', 3)]);
+      calledAt(1_000, fn({ id: 'warm', minInstances: 1 }));
+      calledAt(2_000, { ...fn({ id: 'f' }), version: 2, minInstances: 0 });
+
+      // Two of warm's three give 1,104 MiB: the version's one is needed too.
+      expect(await service.makeRoom('123456789012', short(1_200), calling)).toBe(true);
+
+      expect(orchestrator.scale.mock.calls.map(([workload, count]) => [workload.id, count])).toEqual([['warm', 1]]);
+      expect(orchestrator.removeVersion).toHaveBeenCalledWith({ id: 'f', accountId: '123456789012', version: 2 });
+    });
+
+    it('stops nothing where all it could stop would not give the room, nor a $LATEST whose change is rolling out: the call is refused', async () => {
+      functionRepository.find.mockResolvedValue([fn({ id: 'a' }), fn({ id: 'rolling', updateStatus: UpdateStatus.IN_PROGRESS }), fn({ id: 'warm', minInstances: 1 })]);
+      orchestrator.accountWorkloads.mockResolvedValue([deployment('a', 1), deployment('rolling', 2), deployment('warm', 1), deployment('gone', 1)]);
+
+      expect(await service.makeRoom('123456789012', short(600), calling)).toBe(false);
+
+      expect(orchestrator.scale).not.toHaveBeenCalled();
+      expect(orchestrator.removeVersion).not.toHaveBeenCalled();
+    });
+  });
 });

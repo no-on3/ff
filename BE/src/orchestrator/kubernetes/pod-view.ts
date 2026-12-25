@@ -27,6 +27,8 @@ export interface FunctionPod {
   cpuAfterStart?: string;
   /** The protocol its runtime speaks, from its label; none for a pod whose image's tag didn't say, or made before the label. */
   protocol?: number;
+  /** What its RuntimeClass adds to its requests and limits, gVisor's sandbox, which its quota counts too; none without one. */
+  overhead?: { cpu?: string; memory?: string };
   /** Whether it has been told to stop: it may answer a little longer, and takes no new call. */
   stopping: boolean;
   /** When the view learned of it as it is, on the backend's clock. */
@@ -44,6 +46,8 @@ export interface PodWatch {
   /** Whether it holds the pods as Kubernetes last said them; while not, waits read Kubernetes themselves. */
   readonly current: boolean;
   podsOf(namespace: string, workload: string): FunctionPod[];
+  /** The pods of every workload in the namespace, an account's: those told to stop among them, which its quota still counts. */
+  podsIn(namespace: string): FunctionPod[];
   /** A number that grows with each change to the workload's pods, and with each time the view stops being current. */
   mark(namespace: string, workload: string): number;
   /**
@@ -62,7 +66,7 @@ interface K8sPod {
     annotations?: Record<string, string>;
     deletionTimestamp?: string;
   };
-  spec?: { containers?: Array<{ name: string; resources?: { limits?: { cpu?: string } } }> };
+  spec?: { containers?: Array<{ name: string; resources?: { limits?: { cpu?: string } } }>; overhead?: { cpu?: string; memory?: string } };
   status?: {
     phase?: string;
     podIP?: string;
@@ -111,6 +115,7 @@ export function functionPod(pod: K8sPod, namespacePrefix: string, now = Date.now
     cpuLimitSet: spec?.resources?.limits?.cpu,
     ...(pod.metadata.annotations?.[ANNOTATIONS.cpuAfterStart] ? { cpuAfterStart: pod.metadata.annotations[ANNOTATIONS.cpuAfterStart] } : {}),
     ...protocolOf(pod.metadata.labels),
+    ...(pod.spec?.overhead ? { overhead: { ...pod.spec.overhead } } : {}),
     stopping: pod.metadata.deletionTimestamp !== undefined,
     seenAt: now,
   };
@@ -197,6 +202,10 @@ export class PodView implements PodWatch, OnModuleInit, OnModuleDestroy {
   /** The workload's pods, as last seen. */
   podsOf(namespace: string, workload: string): FunctionPod[] {
     return [...(this.workloads.get(key(namespace, workload))?.values() ?? [])];
+  }
+
+  podsIn(namespace: string): FunctionPod[] {
+    return [...this.workloads.entries()].filter(([at]) => at.startsWith(`${namespace}/`)).flatMap(([, pods]) => [...pods.values()]);
   }
 
   /** Every function's pods, as last seen. */

@@ -7,7 +7,7 @@ FF's functions are **AWS Lambda's**: the same handler, `handler(event, context)`
 | Runtimes | Node.js 24 (`nodejs24.x`) and Python 3.13 (`python3.13`) | These and others |
 | The code | One file, up to 3 MiB, or a zip as Lambda takes one: 50 MB, 250 MB unpacked | The same, plus container images and layers |
 | Memory and timeout | 128 to 1,024 MB, 1 to 300 s on the beta | 128 to 10,240 MB, 900 s |
-| Scaling | One instance per call under way, up to its maximum (3 unless you say, 10 at most on the beta) | Reserved and provisioned concurrency |
+| Scaling | One instance per call under way, up to its maximum (3 unless you say, 10 at most on the beta); all your functions' instances within your plan's, an instance that runs no call stopped to make room for a new one | Reserved and provisioned concurrency |
 | A web address | As Lambda's function URLs | The same |
 | Schedules | EventBridge's expressions, in UTC | EventBridge |
 | Billing | Requests and GB-seconds, with the same free tier, in dinars | The same, in dollars |

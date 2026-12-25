@@ -7,13 +7,14 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import { Runtime } from '../../functions/entities/function.entity';
-import { FunctionLoadError, OrchestratorError } from '../orchestrator.errors';
+import { ACCOUNT_AT_ITS_LIMIT, FunctionLoadError, FunctionThrottledError, OrchestratorError } from '../orchestrator.errors';
 import { ColdStartStages } from './cold-start-stages';
 import { paths } from './kube-client';
 import { KubernetesOrchestrator } from './kubernetes.orchestrator';
 import { LABELS, functionResourceName, accountNamespace } from './naming';
 import { TENANT_QUOTA_NAME } from './manifests';
 import { PodView } from './pod-view';
+import { amountOf } from './quota-room';
 import { FunctionWorkload } from '../orchestrator.types';
 import { runtimeProtocolOf } from '../runtime-protocol';
 import { eventually, inlineCodeImage } from '../../functions/test-fixtures';
@@ -712,6 +713,77 @@ export async function handler() {
       ]);
     } finally {
       for (const f of fns) await sandboxed.remove(f);
+    }
+  });
+
+  it("makes room in a full account's quota for a cold start from an instance that runs no call, refuses one at once when none can give it, and sees the quota's own refusal", async () => {
+    // In gVisor where the cluster has it, so that its overhead is counted: room for two 128 MB instances, not three.
+    const sized = sandboxClass ? { ...s, runtimeClass: sandboxClass } : s;
+    const plan = limits({ pods: 10, cpu: '2', memory: '350Mi' });
+    const account = `it-${randomUUID()}`;
+    const accountNs = accountNamespace(s.namespacePrefix, account);
+    const view = new PodView(client, s.namespacePrefix);
+    view.start();
+    const driver = new KubernetesOrchestrator(sized, client, { view });
+    const [a, b, c] = await Promise.all(
+      ['a', 'b', 'c'].map((letter) => imaged({ id: randomUUID(), accountId: account, name: `it-room-${letter}`, code: greeter(1), memory: 128, timeout: 5 })),
+    );
+    const used = async () =>
+      (await client.get<{ status?: { used?: Record<string, string> } }>(paths.core(accountNs, 'resourcequotas', TENANT_QUOTA_NAME)))?.status?.used ?? {};
+    const quotaUsed = async () => (await used()).pods;
+    try {
+      await eventually(async () => view.current, 15_000);
+      // c at zero, a and b each with its instance: the quota full.
+      await driver.deploy(c, plan);
+      await driver.waitUntilReady(c, 90_000);
+      await driver.scale(c, 0);
+      await eventually(async () => (await quotaUsed()) === '0', 60_000);
+      for (const f of [a, b]) await driver.deploy(f, plan);
+      for (const f of [a, b]) await driver.waitUntilReady(f, 90_000);
+      // What the driver counts for each instance is what the quota counts, its RuntimeClass's overhead with it.
+      await eventually(async () => (await quotaUsed()) === '2', 30_000);
+      const charges = (await driver.accountWorkloads(account)).filter((workload) => workload.desired > 0).map((workload) => workload.charge!);
+      expect(charges).toHaveLength(2);
+      const counted = await used();
+      for (const resource of ['requests.memory', 'limits.memory', 'requests.cpu']) {
+        expect([resource, charges[0][resource] + charges[1][resource]]).toEqual([resource, amountOf(resource, counted[resource])]);
+      }
+
+      const asked: Array<Record<string, number>> = [];
+      const makeRoom = async (short: Record<string, number>) => {
+        asked.push(short);
+        await driver.scale(a, 0);
+        return true;
+      };
+      let started = Date.now();
+      const answer = await driver.invoke(c, { name: 'room' }, { makeRoom });
+      const withRoom = Date.now() - started;
+
+      expect(answer.output).toEqual({ version: 1, message: 'Hello room' });
+      expect(asked).toEqual([expect.objectContaining({ 'requests.memory': expect.any(Number) })]);
+      expect(await driver.desiredInstances(a)).toBe(0);
+      // a's pod answers on for the stop's delay, then ends: then c's pod starts.
+      expect(withRoom).toBeLessThan(30_000);
+
+      // b and c now hold the room, and nothing can give it: a is refused at once, no pod asked for.
+      started = Date.now();
+      const refusal = await driver.invoke(a, {}, { makeRoom: async () => false }).catch((error: unknown) => error);
+      const refusedIn = Date.now() - started;
+      expect(refusal).toBeInstanceOf(FunctionThrottledError);
+      expect(refusal).toMatchObject({ limit: 'account', message: ACCOUNT_AT_ITS_LIMIT });
+      expect(await driver.desiredInstances(a)).toBe(0);
+      expect(refusedIn).toBeLessThan(3_000);
+
+      // Without the view no room is read, and the quota refuses the pod itself: that is seen, and the call refused.
+      const blind = new KubernetesOrchestrator(sized, client, { pollIntervalMs: 250 });
+      started = Date.now();
+      await expect(blind.invoke(a, {})).rejects.toMatchObject({ limit: 'account' });
+      expect(Date.now() - started).toBeLessThan(20_000);
+      console.log(`A cold start at its account's quota: answered in ${withRoom} ms with room made; refused in ${refusedIn} ms without; the quota's own refusal seen in ${Date.now() - started} ms`);
+    } finally {
+      await view.stop();
+      for (const f of [a, b, c]) await driver.remove(f).catch(() => undefined);
+      await client.delete(paths.namespace(accountNs)).catch(() => undefined);
     }
   });
 

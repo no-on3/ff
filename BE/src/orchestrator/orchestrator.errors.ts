@@ -68,15 +68,25 @@ export class FunctionLoadError extends FunctionRuntimeError {
   }
 }
 
-/** No instance of the function could take the call in time: its runtime answered 429. */
+/**
+ * No instance could take the call: the function's, its runtime answering 429 or its calls stopped; or the account's,
+ * whose quota had no room for another instance, and none of whose instances that ran no call could give it.
+ */
 export class FunctionThrottledError extends Error {
   readonly errorType = 'TooManyRequestsException';
 
-  constructor(message: string) {
+  constructor(
+    message: string,
+    /** Whose limit refused it: the function's, or its account's. */
+    readonly limit: 'function' | 'account' = 'function',
+  ) {
     super(message);
     this.name = 'FunctionThrottledError';
   }
 }
+
+/** A cold start that its account's quota had no room for: the call wasn't run, and may be sent again. */
+export const ACCOUNT_AT_ITS_LIMIT = "The account's plan has room for no more instances, and every instance it has is running a call";
 
 /** The log store could not be reached, or failed: logs can't be read for now (P-43). Its details are the platform's. */
 export class LogStoreUnavailableError extends Error {
