@@ -367,7 +367,7 @@ We added a comment to the three lines, which makes them new code for the backend
 
 With an image built after the fix, no start loaded the compiler. The load fell from 3.1 seconds to 1.2, and the cold start by 1.9 seconds at the median, close to the 2 seconds the laptop had given. The server's load during the calls was 6.2 in this last run and 3.5 in the first, so the conditions did not help the result.
 
-The same holds for a customer. A function deployed before this fix keeps its image and loads the compiler at every cold start, until its code is deployed again. We have decided that an update of FF will build the old images again, at a function's next deploy and once in the background for the functions nobody deploys. That change is written. It is not on the server yet.
+The same holds for a customer. A function deployed before this fix keeps its image and loads the compiler at every cold start, until its code is deployed again. We have decided that an update of FF will build the old images again, at a function's next deploy and once in the background for the functions nobody deploys. That change reached the server on 25 December. When the new backend started, it found 3 images of the old kind in use, built them again, and moved one function onto its new image.
 
 For Python the server shows no gain. The function's median was 6,968 ms, against 6,798 before the install. This function is not built with `ff package`, so a gain could only come from the runtime's image, the 370 ms of the laptop. On the server the runtime's own start took 2,411 ms before the install and 2,401 after. We checked that the pods ran the new image, and that Python read its library from the compiled files in it. Both were true. We have not found why the laptop gains 370 ms and the server nothing.
 
@@ -458,7 +458,7 @@ At the median, a cold start is 1.9 seconds shorter for TypeScript and 4.0 for Py
 
 The rest of the fix behaved on the server as it had on the laptop. Between the install and the end of the run the backend lowered the CPU of 88 pods, and found none left on a whole CPU past its time. TypeScript's first call ran for 3 ms at the median, where it had run for 101 with the first fix and 50 with the second. Calls without an answer had happened on the server too: with the first two fixes, 3 of the 99 calls that came right after a cold start hung. With the third fix and its new connection, none of 40 did.
 
-Two results are less good. The slow starts stayed slow: the 95th percentile is 17.5 seconds for TypeScript and 10.7 for Python. The backend's count of the stages shows that the runtime's start and the code's load now take under half a second together, and that "placed" took 5.0 and 4.1 seconds on average. And a delay appeared that we had not seen before. In 9 of the 40 cold starts, between half a second and 4 seconds passed after the code was loaded and before the call reached it. With the first two fixes that step took under 10 ms in 95 starts of 99. The likely cause is the repair described above. A connection that is not made within a second is given up, and the backend then waits for Kubernetes to mark the pod ready. Under gVisor a pod has its address a moment before its network answers, so a pod whose code is loaded within half a second can be called too early. We have not confirmed this. The change that should remove the wait is written: the backend tries such a pod again on a new connection, as it does when a connection is refused. It is not on the server yet, so we have not measured it.
+Two results are less good. The slow starts stayed slow: the 95th percentile is 17.5 seconds for TypeScript and 10.7 for Python. The backend's count of the stages shows that the runtime's start and the code's load now take under half a second together, and that "placed" took 5.0 and 4.1 seconds on average. And a delay appeared that we had not seen before. In 9 of the 40 cold starts, between half a second and 4 seconds passed after the code was loaded and before the call reached it. With the first two fixes that step took under 10 ms in 95 starts of 99. The likely cause is the repair described above. A connection that is not made within a second is given up, and the backend then waits for Kubernetes to mark the pod ready. Under gVisor a pod has its address a moment before its network answers, so a pod whose code is loaded within half a second can be called too early. The change against it reached the server on 25 December: the backend now tries such a pod again on a new connection, as it does when a connection is refused. In the measure of that night the wait was over half a second in 4 of 132 cold starts, and the backend gave up no starting pod. We have not found what held those 4.
 
 On the server a cold start now takes 3.2 seconds for TypeScript and 3.0 for Python at the median, where it took 8.9 and 8.1 before the first fix. Most of what is left is "placed".
 
@@ -515,7 +515,7 @@ An empty container needs about 2 seconds: 2.5 on a tenth of a CPU inside gVisor 
 
 Our functions are close to that. With the third fix, "placed" took 1.9 seconds at the median for both functions, and everything after it 0.1 to 0.2 seconds. Nearly all of the wait is now the time Kubernetes needs to start any pod, an empty one included.
 
-On the server this stage is longer. The backend now counts the stages of every cold start, in coarse steps. After the first fix it put "placed" between 2 and 4 seconds for 43 of 64 cold starts, and above 4 seconds for 16. With the third fix it was under 2 seconds for 17 of 40 cold starts, between 2 and 4 for 10, and above 4 for 13, in runs where the server's load was 10.1 and 5.8.
+On the server this stage is longer. The backend now counts the stages of every cold start, in coarse steps. After the first fix it put "placed" between 2 and 4 seconds for 43 of 64 cold starts, and above 4 seconds for 16. With the third fix it was under 2 seconds for 17 of 40 cold starts, between 2 and 4 for 10, and above 4 for 13, in runs where the server's load was 10.1 and 5.8. In the last measure, at night with a load around 3, it was under 2 seconds for 27 of 40, and above 4 for 4.
 
 These seconds belong to Kubernetes and to the machine. Our plan had counted 1 to 1.5 seconds for this stage, and the baseline corrected it. On the laptop the stage now takes 1.9 seconds, which leaves 0.1 for everything else under a median of 2 seconds, the second half of our target. The TypeScript function is 19 ms under it and the Python function 72 ms over.
 
@@ -523,7 +523,7 @@ The two ways around this stage are the ones we set aside at the start: pods kept
 
 One more idea was on our list: snapshots. AWS Lambda offers them as [SnapStart](https://docs.aws.amazon.com/lambda/latest/dg/snapstart.html). Once a function's code is loaded, its memory is saved, and a later cold start restores that copy in place of starting the runtime and loading the code. gVisor can save and restore a sandbox in this way. We had planned a week of experiments on it. After the third fix we decided without them, from figures we already had.
 
-A restore replaces three things: the runtime's start, the load of the code and the sandbox's own start. The first two now take 114 ms for TypeScript and 203 ms for Python on the laptop at the median, and 249 and 392 ms on the server. The sandbox's own start is the 0.2 seconds the empty container showed. Together that is 0.3 to 0.6 seconds. The restored function still needs a new pod, and the pod's start is the stage this section is about. If a restore took no time at all, a cold start would still take about 1.7 seconds on the laptop, and 2.7 seconds for TypeScript and 2.4 for Python on the server. And a restore does take time. [gVisor's own article](https://gvisor.dev/blog/2026/11/12/checkpoint-restore/) gives 71 ms for a sandbox of 2 GiB whose saved copy is already in the server's memory, and 939 ms when it is read from a slow disk.
+A restore replaces three things: the runtime's start, the load of the code and the sandbox's own start. The first two now take 114 ms for TypeScript and 203 ms for Python on the laptop at the median, and 249 and 392 ms on the server. The sandbox's own start is the 0.2 seconds the empty container showed. Together that is 0.3 to 0.6 seconds. The restored function still needs a new pod, and the pod's start is the stage this section is about. If a restore took no time at all, a cold start would still take about 1.7 seconds on the laptop. On the server it would take 2.7 seconds for TypeScript and 2.4 for Python by that afternoon's figures, and about 1.5 and 1.2 by those of a quieter night, which the next section gives. And a restore does take time. [gVisor's own article](https://gvisor.dev/blog/2026/11/12/checkpoint-restore/) gives 71 ms for a sandbox of 2 GiB whose saved copy is already in the server's memory, and 939 ms when it is read from a slow disk.
 
 So the answer is no. Snapshots would add a program of FF's on every server with the right to drive gVisor, and saved copies that hold each function's memory with the secrets in it, for a gain of about half a second at best. We would look at them again if a pod's own start became much shorter, because a restore would then save a larger part of what is left.
 
@@ -566,24 +566,43 @@ A version is a numbered copy of a function's code that does not change afterward
 
 Three functions called at the same moment waited 9.2 seconds each and now wait 4.0. Their "placed" takes 3.7 seconds, because the laptop's one Kubernetes node starts three pods at once.
 
-The server has the three fixes since the afternoon of 24 December.
+The server got all of it on 25 December, and we measured it the same night, through the public API as before.
 
-| The server, the backend's count, in ms | Before | After the three fixes |
+| The server, the backend's count, in ms | Before | After |
 |---|---:|---:|
-| TypeScript: median | 8,891 | 3,164 |
-| Python: median | 8,056 | 2,998 |
-| TypeScript: 95th percentile | 15,107 | 17,489 |
-| Python: 95th percentile | 13,093 | 10,732 |
+| TypeScript: median | 8,891 | 1,932 |
+| Python: median | 8,056 | 1,810 |
+| TypeScript: 95th percentile | 15,107 | 7,334 |
+| Python: 95th percentile | 13,093 | 2,770 |
 
-At the median a cold start is 5.7 seconds shorter for TypeScript and 5.1 for Python. A caller at our desk waited 9.4 and 9.3 seconds before, and 3.9 and 3.6 after.
+At the median a cold start is 7.0 seconds shorter for TypeScript and 6.2 for Python. A caller at our desk waited 9.4 and 9.3 seconds before, and 2.4 and 2.2 after.
 
-The server meets neither half of the target. Its medians are about a second over, and its 95th percentiles are 17.5 and 10.7 seconds against 3. The server was busier during the last run: its load was 3.5 at the median during the first, and 10.1 and 5.8 during the calls of the last. In the slow starts most of the time is in "placed", and some of it in the delay after the load that came with the third fix.
+On the server Python meets both halves of the target. TypeScript meets the median and misses the 95th percentile, with 7.3 seconds against 3. Its slow starts spent their time in "placed": 3 of the 20 took more than 4 seconds there. The server was quiet that night, with a load around 3. On the afternoon of the 24th, with a load of 10 and 6, the same two medians were 3.2 and 3.0 seconds. On this server the stage we did not remove moves with everything else that uses the disk.
+
+The other cases ran on the server too. Only the first has a figure from before.
+
+| The server, median, in ms | Before | After |
+|---|---:|---:|
+| TypeScript, a version's first call | 9,965 | 3,075 |
+| Python, a version's first call | | 2,780 |
+| TypeScript at 512 MB | | 1,647 |
+| Python at 512 MB | | 1,578 |
+| TypeScript at 1,024 MB | | 1,824 |
+| Python at 1,024 MB | | 1,718 |
+| TypeScript, three cold starts at once | | 4,013 |
+
+The two functions at 128 MB and the versions have 20 calls each, the other sizes 10, and the last line 12.
+
+On the server a version's first call is about a second slower than another cold start, where the laptop showed no difference. Before it asks for the pod, the backend reads the version's record, checks its image in the registry and writes the version's objects to Kubernetes, one step after the other. On this server that takes 1.7 seconds on average for TypeScript and 1.0 for Python. The laptop's benchmark skips the first two steps, and its Kubernetes answers faster, which is why it showed no difference. Shortening these steps is the next change, and it is not on the server yet.
+
+One more thing showed on the server only. A call that follows a cold start within a moment sometimes waits a second or more, because on the server a new pod starts getting calls through its Service only a moment after it is ready. We have not decided what to do about it.
 
 ## Run it yourself
 
-FF's code is public at [github.com/no-on3/ff](https://github.com/no-on3/ff), with the benchmark and the experiments of this post. The benchmark runs against FF's development cluster, which `docs/getting-started.md` shows how to start on a Linux machine with Docker. This is the command of the third fix's table: 20 cold starts of each function on a tenth of a CPU, then with a whole CPU while the pod starts, then on a tenth again.
+FF's code is public at [github.com/no-on3/ff](https://github.com/no-on3/ff), with the benchmark and the experiments of this post. The benchmark runs against FF's development cluster, which `docs/getting-started.md` shows how to start on a Linux machine with Docker. The first command gives the "after" rows of the laptop's table, 20 cold starts of each function. The second is the third fix's comparison: on a tenth of a CPU, then with a whole CPU while the pod starts, then on a tenth again.
 
 ```bash
+hack/k8s/cold-start-benchmark.sh --case inline-ts,inline-python --calls 20
 hack/k8s/cold-start-benchmark.sh --case inline-ts,inline-python \
   --calls 20 --start-cpu 0,1000,0
 ```
