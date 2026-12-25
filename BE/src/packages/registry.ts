@@ -157,10 +157,11 @@ export class Registry {
     if (response.status !== 200) return Registry.refused(response, `a check of manifest ${digest}`);
     const manifest = (await response.json()) as { config?: { digest?: string }; layers?: Array<{ digest?: string }> };
     const config = manifest.config?.digest;
-    for (const blob of [config, ...(manifest.layers ?? []).map((layer) => layer.digest)]) {
-      if (!blob || !(await this.hasBlob(repository, blob))) return undefined;
-    }
-    return config;
+    const blobs = [config, ...(manifest.layers ?? []).map((layer) => layer.digest)];
+    if (blobs.some((blob) => !blob)) return undefined;
+    // Each blob's check is a round trip of its own, slow where the registry's disk is: all at once.
+    const held = await Promise.all(blobs.map((blob) => this.hasBlob(repository, blob as string)));
+    return held.every(Boolean) ? config : undefined;
   }
 
   /** Deletes the manifest of this digest, which the registry's garbage collection follows; one already gone is no error. */

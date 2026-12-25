@@ -1502,14 +1502,18 @@ export class FunctionsService {
 
   /** A version's workload whole, as its first call makes its pods: its environment as published, its package's image, its function's key. */
   private async versionWorkload(running: Running, number: number): Promise<FunctionWorkload> {
-    const sealed = await this.functionsRepository.manager
-      .createQueryBuilder(FunctionVersion, 'v')
-      .addSelect('v.environment')
-      .where('v.functionId = :id AND v.version = :number', { id: running.id, number })
-      .getOne();
+    // The version's record and its code's image at once: neither waits on the other, and a cold start waits on both.
+    const [sealed, image] = await Promise.all([
+      this.functionsRepository.manager
+        .createQueryBuilder(FunctionVersion, 'v')
+        .addSelect('v.environment')
+        .where('v.functionId = :id AND v.version = :number', { id: running.id, number })
+        .getOne(),
+      this.codeImages.imageFor(running.accountId, running.packageSha256 as string),
+    ]);
     if (!sealed) throw new Error(`Version ${number} of function ${running.id} was deleted during its call`);
     const environment = this.environments.openVersion(running.id, number, sealed.environment);
-    return this.workload(running, environment, await this.codeImages.imageFor(running.accountId, running.packageSha256 as string));
+    return this.workload(running, environment, image);
   }
 
   /** What GET /functions/:id/scaling-config answers. */

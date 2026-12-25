@@ -1804,6 +1804,27 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
       expect(codeImages.imageFor).toHaveBeenLastCalledWith('user-1', 'package2');
     });
 
+    it("reads a version's record and checks its code's image at once, at its first call, as neither waits on the other", async () => {
+      await service.invoke('user-1', 'fn-1', {}, '2');
+      const [, , options] = orchestrator.invoke.mock.calls[0];
+      const steps: string[] = [];
+      const query = manager().createQueryBuilder();
+      const read = query.getOne;
+      query.getOne = async () => {
+        steps.push('read');
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        steps.push('read answered');
+        return read();
+      };
+      codeImages.imageFor.mockImplementationOnce(async (_accountId: string, codeSha256: string) => {
+        steps.push('image');
+        return imageOf(codeSha256);
+      });
+
+      expect(await options?.start?.()).toMatchObject({ version: 2, codeImage: imageOf('package2') });
+      expect(steps).toEqual(['read', 'image', 'read answered']);
+    });
+
     it("counts a version's call as its version's, for its pods to scale on their own calls", async () => {
       await service.invoke('user-1', 'fn-1', {}, '2');
 

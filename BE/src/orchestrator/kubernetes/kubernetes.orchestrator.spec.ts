@@ -681,9 +681,50 @@ describe('KubernetesOrchestrator', () => {
 
       await new KubernetesOrchestrator(settings({ startCpu: { millicores: 1000, seconds: 10 } }), api, { pollIntervalMs: 5 }).deployVersion(version());
 
-      expect(api.applied.map((a) => a.manifest.kind)).toEqual(['Service', 'ResourceQuota', 'Deployment']);
-      expect(api.applied[1].manifest.spec.hard['limits.cpu']).toBe('7000m');
+      expect(api.applied.map((a) => a.manifest.kind)).toEqual(['ResourceQuota', 'Service', 'Deployment']);
+      expect(api.applied[0].manifest.spec.hard['limits.cpu']).toBe('7000m');
       expect(api.applied[2].manifest.spec.template.spec.containers[0].resources.limits.cpu).toBe('1000m');
+    });
+
+    it("does at once what waits on no other step: the reads, the move and the quota's room, then the Secret and the Service, then the Deployment", async () => {
+      latestRunning(false);
+      api.objects.set(`/api/v1/namespaces/${ns}/resourcequotas/${TENANT_QUOTA_NAME}`, {
+        kind: 'ResourceQuota',
+        spec: { hard: { pods: '5', 'requests.cpu': '2', 'limits.cpu': '2', 'requests.memory': '4Gi', 'limits.memory': '4Gi' } },
+      });
+      // Each request a round trip of 20 ms; what is in flight at each start, and each step's start and end.
+      const steps: string[] = [];
+      let inFlight = 0;
+      let mostInFlight = 0;
+      const timed = <A extends unknown[], R>(label: (...args: A) => string, send: (...args: A) => Promise<R>) => async (...args: A): Promise<R> => {
+        steps.push(`start ${label(...args)}`);
+        mostInFlight = Math.max(mostInFlight, ++inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        try {
+          return await send(...args);
+        } finally {
+          inFlight--;
+          steps.push(`end ${label(...args)}`);
+        }
+      };
+      api.get = timed((path: string) => `get ${path}`, api.get.bind(api)) as typeof api.get;
+      api.apply = timed((_path: string, manifest: any) => `apply ${manifest.kind}`, api.apply.bind(api)) as typeof api.apply;
+      api.mergePatch = timed((path: string, _patch: object) => `patch ${path}`, api.mergePatch.bind(api));
+
+      await new KubernetesOrchestrator(settings({ startCpu: { millicores: 1000, seconds: 10 } }), api, { pollIntervalMs: 5 }).deployVersion(
+        version({ environment: { revision: 'r1', values: { STAGE: 'v2' } } }),
+      );
+
+      // $LATEST's Deployment and Service, the version's Deployment and the quota read together.
+      expect(mostInFlight).toBeGreaterThanOrEqual(4);
+      const at = (step: string) => steps.indexOf(step);
+      // The version's Secret and Service only once $LATEST's Service is on its label: a failed move leaves no version.
+      expect(at('start apply Secret')).toBeGreaterThan(at(`end patch ${servicePath}`));
+      expect(at('start apply Service')).toBeGreaterThan(at(`end patch ${servicePath}`));
+      // The Deployment last, after its Secret, its Service and the quota's room.
+      const deployment = at('start apply Deployment');
+      for (const before of ['end apply Secret', 'end apply Service', 'end apply ResourceQuota']) expect(deployment).toBeGreaterThan(at(before));
+      expect(api.applied.map((a) => a.manifest.kind).sort()).toEqual(['Deployment', 'ResourceQuota', 'Secret', 'Service']);
     });
 
     it("gives $LATEST's Service the label only once its rollout is done, so that it never has no pod", async () => {

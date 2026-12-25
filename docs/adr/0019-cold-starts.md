@@ -100,7 +100,7 @@ Function pods are Guaranteed today, and Burstable once boosted. What changes is 
 
 ### 7. A version's first call, and snapshots
 
-The driver's work before a version's pod, done at once where nothing waits on it, is built since a version's first call spends a second there. Snapshots, a function restored from its sandbox's checkpoint, are not taken ([ADR 0020](0020-snapshots.md)): a restore goes into a new pod, whose own start already takes more than the 1.5 s a cold start from a snapshot had to answer in, and it could save half a second at most.
+The work before a version's pod is done at once where nothing waits on it. On the development server on 2026-12-25 a version's first call spent 1.74 s (TypeScript) and 0.97 s (Python) on average before its pod was asked, where `$LATEST`'s spent under 50 ms: about thirteen round trips one after another, its record, its package's record, its image checked in the registry (the manifest, then its three blobs), and the driver's seven reads and writes to an API server whose store is on a slow disk. Now its record and its image's check go together, the blobs' checks all at once; then the driver's reads, `$LATEST`'s move onto its label and the quota's room together, the version's Secret and Service together once the move is done, so that a move that fails still makes nothing of the version, and the Deployment last: about seven round trips deep. Its figure on the server comes with its next measure there. Snapshots, a function restored from its sandbox's checkpoint, are not taken ([ADR 0020](0020-snapshots.md)): a restore goes into a new pod, whose own start already takes more than the 1.5 s a cold start from a snapshot had to answer in, and it could save half a second at most.
 
 ## The plan, amended
 

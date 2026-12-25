@@ -172,6 +172,10 @@ export class FakeRegistry {
   readonly requests: Array<{ method: string; path: string; authorization?: string; contentType?: string; contentLength?: string; transferEncoding?: string }> = [];
   /** What the next PUTs of uploads do instead of storing: answer 500, or close the connection. */
   failUploads: Array<'500' | 'drop'> = [];
+  /** How long a blob's check takes to answer, and the most checks it has had in flight at once. */
+  blobCheckMs = 0;
+  mostBlobChecksAtOnce = 0;
+  private blobChecks = 0;
   private readonly uploads = new Set<string>();
   private server!: Server;
   url = '';
@@ -194,7 +198,14 @@ export class FakeRegistry {
         const blob = /^\/v2\/(.+)\/blobs\/(sha256:[0-9a-f]{64})$/.exec(url.pathname);
         const upload = /^\/v2\/(.+)\/blobs\/uploads\/([0-9a-f-]*)$/.exec(url.pathname);
         const manifest = /^\/v2\/(.+)\/manifests\/(.+)$/.exec(url.pathname);
-        if (blob && request.method === 'HEAD') return response.writeHead(this.blobs.has(blob[2]) ? 200 : 404).end();
+        if (blob && request.method === 'HEAD') {
+          this.mostBlobChecksAtOnce = Math.max(this.mostBlobChecksAtOnce, ++this.blobChecks);
+          const answer = () => {
+            this.blobChecks--;
+            response.writeHead(this.blobs.has(blob[2]) ? 200 : 404).end();
+          };
+          return this.blobCheckMs > 0 ? void setTimeout(answer, this.blobCheckMs) : answer();
+        }
         if (blob && request.method === 'GET') {
           const found = this.blobs.get(blob[2]);
           return found ? response.writeHead(200, { 'content-type': 'application/octet-stream' }).end(found) : response.writeHead(404).end();

@@ -413,8 +413,13 @@ async function measure(cell: Cell, spec: Case, options: Options, settings: Kuber
           if (patched.status !== 200) throw new Error(`setting ${fn.name}'s CPU to ${cell.cpu}: ${patched.status} ${patched.body.slice(0, 300)}`);
           await orchestrator.waitUntilReady(fn, 180_000);
         }
-        // The version's calls start it from nothing: $LATEST is left at zero, out of their way.
-        if (cell.target === 'version') await toZero(orchestrator, api, ns, fn);
+        // The version's calls start it from nothing: $LATEST is labelled as a publish labels it, then left at zero, out
+        // of their way. The backend's start of a version also reads its record and checks its image in the registry,
+        // which this mode doesn't do: the API mode does.
+        if (cell.target === 'version') {
+          await orchestrator.labelLatest(fn);
+          await toZero(orchestrator, api, ns, fn);
+        }
       }),
     );
     for (let call = 1; call <= options.calls; call++) {

@@ -110,6 +110,29 @@ describe('Registry: the OCI distribution API, as code images need it', () => {
     await expect(registry().deleteManifest(REPO, digest)).resolves.toBeUndefined();
   });
 
+  it("checks an image's blobs all at once, each a round trip of its own", async () => {
+    const config = bytesBlob(Buffer.from('{"architecture":"amd64","os":"linux"}'));
+    const layers = [bytesBlob(randomBytes(64)), bytesBlob(randomBytes(64))];
+    for (const blob of [config, ...layers]) await registry().pushBlob(REPO, blob);
+    const manifest = Buffer.from(
+      JSON.stringify({
+        schemaVersion: 2,
+        mediaType: MEDIA_TYPES.manifest,
+        config: { mediaType: MEDIA_TYPES.config, digest: config.digest, size: config.size },
+        layers: layers.map((layer) => ({ mediaType: MEDIA_TYPES.layer, digest: layer.digest, size: layer.size })),
+      }),
+    );
+    const digest = await registry().pushManifest(REPO, 'at-once', manifest);
+    fake.blobCheckMs = 30;
+    fake.mostBlobChecksAtOnce = 0;
+    try {
+      expect(await registry().hasImage(REPO, digest)).toBe(true);
+      expect(fake.mostBlobChecksAtOnce).toBe(3);
+    } finally {
+      fake.blobCheckMs = 0;
+    }
+  });
+
   it('sends its login, when it has one, with every request', async () => {
     await registry({ username: 'ff-backend', password: 'pa55' }).hasBlob(REPO, `sha256:${'1'.repeat(64)}`);
     await registry().hasBlob(REPO, `sha256:${'1'.repeat(64)}`);

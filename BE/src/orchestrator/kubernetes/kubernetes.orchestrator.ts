@@ -507,7 +507,9 @@ export class KubernetesOrchestrator implements Orchestrator {
    * A version's Secret, Service and Deployment, `fn-<id>-v<n>`, with at least one instance, made of its workload as
    * it was published (ADR 0015): after $LATEST's pods and Service are on a label of their own, so that $LATEST's
    * Service never takes the version's pods for its own; the Deployment last, so that a version with one has all
-   * three. Its environment's Secret is its own, never one of $LATEST's two. Idempotent.
+   * three. Its environment's Secret is its own, never one of $LATEST's two. Idempotent. What waits on no other step
+   * goes at once, as each is a round trip to the API server, slow where its store's disk is: the reads, the move onto
+   * the label and the quota's room together; then the Secret and the Service together; then the Deployment.
    */
   async deployVersion(fn: FunctionWorkload): Promise<void> {
     const version = fn.version;
@@ -515,13 +517,14 @@ export class KubernetesOrchestrator implements Orchestrator {
     if (!fn.codeImage) throw new OrchestratorError(`Function ${fn.id} has no code image: its code reaches its pods as one (ADR 0003)`);
     const ns = this.namespaceOf(fn);
     const name = versionResourceName(fn.id, version);
-    await this.moveLatestOntoItsLabel(fn, ns);
-    const secret = await this.applyVersionEnvironment(fn, ns);
-    await this.api.apply(paths.core(ns, 'services', name), serviceManifest(fn, ns));
     // Two first calls at once both deploy: the second keeps what the scaler may have given the first since.
-    const existing = await this.api.get<Deployment>(paths.apps(ns, 'deployments', name));
+    const [, existing] = await Promise.all([
+      this.moveLatestOntoItsLabel(fn, ns),
+      this.api.get<Deployment>(paths.apps(ns, 'deployments', name)),
+      this.roomToStart(ns),
+    ]);
+    const [secret] = await Promise.all([this.applyVersionEnvironment(fn, ns), this.api.apply(paths.core(ns, 'services', name), serviceManifest(fn, ns))]);
     const replicas = Math.max(existing?.spec?.replicas ?? 0, 1);
-    await this.roomToStart(ns);
     await this.api.apply(paths.apps(ns, 'deployments', name), deploymentManifest(fn, ns, codeHash(fn.runtime, fn.codeImage), this.settings, replicas, secret));
   }
 
@@ -562,9 +565,8 @@ export class KubernetesOrchestrator implements Orchestrator {
    * stays. Each step is done once: for a function moved already, two reads.
    */
   private async moveLatestOntoItsLabel(fn: FunctionWorkload, ns: string): Promise<void> {
-    const deployment = await this.labelLatestTemplate(fn, ns);
     const servicePath = paths.core(ns, 'services', functionResourceName(fn.id));
-    const service = await this.api.get<Service>(servicePath);
+    const [deployment, service] = await Promise.all([this.labelLatestTemplate(fn, ns), this.api.get<Service>(servicePath)]);
     if (!service || service.spec?.selector?.[LABELS.version] === LATEST_VERSION) return;
     if (deployment) await this.waitFor({ ...fn, version: undefined }, this.settings.readyTimeoutSeconds * 1000, isRolledOut);
     await this.api.mergePatch(servicePath, { spec: { selector: { [LABELS.version]: LATEST_VERSION } } });
