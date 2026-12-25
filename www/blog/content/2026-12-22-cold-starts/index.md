@@ -517,7 +517,7 @@ Our functions are close to that. With the third fix, "placed" took 1.9 seconds a
 
 On the server this stage is longer. The backend now counts the stages of every cold start, in coarse steps. After the first fix it put "placed" between 2 and 4 seconds for 43 of 64 cold starts, and above 4 seconds for 16. With the third fix it was under 2 seconds for 17 of 40 cold starts, between 2 and 4 for 10, and above 4 for 13, in runs where the server's load was 10.1 and 5.8. In the last measure, at night with a load around 3, it was under 2 seconds for 27 of 40, and above 4 for 4.
 
-These seconds belong to Kubernetes and to the machine. Our plan had counted 1 to 1.5 seconds for this stage, and the baseline corrected it. On the laptop the stage now takes 1.9 seconds, which leaves 0.1 for everything else under a median of 2 seconds, the second half of our target. The TypeScript function is 19 ms under it and the Python function 72 ms over.
+These seconds belong to Kubernetes and to the machine. Our plan had counted 1 to 1.5 seconds for this stage, and the baseline corrected it. On the laptop the stage now takes 1.9 seconds, which leaves 0.1 for everything else under a median of 2 seconds, the second half of our target. In the third fix's measure the TypeScript function was 19 ms under it and the Python function 72 ms over.
 
 The two ways around this stage are the ones we set aside at the start: pods kept running, and a pool of pods started in advance.
 
