@@ -593,9 +593,11 @@ The other cases ran on the server too. Only the first has a figure from before.
 
 The two functions at 128 MB and the versions have 20 calls each, the other sizes 10, and the last line 12.
 
-On the server a version's first call is about a second slower than another cold start, where the laptop showed no difference. Before it asks for the pod, the backend reads the version's record, checks its image in the registry and writes the version's objects to Kubernetes, one step after the other. On this server that takes 1.7 seconds on average for TypeScript and 1.0 for Python. The laptop's benchmark skips the first two steps, and its Kubernetes answers faster, which is why it showed no difference. Shortening these steps is the next change, and it is not on the server yet.
+On the server a version's first call is about a second slower than another cold start, where the laptop showed no difference. Before it asks for the pod, the backend reads the version's record, checks its image in the registry and writes the version's objects to Kubernetes. It did this one step after the other, and on this server that took 1.7 seconds on average for TypeScript and 1.0 for Python. The laptop's benchmark skips the first two steps, and its Kubernetes answers faster, which is why it showed no difference.
 
-One more thing showed on the server only. A call that follows a cold start within a moment sometimes waits a second or more, because on the server a new pod starts getting calls through its Service only a moment after it is ready. We have not decided what to do about it.
+We then changed the backend so that steps that do not depend on each other run at the same time, and measured a version's first call again in the evening of the same day. The time before the pod is asked went down to 1.3 seconds for TypeScript and 0.7 for Python, about a quarter less. We think most of what is left is three writes to Kubernetes, one after the other, on a server where Kubernetes keeps its data on a slow disk. We have not timed these steps one by one. By the backend's count the wait was 3.1 seconds at the median for TypeScript, about the same as in the night's measure, and 2.2 for Python, against 2.8. The server was busier that evening, with a load between 1 and 11, which makes these waits hard to compare.
+
+One more thing showed on the server only. A call that follows a cold start within a moment sometimes waits a second or more, because on the server a new pod starts getting calls through its Service only a moment after it is ready. FF will send such a call straight to the ready pod, as it already does for the first call of a cold start. This is decided and not built yet.
 
 ## Run it yourself
 
