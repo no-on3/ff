@@ -529,20 +529,42 @@ So the answer is no. Snapshots would add a program of FF's on every server with 
 
 ## Before and after
 
-This is the baseline's table again, with the same measure after the three fixes: 20 cold starts of each function on the laptop, at 128 MB inside gVisor.
+On 25 December, with all of this merged, we ran the baseline's five commands again on the laptop: the same functions, the same sizes and the same number of calls. This is the baseline's table with the new figures under the old ones, 20 cold starts of each function at 128 MB inside gVisor.
 
 | The laptop, median of 20, in ms | asked | placed | booted | loaded | seen | Whole wait |
 |---|---:|---:|---:|---:|---:|---:|
 | TypeScript, before | 5 | 2,035 | 1,412 | 2,651 | 939 | 7,057 |
-| TypeScript, after | 4 | 1,856 | 39 | 75 | 1 | 1,981 |
+| TypeScript, after | 4 | 1,864 | 39 | 82 | 1 | 1,994 |
 | Python, before | 5 | 1,916 | 2,400 | 898 | 1,188 | 7,045 |
-| Python, after | 4 | 1,852 | 130 | 73 | 0 | 2,072 |
+| Python, after | 6 | 1,864 | 130 | 75 | 0 | 2,099 |
 
 {{ <figure file="before-after.svg" animated={true} caption="A cold start of the TypeScript function before the work and after the three fixes, drawn from the medians of 20 starts and played at a third of its speed." /> }}
 
-A cold start went from 7.1 seconds to 2.0 for TypeScript, and from 7.0 to 2.1 for Python. The three stages the fixes worked on, "booted", "loaded" and "seen", added up to 5.0 seconds for TypeScript and take 115 ms now. For Python they added up to 4.5 seconds and take 203 ms. In the baseline the line between "placed" and "booted" came from Kubernetes in whole seconds, so the baseline's figures for those two stages are rough. The whole wait is exact in every row.
+A cold start went from 7.1 seconds to 2.0 for TypeScript, and from 7.0 to 2.1 for Python. Most of the work went into three stages, "booted", "loaded" and "seen". For TypeScript their medians added up to 5.0 seconds, and to 122 ms now. For Python they added up to 4.5 seconds, and to 205 ms now. In the baseline the line between "placed" and "booted" came from Kubernetes in whole seconds, so the baseline's figures for those two stages are rough. The whole wait is exact in every row.
 
-On the laptop the 95th percentile is now 2.4 seconds for TypeScript and 2.2 for Python, under the target's 3 seconds. The median sits at the target's 2 seconds, as the last section showed.
+The 95th percentile is now 2.2 seconds for TypeScript and 2.4 for Python, under the target's 3 seconds. The median is at the target's 2 seconds: 6 ms under it for TypeScript and 99 ms over for Python.
+
+The baseline had other cases too, with 5 calls each, and 15 for the last line.
+
+| The laptop, median, in ms | Before | After |
+|---|---:|---:|
+| TypeScript at 512 MB | 5,059 | 2,008 |
+| Python at 512 MB | 5,062 | 2,069 |
+| TypeScript at 1,024 MB | 3,038 | 1,935 |
+| Python at 1,024 MB | 3,037 | 2,131 |
+| JavaScript with AWS's library for S3 | 12,095 | 2,277 |
+| Python with boto3 | an error after 18,124 | 2,544 |
+| TypeScript, a version's first call | 10,170 | 2,120 |
+| Python, a version's first call | 8,096 | 2,071 |
+| TypeScript, three cold starts at once | 9,202 | 3,951 |
+
+The size no longer matters. A function with 1,024 MB started in 3 seconds because its pod had more CPU. Every pod now starts on a whole CPU, and every size starts in about 2 seconds.
+
+The Python function that imports boto3 never started in the baseline. It now answered all 5 calls, in 2.5 seconds at the median. The JavaScript function with the S3 library went from 12.1 seconds to 2.3. Without gVisor the two functions now take 2.1 and 2.0 seconds. For boto3 the sandbox costs about 0.4 seconds: each of its five calls inside gVisor was slower than each of the five outside. For the S3 library, where the sandbox had cost 4 seconds, the difference is now 0.2 seconds, which five calls cannot tell from chance.
+
+A version is a numbered copy of a function's code that does not change afterwards. Its first call also creates the version's own objects in Kubernetes, and it took 10.2 seconds for TypeScript and 8.1 for Python. It now takes 2.1 seconds, like any other cold start.
+
+Three functions called at the same moment waited 9.2 seconds each and now wait 4.0. Their "placed" takes 3.7 seconds, because the laptop's one Kubernetes node starts three pods at once.
 
 The server has the three fixes since the afternoon of 24 December.
 
