@@ -32,13 +32,15 @@ So the most a restore could take off a cold start is the runtime's start, the co
 
 The server's cold starts were measured while its disk was busy, its tasks waiting for it 39 to 40 % of the time; its *placed* averaged 4.97 s (TypeScript) and 4.12 s (Python). Its sandbox's part isn't measured apart: the cluster's 0.18 s is taken for it.
 
+Measured again there on 2026-12-25, at night, the disk quieter (its tasks waiting for it 3 to 24 % of the time): TypeScript 1,932 ms less 268 (111 and 157) and 0.18 s, about 1,480; Python 1,810 less 384 (248 and 136) and 0.18 s, about 1,250. The medians would then be under 1.5 s on that server, but the condition is the 95th percentile's, and it was 7,334 and 2,770 ms without a restore, its tail in *placed* (3 of TypeScript's 20 over 4 s there), which a restore doesn't shorten. The gain is the same half second.
+
 The restore itself takes time too. gVisor's own benchmark, in the commit that gave its sandbox's start and restore CPU limits of their own (`a49825f`), restored an empty sandbox in 201 ms and nginx in 254 ms under a whole CPU, 381 and 488 ms under a quarter of one; with those limits raised, a 256 MiB application was restored and ready in 83 to 108 ms at a CPU. gVisor's article of 2026-11-12 restores a 2 GiB sandbox in 71 ms with its saved image in the host's page cache and in 939 ms from a slow disk. On a k3s node, 224 ms at the median from claim to response, 140 ms in its best setting ([gVisor's issue 15803](https://github.com/gvisor/gvisor/issues/15803), preliminary). So a restore costs from about 0.07 s to 0.5 s, against the 0.3 to 0.6 s it would replace: the gain is half a second at the very best, and nothing at the worst.
 
 ## Decision
 
 **No-go.** The five conditions, each:
 
-1. **A cold start from a snapshot within 1.5 s at the 95th percentile:** not reachable. Even with a restore that took no time at all, the median would be about 1.69 s on the development cluster and 2.4 to 2.7 s on the server; the 95th percentile is longer still (2,422 and 2,225 ms on the cluster today, without a restore).
+1. **A cold start from a snapshot within 1.5 s at the 95th percentile:** not reachable. Even with a restore that took no time at all, the median would be about 1.69 s on the development cluster and 2.4 to 2.7 s on the server while its disk was busy, 1.25 to 1.48 s on a quiet night; the 95th percentile is longer still (2,422 and 2,225 ms on the cluster, 7,334 and 2,770 ms on the server that night, without a restore), and a restore doesn't shorten what makes it long.
 2. **Kubernetes' own objects for everything but the restore, no privilege given to a function:** not tested, and not needed: condition 1 already fails.
 3. **An agent on the node whose rights can be stated and bound:** not tested. It would be the first component of FF's running on every node with the right to drive gVisor's shim, for a gain of half a second at most.
 4. **A snapshot kept as a secret is kept, and deleted with its version:** not tested. It would hold the function's memory, its variables and its key.

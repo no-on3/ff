@@ -108,7 +108,7 @@ The expressions are EventBridge's, in UTC, and the function gets EventBridge's S
 ff scale hello --min 1 --max 5
 ```
 
-A function with no calls for a while stops, and its next call starts it again: a cold start. Its instance starts on a whole CPU, whatever its memory, until its code has loaded, then runs on its size's share; the start isn't billed. `--min 1` keeps one instance running, billed as AWS bills provisioned concurrency. `--max` is the most it runs at once.
+A function with no calls for a while stops, and its next call starts it again: a cold start. It takes about 2 seconds at the median, whatever the function's memory, measured on FF's server at 128 MB (1.9 s for TypeScript, 1.8 s for Python); some take longer when the server's disk is busy. Its instance starts on a whole CPU, whatever its memory, until its code has loaded, then runs on its size's share; the start isn't billed. `--min 1` keeps one instance running, billed as AWS bills provisioned concurrency. `--max` is the most it runs at once.
 
 ## Versions and aliases
 

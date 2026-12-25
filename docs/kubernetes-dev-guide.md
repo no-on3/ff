@@ -212,7 +212,7 @@ Then, once for the cluster, run `kubectl apply -f deploy/k8s/optional/runtimecla
 |---|---|---|
 | Memory of an idle pod | 48 MiB (Node.js), 21 MiB (Python) | +29 MiB, +36 MiB. The RuntimeClass declares 40 Mi of overhead, so this is not taken from the function's memory. |
 | Idle CPU | 0 | about 2m |
-| Cold start at 128 MB / 100m CPU, deploy to Ready (Node.js) | 6 to 8 s | 6 to 11 s (see "Cold starts" below) |
+| A call from zero at 128 MB, inline TypeScript, the caller's wait at the median (2026-12-25) | 2,121 ms (5 calls) | 1,994 ms (20 calls; see "Cold starts" below) |
 
 - gVisor reports its own kernel version (4.19.0-gvisor) and implements most, but not all, Linux system calls. Code that inspects kernel features can behave differently.
 - The Python runtime's memory budget relies on `RLIMIT_DATA`, which gVisor does not enforce (verified). Under gVisor, a function that outgrows its memory meets the sandbox's limit instead.
@@ -246,7 +246,7 @@ hack/k8s/cold-start-benchmark.sh --api https://api.dev.ffunc.cloud --key-file ~/
   --memory 128,512,1024 --target latest,version --calls 10 --at-once 2
 ```
 
-Measured on the dev cluster on 2026-12-21, commit `049eca8` (8 × i5-1135G7, 15 GiB; k3s v1.37.1, gVisor `20260928.0`), each function's `$LATEST` called from zero, in milliseconds. At 128 MB in gVisor, 20 calls each, the stages' medians:
+Measured on the dev cluster on 2026-12-21, before the cold start work, commit `049eca8` (8 × i5-1135G7, 15 GiB; k3s v1.37.1, gVisor `20260928.0`), each function's `$LATEST` called from zero, in milliseconds. At 128 MB in gVisor, 20 calls each, the stages' medians:
 
 | | asked | placed | booted | loaded | seen | waited, median | 95th percentile | slowest |
 |---|---|---|---|---|---|---|---|---|
@@ -270,7 +270,33 @@ Elsewhere 5 calls a cell, the caller's wait, median (slowest):
 
 A version's first call, at 128 MB in gVisor: TypeScript 10,170 (12,180), Python 8,096 (9,122), its driver's work before the pod up to a second. Three functions at once: inline TypeScript 9,202 (11,218), each pod placed in 3.8 s rather than 2.0.
 
-What they show: nearly every wait ends just past a whole second, because the backend reads the Deployment once a second, and *seen* also counts the readiness probe's 2 s period; *placed* is about 2 s at any size; at 128 MB the rest is mostly CPU, a tenth of one, which boto3's import doesn't get through in 10 s with or without the sandbox; gVisor's cost is in starting Python (about 1.5 s more to boot) and in opening many files (the S3 client's load, 5.5 s against 3.7). The Node.js image keeps a V8 code cache of the TypeScript compiler, written at its build after a transpile ([runtimes/nodejs](../runtimes/nodejs/README.md#start-up)): compiling the compiler took most of the start-up limit inside gVisor, and a `.ts` handler's load is still mostly the compiler's.
+What they show: nearly every wait ends just past a whole second, because the backend reads the Deployment once a second, and *seen* also counts the readiness probe's 2 s period; *placed* is about 2 s at any size; at 128 MB the rest is mostly CPU, a tenth of one, which boto3's import doesn't get through in 10 s with or without the sandbox; gVisor's cost is in starting Python (about 1.5 s more to boot) and in opening many files (the S3 client's load, 5.5 s against 3.7). The Node.js image keeps a V8 code cache of the TypeScript compiler, written at its build after a transpile ([runtimes/nodejs](../runtimes/nodejs/README.md#start-up)): compiling the compiler took most of the start-up limit inside gVisor, and a `.ts` handler's load was then mostly the compiler's.
+
+Measured again on 2026-12-25, after the cold start work (commit `fbe3645`: the waits on a view of the pods, the call sent to its pod as it starts, the pod started at a whole CPU, TypeScript's JavaScript and Python's bytecode made at deploy; [ADR 0019](adr/0019-cold-starts.md)), the same five runs on the same machine, images `24-v4` and `3.13-v4`. At 128 MB in gVisor, 20 calls each:
+
+| | asked | placed | booted | loaded | seen | waited, median | 95th percentile | slowest |
+|---|---|---|---|---|---|---|---|---|
+| Inline TypeScript | 4 | 1,864 | 39 | 82 | 1 | 1,994 | 2,163 | 2,163 |
+| Inline Python | 6 | 1,864 | 130 | 75 | 0 | 2,099 | 2,362 | 2,535 |
+
+Elsewhere 5 calls a cell, the caller's wait, median (slowest), before → after:
+
+| At 128 MB | gVisor | No sandbox |
+|---|---|---|
+| Inline TypeScript | 7,067 → 1,981 (2,098) | 8,064 → 2,121 (2,229) |
+| A JavaScript zip | 5,039 → 2,053 (2,202) | 6,058 → 2,179 (2,750) |
+| A JavaScript zip with the S3 client | 12,095 → 2,277 (2,428) | 8,072 → 2,049 (2,783) |
+| Inline Python | 8,067 → 2,062 (2,178) | 6,052 → 1,945 (3,049) |
+| A Python zip with boto3 | never started → 2,544 (2,626) | never started → 2,109 (2,199) |
+
+| In gVisor, starting at a whole CPU | 128 MB | 512 MB | 1024 MB |
+|---|---|---|---|
+| Inline TypeScript | 1,994 (2,163) | 2,008 (2,577) | 1,935 (2,227) |
+| Inline Python | 2,099 (2,535) | 2,069 (2,319) | 2,131 (2,263) |
+
+A version's first call, at 128 MB in gVisor: TypeScript 2,120 (3,236), Python 2,071 (3,839), each function's first one about a second longer in this run, as the benchmark then moved `$LATEST` onto its label at the call, which a publish does beforehand on the platform and the benchmark now does too. Three functions at once: inline TypeScript 3,951 (4,226), *placed* 3.7 s, three pods placed together on the one node.
+
+What they show: every cell of one call at a time is 1.9 to 2.5 s, from 3 to 18 s, whatever its size, as each pod starts at a whole CPU. What is left is *placed*, 1.8 to 2.0 s in every cell, Kubernetes and gVisor making the pod; the runtime starts in 30 to 135 ms and the code loads in 31 to 486 ms (the AWS SDKs the slowest). *seen* is a few milliseconds, the call reaching the starting pod as its code loads. The sandbox's cost at a cold start is within what five calls vary by, but for boto3, about 0.4 s. *seen* is unknown on calls where the other stages add up to a fraction of a millisecond more than the whole wait, the runtime's clock and the driver's rounding apart.
 
 Measured on the development server on 2026-12-22, through its API with `--api`, before any of the cold start work was installed there (commit `5d53f89`; a KVM virtual machine of 8 vCPUs and 22 GiB, shared with other projects; the same k3s and gVisor), in an account whose plan's idle window was 5 s. 20 calls a cell, at 128 MB in gVisor, from a machine across the internet; *init_ms* is the backend's own measure, from the usage records. The version's first call came from a short script on the same API, as `--api` calls `$LATEST` only.
 
@@ -282,15 +308,18 @@ Measured on the development server on 2026-12-22, through its API with `--api`, 
 
 The warm call is the path there and back, about half a second, in every call. The `$LATEST` calls' *init_ms* again end just past a whole second, from the once-a-second read of the Deployment; their medians are 1 to 2 s above the dev cluster's waits, and the slow calls much slower, as the server's load varied from 1.4 to 18 on its 8 CPUs during the runs, with I/O wait up to 69%.
 
-Measured again on 2026-12-23, after the cold start work's first phase was installed there (commit `d2fd34d`: the call sent to its pod as it starts, the runtimes' protocol 4, the waits on the pods' watch, the probe each second), with the same account, tool and commands:
+Measured again on 2026-12-25, at night, after the cold start work was installed there (commit `9a3fffd`), with the same account and `--api`, which now measures sizes, a version's first call and calls at once (`--memory`, `--target`, `--at-once`); the server's load around 3, its tasks waiting for the disk 3 to 40 % of the time:
 
-| At 128 MB, 20 calls, *init_ms* | median, before | after | 95th percentile, before | after |
+| At 128 MB, 20 calls | waited, median, before → after | 95th percentile | *init_ms*, median | 95th percentile |
 |---|---|---|---|---|
-| Inline TypeScript | 8,891 | 6,911 | 15,107 | 13,881 |
-| Inline Python | 8,056 | 6,693 | 13,093 | 16,344 |
-| Inline TypeScript, a version's first call | 9,965 | 10,256 | 30,188 | 17,851 |
+| Inline TypeScript | 9,356 → 2,373 | 19,523 → 7,530 | 8,891 → 1,932 | 15,107 → 7,334 |
+| Inline Python | 9,341 → 2,162 | 13,623 → 2,982 | 8,056 → 1,810 | 13,093 → 2,770 |
+| Inline TypeScript, a version's first call | 11,305 → 3,297 | 31,269 → 5,580 | 9,965 → 3,075 | 30,188 → 5,396 |
+| Inline Python, a version's first call | 2,960 | 4,043 | 2,780 | 3,850 |
 
-The `$LATEST` medians are 2.0 and 1.4 s shorter, under the same load as before (a median of 3.8 against 3.5). The version's is about the same, though its "before" ran under a load almost three times higher (a median of 9.8 against 3.8). The values no longer end just past a whole second. The backend's stage histograms put most of what is left in *placed*, 2 to 4 s at the median, and in the runtime's boot and load at a tenth of a CPU, 3.8 s on average together. The 95th percentiles follow the server's load and I/O wait. The callers' waits aren't given: the path from the measuring machine was slow and uneven that night (round trips of 133 to 534 ms), and *init_ms*, on the server's clock, doesn't include it.
+At 512 and 1024 MB, 10 calls each, *init_ms* at the median: TypeScript 1,647 and 1,824, Python 1,578 and 1,718. Three functions at once, TypeScript, 12 calls: 4,013. The warm call after is about 0.2 s, the path there and back.
+
+Python meets the target there, under 2 s at the median and 3 s at the 95th percentile; TypeScript its median, its slow starts in *placed* while the disk was busy (3 of 20 over 4 s). A version's first call spent 1.74 s (TypeScript) and 0.97 s (Python) on average before its pod was asked, its record, its image's check in the registry and the driver's writes one after another; since done at once where nothing waits on another step, not measured there yet. Three things this measure met: ten functions of 1024 MB called one after another fill this plan's 8 GiB, as the idle sweep scales them down once a minute, and the eighth pod waited for room and for the ReplicaSet controller's back-off, 42 and 84 s; a warm call right after a cold start sometimes waits for the Service, which reaches a new pod a moment after it is ready (21 of 132 over 0.9 s there, none on the dev cluster); and k3s stopped once, its store's fatal error, its first exit there since 2026-12-20, failing one run, run again.
 
 Measured on the dev cluster on 2026-12-24 with the boost, commit `ee93fe7`, `--start-cpu 0,1000,0`: each case at its size's CPU, starting at a whole CPU, then at its size's again. At 128 MB in gVisor, 20 calls each, the stages' medians, in milliseconds:
 
