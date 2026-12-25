@@ -1330,6 +1330,34 @@ describe('KubernetesOrchestrator', () => {
         expect(told).toEqual([]);
       });
 
+      it("counts no cold start for a call that comes once the view shows the pod ready, before the Deployment's status counts it: it goes to the Service", async () => {
+        api.objects.set(deploymentPath, { ...rolledOut(1), status: { readyReplicas: 0 } });
+        view.change([starting({ ready: true })]);
+        api.responses.push({ status: 200, headers: { 'x-ff-queued-ms': '0.00', 'x-ff-duration-ms': '1.0' }, body: '"warm"' });
+
+        const result = await early().invoke(fn, {});
+
+        expect(result.output).toBe('warm');
+        expect(paths()).toEqual([servicePath]);
+        expect(result).not.toHaveProperty('initMs');
+        expect(told).toEqual([]);
+      });
+
+      it("takes a call at zero for a cold start whatever the view shows: a pod it still shows ready is on its way out", async () => {
+        view.change([starting({ ready: true })]);
+        api.responses.push({
+          status: 200,
+          headers: { 'x-ff-started-at': String(Date.now() + 50), 'x-ff-boot-ms': '20.00', 'x-ff-load-ms': '100.00', 'x-ff-queued-ms': '0.00', 'x-ff-duration-ms': '1.0' },
+          body: '"cold"',
+        });
+
+        const result = await early().invoke(fn, {});
+
+        expect(result.output).toBe('cold');
+        expect(result.initMs).toBeGreaterThanOrEqual(0);
+        expect(told).toHaveLength(1);
+      });
+
       it("tries a refused connection again every 50 ms until its runtime listens, refused as Kubernetes says it or as k3s's tunnel to the node does", async () => {
         view.change([starting()]);
         const refusedThroughTunnel: KubeResponse = {

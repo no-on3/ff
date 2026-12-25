@@ -814,6 +814,13 @@ export class KubernetesOrchestrator implements Orchestrator {
     await this.api.scaleDeployment(this.namespaceOf(fn), workloadResourceName(fn), Math.max(0, Math.floor(replicas)));
   }
 
+  /** Whether the pod view shows a ready pod of the workload, not stopping; none when the view isn't current. */
+  private readyInView(fn: FunctionWorkload): boolean {
+    const view = this.view;
+    if (!view?.current) return false;
+    return view.podsOf(this.namespaceOf(fn), workloadResourceName(fn)).some((pod) => pod.ready && !pod.stopping);
+  }
+
   /**
    * The Deployment's desired and ready replicas, in one read, whether it exists, and the version it was read at; zeros
    * when it doesn't exist.
@@ -935,7 +942,8 @@ export class KubernetesOrchestrator implements Orchestrator {
     };
     try {
       const { desired, ready, exists, resourceVersion } = await this.instances(fn);
-      if (ready === 0) {
+      // The Deployment's status counts a pod ready a moment after the view shows it: a call in that moment is warm.
+      if (ready === 0 && !(desired > 0 && this.readyInView(fn))) {
         moments = { arrived };
         // A cold start: how long it takes is recorded, even when it fails (D7 doesn't bill it).
         const waitStarted = Date.now();
