@@ -97,7 +97,8 @@ check "L4 passed" true "$(grep -q 'e2e: [0-9]* checks passed' "$work/l4.log" && 
 grafana_port="$(free_port)"
 FF_GRAFANA_PORT="$grafana_port" "$FF_REPO_ROOT/hack/k8s/grafana.sh" >"$work/grafana.log" 2>&1 &
 pids+=("$!")
-for _ in $(seq 1 90); do grep -q '^Grafana:' "$work/grafana.log" && break; sleep 1; done
+# Longer than grafana.sh's own wait for Grafana's first answer, so that a Grafana that fails says why before this ends.
+for _ in $(seq 1 330); do grep -q '^Grafana:' "$work/grafana.log" && break; sleep 1; done
 grep -q '^Grafana:' "$work/grafana.log" || { cat "$work/grafana.log"; fail "Grafana did not start"; }
 grafana="http://127.0.0.1:$grafana_port"
 # Mailpit's earlier mail, such as the backend down before the run, is not this test's.

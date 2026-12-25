@@ -46,7 +46,9 @@ docker run -d --name "$name" --user "$(id -u):$(id -g)" --network host --memory 
   -v "$base/grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/ff.yaml:ro" \
   -v "$base/dashboards:/var/lib/grafana-dashboards:ro" \
   grafana/grafana:13.2.3 >/dev/null
-for _ in $(seq 1 90); do
+# Its data starts empty at each run, so it sets up its database before it answers: 164 s on the development machine
+# on 2026-12-25, Grafana alone, where it had taken under 90 s before.
+for _ in $(seq 1 300); do
   curl -sf "http://127.0.0.1:$port/api/health" >/dev/null && break
   docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null | grep true >/dev/null || { docker logs --tail 20 "$name" >&2; exit 1; }
   sleep 1
