@@ -2,7 +2,7 @@
 # root because the node's container logs are root's, mode 0640, but with no capability, a read-only root
 # filesystem and /var/log read-only. Its offsets and buffer are in /var/lib/ff-logging on the node.
 # FF_LOG_LINES_PER_SECOND and FF_LOG_BYTES_PER_SECOND are each namespace's budget, per second of the lines'
-# own time: 2,000 lines lets an account at the beta plan's 100 calls a second write 3 runtime lines and 17
+# own time: 2,000 lines lets an account at the Starter plan's 100 calls a second write 3 runtime lines and 17
 # of its own per call; 1 MiB stops a loop of long lines that the line count alone would let through.
 apiVersion: apps/v1
 kind: DaemonSet

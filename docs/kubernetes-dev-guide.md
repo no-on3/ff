@@ -359,7 +359,7 @@ What it installs is in [`deploy/k8s/README.md`](../deploy/k8s/README.md#logging)
 FF dropped 23412 of this function's log lines written at 2026-10-17 21:30:05 UTC: its account wrote more than 2000 lines, or 1048576 bytes, in that second.
 ```
 
-2,000 lines let an account at the beta plan's 100 calls a second write 17 lines of its own per call, besides `START`, `END` and `REPORT`; 1 MiB stops a loop of long lines that the line count alone would let through. `FF_LOG_LINES_PER_SECOND` and `FF_LOG_BYTES_PER_SECOND` in `deploy/k8s/logging/30-fluent-bit.yaml` change them.
+2,000 lines let an account at the Starter plan's 100 calls a second write 17 lines of its own per call, besides `START`, `END` and `REPORT`; 1 MiB stops a loop of long lines that the line count alone would let through. `FF_LOG_LINES_PER_SECOND` and `FF_LOG_BYTES_PER_SECOND` in `deploy/k8s/logging/30-fluent-bit.yaml` change them.
 
 **A long line** is cut at 16,384 bytes, at the start of a character, and ends with ` …[truncated]`.
 

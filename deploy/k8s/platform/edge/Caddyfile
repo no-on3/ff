@@ -74,7 +74,7 @@ http:// {
 # Function URLs' certificates, as FF_FUNCTION_URL_TLS chooses, buckets' as FF_STORAGE_TLS does, and sites' as
 # FF_WEBSITE_TLS does: one for *.<domain>, which Let's Encrypt issues only through DNS (DNS-01), here by RFC 2136
 # updates signed with a TSIG key; or one per host, at the host's first request, once the backend says yes (50 a week
-# per registered domain, Let's Encrypt's limit, for function URLs, buckets and sites together: a small beta's).
+# per registered domain, Let's Encrypt's limit, for function URLs, buckets and sites together: a small installation's).
 (function-url-tls-wildcard) {
 	tls {
 		dns rfc2136 {

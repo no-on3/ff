@@ -2,7 +2,7 @@
 # label, so these rules are cluster-wide; the ff-controller-scope
 # ValidatingAdmissionPolicy (40-admission-policy.yaml) restricts every write to
 # FF-managed ff-t-* tenant namespaces. Reads stay cluster-wide: README.md says
-# what that exposes, and why the beta accepts it. Secrets are written, never
+# what that exposes, and why FF accepts it. Secrets are written, never
 # read: no get, list or watch, anywhere. Deliberately absent: pods
 # create/exec/attach, pods/log (logs come from the log store),
 # services/proxy (development only: deploy/k8s/dev), roles and bindings, nodes,

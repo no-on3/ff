@@ -35,6 +35,6 @@ Elsewhere in the repository:
 - [`deploy/backup`](../deploy/backup/README.md): the backups of both databases and of customers' databases to a second site, the mirror of the legal records and functions' packages, and the restore runbooks, one customer's database from a point in time among them;
 - [`deploy/data-db`](../deploy/data-db/README.md): the server of customers' databases, and how to install it;
 - [`deploy/dev-server`](../deploy/dev-server/README.md): FF on its development server, beside other sites, behind that server's own proxy, under `dev.ffunc.cloud`;
-- [`www/docs`](../www/README.md#the-documentation-site): the documentation site for FF's customers, `docs.ffunc.cloud`, in English: the quickstart, a tutorial, a page per service, the tools, the prices and the beta's limits.
+- [`www/docs`](../www/README.md#the-documentation-site): the documentation site for FF's customers, `docs.ffunc.cloud`, in English: the quickstart, a tutorial, a page per service, the tools, the prices and FF's limits.
 
 Older documents described the platform before Kubernetes: Nomad, MinIO, the old CLI, and an auto-scaling design. They were removed because they no longer matched the code. Git history still has them, for example at commit `f69971c`.
