@@ -289,7 +289,7 @@ kbd {
   align-items: center;
   gap: 8px;
   margin-bottom: 28px;
-  padding: 5px 12px 5px 8px;
+  padding: 5px 12px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--panel);
@@ -297,14 +297,6 @@ kbd {
   color: var(--muted);
   font-size: 13px;
   font-weight: 500;
-}
-.pill b {
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--blue-50);
-  color: var(--blue-600);
-  font-size: 12px;
-  font-weight: 600;
 }
 h1 {
   color: var(--ink);
