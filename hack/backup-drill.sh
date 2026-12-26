@@ -87,8 +87,21 @@ docker run -d --name "$prefix-primary" --network "$network" --network-alias prim
   "${walg[@]}" -v "$prefix-primary-data:/var/lib/postgresql/data" ff-postgres-walg:drill >/dev/null
 # psql_on <container> <database> <sql>: one value, or rows, as the drill reads them.
 psql_on() { docker exec "$1" psql -U postgres -d "$2" -v ON_ERROR_STOP=1 -qtA -c "$3"; }
+# archive_now <container> <database>: closes the segment being written, as archive_timeout would within 5 minutes, and
+# waits up to a minute for it at the second site: "t 0" once it is there and none failed. It waits for that segment by
+# its name: PostgreSQL soon writes a record of its own into the next one, which nothing sends before its time.
+archive_now() {
+  local segment state
+  segment="$(psql_on "$1" "$2" 'SELECT pg_walfile_name(pg_switch_wal() - 1)')"
+  for _ in $(seq 1 60); do
+    state="$(psql_on "$1" "$2" "SELECT CASE WHEN last_archived_wal >= '$segment' THEN 't ' ELSE 'f ' END || failed_count FROM pg_stat_archiver")"
+    case "$state" in t*) break ;; esac
+    sleep 1
+  done
+  echo "$state"
+}
 for _ in $(seq 1 60); do
-  [ "$(docker exec "$prefix-primary" pg_isready -h 127.0.0.1 -U postgres -d ff 2>/dev/null)" ] && psql_on "$prefix-primary" ff 'SELECT 1' >/dev/null 2>&1 && break
+  docker exec "$prefix-primary" pg_isready -q -h 127.0.0.1 -U postgres -d ff 2>/dev/null && break
   sleep 1
 done
 check "it archives every segment, at least every 5 minutes" "on wal-g wal-push %p 5min" \
@@ -123,14 +136,7 @@ target="$(psql_on "$prefix-primary" ff "SELECT to_char(now() AT TIME ZONE 'UTC',
 sleep 1
 credit 900000000002 70000 drill:after
 psql_on "$prefix-primary" keycloak "INSERT INTO realm VALUES ('after')" >/dev/null
-# The segment holding the last rows goes now, as archive_timeout would send it within 5 minutes.
-psql_on "$prefix-primary" ff 'SELECT pg_switch_wal()' >/dev/null
-for _ in $(seq 1 60); do
-  [ "$(psql_on "$prefix-primary" ff "SELECT last_archived_wal >= pg_walfile_name(pg_current_wal_lsn() - 1) FROM pg_stat_archiver")" = t ] && break
-  sleep 1
-done
-check "the last segment archived, none failing" "t 0" \
-  "$(psql_on "$prefix-primary" ff "SELECT last_archived_wal >= pg_walfile_name(pg_current_wal_lsn() - 1) FROM pg_stat_archiver") $(psql_on "$prefix-primary" ff 'SELECT failed_count FROM pg_stat_archiver')"
+check "the last segment archived, none failing" "t 0" "$(archive_now "$prefix-primary" ff)"
 rclone cat --max-size 100M --include '*' site:ff-backups/postgres >"$work/site.bin" 2>/dev/null || true
 # The rows are encrypted. WAL-G's own metadata names the databases and their tables, for partial restores: FF's
 # schema, which its repository shows anyway, but no customer's data.
@@ -213,13 +219,8 @@ sleep 1
 # After the target, the customer's app writes 50 orders, then deletes the 100 before them by mistake.
 as_customer "$shop" "$shop_password" "INSERT INTO orders (item, made) SELECT '$marker-' || g, 'after' FROM generate_series(101, 150) g;
   DELETE FROM orders WHERE made = 'before'" >/dev/null
-psql_on "$prefix-data" postgres 'SELECT pg_switch_wal()' >/dev/null
-for _ in $(seq 1 60); do
-  [ "$(psql_on "$prefix-data" postgres "SELECT last_archived_wal >= pg_walfile_name(pg_current_wal_lsn() - 1) FROM pg_stat_archiver")" = t ] && break
-  sleep 1
-done
 check "a base backup at the second site, the last segment archived, none failing" "1 t 0" \
-  "$(docker exec "${data_walg[@]}" "$prefix-data" wal-g backup-list 2>/dev/null | tail -n +2 | wc -l | tr -d ' ') $(psql_on "$prefix-data" postgres "SELECT last_archived_wal >= pg_walfile_name(pg_current_wal_lsn() - 1) FROM pg_stat_archiver") $(psql_on "$prefix-data" postgres 'SELECT failed_count FROM pg_stat_archiver')"
+  "$(docker exec "${data_walg[@]}" "$prefix-data" wal-g backup-list 2>/dev/null | tail -n +2 | wc -l | tr -d ' ') $(archive_now "$prefix-data" postgres)"
 rclone cat --max-size 100M --include '*' site:ff-backups/data-db >"$work/data-site.bin" 2>/dev/null || true
 check "the second site holds none of their rows readable without the key" "0 true" \
   "$(grep -ac "$marker" "$work/data-site.bin" || true) $([ -s "$work/data-site.bin" ] && echo true || echo false)"
