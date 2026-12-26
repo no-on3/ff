@@ -16,6 +16,7 @@
 # FF_UPDATER_GIT, FF_UPDATER_API, FF_UPDATER_OWNER and FF_UPDATER_NOW in place of the server's.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$here/../operator-mail.sh"
 repository=no-on3/ff
 home="${FF_UPDATER_HOME:-/data/ff}"
 state="$home/updater"
@@ -36,20 +37,12 @@ flock -n 9 || { say "an update, or install.sh's server.sh, holds $state/lock: no
 work="$(mktemp -d "$state/.round-XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
-# <subject>: an e-mail to the operator through the server's Mailpit, with the end of the update's output.
+# <subject>: an e-mail to the operator, with the end of the update's output.
 email_operator() {
-  local smtp operator from
-  smtp="$(setting mail)" operator="$(setting operator)"
-  [ -n "$smtp" ] && [ -n "$operator" ] || { say "no mail or operator in $state/settings: no e-mail"; return 0; }
-  from="updates@${operator#*@}"
   {
-    printf 'From: FF updates <%s>\nTo: %s\nSubject: %s\nDate: %s\nContent-Type: text/plain; charset=utf-8\n\n' \
-      "$from" "$operator" "FF's development server: $1" "$(date -R)"
     printf '%s.\n\nThe updater is stopped until someone looks: "sudo systemctl enable --now %s" starts it again, as install.sh does.\n' "$1" "$timer"
     if [ -s "$run_log" ]; then printf '\nThe end of %s:\n\n' "$run_log" && tail -n 40 "$run_log"; fi
-  } | sed 's/$/\r/' >"$work/message"
-  curl -sS --max-time 30 --url "$smtp" --mail-from "$from" --mail-rcpt "$operator" --upload-file "$work/message" ||
-    say "couldn't e-mail $operator through $smtp"
+  } | operator_mail "$state/settings" updates "$1"
 }
 
 # <what failed>: the update stopped: its line in the log, the timer stopped, the operator e-mailed. The server stays
