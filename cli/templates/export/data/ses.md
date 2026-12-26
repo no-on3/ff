@@ -18,7 +18,7 @@ FF's mail is Amazon SES v2's API: your code calls `SendEmail` with AWS's SDKs, `
 | DMARC's record | The same, unchanged |
 | The suppression list | SES's suppression list for the account, the same addresses and reasons |
 | The sandbox, lifted by FF's operator | SES's own, lifted by AWS on request |
-| The plan's quotas, 200 a day and 1 a second on beta | SES's, raised by AWS on request |
+| The plan's quotas, 200 a day and 1 a second on the Starter plan | SES's, raised by AWS on request |
 | `GET /email/metrics`, and alarms on them | CloudWatch's `AWS/SES` metrics, the same names, and its alarms |
 | What became of each recipient, 30 days | A configuration set's event destinations (CloudWatch, EventBridge, SNS, Firehose), if you want them |
 

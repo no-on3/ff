@@ -45,7 +45,7 @@ export class AccountsController {
   }
 
   @Post('accounts')
-  @ApiOperation({ summary: 'Create an account: you become its owner, and it waits for approval during the beta' })
+  @ApiOperation({ summary: 'Create an account: you become its owner, and it waits for approval' })
   @ApiResponse({ status: 201, type: AccountView })
   async create(@CurrentUser() user: User | undefined, @Body() dto: CreateAccountDto): Promise<AccountView> {
     return this.accounts.create(requireUser(user), dto);

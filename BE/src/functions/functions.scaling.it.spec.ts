@@ -1,5 +1,5 @@
 /**
- * L3: the beta's scaling model, instances on calls in flight, on the
+ * L3: the scaling model, instances on calls in flight, on the
  * live dev cluster: FunctionsService and MetricsService with the real
  * Kubernetes driver and the least-privilege ff-controller token. Records live
  * in memory: what is under test is how calls in flight drive Kubernetes.

@@ -14,7 +14,7 @@ export class CreateAccountDto {
   @Length(1, 100)
   name: string;
 
-  @ApiPropertyOptional({ description: 'What you plan to build: it helps us approve the account during the beta', maxLength: 1000 })
+  @ApiPropertyOptional({ description: 'What you plan to build: it helps us approve the account', maxLength: 1000 })
   @IsOptional()
   @IsString()
   @MaxLength(1000)

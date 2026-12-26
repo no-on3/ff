@@ -2,7 +2,7 @@ import { Check, Column, CreateDateColumn, Entity, JoinColumn, ManyToOne, Primary
 import { Plan } from './plan.entity';
 
 export enum AccountStatus {
-  /** Created, waiting for your approval during the beta (P-71): can't deploy or invoke. */
+  /** Created, waiting for an operator's approval: can't deploy or invoke. */
   PENDING = 'pending',
   ACTIVE = 'active',
   REJECTED = 'rejected',

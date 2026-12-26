@@ -5,7 +5,7 @@ import { apiErrorMessage } from '../lib/functions';
 import { accountsApi } from '../services/api';
 import { useSession } from '../session/session';
 
-/** Creates an account, owned by the user, which waits for approval during the beta (P-12). */
+/** Creates an account, owned by the user, which waits for approval. */
 const Onboarding: React.FC = () => {
   const { me, login, switchAccount } = useSession();
   const [form, setForm] = useState<AccountForm>({ name: '', useCase: '', country: 'TN', taxId: '' });
@@ -45,8 +45,8 @@ const Onboarding: React.FC = () => {
       <div className="card">
         <h1 className="mb-2">{first ? 'Create your account' : 'New account'}</h1>
         <p className="text-gray-600 mb-6">
-          An account holds functions and API keys, and you are its owner. During the beta, we approve each new account before it
-          can deploy.
+          An account holds functions and API keys, and you are its owner. We approve each new account by hand before it can
+          deploy.
         </p>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>

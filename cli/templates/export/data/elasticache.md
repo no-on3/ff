@@ -11,7 +11,7 @@ An FF cache is a Valkey server of its own, at an address `rediss://default:<pass
 
 | On FF | On ElastiCache |
 |---|---|
-| A cache of the plan's memory, 64 MB on beta | A cluster of one node, `cache.t4g.micro` (0.5 GiB) the smallest, or a serverless cache |
+| A cache of the plan's memory, 64 MB on the Starter plan | A cluster of one node, `cache.t4g.micro` (0.5 GiB) the smallest, or a serverless cache |
 | TLS alone, a password | Encryption in transit, an AUTH token, or a user of its access control |
 | The least recently used keys going past its memory (`allkeys-lru`) | The same, set in a parameter group: ElastiCache's default is `volatile-lru`, which lets only keys with a TTL go |
 | Nothing kept on disk | No snapshots |

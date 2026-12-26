@@ -32,8 +32,8 @@ const PendingApproval: React.FC = () => {
       <div className="card">
         <h1 className="mb-4">Waiting for approval</h1>
         <p className="mb-3">
-          Your account <strong>{account?.name}</strong> ({account?.id}) is waiting for approval. During the beta, we approve each
-          new account by hand.{' '}
+          Your account <strong>{account?.name}</strong> ({account?.id}) is waiting for approval. We approve each new account by
+          hand.{' '}
           {account?.role === 'owner' && me.user?.email ? (
             <>
               We'll e-mail you at <strong>{me.user.email}</strong> once it's approved, or if it isn't.

@@ -27,8 +27,8 @@ const LoginPage: React.FC<LoginPageProps> = ({ notice, onLogIn, onSignUp }) => (
         </button>
       </div>
       <p className="mt-6 text-sm text-gray-500">
-        New here? Sign up with your e-mail address, then create your account. During the beta, we approve each account before
-        it can deploy.
+        New here? Sign up with your e-mail address, then create your account. We approve each account by hand before it can
+        deploy.
       </p>
     </div>
   </div>

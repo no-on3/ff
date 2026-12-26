@@ -9,7 +9,7 @@ export const SCOPE = 'ff:scope';
 /** Only these roles may call the route; another gets 403 (D4). */
 export const RequireRole = (...roles: Role[]) => SetMetadata(ROLES, roles);
 
-/** Only an active account may call the route: a new account waits for approval during the beta (P-12). */
+/** Only an active account may call the route: a new account waits for approval. */
 export const RequireActiveAccount = () => SetMetadata(ACTIVE_ACCOUNT, true);
 
 /**

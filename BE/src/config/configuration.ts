@@ -727,7 +727,7 @@ function appRules(env: AppEnv): string[] {
     if (env.CORS_ORIGIN.length === 0) {
       problems.push("CORS_ORIGIN must be set to the console's and the admin dashboard's origins when NODE_ENV=production");
     }
-    // The beta's sign-ups wait for your approval (P-12): their e-mails must reach you.
+    // New accounts wait for an operator's approval: their e-mails must reach you.
     if (!env.FF_SMTP_URL) problems.push('FF_SMTP_URL is required when NODE_ENV=production, so that e-mails are sent');
     if (env.FF_CONSOLE_URL === DEV_CONSOLE_URL) {
       problems.push("FF_CONSOLE_URL must be set when NODE_ENV=production: invitation e-mails link to the console");
