@@ -6,7 +6,7 @@
     <title>FF: AWS-compatible serverless, paid in dinars</title>
     <meta
       name="description"
-      content="Run Node.js and Python functions with Lambda's handler, with S3, SQS, SES and PostgreSQL beside them. AWS's prices in TND, and nothing charged today."
+      content="Run Node.js and Python functions with Lambda's handler, with S3, SQS, SES and PostgreSQL beside them. Pay as you go, in dinars. Nothing is charged today."
     />
     <link rel="canonical" href="https://www.ffunc.cloud/" />
     <meta property="og:type" content="website" />
@@ -14,7 +14,7 @@
     <meta property="og:title" content="FF: AWS-compatible serverless, paid in dinars" />
     <meta
       property="og:description"
-      content="Lambda's handler, S3, SQS, SES and PostgreSQL, at AWS's prices in TND. Nothing is charged today. One command takes your app to AWS."
+      content="Lambda's handler, S3, SQS, SES and PostgreSQL. Pay as you go, in dinars. Nothing is charged today. One command takes your app to AWS."
     />
     <meta property="og:image" content="https://www.ffunc.cloud/assets/og.png" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -56,8 +56,8 @@
             <h1>AWS-compatible serverless, paid in dinars</h1>
             <p class="lead">
               Deploy Node.js and Python functions with Lambda's handler, and reach buckets, queues and e-mail with the AWS
-              SDKs you already use, at AWS's prices in TND. When you want to move to AWS, one command packs your app for
-              it.
+              SDKs you already use. You pay as you go, in dinars. When you want to move to AWS, one command packs your
+              app for it.
             </p>
             <div class="actions">
               <a class="btn btn-primary" href="https://console.dev.ffunc.cloud/signup">
@@ -97,14 +97,18 @@
                 </div>
                 <div class="row">
                   <dt>Running time</dt>
-                  <dd>0.00005013 <small>per GB-s</small></dd>
+                  <dd>0.00006 <small>per GB-s</small></dd>
+                </div>
+                <div class="row">
+                  <dt>Storage</dt>
+                  <dd>0.40 <small>per GB a month</small></dd>
                 </div>
                 <div class="row free">
                   <dt>Free each month</dt>
                   <dd>1M <small>and</small> 400,000 <small>GB-s</small></dd>
                 </div>
               </dl>
-              <p>AWS Lambda's US East prices, at the Central Bank of Tunisia's rate.</p>
+              <p>Before 19% VAT.</p>
             </div>
           </div>
         </div>
@@ -129,10 +133,10 @@
       <section class="section" id="pricing">
         <div class="container">
           <p class="eyebrow">Paid in dinars</p>
-          <h2>AWS's prices, in dinars. <span class="soft">The same free tier, every month.</span></h2>
+          <h2>Pay as you go, in dinars. <span class="soft">With a free tier, every month.</span></h2>
           <p class="intro">
-            You pay what AWS Lambda charges, converted at the Central Bank of Tunisia's rate, measured in Lambda's own units:
-            requests, and gigabyte-seconds of running time.
+            You pay for what your app uses: its requests, its running time in gigabyte-seconds, and what it keeps in buckets
+            and databases.
           </p>
           <dl class="numbers">
             <div class="free">
@@ -143,13 +147,21 @@
               <dt>GB-seconds free each month</dt>
               <dd>400,000</dd>
             </div>
+            <div class="free">
+              <dt>GB of files free each month</dt>
+              <dd>5</dd>
+            </div>
             <div>
               <dt>Per million requests after that</dt>
               <dd>0.6016<small>TND</small></dd>
             </div>
             <div>
               <dt>Per GB-second after that</dt>
-              <dd>0.00005013<small>TND</small></dd>
+              <dd>0.00006<small>TND</small></dd>
+            </div>
+            <div>
+              <dt>Per GB kept for a month after that</dt>
+              <dd>0.40<small>TND</small></dd>
             </div>
           </dl>
           <div class="columns">
@@ -160,11 +172,12 @@
               built already.
             </p>
             <p>
-              <strong>The rest of your app is priced the same way.</strong> Buckets, queues, databases, caches and e-mail follow
-              AWS's price lists too. A price book never changes once it has started, so a past month keeps its prices.
+              <strong>Every service has its price in dinars.</strong> The documentation lists them all, with an example for
+              each: <a href="https://docs.ffunc.cloud/billing.html">prices and credit</a>. A price list never changes once it has
+              started, so a past month keeps its prices.
             </p>
           </div>
-          <p class="fineprint">The current book: AWS's US East prices at 3.0080 TND per US dollar, the Central Bank of Tunisia's rate of 14 October 2026.</p>
+          <p class="fineprint">Prices are before 19% VAT.</p>
         </div>
       </section>
 
@@ -288,7 +301,6 @@
 <span class="c">$</span> <span class="f">ls</span> -1F to-aws
 MIGRATION.md
 code/
-cost-estimate.md
 data/
 secrets.template.env
 template.yaml
@@ -301,8 +313,8 @@ terraform/</code></pre>
               <p>Reads your code and your template, and names what works on FF but not on Lambda.</p>
             </li>
             <li>
-              <code>ff usage --aws</code>
-              <p>Estimates what your last three months would have cost on AWS, line by line.</p>
+              <code>ff doctor --deployed</code>
+              <p>Reads your account, and names what still points at FF: an address, a domain, a key.</p>
             </li>
             <li>
               <code>ScheduleState</code>

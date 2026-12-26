@@ -21,7 +21,7 @@ FF's landing page, `https://www.ffunc.cloud`: one static page, no build, no scri
 ### Its facts
 
 Every number and name on the page is FF's, from where FF keeps it; when one of these changes, the page changes with it:
-- **Lambda's prices in dinars, the free tier and the rate:** the price book, `BE/src/migrations/1792235773406-PriceBooks.ts`, AWS's US East prices at the Central Bank of Tunisia's rate of 14 October 2026, 3.0080 TND per US dollar. A new book changes the hero's card, the pricing section's four numbers and its fine print, and `og.html` if its line changes.
+- **The prices and the free tier:** the price book, FF's own prices, `BE/src/migrations/1793780000000-OwnPrices.ts`; the requests' price and the free tier are the first book's. A new book changes the hero's card, the pricing section's numbers and the docs' [prices](docs/src/billing.md).
 - **Paying:** nothing charged today, and every account told by e-mail 30 days before that changes, as the docs' prices say; credit bought by bank transfer against a pro-forma with 19% VAT, invoices in French: the [getting-started guide](../docs/getting-started.md)'s billing. Payment by a Tunisian bank card is the plan the page announces, not built.
 - **The services and their AWS counterparts, the runtimes (Node.js 24, Python 3.13), PostgreSQL 18, the commands:** the guide and [`cli/README.md`](../cli/README.md).
 - **Installing `ff`:** the downloads site's two install scripts.

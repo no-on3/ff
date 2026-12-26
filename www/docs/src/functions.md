@@ -10,7 +10,7 @@ FF's functions are **AWS Lambda's**: the same handler, `handler(event, context)`
 | Scaling | One instance per call under way, up to its maximum (3 unless you say, 10 at most on the Starter plan); all your functions' instances within your plan's, an instance that runs no call stopped to make room for a new one | Reserved and provisioned concurrency |
 | A web address | As Lambda's function URLs | The same |
 | Schedules | EventBridge's expressions, in UTC | EventBridge |
-| Billing | Requests and GB-seconds, with the same free tier, in dinars | The same, in dollars |
+| Billing | Requests and GB-seconds, in dinars, with a free tier each month | The same units, in dollars |
 
 ## Deploy
 

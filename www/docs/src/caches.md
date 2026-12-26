@@ -9,7 +9,7 @@ FF gives your account Valkey caches, **as Amazon ElastiCache** does: a Valkey se
 | Memory on the Starter plan | One cache of 64 MB. Past it, the keys used least recently go | The node type's |
 | On disk | Nothing: a cache that restarts comes back empty | Snapshots, if you choose |
 | Commands | All, but those that would change the server (`CONFIG`, `DEBUG`, `MODULE`, `ACL`, `SAVE`, `SHUTDOWN`…) | Nearly the same |
-| Billing | As an ElastiCache node: its memory per GB-hour, in dinars; no free tier | The node, by the hour |
+| Billing | Its memory per GB-hour, in dinars; no free tier | The node, by the hour |
 
 ## Make one
 

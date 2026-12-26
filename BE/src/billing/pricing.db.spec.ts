@@ -12,6 +12,7 @@ import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { monthPartitions } from '../usage/usage.service';
 import { FIRST_PRICE_BOOK } from '../migrations/1792235773406-PriceBooks';
+import { OWN_PRICES } from '../migrations/1793780000000-OwnPrices';
 import { Currency } from './currency.entity';
 import { Decimal } from './decimal';
 import { PriceBook } from './price-book.entity';
@@ -122,7 +123,7 @@ run('price books and pricing (L2, P-30)', () => {
     const later = await addBook(`${Y}-01-16T00:00:00Z`, { requestsPerMillion: '1', gbSecond: [{ upToGbSeconds: null, price: '0.0001' }], monthlyPlanFee: '9.000' });
     const accountId = await account();
     const [onDemand, warm] = [fn(), fn()];
-    await call(accountId, onDemand, `${Y}-01-05T10:00:00Z`, { billedMs: 1000, memoryMb: 1024 }); // 1 GB-s, the first book
+    await call(accountId, onDemand, `${Y}-01-05T10:00:00Z`, { billedMs: 1000, memoryMb: 1024 }); // 1 GB-s, the migrations' last book: FF's own prices
     await call(accountId, onDemand, `${Y}-01-10T10:00:00Z`, { billedMs: 5000, memoryMb: 1024, status: 'throttled' }); // not billed
     await call(accountId, onDemand, `${Y}-01-20T10:00:00Z`, { billedMs: 2000, memoryMb: 512 }); // 1 GB-s, the later book
     await call(accountId, warm, `${Y}-01-20T10:00:30Z`, { billedMs: 1000, memoryMb: 1024, minInstances: 2 }); // provisioned: no free tier
@@ -135,7 +136,7 @@ run('price books and pricing (L2, P-30)', () => {
     const first = FIRST_PRICE_BOOK.prices;
     // The on-demand calls cost their two books' prices, and the free tier takes all of it off.
     expect(month?.functions.get(onDemand)?.total.toString()).toBe(
-      d(first.requestsPerMillion).times(d('0.000001')).plus(d(first.gbSecond[0].price)).plus(d('0.000001')).plus(d('0.0001')).toString(),
+      d(first.requestsPerMillion).times(d('0.000001')).plus(d(OWN_PRICES.gbSecond[0].price)).plus(d('0.000001')).plus(d('0.0001')).toString(),
     );
     expect(month?.freeTier.toString()).toBe(month?.functions.get(onDemand)?.total.negated().toString());
     // The warm function: its call at the later book's request price and provisioned duration, and the minInstances that

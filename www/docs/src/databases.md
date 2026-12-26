@@ -9,7 +9,7 @@ FF gives your account PostgreSQL databases, **as Amazon RDS** gives instances. Y
 | Connection | TLS only: `postgresql://…?sslmode=require` | TLS if you choose |
 | Password | Random, shown once; FF keeps no copy | Yours, or Secrets Manager's |
 | Limits on the Starter plan | One database, 1,024 MB, 10 sessions at once | The instance's |
-| Billing | Storage per GB-month, at RDS's price, 1 GB-month free each month | Storage, and the instance's hours |
+| Billing | Storage per GB-month, in dinars, 1 GB-month free each month | Storage, and the instance's hours |
 
 ## Make one
 

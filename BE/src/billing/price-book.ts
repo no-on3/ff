@@ -7,8 +7,8 @@ const count = z.number().int().min(0);
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'must be a day, such as 2026-10-14');
 /**
  * A price in tiers by the account's use in the month, each tier to where it ends (`end`, in the SKU's unit): they go
- * up, and the last has no end. Lambda's duration, S3 Standard's storage and SQS's requests are priced so, and of what
- * the estimate at AWS's prices adds, data out, Lambda's logs and CloudFront's data out.
+ * up, and the last has no end. Functions' duration, buckets' storage and queues' requests are priced so, in one tier or
+ * several.
  */
 function tiers<End extends string>(end: End) {
   const tier = z.strictObject({ [end]: z.number().int().positive().nullable(), price: decimal } as Record<End, z.ZodNullable<z.ZodNumber>> & { price: typeof decimal });
@@ -28,17 +28,17 @@ function tiers<End extends string>(end: End) {
 }
 
 /**
- * A price book's document (P-30, D8): AWS Lambda's SKUs, in the book's
- * currency, required; the duration tiers go up, and the last has no end. Three
- * prices are D8's knobs, at zero to price as AWS does. Customers' databases'
- * and buckets' SKUs (ADR 0008, ADR 0009), their queues' (ADR 0010), their
- * caches' (ADR 0013), their mail's (ADR 0012), and their free tier, came
- * later: optional, so that every book from before still reads, pricing them
- * at 0.
+ * A price book's document: the functions' prices, in the book's currency,
+ * required; the duration tiers go up, and the last has no end. A minimum
+ * billed duration, idle instance time and a monthly fee are zero to bill for
+ * none. Customers' databases' and buckets' SKUs (ADR 0008, ADR 0009), their
+ * queues' (ADR 0010), their caches' (ADR 0013), their mail's (ADR 0012), and
+ * their free tier, came later: optional, so that every book from before still
+ * reads, pricing them at 0.
  */
 export const priceDocumentSchema = z.strictObject({
   currency: z.string().regex(/^[A-Z]{3}$/, 'must be a currency code, such as TND'),
-  /** Where the prices come from: for AWS's, the list read, its US$ prices, and the rate used. */
+  /** Where the prices come from: "manual", FF's own; for the books of AWS's, the list read, its US$ prices, and the rate used. */
   source: z.looseObject({
     kind: z.string().min(1),
     readOn: day.optional(),
@@ -136,40 +136,7 @@ export function bookPrices(book: { id: string; validFrom: Date; prices: unknown 
     const problems = parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ');
     throw new Error(`The price book ${book.id} is invalid: ${problems}`);
   }
-  return readPrices(book, parsed.data.prices, parsed.data.freeTier);
-}
-
-/**
- * A book's AWS prices as the rater takes them, for the estimate at AWS's prices: AWS's US$ prices with the free
- * tier AWS gives every account every month, and none of FF's knobs; null for a book that records no AWS prices with
- * that free tier. Caches are left at nothing: AWS bills a node for each, which the estimate adds, not their memory.
- */
-export function awsBookPrices(book: { id: string; validFrom: Date; prices: unknown }): BookPrices | null {
-  const parsed = priceDocumentSchema.safeParse(book.prices);
-  const source = parsed.success ? awsSource(parsed.data) : null;
-  if (!source?.awsFreeTier) return null;
-  const { usdPrices: usd, awsFreeTier: free } = source;
-  const prices: PriceDocument['prices'] = {
-    requestsPerMillion: usd.requestsPerMillion,
-    gbSecond: usd.gbSecond,
-    provisionedGbSecond: usd.provisionedGbSecond,
-    provisionedDurationGbSecond: usd.provisionedDurationGbSecond,
-    minimumBilledMs: 0,
-    idleInstanceGbSecond: '0',
-    monthlyPlanFee: '0',
-    databaseStorageGbMonth: usd.databaseStorageGbMonth,
-    bucketStorageGbMonth: usd.bucketStorageGbMonth,
-    requestsTier1PerThousand: usd.requestsTier1PerThousand,
-    requestsTier2PerThousand: usd.requestsTier2PerThousand,
-    queueRequestsPerMillion: usd.queueRequestsPerMillion,
-    emailRecipientsPerThousand: usd.emailRecipientsPerThousand,
-    emailAttachmentsGb: usd.emailAttachmentsGb,
-  };
-  return readPrices(book, prices, { requests: free.requests, gbSeconds: free.gbSeconds, queueRequests: free.queueRequests });
-}
-
-/** A book's SKUs and free tier in exact decimals: those it lacks at 0, with no free tier. */
-function readPrices(book: { id: string; validFrom: Date }, prices: PriceDocument['prices'], freeTier: PriceDocument['freeTier']): BookPrices {
+  const { prices, freeTier } = parsed.data;
   return {
     id: book.id,
     validFrom: book.validFrom,
@@ -242,12 +209,11 @@ export const NO_RESOURCE_PRICES: Pick<
 };
 
 /**
- * AWS's US$ prices, as a book that says it comes from them records them (P-30, P-73): RDS's, S3's, SQS's,
- * ElastiCache's and SES's too, in a book that prices databases, buckets, queues, caches and mail; and what AWS bills
- * that FF doesn't, for the estimate at AWS's prices alone, as FF bills none of it. Lambda's start-up time is one
- * of those, billed as its duration is, at gbSecond's prices.
+ * AWS's US$ prices, as a book that says it comes from them records them: RDS's, S3's, SQS's, ElastiCache's and SES's
+ * too, in a book that prices databases, buckets, queues, caches and mail. The books of 2026 also record what AWS bills
+ * that FF doesn't, which nothing reads any more: let through, so that such a book still fits.
  */
-const usdPricesSchema = z.strictObject({
+const usdPricesSchema = z.looseObject({
   requestsPerMillion: decimal,
   gbSecond: tiers('upToGbSeconds'),
   provisionedGbSecond: decimal,
@@ -260,79 +226,22 @@ const usdPricesSchema = z.strictObject({
   cacheGbHour: decimal.optional(),
   emailRecipientsPerThousand: decimal.optional(),
   emailAttachmentsGb: decimal.optional(),
-  /** RDS for PostgreSQL's smallest instance, db.t4g.micro, in one zone, an hour or part of one: one for each database. */
-  databaseInstanceHour: decimal.optional(),
-  /** ElastiCache for Valkey's smallest node, cache.t4g.micro, an hour or part of one: one for each cache. */
-  cacheNodeHour: decimal.optional(),
-  /** Data sent out to the internet, per GB, in tiers by the account's GB in the month. */
-  dataOutGb: tiers('upToGb').optional(),
-  /** Lambda's logs into CloudWatch Logs, as vended logs, per GB, in tiers by the account's GB in the month; and kept, per GB-month. */
-  logsIngestedGb: tiers('upToGb').optional(),
-  logsStorageGbMonth: decimal.optional(),
-  /** CloudFront in front of a site, its viewers in Europe: data out per GB, in tiers by the month's; HTTPS requests per 10,000; the function each request runs, per million. */
-  cloudFrontDataOutGb: tiers('upToGb').optional(),
-  cloudFrontRequestsPerTenThousand: decimal.optional(),
-  cloudFrontFunctionsPerMillion: decimal.optional(),
-  /** A NAT gateway, for functions in a VPC that reach the internet: an hour, each GB through it, and its public IPv4 address, an hour. */
-  natGatewayHour: decimal.optional(),
-  natGatewayGb: decimal.optional(),
-  publicIpv4Hour: decimal.optional(),
 });
 
-/** What AWS bills that FF doesn't, which a book of AWS's prices records all of, or none of. */
-const ESTIMATE_PRICES = [
-  'databaseInstanceHour',
-  'cacheNodeHour',
-  'dataOutGb',
-  'logsIngestedGb',
-  'logsStorageGbMonth',
-  'cloudFrontDataOutGb',
-  'cloudFrontRequestsPerTenThousand',
-  'cloudFrontFunctionsPerMillion',
-  'natGatewayHour',
-  'natGatewayGb',
-  'publicIpv4Hour',
-] as const;
-
-/**
- * The source of a book of AWS's prices: its US$ prices and the rate used, and, beside the estimate's prices, the free
- * tier AWS gives every account every month and the price lists they were read from, each with the day it was read.
- */
-const awsSourceSchema = z.looseObject({
-  usdPrices: usdPricesSchema,
-  usdRate: decimal,
-  /** Lambda's requests and GB-seconds, SQS's requests, data out, and CloudFront's data out, requests and functions. */
-  awsFreeTier: z
-    .strictObject({ requests: count, gbSeconds: count, queueRequests: count, dataOutGb: count, cloudFrontDataOutGb: count, cloudFrontRequests: count, cloudFrontFunctions: count })
-    .optional(),
-  estimatePriceLists: z
-    .array(z.strictObject({ priceList: z.url(), priceListPublished: z.iso.datetime(), readOn: day, usageTypes: z.array(z.string().min(1)).min(1) }))
-    .min(1)
-    .optional(),
-});
-
-export type AwsSource = z.infer<typeof awsSourceSchema>;
-
-/** A book's AWS prices, as its source records them: null for a book that doesn't say it is AWS's, or whose AWS prices don't fit. */
-export function awsSource(document: PriceDocument): AwsSource | null {
-  if (document.source.kind !== 'aws-lambda') return null;
-  const parsed = awsSourceSchema.safeParse(document.source);
-  return parsed.success ? parsed.data : null;
-}
+/** The source of a book of AWS's prices: its US$ prices and the rate used. */
+const awsSourceSchema = z.looseObject({ usdPrices: usdPricesSchema, usdRate: decimal });
 
 /**
  * Why a book that says its prices are AWS's US$ prices times a rate
  * (source.kind "aws-lambda") isn't exactly that, SKU by SKU; none for a book
- * that says nothing of the kind. D8's knobs and the free tier are FF's own.
- * What AWS bills that FF doesn't has no price of FF's: a book has all of it or
- * none, and with it AWS's free tier and the price lists it was read from.
+ * that says nothing of the kind. The knobs and the free tier are FF's own.
  */
 export function awsPriceProblems(document: PriceDocument): string[] {
   if (document.source.kind !== 'aws-lambda') return [];
   if (document.source.usdPrices === undefined || document.source.usdRate === undefined) return ['source: an aws-lambda book records usdPrices and usdRate'];
   const parsed = awsSourceSchema.safeParse(document.source);
   if (!parsed.success) return parsed.error.issues.map((issue) => `source.${issue.path.join('.')}: ${issue.message}`);
-  const { usdPrices: usd, awsFreeTier, estimatePriceLists } = parsed.data;
+  const { usdPrices: usd } = parsed.data;
   const rate = Decimal.parse(parsed.data.usdRate);
   const problems: string[] = [];
   const expect = (sku: string, price: string, usdPrice: string) => {
@@ -362,12 +271,6 @@ export function awsPriceProblems(document: PriceDocument): string[] {
   }
   expectTiers('bucketStorageGbMonth', prices.bucketStorageGbMonth, usd.bucketStorageGbMonth, (tier) => tier.upToGbMonths);
   expectTiers('queueRequestsPerMillion', prices.queueRequestsPerMillion, usd.queueRequestsPerMillion, (tier) => tier.upToRequests);
-  // What AWS bills that FF doesn't, for the estimate: all of it or none, read from price lists, with AWS's free tier.
-  if (ESTIMATE_PRICES.some((sku) => usd[sku] !== undefined)) {
-    for (const sku of ESTIMATE_PRICES.filter((key) => usd[key] === undefined)) problems.push(`source.usdPrices.${sku}: what AWS bills that FF doesn't is all in a book, or none of it`);
-    if (!awsFreeTier) problems.push("source.awsFreeTier: a book with what AWS bills that FF doesn't records the free tier AWS gives every month");
-    if (!estimatePriceLists) problems.push("source.estimatePriceLists: a book with what AWS bills that FF doesn't records the price lists it was read from");
-  }
   return problems;
 }
 
@@ -396,18 +299,11 @@ const STORAGE_FREE_TIER = ['databaseStorageGbMonths', 'bucketStorageGbMonths', '
  * Those of the book before that a new one leaves out, by their paths: a book
  * that follows one with them must have them too, its free tier included, or
  * customers' databases, buckets, queues, caches and mail would be priced at
- * nothing from it on, and the estimate at AWS's prices would lose what AWS
- * bills that FF doesn't, which no operator means by leaving a field out. A
- * book of the operator's own prices records no AWS prices to keep.
+ * nothing from it on, which no operator means by leaving a field out.
  */
 export function keysLeftOut(before: PriceDocument, after: PriceDocument): string[] {
-  const usd = (document: PriceDocument): Record<string, unknown> => {
-    const prices = document.source.usdPrices;
-    return typeof prices === 'object' && prices !== null ? (prices as Record<string, unknown>) : {};
-  };
   return [
     ...STORAGE_PRICES.filter((key) => before.prices[key] !== undefined && after.prices[key] === undefined).map((key) => `prices.${key}`),
     ...STORAGE_FREE_TIER.filter((key) => before.freeTier[key] !== undefined && after.freeTier[key] === undefined).map((key) => `freeTier.${key}`),
-    ...(after.source.kind === 'aws-lambda' ? ESTIMATE_PRICES.filter((key) => usd(before)[key] !== undefined && usd(after)[key] === undefined).map((key) => `source.usdPrices.${key}`) : []),
   ];
 }

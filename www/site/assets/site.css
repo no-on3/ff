@@ -531,10 +531,10 @@ h3 {
   letter-spacing: -0.01em;
 }
 
-/* Key numbers, as the console's strip draws them: cells joined by hairlines, a label above each figure. */
+/* Key numbers, as the console's strip draws them: cells joined by hairlines, a label above each figure. What is free over what it costs after. */
 .numbers {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   margin: 48px 0 0;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -545,8 +545,11 @@ h3 {
 .numbers div {
   padding: 22px 24px 24px;
 }
-.numbers div + div {
+.numbers div:not(:nth-child(3n + 1)) {
   border-left: 1px solid var(--line);
+}
+.numbers div:nth-child(n + 4) {
+  border-top: 1px solid var(--line);
 }
 .numbers dt {
   color: var(--label);
@@ -1041,13 +1044,21 @@ footer ul a:hover {
   h2 {
     font-size: 34px;
   }
+  /* What is free in the first column, what it costs after in the second. */
   .numbers {
+    grid-template-rows: repeat(3, auto);
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-flow: column;
   }
-  .numbers div:nth-child(3) {
+  .numbers div:nth-child(-n + 3) {
     border-left: 0;
   }
-  .numbers div:nth-child(n + 3) {
+  .numbers div:nth-child(4) {
+    border-top: 0;
+    border-left: 1px solid var(--line);
+  }
+  .numbers div:nth-child(3n + 2),
+  .numbers div:nth-child(3n) {
     border-top: 1px solid var(--line);
   }
   .columns,

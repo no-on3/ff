@@ -22,6 +22,7 @@ import { withQueuePrices } from '../migrations/1792816013937-QueueBilling';
 import { withCachePrices } from '../migrations/1793333328301-CacheMeasures';
 import { withEmailPrices } from '../migrations/1793345460517-EmailBilling';
 import { withEstimatePrices } from '../migrations/1793486079752-AwsEstimatePrices';
+import { OWN_PRICES, replacedByOwnPrices } from '../migrations/1793780000000-OwnPrices';
 import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { DEFAULT_LIMITS, DEFAULT_PLAN_NAME } from '../plans/test-fixtures';
 import { PendingMigrationsError, assertSchemaUpToDate, pendingMigrations, schemaDrift } from './schema-check';
@@ -56,6 +57,9 @@ async function limitOnBoth(dataSource: DataSource, limit: string): Promise<{ def
   const [shop] = await dataSource.query(`SELECT limits FROM plans WHERE id = 'shop'`);
   return { default: (await defaultPlan(dataSource)).limits[limit] ?? null, shop: shop.limits[limit] ?? null };
 }
+
+/** A book with mail's prices that hasn't started, as the last migrations of the prices leave it: what AWS bills that FF doesn't recorded, then FF's own prices in its place. */
+const withLatestPrices = (book: Parameters<typeof withEstimatePrices>[0]) => replacedByOwnPrices(withEstimatePrices(book));
 
 /** Undoes migrations, newest first, until `name` is the newest one applied: later migrations don't change where a test starts. */
 async function migrateDownTo(dataSource: DataSource, name: string): Promise<void> {
@@ -105,6 +109,7 @@ const EMAIL_IDENTITIES = migrationNames.find((name) => name.startsWith('EmailIde
 const EMAIL_MESSAGES = migrationNames.find((name) => name.startsWith('EmailMessages')) as string;
 const KEY_USES = migrationNames.find((name) => name.startsWith('KeyUses')) as string;
 const AWS_ESTIMATE_PRICES = migrationNames.find((name) => name.startsWith('AwsEstimatePrices')) as string;
+const STARTER_PLAN = migrationNames.find((name) => name.startsWith('StarterPlan')) as string;
 const FUNCTION_VERSIONS = migrationNames.find((name) => name.startsWith('FunctionVersions')) as string;
 const FUNCTION_ALIASES = migrationNames.find((name) => name.startsWith('FunctionAliases')) as string;
 const CODE_STORAGE = migrationNames.find((name) => name.startsWith('CodeStorage')) as string;
@@ -638,12 +643,12 @@ run('database schema (L2, real PostgreSQL)', () => {
 
       await dataSource.runMigrations({ transaction: 'each' });
 
-      // The caches', mail's and the estimate's migrations after it give both ElastiCache's SKU, SES's and what AWS bills that FF doesn't too.
+      // The migrations of the prices after it give both ElastiCache's SKU and SES's, then FF's own prices.
       expect(await dataSource.query(`SELECT valid_from, prices, created_by FROM price_books WHERE valid_from > now() ORDER BY valid_from`)).toEqual([
-        { valid_from: next, prices: withEstimatePrices(withEmailPrices(withCachePrices(withQueuePrices(current)))), created_by: 'system' },
+        { valid_from: next, prices: withLatestPrices(withEmailPrices(withCachePrices(withQueuePrices(current)))), created_by: 'system' },
         {
           valid_from: new Date('2099-01-01T00:00:00Z'),
-          prices: withEstimatePrices(withEmailPrices(withCachePrices(withQueuePrices(withStoragePrices(FIRST_PRICE_BOOK))))),
+          prices: withLatestPrices(withEmailPrices(withCachePrices(withQueuePrices(withStoragePrices(FIRST_PRICE_BOOK))))),
           created_by: 'test',
         },
       ]);
@@ -789,10 +794,10 @@ run('database schema (L2, real PostgreSQL)', () => {
 
       await dataSource.runMigrations({ transaction: 'each' });
 
-      // The estimate's migration after it gives both what AWS bills that FF doesn't too.
+      // The migrations of the prices after it give both FF's own.
       expect(await dataSource.query(`SELECT valid_from, prices, created_by FROM price_books WHERE valid_from > now() ORDER BY valid_from`)).toEqual([
-        { valid_from: next, prices: withEstimatePrices(withEmailPrices(current)), created_by: 'system' },
-        { valid_from: new Date('2099-01-01T00:00:00Z'), prices: withEstimatePrices(withEmailPrices(cached)), created_by: 'test' },
+        { valid_from: next, prices: withLatestPrices(withEmailPrices(current)), created_by: 'system' },
+        { valid_from: new Date('2099-01-01T00:00:00Z'), prices: withLatestPrices(withEmailPrices(cached)), created_by: 'test' },
       ]);
       await addAccount(dataSource);
       await dataSource.query(
@@ -1300,9 +1305,9 @@ run('database schema (L2, real PostgreSQL)', () => {
       await dataSource.runMigrations({ transaction: 'each' });
 
       expect(await dataSource.query(`SELECT valid_from, prices, created_by FROM price_books WHERE valid_from > now() ORDER BY valid_from`)).toEqual([
-        // The mail's and the estimate's migrations after it give both SES's SKUs and what AWS bills that FF doesn't too.
-        { valid_from: next, prices: withEstimatePrices(withEmailPrices(withCachePrices(current))), created_by: 'system' },
-        { valid_from: new Date('2099-01-01T00:00:00Z'), prices: withEstimatePrices(withEmailPrices(withCachePrices(queued))), created_by: 'test' },
+        // The migrations of the prices after it give both SES's SKUs, then FF's own prices.
+        { valid_from: next, prices: withLatestPrices(withEmailPrices(withCachePrices(current))), created_by: 'system' },
+        { valid_from: new Date('2099-01-01T00:00:00Z'), prices: withLatestPrices(withEmailPrices(withCachePrices(queued))), created_by: 'test' },
       ]);
       await addAccount(dataSource);
       const cache = async (name: string, port: number) =>
@@ -1767,10 +1772,11 @@ run('database schema (L2, real PostgreSQL)', () => {
       const now = new Date();
       const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
       const books = await dataSource.query(`SELECT id, valid_from, prices, created_by FROM price_books WHERE valid_from > now() ORDER BY valid_from`);
-      expect(books).toEqual([
-        // The queues', the caches', mail's and the estimate's migrations after it give both SQS's SKU, ElastiCache's, SES's and what AWS bills that FF doesn't too.
-        { id: expect.any(String), valid_from: next, prices: withEstimatePrices(withEmailPrices(withCachePrices(withQueuePrices(withStoragePrices(FIRST_PRICE_BOOK))))), created_by: 'system' },
-        { id: future, valid_from: new Date('2099-01-01T00:00:00Z'), prices: withEstimatePrices(withEmailPrices(withCachePrices(withQueuePrices(withStoragePrices(FIRST_PRICE_BOOK))))), created_by: 'test' },
+      // Before them, a book of FF's own prices from the next hour, as FF has an account here.
+      expect(books.slice(-2)).toEqual([
+        // The migrations of the prices after it give both SQS's SKU, ElastiCache's and SES's, then FF's own prices.
+        { id: expect.any(String), valid_from: next, prices: withLatestPrices(withEmailPrices(withCachePrices(withQueuePrices(withStoragePrices(FIRST_PRICE_BOOK))))), created_by: 'system' },
+        { id: future, valid_from: new Date('2099-01-01T00:00:00Z'), prices: withLatestPrices(withEmailPrices(withCachePrices(withQueuePrices(withStoragePrices(FIRST_PRICE_BOOK))))), created_by: 'test' },
       ]);
       expect(await schemaDrift(dataSource)).toEqual([]);
     });
@@ -1918,6 +1924,63 @@ run('database schema (L2, real PostgreSQL)', () => {
         await expect(dataSource.runMigrations({ transaction: 'each' })).rejects.toThrow('A plan "starter" exists already');
         expect(await plans(dataSource)).toEqual(['beta Beta', 'starter Mine']);
         expect(await dataSource.query(`SELECT plan_id AS plan FROM accounts`)).toEqual([{ plan: 'beta' }]);
+      });
+    });
+  });
+
+  describe("the migration that gives FF its own prices, in place of AWS's", () => {
+    const latest = withEstimatePrices(withEmailPrices(withCachePrices(withQueuePrices(withStoragePrices(FIRST_PRICE_BOOK)))));
+    const LATER = new Date('2099-01-01T00:00:00Z');
+    /** FF as it was before it, with one book of AWS's prices valid and one that starts later; that one's ID. */
+    const before = async (dataSource: DataSource, prices: unknown = latest): Promise<string> => {
+      await dataSource.runMigrations({ transaction: 'each' });
+      await migrateDownTo(dataSource, STARTER_PLAN);
+      await dataSource.query(`DELETE FROM price_books WHERE valid_from > now()`);
+      const [{ id }] = await dataSource.query(`INSERT INTO price_books (currency, valid_from, prices, created_by) VALUES ('TND', $1, $2, 'test') RETURNING id`, [LATER, JSON.stringify(prices)]);
+      return id;
+    };
+    const scheduled = (dataSource: DataSource) => dataSource.query(`SELECT valid_from, prices, created_by FROM price_books WHERE valid_from > now() ORDER BY valid_from`);
+
+    it("starts them at the next whole hour where FF has accounts, gives them to the books that haven't started, and reverts", async () => {
+      await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
+        const later = await before(dataSource);
+        await addAccount(dataSource);
+        const [{ prices: valid }] = await dataSource.query(`SELECT prices FROM price_books WHERE valid_from <= now() ORDER BY valid_from DESC LIMIT 1`);
+        const nextHour = new Date((Math.floor(Date.now() / 3_600_000) + 1) * 3_600_000);
+
+        await dataSource.runMigrations({ transaction: 'each' });
+
+        expect(await scheduled(dataSource)).toEqual([
+          { valid_from: nextHour, prices: { ...valid, source: { kind: 'manual' }, prices: { ...valid.prices, ...OWN_PRICES } }, created_by: 'system' },
+          { valid_from: LATER, prices: { ...latest, source: { kind: 'manual', replaced: latest }, prices: { ...latest.prices, ...OWN_PRICES } }, created_by: 'test' },
+        ]);
+
+        await migrateDownTo(dataSource, STARTER_PLAN);
+        expect(await dataSource.query(`SELECT id, prices FROM price_books WHERE valid_from > now()`)).toEqual([{ id: later, prices: latest }]);
+        await dataSource.runMigrations({ transaction: 'each' });
+        expect(await schemaDrift(dataSource)).toEqual([]);
+      });
+    });
+
+    it('leaves a new installation, which has no account, the book it has until the next one starts', async () => {
+      await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
+        await before(dataSource);
+
+        await dataSource.runMigrations({ transaction: 'each' });
+
+        expect(await scheduled(dataSource)).toEqual([{ valid_from: LATER, prices: replacedByOwnPrices(latest), created_by: 'test' }]);
+      });
+    });
+
+    it("changes nothing where an operator has set other prices than AWS's", async () => {
+      await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
+        const manual = { ...latest, source: { kind: 'manual' } };
+        await before(dataSource, manual);
+        await addAccount(dataSource);
+
+        await dataSource.runMigrations({ transaction: 'each' });
+
+        expect(await scheduled(dataSource)).toEqual([{ valid_from: LATER, prices: manual, created_by: 'test' }]);
       });
     });
   });

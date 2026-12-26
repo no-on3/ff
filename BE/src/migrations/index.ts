@@ -85,6 +85,7 @@ import { StackDeletionPolicies1793740000000 } from './1793740000000-StackDeletio
 import { InvocationTraces1793750000000 } from './1793750000000-InvocationTraces';
 import { CodeImageFormats1793760000000 } from './1793760000000-CodeImageFormats';
 import { StarterPlan1793770000000 } from './1793770000000-StarterPlan';
+import { OwnPrices1793780000000 } from './1793780000000-OwnPrices';
 
 /**
  * Every migration, oldest first. `npm run migration:generate -- src/migrations/<Name>`
@@ -179,4 +180,5 @@ export const MIGRATIONS: Array<new () => object> = [
   InvocationTraces1793750000000,
   CodeImageFormats1793760000000,
   StarterPlan1793770000000,
+  OwnPrices1793780000000,
 ];

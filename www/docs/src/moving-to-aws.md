@@ -18,7 +18,6 @@ ff export ./to-aws --functions orders-api,orders-worker   # these, with the queu
 | `secrets.template.env` | The values the template takes and the export doesn't write: your secrets, which FF never shows, a line each to fill in |
 | `data/` | How each kind of resource moves, a page each, with your account's names in it: functions, databases, caches, mail, queues, sites, and a script that syncs your buckets' files |
 | `MIGRATION.md` | The move's steps, in the order that works |
-| `cost-estimate.md` | Your last three months at AWS's prices, an estimate |
 
 ## Check your code first
 
@@ -49,14 +48,6 @@ Before you deploy, `sam validate --lint` in the folder checks the template; with
 ## What each function may do on AWS
 
 FF has no IAM, so the export writes each function's role from what the function's key used on FF, which FF notes each day, operation by operation: a bucket it read, a queue it sent to, an identity it sent mail from. A use FF never saw, such as a monthly job that hasn't run since, AWS will refuse until you add it to the function's policies. `MIGRATION.md` says which days the uses cover.
-
-## What it costs there
-
-```bash
-ff usage --aws
-```
-
-The last three months as FF counted them, at AWS's prices in US dollars, next to FF's total: Lambda, RDS's storage, S3, SQS and SES, then what AWS bills and FF doesn't, such as a database's instance hours, a cache's nodes and data sent out. It is an estimate, and says what each line assumes.
 
 ## And back
 

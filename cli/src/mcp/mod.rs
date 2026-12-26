@@ -254,7 +254,6 @@ mod tests {
                 "ff_metrics",
                 "ff_usage",
                 "ff_balance",
-                "ff_estimate",
                 "ff_list_queues",
                 "ff_get_queue",
                 "ff_list_buckets",
@@ -300,8 +299,6 @@ mod tests {
         let doctor = tools.iter().find(|tool| tool["name"] == "ff_doctor").unwrap();
         assert_eq!(doctor["inputSchema"]["properties"]["parameterOverrides"]["type"], "array");
         assert_eq!(doctor["inputSchema"]["properties"]["path"]["default"], ".");
-        let estimate = tools.iter().find(|tool| tool["name"] == "ff_estimate").unwrap();
-        assert!(estimate["description"].as_str().unwrap().starts_with("The last months as FF counted them at AWS's"));
         let balance = tools.iter().find(|tool| tool["name"] == "ff_balance").unwrap();
         assert_eq!(
             balance["inputSchema"],

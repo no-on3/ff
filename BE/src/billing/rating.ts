@@ -112,7 +112,7 @@ export interface MonthEstimate {
 const gbSeconds = (mbMs: bigint) => Decimal.ratio(mbMs, MB_MS_PER_GB_SECOND);
 
 /** How much of [start, end) falls in [low, high), high null for no end. */
-export function overlap(start: Decimal, end: Decimal, low: Decimal, high: Decimal | null): Decimal {
+function overlap(start: Decimal, end: Decimal, low: Decimal, high: Decimal | null): Decimal {
   const from = start.max(low);
   const to = high === null ? end : end.min(high);
   return to.compare(from) > 0 ? to.minus(from) : Decimal.ZERO;
@@ -133,13 +133,13 @@ function aboveFirstTier(from: Decimal, to: Decimal, tiers: PriceTier[], free: De
 }
 
 /**
- * An account's month, priced as AWS prices Lambda (D8): requests, on-demand
- * duration in tiers, provisioned concurrency and its duration, and D8's
- * knobs; and, as RDS, S3, SQS and ElastiCache price them, its databases'
+ * An account's month, priced by the book: requests, on-demand duration in
+ * its tiers, provisioned concurrency and its duration, a minimum billed
+ * duration, idle time and a monthly fee; and its databases'
  * and buckets' storage by the GB-month, over `hoursInMonth`, S3's requests by
  * its two classes, a database's monthly fee by the hours it existed, its
  * queues' requests by the million, in tiers, and its caches' memory by the
- * GB-hour; as SES prices it, its mail by the recipient, and its attachments
+ * GB-hour; its mail by the recipient, and its attachments
  * by the GB, without a free tier. The free tier and the tiers count the
  * account's usage from the month's start, through every book's part of the
  * month: a book that starts mid-month prices what follows with the counts

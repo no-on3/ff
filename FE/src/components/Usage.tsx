@@ -6,7 +6,6 @@ import { MonthlyUsage, usageApi } from '../services/api';
 import { useSession } from '../session/session';
 import { formatSize } from '../lib/databases';
 import { KeyNumber, KeyNumbers } from './KeyNumbers';
-import AwsEstimate from './AwsEstimate';
 import { saveFile } from '../lib/download';
 
 /** A name in one of the page's tables: a link to its page, or the name marked deleted, its usage kept. */
@@ -22,8 +21,8 @@ const ResourceName: React.FC<{ name: string; deleted: boolean; to: string }> = (
   );
 
 /**
- * The account's usage, this month or last, per function and per resource, with its estimated cost; and the last three
- * months at AWS's prices, an estimate: every member reads it.
+ * The account's usage, this month or last, per function and per resource, with its estimated cost: every member
+ * reads it.
  */
 const Usage: React.FC = () => {
   const { account } = useSession();
@@ -67,7 +66,7 @@ const Usage: React.FC = () => {
       <h1 className="mb-2">Usage</h1>
       <p className="text-gray-600 mb-6">
         What your functions used, counted as it will be billed: requests, and GB-seconds (billed duration × memory). Costs are
-        estimated at FF's prices, AWS Lambda's in TND, with the same free tier. Months follow the UTC calendar.
+        estimated at FF's prices, the free tier taken off. Months follow the UTC calendar.
       </p>
 
       <div role="tablist" aria-label="Month" className="flex flex-wrap gap-2 mb-6">
@@ -323,8 +322,6 @@ const Usage: React.FC = () => {
           </button>
         </>
       )}
-
-      <AwsEstimate accountId={account.id} />
     </div>
   );
 };

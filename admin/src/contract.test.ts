@@ -8,7 +8,6 @@ import accountEntitySource from '../../BE/src/accounts/entities/account.entity.t
 import statusChangesSource from '../../BE/src/admin/account-status-changes.ts?raw';
 import planLimitsSource from '../../BE/src/plans/plan-limits.ts?raw';
 import priceBookSource from '../../BE/src/billing/price-book.ts?raw';
-import priceBooksMigration from '../../BE/src/migrations/1792235773406-PriceBooks.ts?raw';
 import paymentsDtoSource from '../../BE/src/billing/payments/payments.dto.ts?raw';
 import paymentEntitySource from '../../BE/src/billing/payments/payment.entity.ts?raw';
 import paymentsServiceSource from '../../BE/src/billing/payments/payments.service.ts?raw';
@@ -35,7 +34,7 @@ import { ADMIN_INVOICE_FIELDS, INVOICE_KINDS } from './lib/invoices';
 import { OVERVIEW_FIELDS, OVERVIEW_INVOICE_FIELDS } from './lib/overview';
 import { ADMIN_PAYMENT_FIELDS, CERTIFICATE_MAX_MB, CERTIFICATE_TYPES, PAYMENT_STATUSES } from './lib/payments';
 import { LIMIT_FIELDS } from './lib/plans';
-import { ESTIMATE_SKUS, SKUS, multiplyDecimals } from './lib/prices';
+import { SKUS } from './lib/prices';
 import { REASON_HEADER, REASON_LENGTH } from './lib/reason';
 import { SETTINGS } from './lib/settings';
 
@@ -170,23 +169,6 @@ describe("the plans' limits and the price books' SKUs (P-73)", () => {
     const skus = [...prices.slice(0, prices.indexOf('\n  }),')).matchAll(/^ {4}(\w+): /gm)].map((match) => match[1]);
 
     expect(skus).toEqual([...SKUS]);
-  });
-
-  it("are the backend's, for what AWS bills that FF doesn't, in its order: the US$ prices after SES's", () => {
-    const usd = priceBookSource.slice(priceBookSource.indexOf('const usdPricesSchema = z.strictObject({'));
-    const keys = [...usd.slice(0, usd.indexOf('\n});')).matchAll(/^ {2}(\w+): /gm)].map((match) => match[1]);
-
-    expect(keys.slice(keys.indexOf('emailAttachmentsGb') + 1)).toEqual([...ESTIMATE_SKUS]);
-  });
-
-  it("price the first book's TND as the migration has them: its US$ prices times its rate", () => {
-    const usd = priceBooksMigration.slice(priceBooksMigration.indexOf('usdPrices: {'), priceBooksMigration.indexOf("usdRate: '"));
-    const tnd = priceBooksMigration.slice(priceBooksMigration.indexOf('  prices: {'), priceBooksMigration.indexOf('minimumBilledMs'));
-    const numbers = (text: string) => [...text.matchAll(/(?:price|requestsPerMillion|provisionedGbSecond|provisionedDurationGbSecond): '([\d.]+)'/g)].map((match) => match[1]);
-    const rate = /usdRate: '([\d.]+)'/.exec(priceBooksMigration)?.[1] as string;
-
-    expect(numbers(usd)).toHaveLength(6);
-    expect(numbers(usd).map((price) => multiplyDecimals(price, rate))).toEqual(numbers(tnd));
   });
 });
 

@@ -10,7 +10,7 @@ FF gives your account buckets for its files, **as Amazon S3** does. The AWS SDKs
 | From your functions | Nothing to set: each function has a key of its own | The function's role |
 | Object versions | None: an object deleted or replaced is gone | If you choose |
 | Limits on the Starter plan | 5 buckets, 5 GB together, 100 requests a second | No storage limit |
-| Billing | As S3 Standard, in dinars: storage per GB-month and requests by S3's two classes. Free each month: 5 GB-months, 2,000 PUT and 20,000 GET requests | Storage, requests, and data sent out |
+| Billing | In dinars: storage per GB-month, and requests by S3's two classes. Free each month: 5 GB-months, 2,000 PUT and 20,000 GET requests | Storage, requests, and data sent out |
 
 ## Make a bucket
 

@@ -12,7 +12,7 @@ FF sends your app's e-mail (receipts, confirmations, password resets) **as Amazo
 | The sandbox | A new account sends only to addresses and domains it proved, until FF lets it out | The same, lifted by AWS on request |
 | Limits on the Starter plan | 2 domains, 200 recipients a day, 1 a second; 50 recipients and 10 MB a message | The account's quotas |
 | Bounces | A hard bounce or a complaint puts the address on the account's suppression list | The same |
-| Billing | As SES: per 1,000 recipients and per GB of attachments, in dinars; no free tier | The same, in dollars |
+| Billing | Per 1,000 recipients and per GB of attachments, in dinars; no free tier | The same units, in dollars |
 
 **Port 25 is closed to every function,** as on AWS: mail goes through FF, with its quotas. Ports 465 and 587 stay open, to a mail service of your own, once your account has internet access.
 

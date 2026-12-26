@@ -101,14 +101,6 @@ const TOOLS: &[Tool] = &[
     },
     Tool { name: "ff_balance", title: "Balance", command: &["balance"], options: &[], many: "balance", effect: Reads },
     Tool {
-        name: "ff_estimate",
-        title: "The cost on AWS",
-        command: &["usage", "--aws"],
-        options: &["months", "without"],
-        many: "months",
-        effect: Reads,
-    },
-    Tool {
         name: "ff_list_queues",
         title: "Queues",
         command: &["queues", "list"],
@@ -279,7 +271,7 @@ fn definition(tool: &Tool, cli: &Spec) -> Value {
     let mut required = Vec::new();
     for id in tool.options {
         let arg = option(command, id);
-        properties.insert(argument_name(id), schema(tool, arg));
+        properties.insert(argument_name(id), schema(arg));
         if arg.is_required_set() {
             required.push(argument_name(id));
         }
@@ -291,7 +283,7 @@ fn definition(tool: &Tool, cli: &Spec) -> Value {
     json!({
         "name": tool.name,
         "title": tool.title,
-        "description": description(tool, command),
+        "description": command.get_about().map(ToString::to_string).unwrap_or_default(),
         "inputSchema": input,
         "annotations": annotations(tool.effect),
     })
@@ -311,14 +303,9 @@ fn annotations(effect: Effect) -> Value {
 
 /// The command a tool runs, as clap knows it.
 fn spec<'a>(tool: &Tool, cli: &'a Spec) -> &'a Spec {
-    words(tool).fold(cli, |command, word| {
+    tool.command.iter().fold(cli, |command, word| {
         command.find_subcommand(word).unwrap_or_else(|| panic!("{} runs ff {word}, which ff hasn't", tool.name))
     })
-}
-
-/// The command's words, without the flags the tool always gives.
-fn words(tool: &Tool) -> impl Iterator<Item = &'static str> {
-    tool.command.iter().copied().filter(|word| !word.starts_with('-'))
 }
 
 fn option<'a>(command: &'a Spec, id: &str) -> &'a Arg {
@@ -326,42 +313,6 @@ fn option<'a>(command: &'a Spec, id: &str) -> &'a Arg {
         .get_arguments()
         .find(|arg| arg.get_id() == id)
         .unwrap_or_else(|| panic!("ff {} has no option {id}", command.get_name()))
-}
-
-/// The command's own description; a tool that always gives a flag, the flag's. Its clause on a flag the tool
-/// neither gives nor takes is left out, as that flag is another tool's: `ff usage`'s "with --aws" is the estimate's.
-fn description(tool: &Tool, command: &Spec) -> String {
-    let help = match given_flags(tool).next() {
-        Some(long) => command.get_arguments().find(|arg| arg.get_long() == Some(long)).and_then(Arg::get_help),
-        None => command.get_about(),
-    };
-    let help = help.map(ToString::to_string).unwrap_or_default();
-    match help.split_once("; with --") {
-        Some((before, after)) if !takes_flag(tool, command, after.split([',', ' ']).next().unwrap_or(after)) => {
-            before.to_owned()
-        }
-        _ => help,
-    }
-}
-
-/// The flags a tool always gives, without their dashes.
-fn given_flags(tool: &Tool) -> impl Iterator<Item = &'static str> {
-    tool.command.iter().filter_map(|word| word.strip_prefix("--"))
-}
-
-fn takes_flag(tool: &Tool, command: &Spec, long: &str) -> bool {
-    given_flags(tool).any(|given| given == long)
-        || tool.options.iter().any(|id| option(command, id).get_long() == Some(long))
-}
-
-/// An option's help as the tool's: "With --aws, " is said of each of the estimate's, which always gives it.
-fn option_help(tool: &Tool, arg: &Arg) -> Option<String> {
-    let help = arg.get_help()?.to_string();
-    let given = given_flags(tool).find_map(|long| help.strip_prefix(&format!("With --{long}, ")).map(str::to_owned));
-    Some(match given {
-        Some(rest) => rest.chars().take(1).flat_map(char::to_uppercase).chain(rest.chars().skip(1)).collect(),
-        None => help,
-    })
 }
 
 /// An option's name among a tool's arguments: camelCase, as FF's JSON names are.
@@ -409,7 +360,7 @@ fn fixed_count(arg: &Arg) -> Option<usize> {
 }
 
 /// An option's JSON schema: its type, its help, its default, the values it takes.
-fn schema(tool: &Tool, arg: &Arg) -> Value {
+fn schema(arg: &Arg) -> Value {
     let shape = shape(arg);
     let mut schema = match shape {
         Shape::Boolean => json!({ "type": "boolean" }),
@@ -417,7 +368,7 @@ fn schema(tool: &Tool, arg: &Arg) -> Value {
         Shape::Text => json!({ "type": "string" }),
         Shape::Texts => json!({ "type": "array", "items": { "type": "string" } }),
     };
-    if let Some(help) = option_help(tool, arg) {
+    if let Some(help) = arg.get_help().map(ToString::to_string) {
         schema["description"] = json!(help);
     }
     if let Some(count) = fixed_count(arg) {
@@ -584,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn a_description_speaks_of_the_tool_s_arguments_not_of_flags_another_tool_gives() {
+    fn a_tool_is_described_as_its_command_is() {
         assert_eq!(defined("ff_usage")["description"], "Show a month's usage per function, with its estimated cost");
         assert!(
             defined("ff_doctor")["description"]
@@ -592,9 +543,6 @@ mod tests {
                 .unwrap()
                 .ends_with("; with --deployed, what in the account still points at FF")
         );
-        let months = &defined("ff_estimate")["inputSchema"]["properties"]["months"];
-        assert_eq!(months["description"], "How many months, this one so far last [default: 3]");
-        assert_eq!(months["type"], "integer");
     }
 
     #[test]
@@ -611,7 +559,6 @@ mod tests {
             typed("ff_logs", json!({ "name": "-orders", "tail": 5, "requestId": "7d1e" })).unwrap(),
             ["ff", "logs", "--tail=5", "--request-id=7d1e", "--", "-orders"]
         );
-        assert_eq!(typed("ff_estimate", json!({ "months": 6 })).unwrap(), ["ff", "usage", "--aws", "--months=6"]);
         assert_eq!(
             typed("ff_balance", json!({ "month": "2026-11" })).unwrap_err(),
             "ff_balance takes no arguments, and was given month"
@@ -746,7 +693,7 @@ mod tests {
     {
         let mut all = Vec::new();
         commands(&Cli::command(), Vec::new(), &mut all);
-        let tooled: Vec<String> = TOOLS.iter().map(|tool| words(tool).collect::<Vec<_>>().join(" ")).collect();
+        let tooled: Vec<String> = TOOLS.iter().map(|tool| tool.command.join(" ")).collect();
         for command in &all {
             let words: Vec<&str> = command.split(' ').collect();
             match never_a_tool(&words) {

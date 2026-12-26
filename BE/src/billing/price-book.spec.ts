@@ -8,7 +8,8 @@ import { withStoragePrices } from '../migrations/1792727200566-DatabaseBilling';
 import { withQueuePrices } from '../migrations/1792816013937-QueueBilling';
 import { withCachePrices } from '../migrations/1793333328301-CacheMeasures';
 import { withEmailPrices } from '../migrations/1793345460517-EmailBilling';
-import { ESTIMATE_USD_PRICES, withEstimatePrices } from '../migrations/1793486079752-AwsEstimatePrices';
+import { withEstimatePrices } from '../migrations/1793486079752-AwsEstimatePrices';
+import { withOwnPrices } from '../migrations/1793780000000-OwnPrices';
 import { PriceDocument, keysLeftOut, priceDocumentProblems, priceDocumentSchema } from './price-book';
 
 const withPrices = (prices: Partial<PriceDocument['prices']>, source: Record<string, unknown> = FIRST_PRICE_BOOK.source) => ({
@@ -87,56 +88,28 @@ describe("a price book's problems (L1, P-73)", () => {
     expect(priceDocumentProblems(cached)).toEqual([]);
   });
 
-  describe("what AWS bills that FF doesn't, for the estimate at AWS's prices", () => {
+  it("takes a book of AWS's prices that records what AWS bills that FF doesn't, as the books of 2026 do, and one without it after it", () => {
     const emailed = withEmailPrices(withCachePrices(withQueuePrices(withStoragePrices(FIRST_PRICE_BOOK))));
-    const latest = withEstimatePrices(emailed);
-    const source = latest.source as Record<string, unknown> & { usdPrices: Record<string, unknown>; estimatePriceLists: Array<Record<string, unknown>> };
-    const withSource = (changes: Record<string, unknown>, without: string[] = []) => {
-      const changed: Record<string, unknown> = { ...source, ...changes };
-      for (const key of without) delete changed[key];
-      return { ...latest, source: changed };
-    };
+    const recorded = withEstimatePrices(emailed);
 
-    it('has none for the latest book, its US$ prices alone, with no price of its own in TND', () => {
-      expect(priceDocumentProblems(latest)).toEqual([]);
-      expect(Object.keys(ESTIMATE_USD_PRICES).filter((sku) => sku in latest.prices)).toEqual([]);
-    });
+    expect(priceDocumentProblems(recorded)).toEqual([]);
+    expect(keysLeftOut(priceDocumentSchema.parse(recorded), priceDocumentSchema.parse(emailed))).toEqual([]);
+  });
 
-    it('names each of its prices a book lacks, and the free tier and price lists that go with them', () => {
-      const lacking = { ...source.usdPrices };
-      delete lacking.natGatewayGb;
-      delete lacking.publicIpv4Hour;
+  it("FF's own prices: a book that fits, leaves out nothing the one before has, and keeps nothing of AWS's", () => {
+    const before = withEstimatePrices(withEmailPrices(withCachePrices(withQueuePrices(withStoragePrices(FIRST_PRICE_BOOK)))));
+    const own = withOwnPrices(before);
 
-      expect(priceDocumentProblems(withSource({ usdPrices: lacking }))).toEqual([
-        "source.usdPrices.natGatewayGb: what AWS bills that FF doesn't is all in a book, or none of it",
-        "source.usdPrices.publicIpv4Hour: what AWS bills that FF doesn't is all in a book, or none of it",
-      ]);
-      expect(priceDocumentProblems(withSource({}, ['awsFreeTier', 'estimatePriceLists']))).toEqual([
-        "source.awsFreeTier: a book with what AWS bills that FF doesn't records the free tier AWS gives every month",
-        "source.estimatePriceLists: a book with what AWS bills that FF doesn't records the price lists it was read from",
-      ]);
-    });
-
-    it("names, by their paths in the source, US$ tiers that don't go up and a price list without the day it was read", () => {
-      const down = [
-        { upToGb: 10, price: '1' },
-        { upToGb: 5, price: '1' },
-        { upToGb: null, price: '1' },
-      ];
-      const undated = [{ ...source.estimatePriceLists[0], readOn: 'today' }];
-
-      expect(priceDocumentProblems(withSource({ usdPrices: { ...source.usdPrices, dataOutGb: down } }))).toEqual([
-        'source.usdPrices.dataOutGb: must go up, tier by tier, and the last tier has no end (upToGb null)',
-      ]);
-      expect(priceDocumentProblems(withSource({ estimatePriceLists: undated }))).toEqual(['source.estimatePriceLists.0.readOn: must be a day, such as 2026-10-14']);
-    });
-
-    it("names each of them a new book of AWS's prices leaves out that the book before has, and none for a book of the operator's own prices", () => {
-      const before = priceDocumentSchema.parse(latest);
-      const after = priceDocumentSchema.parse(emailed);
-
-      expect(keysLeftOut(before, after)).toEqual(Object.keys(ESTIMATE_USD_PRICES).map((sku) => `source.usdPrices.${sku}`));
-      expect([keysLeftOut(after, before), keysLeftOut(before, before), keysLeftOut(before, { ...after, source: { kind: 'manual' } })]).toEqual([[], [], []]);
+    expect([priceDocumentProblems(own), keysLeftOut(priceDocumentSchema.parse(before), priceDocumentSchema.parse(own))]).toEqual([[], []]);
+    expect([own.source, own.freeTier]).toEqual([{ kind: 'manual' }, before.freeTier]);
+    expect(own.prices).toMatchObject({
+      requestsPerMillion: '0.6016',
+      gbSecond: [{ upToGbSeconds: null, price: '0.00006' }],
+      provisionedGbSecond: '0.000015',
+      provisionedDurationGbSecond: '0.000035',
+      bucketStorageGbMonth: [{ upToGbMonths: null, price: '0.4' }],
+      databaseStorageGbMonth: '0.4',
+      cacheGbHour: '0.0770048',
     });
   });
 

@@ -5,9 +5,6 @@ import { EmptyState, ErrorState, Loading } from '../components/States';
 import { apiErrorMessage, notAnOperator } from '../lib/errors';
 import {
   DraftForm,
-  ESTIMATE_LABELS,
-  ESTIMATE_SKUS,
-  EstimateForm,
   PriceBook,
   PriceBookPreview,
   PriceDocument,
@@ -17,10 +14,9 @@ import {
   draftDocument,
   earliestStart,
   formFrom,
-  gbTierLabel,
+  label,
   pricesCaches,
   pricesEmail,
-  pricesEstimate,
   pricesQueues,
   pricesStorage,
   queueTierLabel,
@@ -36,27 +32,22 @@ const STATUS_COLORS: Record<PriceBook['status'], string> = {
   scheduled: 'bg-amber-100 text-amber-900',
 };
 
-/** A book's prices: each SKU in its currency, and in US$ where they are AWS's. */
+/** A book's prices: each SKU in its currency. */
 const BookPrices: React.FC<{ document: PriceDocument }> = ({ document }) => {
-  const { source, currency } = document;
-  const usd = source.usdPrices;
-  const rows = bookRows(document);
   return (
     <div className="card overflow-x-auto p-0">
       <table className="w-full text-left text-sm">
         <thead className="bg-gray-50 text-gray-600">
           <tr>
             <th className="px-4 py-2 font-medium">SKU</th>
-            <th className="px-4 py-2 font-medium">{currency}</th>
-            <th className="px-4 py-2 font-medium">{usd ? 'US$' : ''}</th>
+            <th className="px-4 py-2 font-medium">{document.currency}</th>
           </tr>
         </thead>
         <tbody>
-          {rows.map(([label, value, usdValue]) => (
-            <tr key={label} className="border-t border-gray-200">
-              <td className="px-4 py-2">{label}</td>
+          {bookRows(document).map(([name, value]) => (
+            <tr key={name} className="border-t border-gray-200">
+              <td className="px-4 py-2">{name}</td>
               <td className="px-4 py-2 font-mono">{value}</td>
-              <td className="px-4 py-2 font-mono text-gray-600">{usdValue}</td>
             </tr>
           ))}
         </tbody>
@@ -64,6 +55,9 @@ const BookPrices: React.FC<{ document: PriceDocument }> = ({ document }) => {
     </div>
   );
 };
+
+/** A form's tiers, one of them changed. */
+const replaced = (tiers: string[], index: number, value: string): string[] => tiers.map((price, at) => (at === index ? value : price));
 
 const Field: React.FC<{ id: string; label: string; value: string; onChange: (value: string) => void; unit?: string; type?: string }> = ({ id, label, value, onChange, unit, type }) => (
   <label htmlFor={id} className="block text-sm">
@@ -76,11 +70,10 @@ const Field: React.FC<{ id: string; label: string; value: string; onChange: (val
 );
 
 /**
- * FF's price books (P-73, D8): AWS Lambda's prices in TND, and from the book
- * that brought them, customers' databases' and buckets' as AWS RDS and S3
- * price them; each from a whole hour until the next book's. A new one starts
- * from the latest one, scheduled or active, at AWS's US$ prices times a rate
- * or at TND prices as given, and can be tried on last month first.
+ * FF's price books: what a function costs, and in the books that have them,
+ * customers' databases, buckets, queues, caches and mail; each from a whole
+ * hour until the next book's. A new one starts from the latest one, scheduled
+ * or active, and can be tried on last month first.
  */
 const Prices: React.FC<{ email: string | undefined }> = ({ email }) => {
   const [books, setBooks] = useState<PriceBook[] | null>(null);
@@ -112,9 +105,8 @@ const Prices: React.FC<{ email: string | undefined }> = ({ email }) => {
   // A new book starts from the latest: after it, a book without its SKUs would price what they price at nothing.
   const latest: PriceBook | undefined = books[books.length - 1];
   const book = books.find((candidate) => candidate.id === shown);
-  const draft = form && latest ? draftDocument(form, latest.document, new Date()) : null;
+  const draft = form && latest ? draftDocument(form, latest.document) : null;
   const setStorage = (change: Partial<StorageForm>) => setForm((current) => (current ? { ...current, storage: { ...current.storage, ...change } } : current));
-  const setEstimate = (change: Partial<EstimateForm>) => setForm((current) => (current ? { ...current, estimate: { ...current.estimate, ...change } } : current));
   const set = (change: Partial<DraftForm>) => {
     setForm((current) => (current ? { ...current, ...change } : current));
     setPreview(null);
@@ -164,9 +156,8 @@ const Prices: React.FC<{ email: string | undefined }> = ({ email }) => {
         <div>
           <h1 className="text-2xl font-bold">Prices</h1>
           <p className="text-gray-600">
-            FF's price books: AWS Lambda's prices in TND, with its free tier (D8), and in the books that have them, customers' databases' and
-            buckets' as AWS RDS and S3 price them. Each starts at a whole hour, UTC, and prices what happens until the next one starts. One that
-            has started never changes: usage keeps the prices it had.
+            FF's price books. Each starts at a whole hour, UTC, and prices what happens until the next one starts. One that has started never
+            changes: usage keeps the prices it had.
           </p>
         </div>
         {latest && !form && (
@@ -197,9 +188,9 @@ const Prices: React.FC<{ email: string | undefined }> = ({ email }) => {
             <table className="w-full text-left text-sm">
               <thead className="bg-gray-50 text-gray-600">
                 <tr>
-                  {['Status', 'From', 'Prices', 'Made by', ''].map((label) => (
-                    <th key={label} className="px-4 py-2 font-medium">
-                      {label}
+                  {['Status', 'From', 'Prices', 'Made by', ''].map((heading) => (
+                    <th key={heading} className="px-4 py-2 font-medium">
+                      {heading}
                     </th>
                   ))}
                 </tr>
@@ -258,57 +249,24 @@ const Prices: React.FC<{ email: string | undefined }> = ({ email }) => {
               </label>
               <p className="text-sm text-gray-500">From {whenUtc(earliestStart(new Date()).toISOString())} on.</p>
             </div>
-            <fieldset className="space-y-2">
-              <legend className="text-sm text-gray-600">Prices</legend>
-              <label className="mr-6 text-sm">
-                <input type="radio" name="mode" checked={form.mode === 'aws'} onChange={() => set({ mode: 'aws' })} /> AWS's US$ prices × a rate
-              </label>
-              <label className="text-sm">
-                <input type="radio" name="mode" checked={form.mode === 'manual'} onChange={() => set({ mode: 'manual' })} /> TND prices as I set them
-              </label>
-            </fieldset>
-            {form.mode === 'aws' && (
-              <div className="flex flex-wrap gap-4">
-                <Field id="rate" label="Rate" unit="TND per US$" value={form.rate} onChange={(rate) => set({ rate })} />
-                <Field id="rateDate" label="Rate of" type="date" value={form.rateDate} onChange={(rateDate) => set({ rateDate })} />
-              </div>
-            )}
             <div className="grid gap-4 sm:grid-cols-2">
-              {(
-                [
-                  ['requestsPerMillion', 'Requests, per million'],
-                  ['tiers', ''],
-                  ['provisionedGbSecond', 'Provisioned concurrency, per GB-s'],
-                  ['provisionedDurationGbSecond', 'Duration on provisioned concurrency, per GB-s'],
-                ] as const
-              ).map(([key, label]) => {
-                const currency = form.mode === 'aws' ? 'US$' : 'TND';
-                if (key === 'tiers') {
-                  // The duration tiers, in the table's order: after the requests.
-                  const tiers = form.mode === 'aws' ? form.usd.tiers : form.tnd.tiers;
-                  return latest.document.prices.gbSecond.map((_tier, index) => {
-                    const update = (value: string) => {
-                      const next = tiers.map((price, at) => (at === index ? value : price));
-                      if (form.mode === 'aws') set({ usd: { ...form.usd, tiers: next } });
-                      else set({ tnd: { ...form.tnd, tiers: next } });
-                    };
-                    return (
-                      <Field
-                        key={`tier-${index}`}
-                        id={`tier-${index}`}
-                        label={`Duration, ${tierLabel(latest.document.prices.gbSecond, index)}, per GB-s, ${currency}`}
-                        value={tiers[index] ?? ''}
-                        onChange={update}
-                      />
-                    );
-                  });
-                }
-                return form.mode === 'aws' ? (
-                  <Field key={key} id={`usd-${key}`} label={`${label}, ${currency}`} value={form.usd[key]} onChange={(value) => set({ usd: { ...form.usd, [key]: value } })} />
-                ) : (
-                  <Field key={key} id={`tnd-${key}`} label={`${label}, ${currency}`} value={form.tnd[key]} onChange={(value) => set({ tnd: { ...form.tnd, [key]: value } })} />
-                );
-              })}
+              <Field id="requestsPerMillion" label="Requests, per million, TND" value={form.requestsPerMillion} onChange={(requestsPerMillion) => set({ requestsPerMillion })} />
+              {form.tiers.map((price, index) => (
+                <Field
+                  key={`tier-${index}`}
+                  id={`tier-${index}`}
+                  label={label('Duration', tierLabel(latest.document.prices.gbSecond, index), 'per GB-s', 'TND')}
+                  value={price}
+                  onChange={(value) => set({ tiers: replaced(form.tiers, index, value) })}
+                />
+              ))}
+              <Field id="provisionedGbSecond" label="Provisioned concurrency, per GB-s, TND" value={form.provisionedGbSecond} onChange={(provisionedGbSecond) => set({ provisionedGbSecond })} />
+              <Field
+                id="provisionedDurationGbSecond"
+                label="Duration on provisioned concurrency, per GB-s, TND"
+                value={form.provisionedDurationGbSecond}
+                onChange={(provisionedDurationGbSecond) => set({ provisionedDurationGbSecond })}
+              />
               <Field id="freeRequests" label="Free requests, a month" value={form.freeRequests} onChange={(freeRequests) => set({ freeRequests })} />
               <Field id="freeGbSeconds" label="Free GB-s, a month" value={form.freeGbSeconds} onChange={(freeGbSeconds) => set({ freeGbSeconds })} />
               <Field id="minimumBilledMs" label="Minimum billed duration" unit="ms" value={form.minimumBilledMs} onChange={(minimumBilledMs) => set({ minimumBilledMs })} />
@@ -317,30 +275,20 @@ const Prices: React.FC<{ email: string | undefined }> = ({ email }) => {
             </div>
             {pricesStorage(latest.document) && (
               <fieldset className="space-y-3">
-                <legend className="text-sm font-medium text-gray-700">Customers' databases and buckets, as AWS RDS and S3 price them</legend>
+                <legend className="text-sm font-medium text-gray-700">Customers' databases and buckets</legend>
                 <div className="grid gap-4 sm:grid-cols-2">
-                  {(() => {
-                    const currency = form.mode === 'aws' ? 'US$' : 'TND';
-                    const given = form.mode === 'aws' ? form.storage.usd : form.storage.tnd;
-                    const change = (next: Partial<StorageForm['usd']>) => setStorage(form.mode === 'aws' ? { usd: { ...given, ...next } } : { tnd: { ...given, ...next } });
-                    const tiers = latest.document.prices.bucketStorageGbMonth ?? [];
-                    return (
-                      <>
-                        <Field id="databaseStorageGbMonth" label={`Database storage, per GB-month, ${currency}`} value={given.databaseStorageGbMonth} onChange={(databaseStorageGbMonth) => change({ databaseStorageGbMonth })} />
-                        {tiers.map((_tier, index) => (
-                          <Field
-                            key={`bucket-tier-${index}`}
-                            id={`bucket-tier-${index}`}
-                            label={`Bucket storage, ${storageTierLabel(tiers, index)}, per GB-month, ${currency}`}
-                            value={given.bucketTiers[index] ?? ''}
-                            onChange={(value) => change({ bucketTiers: given.bucketTiers.map((price, at) => (at === index ? value : price)) })}
-                          />
-                        ))}
-                        <Field id="requestsTier1" label={`PUT, COPY, POST and LIST requests, per 1,000, ${currency}`} value={given.requestsTier1PerThousand} onChange={(requestsTier1PerThousand) => change({ requestsTier1PerThousand })} />
-                        <Field id="requestsTier2" label={`GET and other requests, per 1,000, ${currency}`} value={given.requestsTier2PerThousand} onChange={(requestsTier2PerThousand) => change({ requestsTier2PerThousand })} />
-                      </>
-                    );
-                  })()}
+                  <Field id="databaseStorageGbMonth" label="Database storage, per GB-month, TND" value={form.storage.databaseStorageGbMonth} onChange={(databaseStorageGbMonth) => setStorage({ databaseStorageGbMonth })} />
+                  {form.storage.bucketTiers.map((price, index) => (
+                    <Field
+                      key={`bucket-tier-${index}`}
+                      id={`bucket-tier-${index}`}
+                      label={label('Bucket storage', storageTierLabel(latest.document.prices.bucketStorageGbMonth ?? [], index), 'per GB-month', 'TND')}
+                      value={price}
+                      onChange={(value) => setStorage({ bucketTiers: replaced(form.storage.bucketTiers, index, value) })}
+                    />
+                  ))}
+                  <Field id="requestsTier1" label="PUT, COPY, POST and LIST requests, per 1,000, TND" value={form.storage.requestsTier1PerThousand} onChange={(requestsTier1PerThousand) => setStorage({ requestsTier1PerThousand })} />
+                  <Field id="requestsTier2" label="GET and other requests, per 1,000, TND" value={form.storage.requestsTier2PerThousand} onChange={(requestsTier2PerThousand) => setStorage({ requestsTier2PerThousand })} />
                   <Field id="databaseMonthlyFee" label="Monthly fee per database, TND" value={form.storage.databaseMonthlyFee} onChange={(databaseMonthlyFee) => setStorage({ databaseMonthlyFee })} />
                   <Field id="freeDatabaseGbMonths" label="Free database GB-months, a month" value={form.storage.freeDatabaseGbMonths} onChange={(freeDatabaseGbMonths) => setStorage({ freeDatabaseGbMonths })} />
                   <Field id="freeBucketGbMonths" label="Free bucket GB-months, a month" value={form.storage.freeBucketGbMonths} onChange={(freeBucketGbMonths) => setStorage({ freeBucketGbMonths })} />
@@ -351,92 +299,37 @@ const Prices: React.FC<{ email: string | undefined }> = ({ email }) => {
             )}
             {pricesQueues(latest.document) && (
               <fieldset className="space-y-3">
-                <legend className="text-sm font-medium text-gray-700">Customers' queues, as AWS SQS prices them</legend>
+                <legend className="text-sm font-medium text-gray-700">Customers' queues</legend>
                 <div className="grid gap-4 sm:grid-cols-2">
-                  {(() => {
-                    const currency = form.mode === 'aws' ? 'US$' : 'TND';
-                    const given = form.mode === 'aws' ? form.storage.usd : form.storage.tnd;
-                    const change = (queueTiers: string[]) => setStorage(form.mode === 'aws' ? { usd: { ...given, queueTiers } } : { tnd: { ...given, queueTiers } });
-                    const tiers = latest.document.prices.queueRequestsPerMillion ?? [];
-                    return tiers.map((_tier, index) => (
-                      <Field
-                        key={`queue-tier-${index}`}
-                        id={`queue-tier-${index}`}
-                        label={`Queue requests, ${queueTierLabel(tiers, index)}, per million, ${currency}`}
-                        value={given.queueTiers[index] ?? ''}
-                        onChange={(value) => change(given.queueTiers.map((price, at) => (at === index ? value : price)))}
-                      />
-                    ));
-                  })()}
+                  {form.storage.queueTiers.map((price, index) => (
+                    <Field
+                      key={`queue-tier-${index}`}
+                      id={`queue-tier-${index}`}
+                      label={label('Queue requests', queueTierLabel(latest.document.prices.queueRequestsPerMillion ?? [], index), 'per million', 'TND')}
+                      value={price}
+                      onChange={(value) => setStorage({ queueTiers: replaced(form.storage.queueTiers, index, value) })}
+                    />
+                  ))}
                   <Field id="freeQueueRequests" label="Free queue requests, a month" value={form.storage.freeQueueRequests} onChange={(freeQueueRequests) => setStorage({ freeQueueRequests })} />
                 </div>
               </fieldset>
             )}
             {pricesCaches(latest.document) && (
               <fieldset className="space-y-3">
-                <legend className="text-sm font-medium text-gray-700">Customers' caches, as AWS ElastiCache prices a node's memory</legend>
+                <legend className="text-sm font-medium text-gray-700">Customers' caches</legend>
                 <div className="grid gap-4 sm:grid-cols-2">
-                  {(() => {
-                    const currency = form.mode === 'aws' ? 'US$' : 'TND';
-                    const given = form.mode === 'aws' ? form.storage.usd : form.storage.tnd;
-                    const change = (cacheGbHour: string) => setStorage(form.mode === 'aws' ? { usd: { ...given, cacheGbHour } } : { tnd: { ...given, cacheGbHour } });
-                    return <Field id="cacheGbHour" label={`Cache memory, per GB-hour, ${currency}`} value={given.cacheGbHour} onChange={change} />;
-                  })()}
+                  <Field id="cacheGbHour" label="Cache memory, per GB-hour, TND" value={form.storage.cacheGbHour} onChange={(cacheGbHour) => setStorage({ cacheGbHour })} />
                 </div>
               </fieldset>
             )}
             {pricesEmail(latest.document) && (
               <fieldset className="space-y-3">
-                <legend className="text-sm font-medium text-gray-700">Customers' mail, as AWS SES prices it: each recipient, and attachments by the GB</legend>
+                <legend className="text-sm font-medium text-gray-700">Customers' mail: each recipient, and attachments by the GB</legend>
                 <div className="grid gap-4 sm:grid-cols-2">
-                  {(() => {
-                    const currency = form.mode === 'aws' ? 'US$' : 'TND';
-                    const given = form.mode === 'aws' ? form.storage.usd : form.storage.tnd;
-                    const change = (field: 'emailRecipientsPerThousand' | 'emailAttachmentsGb') => (value: string) =>
-                      setStorage(form.mode === 'aws' ? { usd: { ...given, [field]: value } } : { tnd: { ...given, [field]: value } });
-                    return (
-                      <>
-                        <Field id="emailRecipientsPerThousand" label={`E-mail, per 1,000 recipients, ${currency}`} value={given.emailRecipientsPerThousand} onChange={change('emailRecipientsPerThousand')} />
-                        <Field id="emailAttachmentsGb" label={`E-mail attachments, per GB, ${currency}`} value={given.emailAttachmentsGb} onChange={change('emailAttachmentsGb')} />
-                      </>
-                    );
-                  })()}
+                  <Field id="emailRecipientsPerThousand" label="E-mail, per 1,000 recipients, TND" value={form.storage.emailRecipientsPerThousand} onChange={(emailRecipientsPerThousand) => setStorage({ emailRecipientsPerThousand })} />
+                  <Field id="emailAttachmentsGb" label="E-mail attachments, per GB, TND" value={form.storage.emailAttachmentsGb} onChange={(emailAttachmentsGb) => setStorage({ emailAttachmentsGb })} />
                 </div>
               </fieldset>
-            )}
-            {form.mode === 'aws' && pricesEstimate(latest.document) && (
-              <fieldset className="space-y-3">
-                <legend className="text-sm font-medium text-gray-700">What AWS bills that FF doesn't, for the estimate at AWS's prices: US$ alone, as FF bills none of it</legend>
-                <div className="grid gap-4 sm:grid-cols-2">
-                  {(() => {
-                    const usd = latest.document.source.usdPrices;
-                    const given = form.estimate;
-                    const tiered = { dataOutGb: 'dataOutTiers', logsIngestedGb: 'logsIngestedTiers', cloudFrontDataOutGb: 'cloudFrontDataOutTiers' } as const;
-                    return ESTIMATE_SKUS.map((sku) => {
-                      if (sku === 'dataOutGb' || sku === 'logsIngestedGb' || sku === 'cloudFrontDataOutGb') {
-                        const field = tiered[sku];
-                        const tiers = usd?.[sku] ?? [];
-                        return tiers.map((_tier, index) => (
-                          <Field
-                            key={`${sku}-${index}`}
-                            id={`estimate-${sku}-${index}`}
-                            label={`${ESTIMATE_LABELS[sku]}, ${gbTierLabel(tiers, index)}, per GB, US$`}
-                            value={given[field][index] ?? ''}
-                            onChange={(value) => setEstimate({ [field]: given[field].map((text, at) => (at === index ? value : text)) })}
-                          />
-                        ));
-                      }
-                      return <Field key={sku} id={`estimate-${sku}`} label={`${ESTIMATE_LABELS[sku]}, US$`} value={given[sku]} onChange={(value) => setEstimate({ [sku]: value })} />;
-                    });
-                  })()}
-                </div>
-              </fieldset>
-            )}
-            {draft && 'document' in draft && form.mode === 'aws' && (
-              <div className="space-y-2">
-                <p className="text-sm text-gray-600">In TND, each US$ price times {form.rate}, exactly:</p>
-                <BookPrices document={draft.document} />
-              </div>
             )}
             {problems.length > 0 && (
               <ul role="alert" className="list-disc space-y-1 pl-5 text-sm text-red-700">

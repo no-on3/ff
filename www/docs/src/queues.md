@@ -16,7 +16,7 @@ What waits is kept in FF's database until it is done, whatever stops in between.
 | Dead-letter queue | A message received more than `maxReceiveCount` times moves there | The same |
 | A function reading a queue | As Lambda's event source mappings: batches, a batching window, failures reported message by message | The same |
 | Limits on the Starter plan | 10 queues, 100 MB waiting in all, 100 requests a second, 1 MB a message | No storage limit |
-| Billing | As SQS: per million requests, the first million free each month. Each try of a call is billed as a call | The same |
+| Billing | Per million requests, in dinars, the first million free each month. Each try of a call is billed as a call | The same units, in dollars |
 
 ## Call a function without waiting
 
