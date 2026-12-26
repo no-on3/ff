@@ -2,11 +2,11 @@
 # The certificate that browsers trust for the addresses FF makes for its customers, on its development server
 # (../README.md): one from Let's Encrypt for *.fn, *.s3 and *.site under the server's domain, got, then renewed with a
 # third of its life left, by lego in a container of FF's own, run each day by ff-certificates.timer and by server.sh at
-# each install. Let's Encrypt gives a wildcard to who writes a record its DNS question asks for: lego writes it with a
-# key of OVH's, which can change one small zone and nothing else, the one that the three names' _acme-challenge
-# records, CNAMEs, lead to. The certificate goes into a folder of FF's beside the server's proxy's route files, which
-# the proxy reloads; one that isn't right is not installed. A failure is e-mailed to the operator, each day until it
-# ends; the certificate there stays. With no key it does nothing: the proxy's own authority signs those addresses.
+# each install. Let's Encrypt gives a wildcard to who writes a record its DNS question asks for: lego writes the three
+# with a key of OVH's, then removes them. The certificate goes into a folder of FF's beside the server's proxy's route
+# files, which the proxy reloads; one that isn't right is not installed. A failure is e-mailed to the operator, each
+# day until it ends; the certificate there stays. With no key it does nothing: the proxy's own authority signs those
+# addresses.
 #   deploy/dev-server/certificates/renew.sh               (as root: ff-certificates.service runs it)
 #   deploy/dev-server/certificates/renew.sh --trial       the same from Let's Encrypt's staging, which no browser
 #                                                         trusts, installing nothing: that the key and the DNS are right
