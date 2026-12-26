@@ -3276,7 +3276,11 @@ check "a third function's pods mount an older image of its package, of one layer
   "$config_put $manifest_put $(jq '.layers | length' <<<"$(curl -s -H 'accept: application/vnd.oci.image.manifest.v1+json' "$registry/v2/$older_repository/manifests/${older_new##*@}")") \
 $(jq '.layers | length' <<<"$older_manifest") $(code_image_of "$older_id") $(q "SELECT image_digest, coalesce(image_format::text, 'null') FROM packages WHERE (account_id, code_sha256) = $older_package")"
 # Stopped, to be restarted below as the runbook says after losing the registry: until then no autoscaler's minute
-# steps a function called in the last one, as the balance section's calls are, back up from zero.
+# steps a function called in the last one, as the balance section's calls are, back up from zero. Under
+# hack/k8s/test-monitoring.sh, which sets FF_E2E_METRICS_HOST, the cluster's store reads this backend's counters every
+# 30 s, and the test checks what it read: the refusal for credit and the alarms' changes are counted here. So the
+# backend waits for two more reads before it goes, as a dashboard's rate needs two of a counter's samples.
+[ -z "${FF_E2E_METRICS_HOST:-}" ] || sleep 65
 kill "$restarted_pid"
 e2e_gone "$restarted_pid"
 # Neither function has a pod, nor the node a copy of their images, as a node that never pulled them.

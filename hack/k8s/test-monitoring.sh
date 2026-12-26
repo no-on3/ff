@@ -3,17 +3,19 @@
 # (hack/e2e.sh) with its backend's metrics where the cluster's store scrapes them, then checks:
 #   - every target the store scrapes answers: the backend during the run, the cluster, the log pipeline, the stack;
 #   - every panel of both dashboards answers with data, through Grafana's API, over the run's window;
-#   - the run's own values are there: its calls by outcome, the lost one, its refusals, its alarm, and the series of
+#   - the run's own values are there: its calls by outcome, the lost one, its refusals, its alarms, and the series of
 #     the cold starts' five stages;
 #   - vmalert has loaded every rule, each evaluated without error;
 #   - once the run's backend has stopped, "FFBackendDown" fires, and its e-mail reaches Mailpit.
 # The address the store scrapes (this machine's on the cluster's network, port 9464) must be free: stop a
 # development backend listening there first.
-#   hack/k8s/test-monitoring.sh                 (about 12 minutes: L4, then the alert's 2 minutes and its e-mail)
+#   hack/k8s/test-monitoring.sh                 (about 30 minutes on the development machine: L4, then the alert's 2 minutes and its e-mail)
 # Grafana runs on this machine, as in development (hack/k8s/grafana.sh): the 2 GB node has no room for it.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 source "$FF_REPO_ROOT/hack/lib/checks.sh"
+# Sourced here, so that a failed run's evidence keeps this run's logs only.
+source "$FF_REPO_ROOT/hack/lib/evidence.sh"
 
 MIN_MEM_AVAILABLE_MB="${MIN_MEM_AVAILABLE_MB:-3000}" "$FF_REPO_ROOT/hack/check-resources.sh"
 kubectl -n ff-monitoring get statefulset victoria-metrics >/dev/null 2>&1 \
@@ -28,7 +30,20 @@ fi
 work="$(mktemp -d)"
 pids=()
 cleanup() {
-  local pid
+  local pid evidence
+  # A failed run's evidence, while the stack still runs and its port-forwards answer: the stack's pods and their logs,
+  # Alertmanager's and vmalert's among them, the store's samples of the run's own series, and this test's own files,
+  # L4's log, Grafana's and the panels' answers.
+  if [ "$checks_status" -ne 0 ]; then
+    evidence="$(evidence_start monitoring)"
+    evidence_cluster "$evidence" ff-monitoring
+    [ -z "${vm:-}" ] || curl -s "$vm/api/v1/export" --data-urlencode "start=$evidence_started_at" \
+      --data-urlencode 'match[]={__name__=~"up|ff_invocations_total|ff_invocations_refused_total|ff_alarm_state_changes_total"}' \
+      >"$evidence/store-series.jsonl" 2>/dev/null || true
+    cp "$work"/*.txt "$evidence/" 2>/dev/null || true
+    evidence_logs "$evidence" "$work"
+    evidence_done "$evidence" "the monitoring test (hack/k8s/test-monitoring.sh)"
+  fi
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
   wait 2>/dev/null || true
   rm -rf "$work"
@@ -91,6 +106,10 @@ started="$(date +%s)"
 FF_E2E_METRICS_HOST="$host" FF_E2E_METRICS_PORT="$port" "$FF_REPO_ROOT/hack/e2e.sh" >"$work/l4.log" 2>&1 \
   || { tail -20 "$work/l4.log"; fail "L4 failed (its log above)"; }
 ended="$(date +%s)"
+# Mailpit's earlier mail, such as the backend down before the run, is not this test's: cleared as soon as L4 has
+# stopped its backend, two minutes before that backend's alert can fire. Not later: Grafana's first start, below,
+# takes longer than those two minutes on the development machine, and the alert's e-mail would go with the rest.
+curl -s -X DELETE "$mailpit/api/v1/messages" >/dev/null
 check "L4 passed" true "$(grep -q 'e2e: [0-9]* checks passed' "$work/l4.log" && echo true || echo false)"
 # Grafana as development runs it, on this machine (hack/k8s/grafana.sh): the cluster's own image and settings,
 # its data source and the dashboards in git, on the cluster's store.
@@ -101,8 +120,6 @@ pids+=("$!")
 for _ in $(seq 1 330); do grep -q '^Grafana:' "$work/grafana.log" && break; sleep 1; done
 grep -q '^Grafana:' "$work/grafana.log" || { cat "$work/grafana.log"; fail "Grafana did not start"; }
 grafana="http://127.0.0.1:$grafana_port"
-# Mailpit's earlier mail, such as the backend down before the run, is not this test's.
-curl -s -X DELETE "$mailpit/api/v1/messages" >/dev/null
 
 section "the targets"
 check "the store scraped the run's backend" true \
@@ -121,10 +138,14 @@ outcomes="$(curl -s "$vm/api/v1/query" --data-urlencode "query=max by (outcome) 
 check "its calls by outcome: successes, errors, and the call it lost" true \
   "$(for outcome in error lost success; do [[ " $outcomes " == *" $outcome "* ]] || { echo "no $outcome in: $outcomes"; exit; }; done; echo true)"
 check "the one call it lost, counted by the restarted backend" 1 "$(value "round(sum(max_over_time(ff_invocations_total{outcome=\"lost\"}[$window])))")"
+# The credit's refusal and the alarms' changes are counted by the backend L4 restarts, which waits for two more of the
+# store's reads before L4 stops it.
 check "its refusals: the rate limit's, and the credit's one" "true 1" \
   "$([ "$(value "sum(max_over_time(ff_invocations_refused_total{reason=\"rate_limit\"}[$window])) > 0")" != none ] && echo true || echo false) \
 $(value "round(sum(max_over_time(ff_invocations_refused_total{reason=\"credit\"}[$window])))")"
-check "its alarm, into ALARM once" 1 "$(value "round(sum(max_over_time(ff_alarm_state_changes_total{state=\"ALARM\"}[$window])))")"
+# L4 counts two in that backend, the errors' alarm and the one on live's calls; another backend may count more.
+check "its alarms, into ALARM twice at least" true \
+  "$([ "$(value "round(sum(max_over_time(ff_alarm_state_changes_total{state=\"ALARM\"}[$window])))")" -ge 2 ] 2>/dev/null && echo true || echo false)"
 # The backend gives each stage's series from its start, before any cold start.
 check "the cold starts' five stages, each a series of its own" 5 \
   "$(value "count(count by (stage) (max_over_time(ff_cold_start_stage_seconds_count{job=\"ff-backend\"}[$window])))")"
@@ -138,8 +159,8 @@ def call(path, body=None):
     request = urllib.request.Request(grafana + path, data=json.dumps(body).encode() if body else None, headers=headers)
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.load(response)
-# What L4's run can't fill: its one cold start comes seconds before it kills its backend, so between two
-# scrapes, and the store never sees it (as its one timeout); nor, then, its stages.
+# What L4's run may leave empty: its cold starts are counted by backends it stops, some between two of the store's
+# reads, which never sees them (as its one timeout); nor, then, their stages. Some runs it sees them, some not.
 MAY_BE_EMPTY = {('FF platform', 'Cold starts'), ('FF platform', 'Cold starts by stage')}
 empty, allowed, total = [], [], 0
 for uid in ('ff-platform', 'ff-cluster'):
@@ -155,14 +176,14 @@ for uid in ('ff-platform', 'ff-cluster'):
             if not points:
                 where = f'{board["title"]} / {panel["title"]} / {target["refId"]}: {target["expr"]}'
                 (allowed if (board['title'], panel['title']) in MAY_BE_EMPTY else empty).append(where)
-print(f'{total} queries, {len(allowed)} without data as L4 runs')
+print(f'{total} queries, {len(empty)} without data')
 for line in allowed: print('  allowed no data: ' + line)
 for line in empty: print('  no data: ' + line)
 sys.exit(1 if empty else 0)
 PY
 # As many as the dashboards in git have: Grafana shows those, and each answered with data.
-check "all of both dashboards' queries, each with data but the cold starts' time and stages" \
-  "$(cat "$FF_REPO_ROOT"/deploy/k8s/monitoring/base/dashboards/*.json | jq -s '[.[].panels[].targets[]] | length') queries, 4 without data as L4 runs" \
+check "all of both dashboards' queries, each with data, the cold starts' time and stages allowed none" \
+  "$(cat "$FF_REPO_ROOT"/deploy/k8s/monitoring/base/dashboards/*.json | jq -s '[.[].panels[].targets[]] | length') queries, 0 without data" \
   "$(head -1 "$work/panels.txt")"
 
 section "the alert rules"
