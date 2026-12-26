@@ -46,7 +46,7 @@ export class FunctionLogsQuery {
 
   @ApiPropertyOptional({
     example: '2026-10-17T10:00:00Z',
-    description: "The window's start, RFC 3339, included. The window never starts before the plan's log retention (14 days on beta)",
+    description: "The window's start, RFC 3339, included. The window never starts before the plan's log retention (14 days on the Starter plan)",
   })
   @IsOptional()
   @Matches(RFC3339, { message: 'start must be an RFC 3339 time, such as 2026-10-17T10:00:00Z' })

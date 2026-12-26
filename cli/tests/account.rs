@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 fn me(egress: bool) -> Value {
     json!({ "user": null, "key": { "id": "0123456789ab", "name": "ci", "scopes": ["usage:read"] },
             "accounts": [{ "id": "123456789012", "name": "Acme", "status": "active", "role": "developer",
-                           "plan": { "id": "beta", "name": "Beta", "limits": { "functions": 25, "memoryMb": 1024, "invokesPerSecond": 100,
+                           "plan": { "id": "starter", "name": "Starter", "limits": { "functions": 25, "memoryMb": 1024, "invokesPerSecond": 100,
                                                                              "databases": 1, "databaseStorageMb": 1024, "databaseConnections": 10,
                                                                              "buckets": 5, "bucketStorageMb": 5120, "storageRequestsPerSecond": 100, "maxObjectMb": 5120,
                                                                              "siteTransferGbPerMonth": 10, "queues": 10, "eventSourceMappingsPerFunction": 5, "queueRequestsPerSecond": 100,
@@ -26,7 +26,7 @@ fn accounts_lists_them_with_the_current_one_marked() {
         .arg("accounts")
         .assert()
         .success()
-        .stdout("   ID            NAME  STATUS  ROLE       PLAN\n*  123456789012  Acme  active  developer  Beta\n");
+        .stdout("   ID            NAME  STATUS  ROLE       PLAN\n*  123456789012  Acme  active  developer  Starter\n");
 }
 
 #[test]
@@ -36,7 +36,7 @@ fn account_says_its_plan_and_whether_its_functions_reach_the_internet() {
 
     ff(&dir).arg("account").assert().success().stdout(
         "account      123456789012 \"Acme\"\nstatus       active\nrole         developer\n\
-         plan         Beta: 25 functions, 1024 MB of memory a function at most, 100 invocations a second, 1 database, 1024 MB a database, \
+         plan         Starter: 25 functions, 1024 MB of memory a function at most, 100 invocations a second, 1 database, 1024 MB a database, \
          10 sessions a database, 5 buckets, 5120 MB in the buckets, 100 requests to the buckets a second, 5120 MB a file in one upload, \
          10 GB a month from the sites, 10 queues, 5 queues read by a function, 100 requests to the queues a second, 100 MB of messages waiting, \
          1 cache, 64 MB a cache\n\
@@ -69,8 +69,8 @@ fn a_login_with_several_accounts_and_none_named_is_shown_them_and_the_command_st
 
     ff(&with_key(&api.url)).arg("list").assert().code(3).stderr(predicate::str::contains(
         "Your login has several accounts: name the one to act for with --account, FF_ACCOUNT or `ff config set account <ID>`\n  \
-         account 123456789012 \"Acme\" (active, plan Beta), as developer\n  \
-         account 222222222222 \"Side project\" (active, plan Beta), as owner",
+         account 123456789012 \"Acme\" (active, plan Starter), as developer\n  \
+         account 222222222222 \"Side project\" (active, plan Starter), as owner",
     ));
     let asked: Vec<_> = api.requests().iter().map(|request| format!("{} {}", request.method, request.path)).collect();
     assert_eq!(asked, ["GET /functions", "GET /me"], "the accounts asked after the refusal, and nothing else");

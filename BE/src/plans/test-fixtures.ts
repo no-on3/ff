@@ -4,7 +4,7 @@ import { PlansService, tenantLimits } from './plans.service';
 import { TenantLimits } from '../orchestrator/orchestrator.types';
 
 /** The default plan's name, as the migrations write it: what the API's refusals say. */
-export const DEFAULT_PLAN_NAME = 'Beta';
+export const DEFAULT_PLAN_NAME = 'Starter';
 
 /** The default plan's limits, as the migrations write them. */
 export const DEFAULT_LIMITS: PlanLimits = {

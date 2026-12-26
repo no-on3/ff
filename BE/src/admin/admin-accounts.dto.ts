@@ -14,9 +14,9 @@ import { AdminChange } from './admin.dto';
 
 export const MAX_ADMIN_ACCOUNTS_PAGE = 100;
 
-/** A plan's ID, as plans name them: "beta". */
+/** A plan's ID, as plans name them: "starter". */
 const PLAN_ID = /^[a-z0-9][a-z0-9_-]{0,39}$/;
-const PLAN_ID_MESSAGE = 'must be a plan ID, such as beta';
+const PLAN_ID_MESSAGE = 'must be a plan ID, such as starter';
 
 /**
  * The cursor of GET /admin/accounts' pages: the last account's creation time
@@ -45,7 +45,7 @@ export class AdminAccountsQuery {
   @IsIn(STATUSES, { message: `status must be one of: ${STATUSES.join(', ')}` })
   status?: AccountStatus;
 
-  @ApiPropertyOptional({ example: 'beta' })
+  @ApiPropertyOptional({ example: 'starter' })
   @IsOptional()
   @Matches(PLAN_ID, { message: `plan ${PLAN_ID_MESSAGE}` })
   plan?: string;
@@ -66,7 +66,7 @@ export class AdminAccountsQuery {
 
 /** PUT /admin/accounts/:id/plan. */
 export class AdminPlanDto extends AdminChange {
-  @ApiProperty({ example: 'beta' })
+  @ApiProperty({ example: 'starter' })
   @Matches(PLAN_ID, { message: `planId ${PLAN_ID_MESSAGE}` })
   planId: string;
 }
@@ -95,7 +95,7 @@ export class AdminAccountSummaryView {
   @ApiProperty({ example: '000000000001' }) id: string;
   @ApiProperty({ example: 'Tunis Labs' }) name: string;
   @ApiProperty({ enum: AccountStatus }) status: AccountStatus;
-  @ApiProperty({ example: 'beta' }) planId: string;
+  @ApiProperty({ example: 'starter' }) planId: string;
   @ApiProperty({ example: 'TN' }) country: string;
   @ApiProperty({ nullable: true, type: String, description: 'The tax ID (matricule fiscal)' }) taxId: string | null;
   @ApiProperty({ nullable: true, type: String, description: 'What they plan to build, from sign-up' }) useCase: string | null;

@@ -67,7 +67,7 @@ describe('the admin account routes (L1, P-71)', () => {
     it('passes the search, the filters and the page on', async () => {
       const before = '2026-10-17T10:13:11.986123_000000000001';
 
-      const res = await call('GET', `/admin/accounts?q=%20amira%20&status=pending&plan=beta&limit=10&before=${before}`);
+      const res = await call('GET', `/admin/accounts?q=%20amira%20&status=pending&plan=starter&limit=10&before=${before}`);
 
       expect([res.status, await res.json()]).toEqual([200, PAGE]);
       expect(accounts.list).toHaveBeenCalledWith({ q: ' amira ', status: 'pending', planId: DEFAULT_PLAN }, { limit: 10, before });
@@ -81,7 +81,7 @@ describe('the admin account routes (L1, P-71)', () => {
 
     it.each([
       ['status=waiting', 'status must be one of: pending, active, rejected, suspended, closed'],
-      ['plan=Beta%20plan', 'plan must be a plan ID, such as beta'],
+      ['plan=Starter%20plan', 'plan must be a plan ID, such as starter'],
       ['limit=101', 'limit must not be greater than 100'],
       ['before=2026-10-17T10:13:11Z_000000000001', "before must be the previous page's next"],
       [`q=${'x'.repeat(201)}`, 'q must be shorter than or equal to 200 characters'],
@@ -127,9 +127,9 @@ describe('the admin account routes (L1, P-71)', () => {
     await call('PUT', `/admin/accounts/${ID}/plan`, { planId: 'large', reason: 'Needs more room' });
     expect(accounts.changePlan).toHaveBeenCalledWith(ID, 'large', 'Needs more room');
 
-    expect(await refusal(await call('PUT', `/admin/accounts/${ID}/plan`, { planId: '../beta', reason: 'Needs more room' }))).toEqual([
+    expect(await refusal(await call('PUT', `/admin/accounts/${ID}/plan`, { planId: '../starter', reason: 'Needs more room' }))).toEqual([
       400,
-      ['planId must be a plan ID, such as beta'],
+      ['planId must be a plan ID, such as starter'],
     ]);
   });
 

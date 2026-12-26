@@ -211,7 +211,7 @@ fn account() -> Vec<Reply> {
             200,
             json!({ "user": null, "key": { "id": "0123456789ab", "name": "ci", "scopes": ["functions:read"] },
                     "accounts": [{ "id": "123456789012", "name": "Shop", "status": "active", "role": "developer",
-                                   "plan": { "id": "beta", "name": "Beta", "limits": {} },
+                                   "plan": { "id": "starter", "name": "Starter", "limits": {} },
                                    "internetEgress": false, "dataDeletionDueAt": null, "dataDeletedAt": null }] }),
         ),
         Reply::json(200, json!([function])),

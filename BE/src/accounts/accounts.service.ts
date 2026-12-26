@@ -168,7 +168,7 @@ export class AccountsService {
   /**
    * POST /accounts: a pending account, with its creator as owner, and an e-mail
    * to you to approve it. One account at a time may wait for approval per user.
-   * Its internet egress is its plan's default for new accounts, off on beta: the
+   * Its internet egress is its plan's default for new accounts, off on the default plan: the
    * operator turns it on for the account.
    */
   async create(user: User, dto: CreateAccountDto): Promise<AccountView> {

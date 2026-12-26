@@ -47,7 +47,7 @@ export class PlanLimitsView implements PlanLimits {
 
 /** An account's plan. */
 export class PlanSummary {
-  @ApiProperty({ example: 'beta' }) id: string;
-  @ApiProperty({ example: 'Beta' }) name: string;
+  @ApiProperty({ example: 'starter' }) id: string;
+  @ApiProperty({ example: 'Starter' }) name: string;
   @ApiProperty({ type: PlanLimitsView }) limits: PlanLimitsView;
 }

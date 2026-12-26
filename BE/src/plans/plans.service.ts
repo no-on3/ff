@@ -17,7 +17,7 @@ export const PLAN_CACHE_MS = 60_000;
 export const tenantLimits = (limits: PlanLimits, internetEgress: boolean): TenantLimits => ({ quota: limits.quota, internetEgress });
 
 /**
- * Plans and their limits (D5). Every account has one, `beta` to start. A plan
+ * Plans and their limits. Every account has one, `starter` at first. A plan
  * is read once a minute at most, so checking limits on each request costs no
  * query; an account's plan ID is read with the account.
  */

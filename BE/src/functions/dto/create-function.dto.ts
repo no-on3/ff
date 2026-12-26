@@ -71,7 +71,7 @@ export class CreateFunctionDto {
   codeSha256?: string;
 
   @ApiProperty({
-    description: "Memory allocation in MB. The account's plan sets a lower maximum: 1,024 MB on the beta plan",
+    description: "Memory allocation in MB. The account's plan sets a lower maximum: 1,024 MB on the Starter plan",
     minimum: 128,
     maximum: PLATFORM_LIMITS.memoryMb,
   })
@@ -81,7 +81,7 @@ export class CreateFunctionDto {
   memory: number;
 
   @ApiProperty({
-    description: "Function timeout in seconds. The account's plan sets a lower maximum: 300 s on the beta plan",
+    description: "Function timeout in seconds. The account's plan sets a lower maximum: 300 s on the Starter plan",
     minimum: 1,
     maximum: PLATFORM_LIMITS.timeoutSeconds,
   })

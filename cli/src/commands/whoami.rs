@@ -72,7 +72,7 @@ mod tests {
     }
 
     fn account(id: &str, name: &str, role: &str) -> serde_json::Value {
-        serde_json::json!({ "id": id, "name": name, "status": "active", "role": role, "plan": { "id": "beta", "name": "Beta", "limits": {} } })
+        serde_json::json!({ "id": id, "name": name, "status": "active", "role": role, "plan": { "id": "starter", "name": "Starter", "limits": {} } })
     }
 
     #[test]
@@ -85,7 +85,7 @@ mod tests {
 
         assert_eq!(
             text(&me, &settings(None)),
-            "API key \"laptop\" (ffk_0123456789ab_…) on account 123456789012 \"Acme Dev\" (active, plan Beta)\n\
+            "API key \"laptop\" (ffk_0123456789ab_…) on account 123456789012 \"Acme Dev\" (active, plan Starter)\n\
              scopes: functions:read, functions:invoke, within its creator's role: developer\nAPI: https://api.ff.example"
         );
     }
@@ -99,8 +99,8 @@ mod tests {
 
         assert_eq!(
             text(&me, &settings(Some("222222222222"))),
-            "Salma <salma@ff.test>\n  account 111111111111 \"One\" (active, plan Beta), as owner\n\
-             * account 222222222222 \"Two\" (active, plan Beta), as viewer\nAPI: https://api.ff.example"
+            "Salma <salma@ff.test>\n  account 111111111111 \"One\" (active, plan Starter), as owner\n\
+             * account 222222222222 \"Two\" (active, plan Starter), as viewer\nAPI: https://api.ff.example"
         );
         assert!(text(&me, &settings(None)).contains("\nSeveral accounts: name one with --account"));
     }
@@ -113,7 +113,7 @@ mod tests {
 
         assert_eq!(
             text(&me, &settings(None)),
-            "Development mode, as the owner of account 123456789012 \"Development account 123456789012\" (active, plan Beta)\nAPI: https://api.ff.example"
+            "Development mode, as the owner of account 123456789012 \"Development account 123456789012\" (active, plan Starter)\nAPI: https://api.ff.example"
         );
     }
 }

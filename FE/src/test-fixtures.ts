@@ -3,8 +3,8 @@ import type { AwsEndpoints, Plan } from './services/api';
 
 /** The plan every new account starts on, as GET /me shows it. */
 export const DEFAULT_PLAN: Plan = {
-  id: 'beta',
-  name: 'Beta',
+  id: 'starter',
+  name: 'Starter',
   limits: {
     functions: 25,
     memoryMb: 1024,

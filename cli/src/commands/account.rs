@@ -641,7 +641,7 @@ mod tests {
     fn me(ids: &[&str]) -> Me {
         let accounts: Vec<Value> = ids
             .iter()
-            .map(|id| serde_json::json!({ "id": id, "name": "A", "status": "active", "role": "owner", "plan": { "id": "beta", "name": "Beta" } }))
+            .map(|id| serde_json::json!({ "id": id, "name": "A", "status": "active", "role": "owner", "plan": { "id": "starter", "name": "Starter" } }))
             .collect();
         serde_json::from_value(serde_json::json!({ "user": null, "accounts": accounts })).unwrap()
     }

@@ -52,12 +52,12 @@ export class PriceBookPreviewView {
   totals: { current: string; charged: string | null; draft: string };
 }
 
-/** A plan's ID, as plans name them: "beta". */
+/** A plan's ID, as plans name them: "starter". */
 const PLAN_ID = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
 /** PUT /admin/plans/:id: new limits, every one of D5, and maybe a new name. */
 export class UpdatePlanDto extends AdminChange {
-  @ApiPropertyOptional({ example: 'Beta' })
+  @ApiPropertyOptional({ example: 'Starter' })
   @IsOptional()
   @IsString()
   @Length(1, 60)

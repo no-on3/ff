@@ -116,7 +116,7 @@ describe('the admin price book and plan routes (L1, P-73)', () => {
         400,
         ['id must be a plan ID: lowercase letters, digits, - and _, such as pro'],
       ]);
-      expect(await refusal(await call('PUT', '/admin/plans/Beta!', { limits: DEFAULT_LIMITS, reason: 'x y z' }))).toEqual([400, ['id must be a plan ID, such as beta']]);
+      expect(await refusal(await call('PUT', '/admin/plans/Starter!', { limits: DEFAULT_LIMITS, reason: 'x y z' }))).toEqual([400, ['id must be a plan ID, such as starter']]);
     });
   });
 });

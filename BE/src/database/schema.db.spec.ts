@@ -37,14 +37,24 @@ const migrationNames = MIGRATIONS.map((migration) => (new migration() as { name:
 /** A development account: functions belong to accounts since P-12. */
 const ACCOUNT = '000000000001';
 
-/** An account on the plan every new one starts on. */
-const addAccount = (dataSource: DataSource, id = ACCOUNT, name = 'A', status = 'active') =>
-  dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, $2, $3, $4)`, [id, name, status, DEFAULT_PLAN]);
-
-/** The plan every new account starts on, as the schema's migrations have left it. */
+/** The plan every new account starts on, as the schema's migrations have left it: before the one that renamed it, "beta". */
 async function defaultPlan(dataSource: DataSource): Promise<{ id: string; name: string; limits: Record<string, unknown> }> {
-  const [plan] = await dataSource.query(`SELECT id, name, limits FROM plans WHERE id = $1`, [DEFAULT_PLAN]);
+  const [plan] = await dataSource.query(`SELECT id, name, limits FROM plans WHERE id IN ($1, 'beta') ORDER BY id = 'beta' LIMIT 1`, [DEFAULT_PLAN]);
   return plan;
+}
+
+/** An account on the plan every new one starts on. */
+const addAccount = async (dataSource: DataSource, id = ACCOUNT, name = 'A', status = 'active') =>
+  dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, $2, $3, $4)`, [id, name, status, (await defaultPlan(dataSource)).id]);
+
+/** A plan "shop" beside the default one, with its limits but those given. */
+const addShopPlan = async (dataSource: DataSource, own: Record<string, unknown>) =>
+  dataSource.query(`INSERT INTO plans (id, name, limits) SELECT 'shop', 'Shop', limits || $2::jsonb FROM plans WHERE id = $1`, [(await defaultPlan(dataSource)).id, JSON.stringify(own)]);
+
+/** A limit's value on the default plan and on "shop", null where a plan has none. */
+async function limitOnBoth(dataSource: DataSource, limit: string): Promise<{ default: unknown; shop: unknown }> {
+  const [shop] = await dataSource.query(`SELECT limits FROM plans WHERE id = 'shop'`);
+  return { default: (await defaultPlan(dataSource)).limits[limit] ?? null, shop: shop.limits[limit] ?? null };
 }
 
 /** Undoes migrations, newest first, until `name` is the newest one applied: later migrations don't change where a test starts. */
@@ -69,6 +79,7 @@ const BANK_TRANSFERS = migrationNames.find((name) => name.startsWith('BankTransf
 const INVOICES = migrationNames.find((name) => name.startsWith('Invoices')) as string;
 const CANCELLED_PRO_FORMAS = migrationNames.find((name) => name.startsWith('CancelledProFormas')) as string;
 const INVOCATION_HISTORY = migrationNames.find((name) => name.startsWith('InvocationHistory')) as string;
+const CODE_IMAGE_FORMATS = migrationNames.find((name) => name.startsWith('CodeImageFormats')) as string;
 const CLOSED_ACCOUNT_DELETION = migrationNames.find((name) => name.startsWith('ClosedAccountDeletion')) as string;
 const ALARMS = migrationNames.find((name) => name.startsWith('Alarms')) as string;
 const FUNCTION_ENVIRONMENTS = migrationNames.find((name) => name.startsWith('FunctionEnvironments')) as string;
@@ -930,20 +941,13 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, FUNCTION_ALIASES);
-      await dataSource.query(`INSERT INTO plans (id, name, limits) SELECT 'shop', 'Shop', limits || '{"codeStorageMb": 20480}'::jsonb FROM plans WHERE id = '${DEFAULT_PLAN}'`);
+      await addShopPlan(dataSource, { codeStorageMb: 20480 });
 
       await dataSource.runMigrations({ transaction: 'each' });
-      const storage = () => dataSource.query<unknown[]>(`SELECT id, limits->'codeStorageMb' AS mb FROM plans WHERE id IN ('${DEFAULT_PLAN}', 'shop') ORDER BY id = 'shop'`);
-      expect(await storage()).toEqual([
-        { id: DEFAULT_PLAN, mb: 5120 },
-        { id: 'shop', mb: 20480 },
-      ]);
+      expect(await limitOnBoth(dataSource, 'codeStorageMb')).toEqual({ default: 5120, shop: 20480 });
 
       await migrateDownTo(dataSource, FUNCTION_ALIASES);
-      expect(await storage()).toEqual([
-        { id: DEFAULT_PLAN, mb: null },
-        { id: 'shop', mb: null },
-      ]);
+      expect(await limitOnBoth(dataSource, 'codeStorageMb')).toEqual({ default: null, shop: null });
       await dataSource.runMigrations({ transaction: 'each' });
       expect(await schemaDrift(dataSource)).toEqual([]);
     });
@@ -1118,7 +1122,7 @@ run('database schema (L2, real PostgreSQL)', () => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, ALARM_DIMENSIONS);
       await addAccount(dataSource);
-      await dataSource.query(`INSERT INTO plans (id, name, limits) SELECT 'shop', 'Shop', limits || '{"accessKeys": 3}'::jsonb FROM plans WHERE id = '${DEFAULT_PLAN}'`);
+      await addShopPlan(dataSource, { accessKeys: 3 });
       const key = (id: string, more = '') => dataSource.query(`INSERT INTO storage_keys (id, account_id, secret${more ? ', expires_at' : ''}) VALUES ($1, $2, '{}'${more})`, [id, ACCOUNT]);
       await key('AKFFAAAAAAAAAAAAAAAA');
       await key('AKFFBBBBBBBBBBBBBBBB', ", now() + interval '1 hour'");
@@ -1129,11 +1133,7 @@ run('database schema (L2, real PostgreSQL)', () => {
         { id: 'AKFFAAAAAAAAAAAAAAAA', name: 'AKFFAAAAAAAAAAAAAAAA', functions: null, functionAccess: null, revoked: false },
         { id: 'AKFFBBBBBBBBBBBBBBBB', name: null, functions: null, functionAccess: null, revoked: false },
       ]);
-      const plans = () => dataSource.query(`SELECT id, limits->'accessKeys' AS keys FROM plans WHERE id IN ('${DEFAULT_PLAN}', 'shop') ORDER BY id = 'shop'`);
-      expect(await plans()).toEqual([
-        { id: DEFAULT_PLAN, keys: 10 },
-        { id: 'shop', keys: 3 },
-      ]);
+      expect(await limitOnBoth(dataSource, 'accessKeys')).toEqual({ default: 10, shop: 3 });
       // A name once among the account's working keys; functions with their level, and a level with functions, alone.
       const named = (id: string, columns: string, values: string) => dataSource.query(`INSERT INTO storage_keys (id, account_id, secret, ${columns}) VALUES ($1, $2, '{}', ${values})`, [id, ACCOUNT]);
       await expect(named('AKFFCCCCCCCCCCCCCCCC', 'name', `'AKFFAAAAAAAAAAAAAAAA'`)).rejects.toThrow('UQ_storage_keys_name');
@@ -1150,10 +1150,7 @@ run('database schema (L2, real PostgreSQL)', () => {
         'AKFFCCCCCCCCCCCCCCCC true',
         'AKFFDDDDDDDDDDDDDDDD false',
       ]);
-      expect(await plans()).toEqual([
-        { id: DEFAULT_PLAN, keys: null },
-        { id: 'shop', keys: null },
-      ]);
+      expect(await limitOnBoth(dataSource, 'accessKeys')).toEqual({ default: null, shop: null });
       await expect(keys()).rejects.toThrow('column "name" does not exist');
       await dataSource.runMigrations({ transaction: 'each' });
       expect(await schemaDrift(dataSource)).toEqual([]);
@@ -1862,6 +1859,66 @@ run('database schema (L2, real PostgreSQL)', () => {
       expect(await dataSource.query(`SELECT column_name FROM information_schema.columns WHERE table_name = 'accounts' AND column_name = 'bucket_storage_notice'`)).toEqual([]);
       await dataSource.runMigrations({ transaction: 'each' });
       expect(await schemaDrift(dataSource)).toEqual([]);
+    });
+  });
+
+  describe("the migration that renames the default plan", () => {
+    const before = async (dataSource: DataSource) => {
+      await dataSource.runMigrations({ transaction: 'each' });
+      await migrateDownTo(dataSource, CODE_IMAGE_FORMATS);
+    };
+    const accounts = (dataSource: DataSource) => dataSource.query(`SELECT id, status, plan_id AS plan FROM accounts ORDER BY id`);
+    const plans = async (dataSource: DataSource) => (await dataSource.query<Array<{ id: string; name: string }>>(`SELECT id, name FROM plans ORDER BY id`)).map(({ id, name }) => `${id} ${name}`);
+
+    it('moves every account on it, closed ones too, leaves the other plans alone, keeps the old row for the backend still running, and reverts', async () => {
+      await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
+        await before(dataSource);
+        await dataSource.query(`UPDATE plans SET limits = limits || '{"functions": 40}' WHERE id = 'beta'`); // as an operator changed it
+        await addShopPlan(dataSource, { functions: 3 });
+        await addAccount(dataSource, '000000000001');
+        await addAccount(dataSource, '000000000002', 'Closed');
+        await addAccount(dataSource, '000000000003', 'Shop');
+        await dataSource.query(`UPDATE accounts SET status = 'closed', data_deletion_due_at = now() WHERE id = '000000000002'`);
+        await dataSource.query(`UPDATE accounts SET plan_id = 'shop' WHERE id = '000000000003'`);
+
+        await dataSource.runMigrations({ transaction: 'each' });
+        expect(await accounts(dataSource)).toEqual([
+          { id: '000000000001', status: 'active', plan: 'starter' },
+          { id: '000000000002', status: 'closed', plan: 'starter' },
+          { id: '000000000003', status: 'active', plan: 'shop' },
+        ]);
+        expect(await plans(dataSource)).toEqual(['beta Beta', 'shop Shop', 'starter Starter']);
+        expect((await defaultPlan(dataSource)).limits).toEqual({ ...DEFAULT_LIMITS, functions: 40 });
+
+        // An operator's change since goes back with the accounts.
+        await dataSource.query(`UPDATE plans SET limits = limits || '{"functions": 50}' WHERE id = 'starter'`);
+        await migrateDownTo(dataSource, CODE_IMAGE_FORMATS);
+        expect((await accounts(dataSource)).map(({ plan }: { plan: string }) => plan)).toEqual(['beta', 'beta', 'shop']);
+        expect(await plans(dataSource)).toEqual(['beta Beta', 'shop Shop']);
+        expect((await defaultPlan(dataSource)).limits).toEqual({ ...DEFAULT_LIMITS, functions: 50 });
+      });
+    });
+
+    it('keeps a name an operator gave the plan, both ways', async () => {
+      await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
+        await before(dataSource);
+        await dataSource.query(`UPDATE plans SET name = 'Pilots' WHERE id = 'beta'`);
+        await dataSource.runMigrations({ transaction: 'each' });
+        expect(await plans(dataSource)).toEqual(['beta Pilots', 'starter Pilots']);
+        await migrateDownTo(dataSource, CODE_IMAGE_FORMATS);
+        expect(await plans(dataSource)).toEqual(['beta Pilots']);
+      });
+    });
+
+    it('refuses, changing nothing, where a plan of that ID exists already', async () => {
+      await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
+        await before(dataSource);
+        await addAccount(dataSource);
+        await dataSource.query(`INSERT INTO plans (id, name, limits) SELECT 'starter', 'Mine', limits FROM plans WHERE id = 'beta'`);
+        await expect(dataSource.runMigrations({ transaction: 'each' })).rejects.toThrow('A plan "starter" exists already');
+        expect(await plans(dataSource)).toEqual(['beta Beta', 'starter Mine']);
+        expect(await dataSource.query(`SELECT plan_id AS plan FROM accounts`)).toEqual([{ plan: 'beta' }]);
+      });
     });
   });
 

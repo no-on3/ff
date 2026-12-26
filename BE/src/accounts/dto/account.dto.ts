@@ -53,7 +53,7 @@ export class AccountView {
   @ApiProperty() name: string;
   @ApiProperty({ enum: AccountStatus }) status: AccountStatus;
   @ApiProperty({ enum: ['owner', 'developer', 'viewer'] }) role: Role;
-  @ApiProperty({ example: 'beta' }) planId: string;
+  @ApiProperty({ example: 'starter' }) planId: string;
   @ApiProperty({ example: 'TN' }) country: string;
   @ApiProperty({ nullable: true, type: String }) taxId: string | null;
   @ApiProperty() internetEgress: boolean;

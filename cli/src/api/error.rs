@@ -81,14 +81,14 @@ mod tests {
     fn the_apis_message_is_kept_as_it_wrote_it_with_its_request_id() {
         let error = api_error(
             400,
-            r#"{"statusCode":400,"message":"The beta plan allows 5 functions","error":"Bad Request","requestId":"7d1e"}"#,
+            r#"{"statusCode":400,"message":"The Starter plan allows 5 functions","error":"Bad Request","requestId":"7d1e"}"#,
             None,
             true,
         );
 
         assert_eq!(
             (error.message.as_str(), error.exit_code(), error.status),
-            ("The beta plan allows 5 functions", 3, Some(400))
+            ("The Starter plan allows 5 functions", 3, Some(400))
         );
         assert_eq!(error.request_id.as_deref(), Some("7d1e"));
     }

@@ -2,7 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsInt, IsOptional, Max, Min } from 'class-validator';
 import { PLATFORM_LIMITS } from '../../plans/plan-limits';
 
-/** The platform's limit; the account's plan sets a lower one (instancesPerFunction: 10 on the beta plan). */
+/** The platform's limit; the account's plan sets a lower one (instancesPerFunction: 10 on the Starter plan). */
 const MAX_INSTANCES = PLATFORM_LIMITS.instancesPerFunction;
 
 /** PUT /functions/:id/scaling-config: either field, or both. */

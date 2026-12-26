@@ -57,11 +57,11 @@ describe('describeAction', () => {
   it("reads an account's status, plan and internet egress by name (P-71)", () => {
     const changes = {
       status: { from: 'pending', to: 'active' },
-      planId: { from: 'beta', to: 'large' },
+      planId: { from: 'starter', to: 'large' },
       internetEgress: { from: false, to: true },
     };
 
-    expect(describeAction(entry({ action: 'account.approve', details: { changes } }))).toBe('Status: pending → active; Plan: beta → large; Internet egress: off → on');
+    expect(describeAction(entry({ action: 'account.approve', details: { changes } }))).toBe('Status: pending → active; Plan: starter → large; Internet egress: off → on');
   });
 
   it("reads the account's databases, buckets and queues turned off or on", () => {

@@ -13,8 +13,8 @@ export const PLATFORM_LIMITS = {
   instancesPerFunction: 100,
 } as const;
 
-/** The plan every new account starts on (D5). */
-export const DEFAULT_PLAN = 'beta';
+/** The plan every new account starts on. */
+export const DEFAULT_PLAN = 'starter';
 
 const positive = z.number().int().positive();
 const quantity = z.string().regex(/^\d+(\.\d+)?(m|k|M|G|T|Ki|Mi|Gi|Ti)?$/, 'must be a Kubernetes quantity, such as 8, 500m or 8Gi');
@@ -57,7 +57,7 @@ export const planLimitsSchema = z.strictObject({
   databaseConnections: positive,
   /** Customers' buckets, the account's together (ADR 0009). */
   buckets: z.number().int().min(0),
-  /** What the account's buckets may hold together, in MB: S3's free tier, 5 GB, on beta. */
+  /** What the account's buckets may hold together, in MB: S3's free tier, 5 GB, on the default plan. */
   bucketStorageMb: positive,
   /** S3 requests per second, the account's keys together: past it, the front door answers SlowDown, as S3 does. */
   storageRequestsPerSecond: positive,
@@ -79,7 +79,7 @@ export const planLimitsSchema = z.strictObject({
   cacheMb: positive,
   /** The domains the account may send mail from, its proved addresses apart (ADR 0012). */
   emailIdentities: z.number().int().min(0),
-  /** Messages a day, each recipient one, as SES's Max24HourSend: the sandbox's 200 on beta. */
+  /** Messages a day, each recipient one, as SES's Max24HourSend: the sandbox's 200 on the default plan. */
   emailsPerDay: z.number().int().min(0),
   /** Messages a second, as SES's MaxSendRate. */
   emailsPerSecond: positive,

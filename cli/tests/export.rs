@@ -12,7 +12,7 @@ const AT: &str = "2026-10-21T09:00:00.000Z";
 fn me() -> Value {
     json!({ "user": null, "key": { "id": "0123456789ab", "name": "ci", "scopes": ["functions:read"] },
             "accounts": [{ "id": ACCOUNT, "name": "Shop", "status": "active", "role": "developer",
-                           "plan": { "id": "beta", "name": "Beta", "limits": {} },
+                           "plan": { "id": "starter", "name": "Starter", "limits": {} },
                            "internetEgress": false, "dataDeletionDueAt": null, "dataDeletedAt": null }] })
 }
 

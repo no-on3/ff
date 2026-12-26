@@ -12,7 +12,7 @@ fn me() -> serde_json::Value {
         "user": null,
         "key": { "id": "0123456789ab", "name": "laptop", "scopes": ["functions:write"] },
         "accounts": [{ "id": "123456789012", "name": "Shop", "status": "active", "role": "owner",
-                       "plan": { "id": "beta", "name": "Beta", "limits": {} },
+                       "plan": { "id": "starter", "name": "Starter", "limits": {} },
                        "aws": { "region": "tn-tunis-1", "s3Endpoint": "https://s3.ff.example", "sqsEndpoint": "https://sqs.ff.example",
                                 "sesEndpoint": "", "lambdaEndpoint": "https://lambda.ff.example" } }]
     })

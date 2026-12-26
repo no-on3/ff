@@ -7,7 +7,7 @@ import { CreatePlanDto, PlanChangeView, UpdatePlanDto } from './admin-prices.dto
 import { AdminRoutes } from './operator';
 
 class PlanIdParam {
-  @Matches(/^[a-z0-9][a-z0-9_-]{0,39}$/, { message: 'id must be a plan ID, such as beta' })
+  @Matches(/^[a-z0-9][a-z0-9_-]{0,39}$/, { message: 'id must be a plan ID, such as starter' })
   id: string;
 }
 

@@ -267,7 +267,7 @@ fn the_apis_refusals_come_in_its_words() {
         Reply::json(409, json!({ "statusCode": 409, "message": "The account has a queue named \"orders\" already" })),
         Reply::json(
             429,
-            json!({ "statusCode": 429, "message": "The account's messages hold 100 MB together, the Beta plan's limit" }),
+            json!({ "statusCode": 429, "message": "The account's messages hold 100 MB together, the Starter plan's limit" }),
         ),
     ]);
     let dir = with_key(&api.url);
@@ -282,7 +282,7 @@ fn the_apis_refusals_come_in_its_words() {
         .args(["queues", "send", "orders", "x"])
         .assert()
         .code(6)
-        .stderr(predicate::str::contains("the Beta plan's limit"));
+        .stderr(predicate::str::contains("the Starter plan's limit"));
     assert_eq!(calls(&api), ["GET /queues/orders-dlq", "POST /queues", "POST /queues/orders/messages"]);
 }
 

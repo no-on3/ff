@@ -67,6 +67,7 @@ import { QueuesController } from './queues/queues.controller';
 import { EventSourcesController } from './event-sources/event-sources.controller';
 import { EventSourcesService } from './event-sources/event-sources.service';
 import { QueuesService } from './queues/queues.service';
+import { DEFAULT_PLAN } from './plans/plan-limits';
 import { StacksController } from './stacks/stacks.controller';
 import { StacksService } from './stacks/stacks.service';
 import { ResourceTagsService } from './tags/resource-tags.service';
@@ -196,7 +197,7 @@ describe('the OpenAPI document (L1, P-08)', () => {
     app = moduleRef.createNestApplication({ logger: false });
     // The caller, where the authentication guard (P-11) will put it.
     app.use((req: { principal?: Principal; user?: object; operator?: object }, _res: unknown, next: () => void) => {
-      req.principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: 'beta', role: 'owner' };
+      req.principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, role: 'owner' };
       req.user = { id: 'u-1', email: 'amira@example.tn' };
       req.operator = { id: 'kc-op-1', email: 'operator@ff.test' }; // for the admin routes (P-70)
       next();
@@ -222,7 +223,7 @@ describe('the OpenAPI document (L1, P-08)', () => {
     const checked: Array<{ route: string; documented: string[]; answered: number }> = [];
     for (const { method, path, operation } of routes) {
       // Account routes take an account ID, key routes a key ID, and the others a function ID.
-      const param = /^\/(admin\/)?accounts\//.test(path) ? ACCOUNT : path.startsWith('/api-keys/') ? '0123456789ab' : path.startsWith('/admin/plans/') ? 'beta' : ID;
+      const param = /^\/(admin\/)?accounts\//.test(path) ? ACCOUNT : path.startsWith('/api-keys/') ? '0123456789ab' : path.startsWith('/admin/plans/') ? DEFAULT_PLAN : ID;
       const res = await fetch(baseUrl + path.replace(/\{\w+\}/g, param), {
         method: method.toUpperCase(),
         headers: { 'content-type': 'application/json' },

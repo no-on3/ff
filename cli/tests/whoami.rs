@@ -12,7 +12,7 @@ fn key_me() -> serde_json::Value {
         "user": null,
         "key": { "id": "0123456789ab", "name": "laptop", "scopes": ["functions:read", "logs:read"] },
         "accounts": [{ "id": "123456789012", "name": "Acme Dev", "status": "active", "role": "developer",
-                       "plan": { "id": "beta", "name": "Beta", "limits": {} }, "dataDeletionDueAt": null, "dataDeletedAt": null }]
+                       "plan": { "id": "starter", "name": "Starter", "limits": {} }, "dataDeletionDueAt": null, "dataDeletedAt": null }]
     })
 }
 
@@ -22,7 +22,7 @@ fn a_key_is_sent_with_ffs_user_agent_and_said_back() {
     let dir = with_key(&api.url);
 
     ff(&dir).arg("whoami").assert().success().stdout(format!(
-        "API key \"laptop\" (ffk_0123456789ab_…) on account 123456789012 \"Acme Dev\" (active, plan Beta)\n\
+        "API key \"laptop\" (ffk_0123456789ab_…) on account 123456789012 \"Acme Dev\" (active, plan Starter)\n\
          scopes: functions:read, logs:read, within its creator's role: developer\nAPI: {}\n",
         api.url
     ));
@@ -116,7 +116,7 @@ fn a_refused_token_says_to_save_another() {
 #[test]
 fn a_read_refused_for_the_rate_is_tried_once_more_after_retry_after() {
     let busy = || {
-        Reply::json(429, json!({ "statusCode": 429, "message": "Too many requests: the beta plan allows 10 a second" }))
+        Reply::json(429, json!({ "statusCode": 429, "message": "Too many requests: the Starter plan allows 10 a second" }))
             .header("retry-after", "1")
     };
     let api = Server::start(vec![busy(), Reply::json(200, key_me())]);
@@ -125,7 +125,7 @@ fn a_read_refused_for_the_rate_is_tried_once_more_after_retry_after() {
 
     let api = Server::start(vec![busy(), busy(), Reply::json(200, key_me())]);
     ff(&with_key(&api.url)).args(["whoami", "--output", "json"]).assert().code(6).stderr(
-        predicate::str::contains("\"message\": \"Too many requests: the beta plan allows 10 a second\"")
+        predicate::str::contains("\"message\": \"Too many requests: the Starter plan allows 10 a second\"")
             .and(predicate::str::contains("\"status\": 429")),
     );
     assert_eq!(api.requests().len(), 2);

@@ -769,7 +769,7 @@ mod tests {
         let mut kept = Error::new(Kind::Failed, "The function failed to load: SyntaxError: invalid syntax");
         kept.details = Some(json!({ "functionId": "f1" }));
         let validation = Error::new(Kind::Failed, "memory must not be greater than 1024");
-        let mut plan = Error::new(Kind::RefusedByAccount, "The beta plan allows 25 functions");
+        let mut plan = Error::new(Kind::RefusedByAccount, "The Starter plan allows 25 functions");
         plan.details = Some(json!({ "functionId": "f1" }));
 
         assert_eq!(

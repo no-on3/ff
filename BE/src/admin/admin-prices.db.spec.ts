@@ -260,7 +260,7 @@ run('price books and plans, for operators (L2, P-73)', () => {
         ],
       });
       await expect(plans.update('gold', { limits: DEFAULT_LIMITS }, 'x y z')).rejects.toThrow(new NotFoundException('Plan gold not found'));
-      await expect(plans.create(DEFAULT_PLAN, 'Beta again', DEFAULT_LIMITS, 'x y z')).rejects.toThrow(new ConflictException(`Plan ${DEFAULT_PLAN} exists already`));
+      await expect(plans.create(DEFAULT_PLAN, 'Starter again', DEFAULT_LIMITS, 'x y z')).rejects.toThrow(new ConflictException(`Plan ${DEFAULT_PLAN} exists already`));
       expect((await entries('plan.create')).map((entry) => [entry.resource, (entry.details as { reason: string }).reason])).toEqual([
         ['plan:team', 'For pilots with a team'],
         ['plan:solo', 'For one person'],

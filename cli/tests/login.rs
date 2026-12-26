@@ -57,7 +57,7 @@ fn user_me() -> Value {
         "user": { "id": "u1", "email": "salma@ff.test", "name": "Salma", "locale": "en" },
         "key": null,
         "accounts": [{ "id": "123456789012", "name": "Acme", "status": "active", "role": "owner",
-                       "plan": { "id": "beta", "name": "Beta", "limits": {} } }]
+                       "plan": { "id": "starter", "name": "Starter", "limits": {} } }]
     })
 }
 
@@ -92,7 +92,7 @@ fn a_login_shows_where_to_approve_it_waits_keeps_the_tokens_and_says_who_logged_
             "Open {url}/realms/ff/device?user_code=ABCD-EFGH in a browser: check that it shows the code ABCD-EFGH, then sign in and approve this device."
         )))
         .stdout(format!(
-            "Logged in on profile default, as:\nSalma <salma@ff.test>\n* account 123456789012 \"Acme\" (active, plan Beta), as owner\nAPI: {url}\n"
+            "Logged in on profile default, as:\nSalma <salma@ff.test>\n* account 123456789012 \"Acme\" (active, plan Starter), as owner\nAPI: {url}\n"
         ));
     ff(&dir).arg("whoami").assert().success();
 

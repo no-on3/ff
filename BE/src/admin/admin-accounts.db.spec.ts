@@ -663,8 +663,9 @@ run('accounts, for operators (L2, P-71)', () => {
 
   it('lists the plans an account can move to, with their limits', async () => {
     expect((await plans.list()).map((plan) => [plan.id, plan.limits.quota.pods])).toEqual([
-      [DEFAULT_PLAN, DEFAULT_LIMITS.quota.pods],
+      ['beta', DEFAULT_LIMITS.quota.pods], // the default plan's old row, with no account on it, until the migration that removes it
       ['large', 60],
+      [DEFAULT_PLAN, DEFAULT_LIMITS.quota.pods],
     ]);
   });
 });
