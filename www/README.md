@@ -48,7 +48,7 @@ hack/www-site.sh                  # the website, in hack/.www-site
 FF_ENDPOINT=https://api.dev.ffunc.cloud FF_TOKEN=<the key> ff sites deploy ff-www hack/.www-site
 ```
 
-It uploads the files whose content changed, pages last, and deletes those the folder no longer has: a deploy of `www/site` alone would take the blog down. The site's own address, `https://ff-www.site.dev.ffunc.cloud`, shows it at once, with a certificate from the server proxy's own authority. Made on 2026-12-17: `ff buckets create ff-www`, `ff sites deploy ff-www www/site`, then `ff sites domains add ff-www www.ffunc.cloud`.
+It uploads the files whose content changed, pages last, and deletes those the folder no longer has: a deploy of `www/site` alone would take the blog down. The site's own address, `https://ff-www.site.dev.ffunc.cloud`, shows it at once. Made on 2026-12-17: `ff buckets create ff-www`, `ff sites deploy ff-www www/site`, then `ff sites domains add ff-www www.ffunc.cloud`.
 
 ### Its domain
 

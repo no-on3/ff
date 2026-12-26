@@ -1,0 +1,12 @@
+# Once a day, FF's development server looks at the certificate of its wildcards (ff-certificates.service), some time
+# after 05:00 in Tunis, once the night's update has ended; one missed while the server was off, at its next start.
+[Unit]
+Description=FF's development server looking at the certificate of its wildcards, once a day
+
+[Timer]
+OnCalendar=*-*-* 05:10 Africa/Tunis
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -13,6 +13,9 @@
 #   FF_MAIL_RELAY=<file> deploy/dev-server/install.sh <ssh host>
 #       the mailbox FF's own mail is sent on through, its server and login (mail-relay.sh says what the file holds):
 #       checked here, then carried once, as the updater's are.
+#   FF_DNS_KEY=<file> deploy/dev-server/install.sh <ssh host>
+#       the key that writes the DNS records by which Let's Encrypt gives the certificate of function URLs, buckets and
+#       sites (certificates/renew.sh says what the file holds): checked here, then carried once.
 set -euo pipefail
 host="${1:?usage: $0 <ssh host, as your SSH config names it> [--no-smoke]}"
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -24,9 +27,9 @@ if ! git diff --quiet HEAD || [ -n "$(git ls-files --others --exclude-standard)"
 # administration answer it alone.
 admin_allow="${FF_ADMIN_ALLOW:-$(ssh "$host" 'echo "${SSH_CLIENT%% *}"')/32}"
 
-for file in "${FF_UPDATER_KEY:-}" "${FF_UPDATER_TOKEN:-}" "${FF_MAIL_RELAY:-}"; do
+for file in "${FF_UPDATER_KEY:-}" "${FF_UPDATER_TOKEN:-}" "${FF_MAIL_RELAY:-}" "${FF_DNS_KEY:-}"; do
   [ -z "$file" ] || [ -r "$file" ] || {
-    echo "install.sh: can't read $file, which FF_UPDATER_KEY, FF_UPDATER_TOKEN or FF_MAIL_RELAY names" >&2
+    echo "install.sh: can't read $file, which FF_UPDATER_KEY, FF_UPDATER_TOKEN, FF_MAIL_RELAY or FF_DNS_KEY names" >&2
     exit 2
   }
 done
@@ -35,10 +38,11 @@ if [ -n "${FF_MAIL_RELAY:-}" ]; then
   domain="$(sed -n 's/^FF_API_HOST=api\.//p' "$repo/deploy/dev-server/k8s/edge.env")"
   mail_relay_env "$FF_MAIL_RELAY" "$domain" >/dev/null || exit 2
 fi
+[ -z "${FF_DNS_KEY:-}" ] || "$repo/deploy/dev-server/certificates/renew.sh" --check-key "$FF_DNS_KEY" || exit 2
 
 echo "== the checkout, to $host:/data/ff/src ($version)"
 ssh "$host" 'sudo install -d -o deploy -g deploy -m 0751 /data/ff && sudo install -d -o deploy -g deploy -m 0750 /data/ff/src &&
-  sudo install -d -o deploy -g deploy -m 0700 /data/ff/secrets && sudo install -d -m 0700 /data/ff/updater'
+  sudo install -d -o deploy -g deploy -m 0700 /data/ff/secrets && sudo install -d -m 0700 /data/ff/updater /data/ff/certificates'
 rsync -a --delete --filter=':- .gitignore' --exclude=.git --rsync-path='sudo -u deploy rsync' ./ "$host:/data/ff/src/"
 # <folder> <name> <file>: the file, given on stdin, as /data/ff/<folder>/<name>, readable by the folder's owner alone
 # (root, or for secrets/ deploy, as server.sh makes them); never on a command line.
@@ -51,6 +55,7 @@ carry() {
 carry updater deploy-key "${FF_UPDATER_KEY:-}"
 carry updater github-token "${FF_UPDATER_TOKEN:-}"
 carry secrets mail-relay "${FF_MAIL_RELAY:-}"
+carry certificates dns-key "${FF_DNS_KEY:-}"
 
 # The updater's lock, which an update holds: server.sh never runs twice at once.
 ssh "$host" "sudo flock -n -E 75 /data/ff/updater/lock env FF_VERSION='$version' FF_ADMIN_ALLOW='$admin_allow' bash /data/ff/src/deploy/dev-server/server.sh" || {

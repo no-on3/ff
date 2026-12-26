@@ -313,6 +313,9 @@ recorded, out, final = sys.argv[1:4]
 minutes = {name: json.load(open(f"{recorded}/{name}.json")) for name in ("up", "wrong", "down")}
 minutes["slow"] = copy.deepcopy(minutes["up"])
 minutes["slow"]["checks"]["api"]["ms"] = 2500
+minutes["own-authority"] = copy.deepcopy(minutes["up"])  # the wildcards' certificate the proxy's own, hours from its end
+for name in ("canary", "site"):
+    minutes["own-authority"]["checks"][name]["days"] = 0
 days = {day: [("up", 24)] for day in (dt.date(2026, 8, 13) + dt.timedelta(days=n) for n in range(80))}
 days.update({
     dt.date(2026, 8, 12): [("down", 24)],              # before the 90 days: left out
@@ -423,9 +426,12 @@ check "a day slow: the API's minutes up, each after more than 2 s; the console's
 check "the month's uptime, rounded down, its minutes alone: FF's, the API's, the function URLs'" \
   "99.07% up this month, 99.07% up this month, 99.49% up this month" \
   "$(seen '[.checks["All of FF"], .checks.API, .checks["Function URLs"]] | map(.month) | join(", ")')"
-check "the certificates about to end, Let's Encrypt's: FF's fixed names' and the site's own domain's, 4 days left; not the proxy's own, for URLs and sites" \
-  "api console login lambda s3 sqs email own-domain: ends in 4 days." \
+check "the certificates about to end, 4 days left: FF's fixed names', the site's own domain's, and the one of function URLs, buckets and sites" \
+  "api console login lambda s3 sqs email own-domain The certificate of function URLs, buckets and sites ends in 4 days: ends in 4 days." \
   "$(seen '.warnings | map(split(".")[0]) | join(" ")'): $(seen '.warnings[0] | split("certificate ")[1]')"
+check "function URLs' certificate the proxy's own, which lasts hours and is renewed as it goes: no warning of it" "8 0" \
+  "$(rendered own-authority >/dev/null; seen '.warnings | length') $(seen '.warnings | map(select(contains("function URLs"))) | length')"
+rendered up >/dev/null
 check "the line that says the probe runs on the server itself, and the minute the page is made from" "true true" \
   "$(seen '.footer | contains("Probed every minute from the server FF runs on") and contains("so is this page")') $(seen '.footer | contains("Made at 2026-11-10 12:00 UTC, from the minute of 2026-11-10 12:00 UTC")')"
 check "written whole, readable by all, no incident written; its script parses" "644 false None written. 0" \

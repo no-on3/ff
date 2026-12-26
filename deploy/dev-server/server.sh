@@ -66,6 +66,21 @@ RequiresMountsFor=$2" 0644; then
     echo "  $1 now waits for the disk of $2"
   fi
 }
+# <unit> <its folder> <when>: its service and its timer installed, systemd told when either changed, and the timer
+# started unless it runs.
+timer() {
+  local changed=false file
+  for file in "$1.service" "$1.timer"; do
+    write_if_changed "/etc/systemd/system/$file" "$(cat "$2/$file")" 0644 && changed=true
+  done
+  if $changed; then systemctl daemon-reload; fi
+  if systemctl is-enabled --quiet "$1.timer" && systemctl is-active --quiet "$1.timer"; then
+    echo "  its timer runs, $3"
+  else
+    systemctl enable --now --quiet "$1.timer"
+    echo "  its timer started, $3"
+  fi
+}
 
 [ "$(id -u)" = 0 ] || fail "run it as root: install.sh runs it with sudo"
 [ -n "$k3s_version" ] && [ -n "$gvisor_release" ] || fail "no k3s or gVisor version in $src/hack: is the checkout whole?"
@@ -428,9 +443,25 @@ curl -fsS -H "@$work/admin-header" "$kc/admin/realms/ff/roles/ff-operator" | pyt
 curl -fsS -H "@$work/admin-header" -H 'content-type: application/json' -d "@$work/role.json" "$kc/admin/realms/ff/users/$id/role-mappings/realm"
 echo "  $operator has the realm role ff-operator"
 
+step "a certificate that browsers trust for function URLs, buckets and sites (certificates/renew.sh, $home/certificates)"
+install -d -m 0700 "$home/certificates"
+wildcards_pem=sites/ff-certificates/wildcards.pem # in the proxy's folder, which its container has as /etc/caddy/sites
+wildcards_tls=internal                            # the proxy's own authority, without the key
+if [ -s "$home/certificates/dns-key" ]; then
+  # A renewal that fails has e-mailed the operator, and the certificate there is still good: the install goes on with
+  # it. The first one that fails leaves none.
+  bash "$src/deploy/dev-server/certificates/renew.sh" ||
+    [ -s "$proxy/$wildcards_pem" ] || fail "no certificate for FF's wildcards: the lines above say why"
+  wildcards_tls="/etc/caddy/$wildcards_pem /etc/caddy/$wildcards_pem"
+  timer ff-certificates "$src/deploy/dev-server/certificates" "once a day"
+else
+  echo "  no DNS key, which install.sh carries (FF_DNS_KEY=<file>): the proxy's own authority signs them"
+fi
+
 step "FF's route in the server's own proxy ($proxy/sites/ff.caddy)"
 root="$(kubectl -n ff-edge exec deploy/ff-edge -- cat /data/caddy/pki/authorities/local/root.crt | openssl x509 -outform der | base64 -w0)"
 sed -e "s|@DOMAIN@|$domain|g" -e "s|@PARENT_DOMAIN@|$parent_domain|g" -e "s|@EDGE_ADDRESS@|$edge_address|" -e "s|@EDGE_ROOT@|$root|" \
+  -e "s|@WILDCARDS_TLS@|$wildcards_tls|" \
   "$src/deploy/dev-server/ff.caddy" >"$work/ff.caddy"
 if cmp -s "$work/ff.caddy" "$proxy/sites/ff.caddy"; then
   echo "  unchanged"
@@ -459,7 +490,8 @@ for host in {api,console,admin,login,s3,sqs,email,lambda,status,get}."$domain" {
     sleep 3
   done
 done
-# Then as a browser that trusts the system's roots and the proxy's own, which signs function URLs', buckets' and sites'.
+# Then as a browser that trusts the system's roots and the proxy's own, which signs function URLs', buckets' and sites'
+# on a server without the DNS key.
 { cat /etc/ssl/certs/ca-certificates.crt
   docker compose --project-directory "$proxy" exec -T caddy cat /data/caddy/pki/authorities/local/root.crt; } >"$work/roots.pem"
 passed=0
@@ -495,6 +527,14 @@ edge_at() { # <host>: the edge's answer's status, from the edge itself; 000 when
 check "a host that is no function URL, no bucket or no site gets no certificate from the edge, which serves the console" \
   "200 000 000 000" "$(edge_at "console.$domain") $(edge_at "nothing-$(hex 4).fn.$domain") $(edge_at "nobody-$(hex 4).s3.$domain") $(
     edge_at "nosite-$(hex 4).site.$domain")"
+if [ "$wildcards_tls" != internal ]; then
+  # Any host under a wildcard, whatever answers there: the handshake, checked against the system's roots alone.
+  trusted() { # <host>: curl's verdict on the certificate, 0 when it is good
+    curl -s --max-time 20 --cacert /etc/ssl/certs/ca-certificates.crt --resolve "$1:443:127.0.0.1" -o /dev/null -w '%{ssl_verify_result}' "https://$1/" || true
+  }
+  check "function URLs', buckets' and sites' hosts: a certificate that browsers trust, through the proxy" "0 0 0" \
+    "$(trusted "any-$(hex 4).fn.$domain") $(trusted "any-$(hex 4).s3.$domain") $(trusted "any-$(hex 4).site.$domain")"
+fi
 check "queues' SQS endpoint: SQS's refusal of an unsigned request" "true" \
   "$(code="$(at "sqs.$domain" / -X POST)"; [ "${code:0:1}" = 4 ] && echo true || echo "false ($code)")"
 check "customers' mail's SES endpoint: SES's refusal of an unsigned request" "403 MissingAuthenticationTokenException" \
@@ -521,22 +561,6 @@ step "ff, built here as one static binary, which the smoke test deploys a templa
 FF_BUILD_COMMIT="$version" CARGO_BUILD_JOBS="$(($(nproc) / 2))" "$src/hack/build-cli.sh" --container >"$work/ff-build.log" 2>&1 ||
   { tail -n 20 "$work/ff-build.log" >&2; fail "ff's build failed"; }
 echo "  $("$src/cli/target/dist/ff-linux-x86_64" version | head -1)"
-
-# <unit> <its folder> <when>: its service and its timer installed, systemd told when either changed, and the timer
-# started unless it runs.
-timer() {
-  local changed=false file
-  for file in "$1.service" "$1.timer"; do
-    write_if_changed "/etc/systemd/system/$file" "$(cat "$2/$file")" 0644 && changed=true
-  done
-  if $changed; then systemctl daemon-reload; fi
-  if systemctl is-enabled --quiet "$1.timer" && systemctl is-active --quiet "$1.timer"; then
-    echo "  its timer runs, $3"
-  else
-    systemctl enable --now --quiet "$1.timer"
-    echo "  its timer started, $3"
-  fi
-}
 
 step "the status page: each piece of FF, as a customer meets it, every minute, at https://status.$domain (status/)"
 "$src/deploy/dev-server/status/setup.sh" || fail "the status page's probe wasn't set up"

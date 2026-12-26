@@ -223,6 +223,7 @@ stage_unit() {
   step "ff: unit tests, and its binary's against a scripted API (L1, L2)" in_dir cli cargo test --locked
   step "the SAM fixtures, which sam validate --lint takes, cfn-lint inside it" hack/test-sam-fixtures.sh
   step "the development server's updater, against a stand-in for GitHub" hack/test-updater.sh
+  step "the certificate of the server's wildcards, against stand-ins for lego and the proxy" hack/test-certificates.sh
   step "the status page: its probe against a stand-in for FF behind the server's proxy, then the page" hack/test-status.sh
   step "the development server's own mail, sent on through a stand-in mailbox, test addresses kept" hack/test-mail-relay.sh
   step "alert rules and dashboards" hack/k8s/test-monitoring-rules.sh

@@ -1,0 +1,11 @@
+# The certificate of FF's wildcards looked at and renewed when due (renew.sh, beside this file), each time
+# ff-certificates.timer says; server.sh installs both in /etc/systemd/system. Its output: journalctl -u ff-certificates.
+[Unit]
+Description=FF's development server: the certificate of function URLs, buckets and sites, renewed when due
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /data/ff/src/deploy/dev-server/certificates/renew.sh
+TimeoutStartSec=30min

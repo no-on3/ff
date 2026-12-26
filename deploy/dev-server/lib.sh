@@ -47,7 +47,8 @@ make_user() { # <username> <e-mail> [realm role]: a user of the script's own; it
 }
 
 # Everything through the server's proxy, as a browser takes it: FF's fixed names with Let's Encrypt's certificates,
-# function URLs and buckets with the proxy's own authority's, whose root the browser trusts (README.md).
+# function URLs, buckets and sites with Let's Encrypt's too, or, on a server without the DNS key, the proxy's own
+# authority's, whose root the browser trusts (README.md).
 proxy_roots() { # $work/roots.pem: the system's CAs and the proxy's own root
   { cat /etc/ssl/certs/ca-certificates.crt
     docker compose --project-directory "$proxy" exec -T caddy cat /data/caddy/pki/authorities/local/root.crt; } >"$work/roots.pem"

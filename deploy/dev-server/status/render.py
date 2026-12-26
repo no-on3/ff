@@ -30,8 +30,8 @@ SLOW_MS = 2000
 # A page whose last minute is older says that the probe stopped, not that FF is up.
 STALE = dt.timedelta(minutes=5)
 # Let's Encrypt's certificates, for FF's fixed names and for the site's own domain, are renewed with 30 days left:
-# under 14, renewing is failing. The proxy's own authority's, for function URLs and sites, last hours and are renewed
-# as they go: no warning for those.
+# under 14, renewing is failing. Function URLs, buckets and sites share one, looked at where the canary answers; on a
+# server without it, the proxy's own authority signs them for hours and renews them as they go: 0 days, no warning.
 CERTIFICATE_DAYS = 14
 LETS_ENCRYPTS = {"api": "api", "console": "console", "login": "login", "lambda": "lambda", "s3": "s3", "sqs": "sqs", "ses": "email",
                  "own-domain": "own-domain"}
@@ -263,6 +263,10 @@ def markdown(text: str) -> str:
     return "\n".join(out)
 
 
+def days_text(days: int) -> str:
+    return f"{days} day{'' if days == 1 else 's'}"
+
+
 def clock(at: str) -> str:
     """A minute as the page says it: 2026-11-10 14:05 UTC."""
     return at[:10] + " " + at[11:16] + " UTC"
@@ -326,7 +330,10 @@ def page(now: dt.datetime) -> str:
     for name, host in LETS_ENCRYPTS.items():
         left = checks.get(name, {}).get("days")
         if isinstance(left, int) and left < CERTIFICATE_DAYS:
-            warnings.append(f"{host}.{domain}'s certificate ends in {left} day{'' if left == 1 else 's'}.")
+            warnings.append(f"{host}.{domain}'s certificate ends in {days_text(left)}.")
+    left = checks.get("canary", {}).get("days")
+    if isinstance(left, int) and 0 < left < CERTIFICATE_DAYS:
+        warnings.append(f"The certificate of function URLs, buckets and sites ends in {days_text(left)}.")
 
     rows = []
     for name, (title, what) in {"": ("All of FF", "every check up in the same minute"), **CHECKS}.items():
