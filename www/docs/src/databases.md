@@ -8,7 +8,7 @@ FF gives your account PostgreSQL databases, **as Amazon RDS** gives instances. Y
 | A database | A database and its user, who owns it | An instance, and its databases |
 | Connection | TLS only: `postgresql://…?sslmode=require` | TLS if you choose |
 | Password | Random, shown once; FF keeps no copy | Yours, or Secrets Manager's |
-| Limits on the beta | One database, 1,024 MB, 10 sessions at once | The instance's |
+| Limits on the Starter plan | One database, 1,024 MB, 10 sessions at once | The instance's |
 | Billing | Storage per GB-month, at RDS's price, 1 GB-month free each month | Storage, and the instance's hours |
 
 ## Make one
@@ -55,7 +55,7 @@ Make the pool or the connection outside the handler when you can, as on Lambda: 
 A function always reaches its account's databases, whatever the account's internet access.
 
 > [!NOTE]
-> **On the beta server**, a database answers your functions only: `psql` from your own machine can't reach it. To look at your data, call a function that reads it.
+> **Today**, a database answers your functions only: `psql` from your own machine can't reach it. To look at your data, call a function that reads it.
 
 ## Its life
 

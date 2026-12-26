@@ -12,7 +12,7 @@ When you outgrow FF, `ff export` packs your account for AWS. Your code doesn't c
 | Try FF with no account, on your own machine | [Run an app on your laptop](local.md) |
 | Build something real, step by step | [Tutorial: a REST API with a database](tutorial-rest-api.md) |
 | Start from a working app | [Templates](templates.md) |
-| Know what the beta can't do yet | [The beta: limits and what's missing](beta.md) |
+| Know what FF can't do yet | [Limits, and what FF doesn't do yet](limits.md) |
 
 ## What FF gives you
 
@@ -45,4 +45,4 @@ When you outgrow FF, `ff export` packs your account for AWS. Your code doesn't c
 | FF's status, checked every minute | <https://status.dev.ffunc.cloud> |
 | The website | <https://www.ffunc.cloud> |
 
-FF is in beta, on one server. Read [the beta's limits](beta.md) before you put anything on it that matters to you, and write to <hello@ffunc.cloud> when something breaks or reads wrong.
+FF runs on one server. Read [its limits, and what it doesn't do yet](limits.md), before you put anything on it that matters to you, and write to <hello@ffunc.cloud> when something breaks or reads wrong.

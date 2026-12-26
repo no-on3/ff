@@ -13,7 +13,7 @@ ff logs hello --since 15m --grep refused # a window, and only the lines with a p
 ff logs hello --request-id <id>          # one call's lines
 ```
 
-Each line shows its time and the instance that wrote it. On the beta, logs are kept 14 days.
+Each line shows its time and the instance that wrote it. On the Starter plan, logs are kept 14 days.
 
 ## Calls
 
@@ -21,7 +21,7 @@ Each line shows its time and the instance that wrote it. On the beta, logs are k
 ff history hello
 ```
 
-Each call, newest first: its time, its request ID, its trace, its status, how long it took, and how it came (a direct call, its address, a schedule, a queue, a bucket). A failed call shows the first line of its error. Calls are kept 30 days on the beta.
+Each call, newest first: its time, its request ID, its trace, its status, how long it took, and how it came (a direct call, its address, a schedule, a queue, a bucket). A failed call shows the first line of its error. Calls are kept 30 days on the Starter plan.
 
 ## Metrics
 

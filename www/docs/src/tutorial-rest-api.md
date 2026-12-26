@@ -68,11 +68,8 @@ ff invoke notes-api --http GET /items
 
 ```bash
 ff url show notes-api                            # https://<id>.fn.dev.ffunc.cloud/
-curl -k https://<id>.fn.dev.ffunc.cloud/items
+curl https://<id>.fn.dev.ffunc.cloud/items
 ```
-
-> [!NOTE]
-> **On the beta server**, curl needs `-k` for a function's address, and a browser warns first: [the beta's limits](beta.md#certificates) says why.
 
 ## 5. See what happened
 

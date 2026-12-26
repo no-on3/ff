@@ -3,14 +3,14 @@
 FF sends your app's e-mail (receipts, confirmations, password resets) **as Amazon SES** does: SES v2's API, which the AWS SDKs and CLI call as they are. Your domains are proved by DNS records, and each message is signed with the domain's DKIM key.
 
 > [!WARNING]
-> **On the beta server, no e-mail leaves FF.** Every message is accepted, checked, counted and listed as on a production server, then kept instead of sent. You can build and test the whole flow; your recipients get nothing. That includes the link that proves a single address, so prove a domain instead, by its DNS records. See [the beta's limits](beta.md).
+> **Today, no e-mail leaves FF.** Every message is accepted, checked, counted and listed, then kept instead of sent. You can build and test the whole flow; your recipients get nothing. That includes the link that proves a single address, so prove a domain instead, by its DNS records. See [what FF doesn't do yet](limits.md).
 
 | | FF | Amazon SES |
 |---|---|---|
 | API | SES v2's: identities, `SendEmail` (simple or raw), `GetAccount`, the suppression list. The rest answers `NotImplemented` | All of SES v2's, and SMTP |
 | Senders | Your domains, proved by the DKIM key FF makes them; or addresses, proved by a link | The same |
 | The sandbox | A new account sends only to addresses and domains it proved, until FF lets it out | The same, lifted by AWS on request |
-| Limits on the beta | 2 domains, 200 recipients a day, 1 a second; 50 recipients and 10 MB a message | The account's quotas |
+| Limits on the Starter plan | 2 domains, 200 recipients a day, 1 a second; 50 recipients and 10 MB a message | The account's quotas |
 | Bounces | A hard bounce or a complaint puts the address on the account's suppression list | The same |
 | Billing | As SES: per 1,000 recipients and per GB of attachments, in dinars; no free tier | The same, in dollars |
 

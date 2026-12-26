@@ -3,7 +3,7 @@
 You pay what AWS charges for the same thing, converted to dinars, and measured in AWS's own units. There is no card: you buy credit in advance, by bank transfer.
 
 > [!NOTE]
-> **During the beta, FF debits nothing.** Your usage is measured, priced and shown as it will be billed, so you can see what your app would cost, and your balance doesn't move.
+> **FF debits nothing today.** We e-mail every account 30 days before that changes. Your usage is measured, priced and shown as it will be billed, so you can see what your app would cost, and your balance doesn't move.
 
 ## How a price is made
 
@@ -50,7 +50,7 @@ The Usage page shows the same month in three lines: usage before the free tier, 
 
 - **Storage** is measured every hour: the size of all the bucket's files. A GB-month is 1 GB kept for a whole month: the hourly sizes are added up and divided by the month's hours, 720 in a month of 30 days. 100 MB kept for 10 days of such a month is 0.0977 GB × 240 ÷ 720 = 0.033 GB-months. A GB is 1,073,741,824 bytes, as AWS counts it.
 - **A site** counts each request to its address as one read, whatever the answer. A browser asks for the page and for each file the page uses: a page with a stylesheet, a script and five pictures is 8 reads. The 20,000 free reads are about 2,500 such visits a month.
-- **The free tier** is the account's: all its buckets and sites share it. On the beta, buckets hold 5 GB together, so the free tier covers their storage.
+- **The free tier** is the account's: all its buckets and sites share it. On the Starter plan, buckets hold 5 GB together, so the free tier covers their storage.
 
 **An example.** A site of 20 MB, kept all month, is 0.0195 GB-months. It is visited 10,000 times in the month, 8 reads a visit, and deployed twice, with 100 uploads and lists in all.
 
@@ -83,7 +83,7 @@ For example, 3,000,000 requests in a month: 1,000,000 free, and 2,000,000 × 1.2
 - **Storage** is the database's size as PostgreSQL reports it, measured every hour, in GB-months as for buckets.
 - **The server's hours aren't billed,** where RDS also bills its instance by the hour.
 
-On the beta, a database holds 1,024 MB at most, so the free GB-month covers it. Past the beta, a database of 2 GB all month is 2 GB-months, 1 of them free, and 1 × 0.34592 TND = 0.346 TND.
+On the Starter plan, a database holds 1,024 MB at most, so the free GB-month covers it. On a plan with more, a database of 2 GB all month is 2 GB-months, 1 of them free, and 1 × 0.34592 TND = 0.346 TND.
 
 ## Caches
 
@@ -91,7 +91,7 @@ On the beta, a database holds 1,024 MB at most, so the free GB-month covers it. 
 |---|---|---|---|
 | Memory | US$0.0256 per GB-hour | 0.0770048 TND per GB-hour | None |
 
-A cache is billed for the memory it was made with, whatever its keys use, for each hour it exists. For example, the beta's cache of 64 MB, for a month of 30 days: 0.0625 GB × 720 hours = 45 GB-hours, and 45 × 0.0770048 TND = 3.465 TND. Delete the caches you only tried.
+A cache is billed for the memory it was made with, whatever its keys use, for each hour it exists. For example, the Starter plan's cache of 64 MB, for a month of 30 days: 0.0625 GB × 720 hours = 45 GB-hours, and 45 × 0.0770048 TND = 3.465 TND. Delete the caches you only tried.
 
 ## E-mail
 
@@ -106,7 +106,7 @@ Each recipient of each message counts. Attachments count once for each recipient
 
 1. **FF counts as things happen:** each call when it ends, each request to a bucket, a site or a queue, and each message sent. It measures each bucket's, database's and cache's size every hour.
 2. **Each hour, FF prices the month so far,** about half an hour after the hour ends, once its last calls have finished: each quantity times its price, the free tier taken from the month's first units, and the volume tiers applied. The total is rounded once, to the millime.
-3. **The hour's charge** is that total less what the month's earlier hours were charged, so rounding never adds up hour after hour. During the beta it is recorded and not debited.
+3. **The hour's charge** is that total less what the month's earlier hours were charged, so rounding never adds up hour after hour. Today it is recorded and not debited.
 4. **Months follow the calendar in UTC:** the free tier starts again on the 1st at 00:00 UTC.
 
 ## See what you use

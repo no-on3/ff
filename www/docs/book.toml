@@ -18,3 +18,7 @@ site-url = "/"
 
 [output.html.print]
 enable = false
+
+# Pages that moved: their old address sends a reader to the new one.
+[output.html.redirect]
+"/beta.html" = "limits.html"

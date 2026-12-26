@@ -32,6 +32,6 @@
 - [Moving to AWS](moving-to-aws.md)
 - [Prices and credit](billing.md)
 
-# The beta
+# Limits
 
-- [Limits and what's missing](beta.md)
+- [Limits, and what FF doesn't do yet](limits.md)

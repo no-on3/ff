@@ -6,7 +6,7 @@ FF gives your account Valkey caches, **as Amazon ElastiCache** does: a Valkey se
 |---|---|---|
 | Engine | Valkey 9.1, one process for each cache | Valkey or Redis OSS |
 | Address | `rediss://default:<password>@<host>:<port>`, shown once; FF keeps no copy | The cluster's, inside its VPC |
-| Memory on the beta | One cache of 64 MB. Past it, the keys used least recently go | The node type's |
+| Memory on the Starter plan | One cache of 64 MB. Past it, the keys used least recently go | The node type's |
 | On disk | Nothing: a cache that restarts comes back empty | Snapshots, if you choose |
 | Commands | All, but those that would change the server (`CONFIG`, `DEBUG`, `MODULE`, `ACL`, `SAVE`, `SHUTDOWN`…) | Nearly the same |
 | Billing | As an ElastiCache node: its memory per GB-hour, in dinars; no free tier | The node, by the hour |
@@ -51,7 +51,7 @@ def lambda_handler(event, context):
 A function always reaches its account's caches, whatever the account's internet access.
 
 > [!NOTE]
-> **On the beta server**, a cache answers your functions only, not your own machine.
+> **Today**, a cache answers your functions only, not your own machine.
 
 ## Its life
 

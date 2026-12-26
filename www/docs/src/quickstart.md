@@ -84,11 +84,8 @@ export async function handler(event: { rawPath: string; queryStringParameters?: 
 
 ```bash
 ff deploy function.ts
-curl -k "https://<id>.fn.dev.ffunc.cloud/?name=Ada"
+curl "https://<id>.fn.dev.ffunc.cloud/?name=Ada"
 ```
-
-> [!NOTE]
-> **On the beta server**, a function's address answers with a certificate that browsers and curl don't know: curl needs `-k`, and a browser warns before it shows the page. `ff invoke --http` needs neither. [The beta's limits](beta.md) says more.
 
 ## 7. Clean up
 

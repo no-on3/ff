@@ -34,7 +34,7 @@ aws s3 ls
 aws sqs list-queues
 ```
 
-An account has 10 keys at most on the beta. `ff keys list` shows them, never their secrets; `ff keys revoke` refuses one at once.
+An account has 10 keys at most on the Starter plan. `ff keys list` shows them, never their secrets; `ff keys revoke` refuses one at once.
 
 ## A profile, to keep AWS and FF apart
 

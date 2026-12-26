@@ -15,7 +15,7 @@ What waits is kept in FF's database until it is done, whatever stops in between.
 | Delivery | At least once: a message received is hidden for its visibility timeout, and comes back if it wasn't deleted | The same |
 | Dead-letter queue | A message received more than `maxReceiveCount` times moves there | The same |
 | A function reading a queue | As Lambda's event source mappings: batches, a batching window, failures reported message by message | The same |
-| Limits on the beta | 10 queues, 100 MB waiting in all, 100 requests a second, 1 MB a message | No storage limit |
+| Limits on the Starter plan | 10 queues, 100 MB waiting in all, 100 requests a second, 1 MB a message | No storage limit |
 | Billing | As SQS: per million requests, the first million free each month. Each try of a call is billed as a call | The same |
 
 ## Call a function without waiting

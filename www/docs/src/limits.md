@@ -1,53 +1,30 @@
-# The beta: limits and what's missing
+# Limits, and what FF doesn't do yet
 
-FF is in beta. It runs on **one server, meant for tests**. Everything in these pages works there unless this page says otherwise. Read it before you rely on anything.
+FF runs on **one server**, which is not in Tunisia. Everything in these pages works there unless this page says otherwise. Read it before you rely on anything.
 
 ## Don't put on it
 
 - **Personal data of real people**, or anything a law or a contract of yours protects.
-- **Anything you can't lose.** The beta server has no backups, and its data may be reset before FF opens for good.
+- **Anything you can't lose.** There are no backups today, and the data may be reset.
 - **Anything that must stay up.** The server updates itself at night, between 01:00 and 05:00 in Tunis, and a function may be unreachable for a moment then. <https://status.dev.ffunc.cloud> shows what is up.
 
-The beta server is not in Tunisia.
+## What FF doesn't do yet
 
-## What differs on the beta server
-
-| | On the beta server | When FF opens |
+| | Today | Planned |
 |---|---|---|
-| Certificates of functions' addresses, sites and buckets' own hosts | From the server's own authority, which browsers and curl don't know | Public ones, trusted everywhere |
 | E-mail your app sends | Accepted, counted and listed, never delivered | Delivered |
 | Databases and caches | Reached by your functions alone | Reached from your machine too, over TLS |
-| A function calling the internet | Off for a new account | The same: on at your request |
-| Billing | Measured and shown, nothing debited | Debited from your credit |
+| Billing | Measured and shown, nothing debited. We e-mail every account 30 days before that changes | Debited from your credit |
+| Paying | Credit bought by bank transfer: see [Prices and credit](billing.md) | With your Tunisian bank card too |
 | Backups | None | Databases restored to a point in time within 7 days |
-
-### Certificates
-
-The fixed addresses (the API, the console, `lambda`, `s3`, `sqs`, `email`) have public certificates, so `ff`, the console and AWS's tools work as anywhere. The addresses made for you don't:
-
-- a function's address, `https://<id>.fn.dev.ffunc.cloud`;
-- a site's address, `https://<bucket>.site.dev.ffunc.cloud`;
-- a bucket's own host, `https://<bucket>.s3.dev.ffunc.cloud`.
-
-A domain of your own is different: a site or a function's address put at one ([Sites](sites.md#your-own-domain), [Functions](functions.md)) answers there with a public certificate, as it will when FF opens.
-
-What that means in practice:
-
-| You want to | Do this |
-|---|---|
-| Call a function's address from a terminal | `ff invoke <name> --http GET /path`, or `curl -k` |
-| Open a site or an address in a browser | Accept the browser's warning, or put it at a domain of yours |
-| Have a page call a function from the browser | Open the function's address once in that browser and accept its warning first, or the page's calls fail; or put the function's address at a domain of yours |
-| Use a bucket with the AWS CLI | Nothing: it goes through `s3.dev.ffunc.cloud` |
-| Receive a webhook from another service (a payment provider, GitHub) | Put the function's address at a domain of yours, whose certificate the sender trusts. Or try it with `ff local` |
 
 ### Calling the internet from a function
 
 A new account's functions reach FF's own services (your buckets, queues, mail, databases and caches) and nothing else. A call to an outside API fails to connect. `ff account` says whether your account's internet access is on; to have it turned on, write to <hello@ffunc.cloud> with what you'd like to call.
 
-## The beta plan's limits
+## The Starter plan's limits
 
-Every account is on the beta plan. `ff account` shows these, and a request past one is refused with the limit in its message.
+Every account starts on the Starter plan. `ff account` shows these, and a request past one is refused with the limit in its message.
 
 | | Limit |
 |---|---|
@@ -81,7 +58,6 @@ FF has the part of AWS a small backend needs, and says no to the rest by name in
 - **S3:** no object versions. One copy of your files, in one place.
 - **SQS:** standard queues only, no FIFO.
 - **SES:** the API only, no SMTP.
-- **Payment by card.** Credit is bought by bank transfer: see [Prices and credit](billing.md).
 
 ## Tell us what breaks
 
