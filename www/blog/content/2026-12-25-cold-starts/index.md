@@ -1,6 +1,10 @@
 +++
 title = "How we made FF's cold starts faster"
 description = "A function with no instance running took about 9 seconds to answer on FF, and takes about 2 now. How we measured a cold start, what we changed, and what we tried and dropped."
+
+[extra]
+share_image = "share.png"
+share_image_alt = "Two bars: the median cold start on FF's server was 8.9 seconds before the work and is 1.9 seconds after it, for a TypeScript function with 128 MB."
 +++
 
 FF is a serverless platform that works like AWS Lambda. You deploy a function, which is a small program in Node.js or Python, and FF runs it each time a call arrives: a web request, a message from a queue, a schedule. It uses Lambda's handler and Lambda's events, so a function written for one can run on the other.

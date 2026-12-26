@@ -1,0 +1,57 @@
+<!doctype html>
+<!-- The cold start post's share image, content/2026-12-25-cold-starts/share.png, drawn at 1200×630 by headless Chrome:
+     www/README.md says how. It borrows the website's style, as the website's own share image does (www/og.html). The two
+     figures are the server's medians for the TypeScript function, from the post's section "Before and after". -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="../../site/assets/site.css" />
+    <style>
+      body { width: 1200px; height: 630px; overflow: hidden; }
+      .og { position: relative; height: 630px; padding: 72px 80px; }
+      .og::before { content: ""; position: absolute; top: -120px; right: -60px; width: 720px; height: 720px; border-radius: 50%;
+        background: radial-gradient(closest-side, rgba(196, 214, 242, 0.6), rgba(238, 244, 251, 0.3) 60%, rgba(246, 246, 248, 0)); }
+      .og .brand { position: relative; font-size: 26px; gap: 14px; }
+      .og .mark { width: 44px; height: 44px; border-radius: 9px; font-size: 22px; }
+      .og .where { margin-left: 2px; color: var(--label); font-weight: 500; }
+      .og h1 { position: relative; max-width: 600px; margin-top: 96px; font-size: 68px; line-height: 1.04; }
+      .og p { position: relative; max-width: 560px; margin-top: 28px; color: var(--muted); font-size: 26px; line-height: 1.4; }
+
+      /* The figure: two bars from one left edge, each named and valued in text, so nothing is told by color alone. */
+      .fig { position: absolute; top: 132px; right: 80px; width: 380px; }
+      .fig .what { color: var(--muted); font-size: 22px; line-height: 1.3; }
+      .fig .row { margin-top: 30px; }
+      .fig .row + .row { margin-top: 34px; }
+      .fig .name { color: var(--muted); font-size: 22px; font-weight: 500; }
+      .fig .value { margin-top: 2px; color: var(--ink); font-size: 68px; font-weight: 600; line-height: 1; letter-spacing: -0.02em;
+        font-variant-numeric: tabular-nums; }
+      .fig .value small { margin-left: 6px; font-size: 34px; font-weight: 500; letter-spacing: 0; }
+      .fig .bar { height: 26px; margin-top: 14px; border-radius: 0 4px 4px 0; }
+      .fig .before .bar { width: 380px; background: #8f929c; }
+      /* 1,932 ms against 8,891 ms. */
+      .fig .after .bar { width: 83px; background: var(--blue-500); }
+      .fig .of { margin-top: 30px; color: var(--label); font-size: 19px; }
+    </style>
+  </head>
+  <body>
+    <div class="og">
+      <span class="brand"><span class="mark">ff</span> FF <span class="where">Blog</span></span>
+      <h1>How we made FF's cold starts faster</h1>
+      <p>How we measured a cold start, what we changed, and what we tried and dropped.</p>
+      <div class="fig">
+        <div class="what">Median cold start on our server</div>
+        <div class="row before">
+          <div class="name">Before</div>
+          <div class="value">8.9<small>s</small></div>
+          <div class="bar"></div>
+        </div>
+        <div class="row after">
+          <div class="name">After</div>
+          <div class="value">1.9<small>s</small></div>
+          <div class="bar"></div>
+        </div>
+        <div class="of">A TypeScript function with 128 MB</div>
+      </div>
+    </div>
+  </body>
+</html>

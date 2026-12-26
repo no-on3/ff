@@ -65,6 +65,7 @@ It uploads the files whose content changed, pages last, and deletes those the fo
 | `blog/content/<date>-<name>.md` | A post; `<date>-<name>/index.md` when it has drawings or images, which sit beside it |
 | `blog/templates/` | The pages: `base.html` (the bar and the footer), `index.html` (the list), `page.html` (a post), `anchor-link.html` (a heading's `#`), `components.html` (what a post's text can call: a drawing with its caption) |
 | `blog/static/blog.css` | Its style, over the website's `site/assets/site.css` |
+| `blog/share/<date>-<name>.html` | The page a post's share image is drawn from, in the website's style |
 
 ### Writing a post
 
@@ -75,6 +76,9 @@ title = "Cold starts"
 description = "One line: the list of posts shows it, and so do a link's preview and the search engines."
 # authors = ["Someone"]       # the FF team without it
 # draft = true                # left out of the build until it is removed
+# [extra]                     # the post's own picture in a link's preview, a file beside the post
+# share_image = "share.png"
+# share_image_alt = "What the picture shows, in a sentence."
 ```
 
 between two lines of `+++`. The build stops on a post without its date or its description. Then Markdown: `##` and `###` for its parts (the title is the page's only `#`), fenced code with its language, which Zola colors, a link to another post by its file, `[the post](@/2027-01-05-cold-starts.md)`, which the build checks, and images beside the post when it becomes a folder (`blog/content/<date>-<name>/index.md` and its files).
@@ -88,6 +92,16 @@ A drawing is an SVG file beside the post and one line in its text:
 ```
 
 `blog/templates/components.html` draws the file into the page itself, where it takes the page's fonts, with its caption under it. The file needs a `<title>`, which a screen reader reads, its `width` and `height`, the size it has on a wide screen (a narrower one shrinks it, so a drawing full of text gets a small canvas and its letters stay readable on a phone), class names of its own, since its style reaches the whole page, and no empty line: Markdown would end the drawing there, so the build stops on one. A drawing that moves is animated by its own CSS, with no script. It rests on a picture that reads without the animation, which a reader who asked their system for less motion gets, and `animated={true}` in its line gives it a box that pauses it.
+
+A link to a post shows the website's share image, unless the post has one of its own. That is a PNG beside the post, 1200 by 630, which the front matter's `[extra]` table names as `share_image`, with `share_image_alt`, a sentence that says what the picture shows. The build stops on a picture of another size, on a missing file and on a missing sentence. The picture is drawn as the website's is, from a page in `blog/share/` that borrows the website's style:
+
+```bash
+google-chrome --headless=new --hide-scrollbars --force-device-scale-factor=1 --window-size=1200,630 \
+  --screenshot="$PWD/www/blog/content/2026-12-25-cold-starts/share.png" \
+  "file://$PWD/www/blog/share/2026-12-25-cold-starts.html"
+```
+
+A site that has shown a link before keeps the picture it read then, for some days. LinkedIn's Post Inspector and Facebook's Sharing Debugger read the page again when asked.
 
 ### Building it
 

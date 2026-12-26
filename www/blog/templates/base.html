@@ -5,7 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     {%- block meta %}{% endblock %}
     <meta property="og:site_name" content="FF" />
+    {#- The picture a link shows: the website's, unless a post names one of its own (page.html). #}
+    {%- block share_image %}
     <meta property="og:image" content="https://www.ffunc.cloud/assets/og.png" />
+    {%- endblock %}
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="theme-color" content="#f6f6f8" />
     <link rel="alternate" type="application/atom+xml" title="{{ config.title }}" href="{{ get_url(path='atom.xml') }}" />
