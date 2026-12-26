@@ -344,9 +344,9 @@ e2e_migrate "${be_env[@]}"
 # The backend's own startup check, below, then proves that none is left pending.
 check "the migrations run from the build" true \
   "$(grep -q 'executed successfully' "$work/migrations.log" && echo true || echo false)"
-# The suite's account makes more changes in a minute than the beta plan's 60, its sections one after another: the rate
+# The suite's account makes more changes in a minute than the default plan's 60, its sections one after another: the rate
 # limit is checked on a plan of its own, the small one's five.
-sql "UPDATE plans SET limits = limits || '{\"writesPerMinute\": 10000}' WHERE id = 'beta'"
+sql "UPDATE plans SET limits = limits || '{\"writesPerMinute\": 10000}' WHERE id = '$default_plan'"
 # Alarms evaluated every 5 s, each minute as soon as it is over, and notifications sent every second, to this machine too.
 alarm_env=(FF_ALARM_INTERVAL_SECONDS=5 FF_ALARM_SETTLE_SECONDS=0 FF_NOTIFY_INTERVAL_SECONDS=1 FF_WEBHOOK_ALLOW_PRIVATE=true
   FF_KEY_RENEWAL_INTERVAL_SECONDS=5)
@@ -393,10 +393,10 @@ check "scaling limits can be changed" "200 0 2 true" \
 http PUT "/functions/$id/scaling-config" '{"minInstances": 3}' >/dev/null
 check "minInstances above maxInstances is refused" 400 "$(status)"
 http PUT "/functions/$id/scaling-config" '{"maxInstances": 11}' >/dev/null
-check "maxInstances above the plan's limit is refused, naming it" "400 maxInstances must be at most 10 on the Beta plan" \
+check "maxInstances above the plan's limit is refused, naming it" "400 maxInstances must be at most 10 on the $default_plan_name plan" \
   "$(status) $(jq -r '.message | join("; ")' "$work/body")"
 # Its CPU limits room for each pod to start at a whole CPU, beside the plan's CPU, as the backend's pods start so.
-check "the namespace's quota is the beta plan's, its CPU limits the plan's CPU and a CPU for each pod" "20 8 28 8Gi" \
+check "the namespace's quota is the default plan's, its CPU limits the plan's CPU and a CPU for each pod" "20 8 28 8Gi" \
   "$(kubectl -n "$tenant_ns" get resourcequota ff-tenant-quota -o jsonpath='{.spec.hard.pods} {.spec.hard.requests\.cpu} {.spec.hard.limits\.cpu} {.spec.hard.limits\.memory}')"
 
 invoked="$(http POST "/functions/$id/invoke" '{"input":{"name":"e2e"}}')"
@@ -457,7 +457,7 @@ ver="$(random_account)"
 ver_ns="$(tenant_namespace "$ver")"
 e2e_namespaces+=("$ver_ns")
 as_ver GET /functions >/dev/null
-sql "INSERT INTO plans (id, name, limits) SELECT 'e2e-versions', 'E2E versions', limits FROM plans WHERE id = 'beta'"
+sql "INSERT INTO plans (id, name, limits) SELECT 'e2e-versions', 'E2E versions', limits FROM plans WHERE id = '$default_plan'"
 sql "UPDATE accounts SET plan_id = 'e2e-versions' WHERE id = '$ver'"
 sleeper='export async function handler(event: { sleepMs?: number }) {
   if (event.sleepMs) await new Promise((resolve) => setTimeout(resolve, event.sleepMs));
@@ -513,7 +513,7 @@ section "the cold start benchmark through the API: a function left idle, then ca
 cold_account="$(random_account)"
 e2e_namespaces+=("$(tenant_namespace "$cold_account")")
 curl -sS -o /dev/null -H "X-FF-Dev-Account: $cold_account" "$api/functions"
-sql "INSERT INTO plans (id, name, limits) SELECT 'e2e-cold-start', 'E2E cold start', limits || '{\"idleSeconds\": 1}' FROM plans WHERE id = 'beta'"
+sql "INSERT INTO plans (id, name, limits) SELECT 'e2e-cold-start', 'E2E cold start', limits || '{\"idleSeconds\": 1}' FROM plans WHERE id = '$default_plan'"
 sql "UPDATE accounts SET plan_id = 'e2e-cold-start' WHERE id = '$cold_account'"
 check "an account of its own, on a plan whose idle window is a second" 1 \
   "$(q "SELECT limits->>'idleSeconds' FROM plans p JOIN accounts a ON a.plan_id = p.id WHERE a.id = '$cold_account'")"
@@ -1774,7 +1774,7 @@ shown="$(http GET "/databases/$db_id")"
 check "GET shows its size, its sessions and the plan's limits, never its password" "200 true 10 1024 false false" \
   "$(status) $(jq -r '"\(.sizeBytes > 1000000) \(.connectionLimit) \(.storageLimitMb) \(has("password")) \(has("connectionString"))"' <<<"$shown")"
 http POST /databases '{"name": "e2e-second"}' >/dev/null
-check "a second database, past the beta plan's one, is refused" "400 The Beta plan allows 1 database, and the account has 1: delete one first" "$(status) $(jq -r .message "$work/body")"
+check "a second database, past the default plan's one, is refused" "400 The $default_plan_name plan allows 1 database, and the account has 1: delete one first" "$(status) $(jq -r .message "$work/body")"
 http POST /databases '{"name": "Not_A_Name"}' >/dev/null
 check "a name RDS wouldn't take is refused, saying what a name is" "400 name must be 1 to 63 lower-case letters, digits and hyphens, a letter first, no two hyphens in a row and none last, as AWS RDS names its databases" \
   "$(status) $(jq -r '.message | if type == "array" then join("; ") else . end' "$work/body")"
@@ -1825,7 +1825,7 @@ shown="$(http GET /caches/e2e-sessions)"
 check "GET shows the memory its keys use and its connections, never its password" "200 true true false false" \
   "$(status) $(jq -r '"\(.bytesUsedForCache > 0) \(.currConnections | type == "number") \(has("password")) \(has("url"))"' <<<"$shown")"
 http POST /caches '{"name": "e2e-second"}' >/dev/null
-check "a second cache, past the beta plan's one, is refused" "400 The Beta plan allows 1 cache, and the account has 1: delete one first" "$(status) $(jq -r .message "$work/body")"
+check "a second cache, past the default plan's one, is refused" "400 The $default_plan_name plan allows 1 cache, and the account has 1: delete one first" "$(status) $(jq -r .message "$work/body")"
 http POST /caches '{"name": "Not_A_Name"}' >/dev/null
 check "a name ElastiCache wouldn't take is refused, saying what a name is" "400 name must be 1 to 40 lower-case letters, digits and hyphens, a letter first, no two hyphens in a row and none last, as AWS ElastiCache names its clusters" \
   "$(status) $(jq -r '.message | if type == "array" then join("; ") else . end' "$work/body")"
@@ -1966,7 +1966,7 @@ check "a name AWS wouldn't take, or that has a dot, is refused, saying why" "400
   "$(status) $(jq -r '.message | join("; ")' "$work/body" | grep 'is not a bucket name: 3 to 63 lower-case letters' >/dev/null && echo true || echo false)"
 for n in 2 3 4 5; do http POST /buckets "{\"name\": \"e2e-more-$n\"}" >/dev/null; done
 http POST /buckets '{"name": "e2e-sixth"}' >/dev/null
-check "past the beta plan's five buckets, refused" "400 The Beta plan allows 5 buckets, and the account has 5: delete one first" "$(status) $(jq -r .message "$work/body")"
+check "past the default plan's five buckets, refused" "400 The $default_plan_name plan allows 5 buckets, and the account has 5: delete one first" "$(status) $(jq -r .message "$work/body")"
 for n in 2 3 4 5; do http DELETE "/buckets/e2e-more-$n" >/dev/null; done
 check "an empty bucket deleted, 204, then 404; the list the account's own" "204 404 e2e-photos" \
   "$(status) $(http GET /buckets/e2e-more-5 >/dev/null; status) $(http GET /buckets | jq -r 'map(.name) | join(",")')"
@@ -1987,7 +1987,7 @@ check "a name once among the account's working keys; functions with a level, and
 extra_keys=("$(jq -r .id <<<"$invoker")")
 for _ in 4 5 6 7 8 9 10; do extra_keys+=("$(http POST /storage-keys '{}' | jq -r .id)"); done
 http POST /storage-keys '{}' >/dev/null
-check "as many keys as the beta plan allows, ten; listed without their secrets" "400 The Beta plan allows 10 access keys, and the account has 10: revoke one first 10 false" \
+check "as many keys as the default plan allows, ten; listed without their secrets" "400 The $default_plan_name plan allows 10 access keys, and the account has 10: revoke one first 10 false" \
   "$(status) $(jq -r .message "$work/body") $(http GET /storage-keys | jq -r 'length, (map(has("secretAccessKey")) | any)' | xargs)"
 for extra_key in "${extra_keys[@]}"; do http DELETE "/storage-keys/$extra_key" >/dev/null; done
 check "the secret is sealed in FF's database, never in clear" "0" \
@@ -2000,7 +2000,7 @@ as_other_s3() { AWS_KEY="$(jq -r .id <<<"$other_key")" AWS_SECRET="$(jq -r .secr
 head -c 600000 /dev/urandom >"$work/part.bin"
 as_other_s3 aws_ff s3 cp "$work/part.bin" s3://e2e-theirs/one.bin --only-show-errors
 as_other_s3 aws_ff s3 cp "$work/part.bin" s3://e2e-theirs/two.bin --only-show-errors
-sql "INSERT INTO plans (id, name, limits) SELECT 'e2e-files', 'E2E files', limits || '{\"bucketStorageMb\": 1}' FROM plans WHERE id = 'beta'"
+sql "INSERT INTO plans (id, name, limits) SELECT 'e2e-files', 'E2E files', limits || '{\"bucketStorageMb\": 1}' FROM plans WHERE id = '$default_plan'"
 sql "UPDATE accounts SET plan_id = 'e2e-files' WHERE id = '$other'"
 storage_notice() { env_q "SELECT coalesce(bucket_storage_notice, 0) FROM accounts WHERE id = '$other'"; }
 as_other POST /buckets '{"name": "e2e-theirs-more"}' >/dev/null
@@ -2281,7 +2281,7 @@ section "customers' buckets: the full account's room, made in their section, mea
 for _ in $(seq 75); do [ "$(storage_notice)" != 100 ] && break; sleep 1; done
 check "the other account's buckets, room made in them, take its upload again within a minute" "0 accepted" \
   "$(storage_notice) $(as_other_s3 outcome aws_ff s3 cp "$work/part.bin" s3://e2e-theirs/three.bin)"
-sql "UPDATE accounts SET plan_id = 'beta' WHERE id = '$other'"
+sql "UPDATE accounts SET plan_id = '$default_plan' WHERE id = '$other'"
 }
 section_def buckets_room section_buckets_room buckets budget=5
 
@@ -2551,7 +2551,7 @@ http POST /email/messages '{"from": "news@shop.e2e-customer.tn", "to": ["bounce-
 again_id="$(jq -r .messageId "$work/body")"
 check "FF's API sends one too: to an address on the list, it is kept off, done at once, never handed on" "201 SENT SUPPRESSED 1" \
   "$(status) $(http GET /email/messages | jq -r --arg id "$again_id" '.messages[] | select(.messageId == $id) | "\(.status) \(.recipients[0].status)"') $(received_count)"
-sleep 1 # the Beta plan's rate: a message a second
+sleep 1 # the default plan's rate: a message a second
 raw="$(printf 'From: Shop <news@shop.e2e-customer.tn>\r\nTo: orders@e2e-customer.tn\r\nSubject: Raw\r\nMessage-ID: <raw-e2e@shop.e2e-customer.tn>\r\n\r\nHello from a raw message.\r\n' | base64 -w0)"
 aws_ses send-email --content "{\"Raw\": {\"Data\": \"$raw\"}}" >/dev/null
 for _ in $(seq 1 30); do [ "$(received_count)" -ge 2 ] && break; sleep 1; done
@@ -2691,7 +2691,7 @@ as_small() {
   http_at "$api" "$method" "$path" "$body" -H "X-FF-Dev-Account: $small" "$@"
 }
 as_small GET /functions >/dev/null
-sql "INSERT INTO plans (id, name, limits) SELECT 'e2e-small', 'E2E small', limits || '{\"functions\": 1, \"memoryMb\": 512, \"writesPerMinute\": 5, \"invokesPerSecond\": 2, \"quota\": {\"pods\": 5, \"cpu\": \"2\", \"memory\": \"2Gi\"}}' FROM plans WHERE id = 'beta'"
+sql "INSERT INTO plans (id, name, limits) SELECT 'e2e-small', 'E2E small', limits || '{\"functions\": 1, \"memoryMb\": 512, \"writesPerMinute\": 5, \"invokesPerSecond\": 2, \"quota\": {\"pods\": 5, \"cpu\": \"2\", \"memory\": \"2Gi\"}}' FROM plans WHERE id = '$default_plan'"
 sql "UPDATE accounts SET plan_id = 'e2e-small' WHERE id = '$small'"
 small_fn() { jq -n --arg code "$v1" --argjson memory "$2" '{name: $ARGS.positional[0], runtime: "nodejs", code: $code, memory: $memory, timeout: 5}' --args "$1"; }
 as_small POST /functions "$(small_fn e2e-big 1024)" >/dev/null # change 1

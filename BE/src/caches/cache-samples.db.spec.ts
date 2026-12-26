@@ -17,6 +17,7 @@ import { ScratchDatabase, createScratchDatabase } from '../database/scratch-data
 import { monthOf, monthPartitions } from '../usage/usage.service';
 import { CacheSamplesService } from './cache-samples.service';
 import { CacheServer, CacheUse } from './cache-server';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const A = '500000000031';
@@ -70,8 +71,8 @@ run("customers' caches measured every hour (L2, ADR 0013)", () => {
     await db.dataSource.runMigrations({ transaction: 'each' });
     await monthPartitions(db.dataSource, [monthOf(t0), monthOf(at(24 * 31))]);
     await db.dataSource.getRepository(Account).save([
-      { id: A, name: 'Cached', planId: 'beta', status: AccountStatus.ACTIVE },
-      { id: CLOSED, name: 'Closed', planId: 'beta', status: AccountStatus.CLOSED, dataDeletionDueAt: new Date(Date.now() + 30 * 86_400_000) },
+      { id: A, name: 'Cached', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
+      { id: CLOSED, name: 'Closed', planId: DEFAULT_PLAN, status: AccountStatus.CLOSED, dataDeletionDueAt: new Date(Date.now() + 30 * 86_400_000) },
     ]);
   });
 

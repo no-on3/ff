@@ -20,6 +20,7 @@ import { LedgerAccountType } from './ledger-account.entity';
 import { LedgerTransactionKind } from './ledger-transaction.entity';
 import { BalanceFloorException, IdempotencyKeyConflictException, LedgerService, Posted } from './ledger.service';
 import { FfAccountType, Posting, PostingEntry } from './posting';
+import { DEFAULT_PLAN } from '../../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const { REVENUE, VAT_PAYABLE, PROVIDER_CLEARING, PROMOTIONAL_CREDIT, STAMP_DUTY } = LedgerAccountType;
@@ -31,7 +32,7 @@ run('the ledger (L2, P-31)', () => {
   const query = <T = unknown>(sql: string, parameters?: unknown[]) => db.dataSource.query<T>(sql, parameters);
   async function account(): Promise<string> {
     const id = String(500000000000 + ++n);
-    await db.dataSource.getRepository(Account).save({ id, name: `Account ${n}`, planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id, name: `Account ${n}`, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     return id;
   }
   const wallet = (accountId: string, amountMinor: bigint): PostingEntry => ({ account: { wallet: accountId }, amountMinor });

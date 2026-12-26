@@ -28,7 +28,7 @@ import { Function, FunctionStatus, PackageType, Runtime } from '../functions/ent
 import { Mail } from '../mail/mail.service';
 import { capturingMail } from '../mail/capturing-mail';
 import { FunctionWorkload, Orchestrator, TenantLimits } from '../orchestrator/orchestrator.types';
-import { BETA_LIMITS } from '../plans/test-fixtures';
+import { DEFAULT_LIMITS } from '../plans/test-fixtures';
 import { Package } from '../packages/package.entity';
 import { PackagesService } from '../packages/packages.service';
 import { PlansService } from '../plans/plans.service';
@@ -38,6 +38,7 @@ import { AdminAccountsService, utcMinute } from './admin-accounts.service';
 import { AdminCreditsService } from './admin-credits.service';
 import { PlatformSetting } from './platform-setting.entity';
 import { PlatformSettingsService } from './platform-settings.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { BucketsService } from '../storage/buckets.service';
 import { ResourceTagsService } from '../tags/resource-tags.service';
 import { Bucket } from '../storage/bucket.entity';
@@ -94,7 +95,7 @@ run('accounts, for operators (L2, P-71)', () => {
   ): Promise<string> {
     const id = fields.id ?? String(300000000000 + ++n);
     const { createdAt, ...rest } = fields;
-    await db.dataSource.getRepository(Account).save({ id, name: `Account ${n}`, planId: 'beta', status: AccountStatus.PENDING, ...rest });
+    await db.dataSource.getRepository(Account).save({ id, name: `Account ${n}`, planId: DEFAULT_PLAN, status: AccountStatus.PENDING, ...rest });
     if (createdAt) await query('UPDATE accounts SET created_at = $2 WHERE id = $1', [id, createdAt]);
     for (const [member, role] of members) await db.dataSource.getRepository(Membership).save({ accountId: id, userId: member.id, role });
     return id;
@@ -128,7 +129,7 @@ run('accounts, for operators (L2, P-71)', () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
     const ds = db.dataSource;
-    await ds.getRepository(Plan).save({ id: 'large', name: 'Large', limits: { ...BETA_LIMITS, quota: { pods: 60, cpu: '24', memory: '24Gi' } } });
+    await ds.getRepository(Plan).save({ id: 'large', name: 'Large', limits: { ...DEFAULT_LIMITS, quota: { pods: 60, cpu: '24', memory: '24Gi' } } });
     const audit = new AuditService(ds.getRepository(AuditEntry));
     // As the request context would name the operator: the audit service takes the actor from it.
     const record = audit.record.bind(audit);
@@ -359,7 +360,7 @@ run('accounts, for operators (L2, P-71)', () => {
       await expect(service.detail(missing)).rejects.toThrow(new NotFoundException(message));
       await expect(service.auditLog(missing, { limit: 10 })).rejects.toThrow(new NotFoundException(message));
       await expect(service.setEgress(missing, true, 'x')).rejects.toThrow(new NotFoundException(message));
-      await expect(service.changePlan(missing, 'beta', 'x')).rejects.toThrow(new NotFoundException(message));
+      await expect(service.changePlan(missing, DEFAULT_PLAN, 'x')).rejects.toThrow(new NotFoundException(message));
     });
 
     it("suspend: working functions scaled to zero, the databases' users kept out; reactivate: warm instances back, the others left to their next call, the users let in", async () => {
@@ -485,7 +486,7 @@ run('accounts, for operators (L2, P-71)', () => {
     expect(page.account.planId).toBe('large');
     expect(applied).toEqual([{ accountId: id, tenant: { quota: { pods: 60, cpu: '24', memory: '24Gi' }, internetEgress: false } }]);
     expect((await entriesOf(id)).map((entry) => [entry.action, entry.actor, entry.details])).toEqual([
-      ['account.plan', 'operator:kc-op-1', { reason: 'Needs more room', changes: { planId: { from: 'beta', to: 'large' } } }],
+      ['account.plan', 'operator:kc-op-1', { reason: 'Needs more room', changes: { planId: { from: DEFAULT_PLAN, to: 'large' } } }],
     ]);
   });
 
@@ -500,8 +501,8 @@ run('accounts, for operators (L2, P-71)', () => {
       ['account.egress', { reason: 'No longer needed', changes: { internetEgress: { from: true, to: false } } }],
     ]);
     expect(applied).toEqual([
-      { accountId: id, tenant: { quota: BETA_LIMITS.quota, internetEgress: true } },
-      { accountId: id, tenant: { quota: BETA_LIMITS.quota, internetEgress: false } },
+      { accountId: id, tenant: { quota: DEFAULT_LIMITS.quota, internetEgress: true } },
+      { accountId: id, tenant: { quota: DEFAULT_LIMITS.quota, internetEgress: false } },
     ]);
   });
 
@@ -587,7 +588,7 @@ run('accounts, for operators (L2, P-71)', () => {
       { name: 'orders', messages: { available: 1, inFlight: 1, delayed: 1 }, sizeBytes: 400, deadLetterQueue: 'orders-dlq', createdAt: new Date('2026-10-20T10:00:00Z') },
       { name: 'orders-dlq', messages: { available: 0, inFlight: 0, delayed: 0 }, sizeBytes: 0, deadLetterQueue: null, createdAt: new Date('2026-10-21T10:00:00Z') },
     ]);
-    expect(page.queueStorage).toEqual({ bytes: 400, limitMb: BETA_LIMITS.queueStorageMb });
+    expect(page.queueStorage).toEqual({ bytes: 400, limitMb: DEFAULT_LIMITS.queueStorageMb });
   });
 
   it("shows the code its functions and their versions name on its page, each package once, against the plan's code storage", async () => {
@@ -606,7 +607,7 @@ run('accounts, for operators (L2, P-71)', () => {
       [api, id, 'b'.repeat(44)],
     );
 
-    expect((await service.detail(id)).codeStorage).toEqual({ bytes: 3_500, limitMb: BETA_LIMITS.codeStorageMb });
+    expect((await service.detail(id)).codeStorage).toEqual({ bytes: 3_500, limitMb: DEFAULT_LIMITS.codeStorageMb });
   });
 
   it("lists its access keys on its page, oldest first, as its owners see them: never a secret, a revoked key, a function's own nor a site deploy's", async () => {
@@ -643,7 +644,7 @@ run('accounts, for operators (L2, P-71)', () => {
     await service.setEgress(id, false, 'Retry');
 
     expect(await entriesOf(id)).toEqual([]);
-    expect(applied).toEqual([{ accountId: id, tenant: { quota: BETA_LIMITS.quota, internetEgress: false } }]);
+    expect(applied).toEqual([{ accountId: id, tenant: { quota: DEFAULT_LIMITS.quota, internetEgress: false } }]);
   });
 
   it("pages the account's whole log, operators named", async () => {
@@ -662,7 +663,7 @@ run('accounts, for operators (L2, P-71)', () => {
 
   it('lists the plans an account can move to, with their limits', async () => {
     expect((await plans.list()).map((plan) => [plan.id, plan.limits.quota.pods])).toEqual([
-      ['beta', BETA_LIMITS.quota.pods],
+      [DEFAULT_PLAN, DEFAULT_LIMITS.quota.pods],
       ['large', 60],
     ]);
   });

@@ -12,6 +12,7 @@ import { Principal } from '../auth/principal';
 import { ACTIVE_ACCOUNT, ROLES, SCOPE } from '../auth/route-rules';
 import { NotificationsController } from './notifications.controller';
 import { NotificationsService } from './notifications.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const ACCOUNT = '000000000001';
 
@@ -37,7 +38,7 @@ describe('the notification routes (L1)', () => {
     app = moduleRef.createNestApplication({ logger: false });
     // As the guard does: a login's user, or none in development mode.
     app.use((req: { principal?: Principal; user?: Partial<User>; headers: Record<string, string> }, _res: unknown, next: () => void) => {
-      req.principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: 'beta', role: 'owner' };
+      req.principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, role: 'owner' };
       if (req.headers['x-test-mode'] !== 'dev') req.user = { id: 'u-1', email: 'amira@ff.tn' };
       next();
     });

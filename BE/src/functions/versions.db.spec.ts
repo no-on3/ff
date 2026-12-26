@@ -36,6 +36,7 @@ import { EnvironmentStore } from './environment.store';
 import { FunctionsService } from './functions.service';
 import { noFunctionKeys, noPackages } from './test-fixtures';
 import { FunctionVersionsService } from './versions.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const ACCOUNT = '400000000021';
@@ -74,7 +75,7 @@ run("functions' versions and aliases (L2)", () => {
   beforeAll(async () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
-    for (const id of [ACCOUNT, OTHER]) await db.dataSource.getRepository(Account).save({ id, name: `Versions ${id}`, planId: 'beta', status: AccountStatus.ACTIVE });
+    for (const id of [ACCOUNT, OTHER]) await db.dataSource.getRepository(Account).save({ id, name: `Versions ${id}`, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     const keys = [{ id: 'test', key: randomBytes(32) }];
     const store = new EnvironmentStore(db.dataSource.getRepository(FunctionEnvironment), new EncryptionService({ getOrThrow: () => keys } as unknown as ConfigService));
     const audit = new AuditService(db.dataSource.getRepository(AuditEntry));

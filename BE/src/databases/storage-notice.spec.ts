@@ -7,6 +7,7 @@
  */
 import { DatabaseStatus } from './database.entity';
 import { BYTES_PER_MB, StorageFacts, storageMail, storageStep } from './storage-notice';
+import { DEFAULT_PLAN_NAME } from '../plans/test-fixtures';
 
 const MB = BYTES_PER_MB;
 const active = { status: DatabaseStatus.ACTIVE, storageNotice: null };
@@ -68,7 +69,7 @@ describe("the owners' e-mail on a database's storage (L1, ADR 0008)", () => {
     share: 80,
     sizeBytes: 8192n * MB / 10n + MB / 10n,
     storageMb: 1024,
-    planName: 'Beta',
+    planName: DEFAULT_PLAN_NAME,
     readOnly: false,
     consoleUrl: 'https://console.example.tn',
   };
@@ -79,7 +80,7 @@ describe("the owners' e-mail on a database's storage (L1, ADR 0008)", () => {
 
     expect(mail.subject).toBe('Your FF database "orders" is at 80% of its storage');
     expect(mail.text.split('\n')).toEqual([
-      'Your database "orders" in the account "Acme" (000000000001) holds 819.3 MB: 80% or more of the 1,024 MB the Beta plan gives each database.',
+      `Your database "orders" in the account "Acme" (000000000001) holds 819.3 MB: 80% or more of the 1,024 MB the ${DEFAULT_PLAN_NAME} plan gives each database.`,
       '',
       "Past 1,024 MB, its new sessions start read-only: an app reads, and its writes are refused (SQLSTATE 25006) until the database is back under. Its storage is billed by the GB-month, past the plan's too.",
       '',
@@ -91,14 +92,14 @@ describe("the owners' e-mail on a database's storage (L1, ADR 0008)", () => {
     const mail = storageMail(past, 'en');
 
     expect(mail.subject).toBe('Your FF database "orders" is past its storage: read-only');
-    expect(mail.text).toContain('holds 1,024.5 MB, past the 1,024 MB the Beta plan gives each database. Its new sessions start read-only, and the sessions under way were ended');
+    expect(mail.text).toContain(`holds 1,024.5 MB, past the 1,024 MB the ${DEFAULT_PLAN_NAME} plan gives each database. Its new sessions start read-only, and the sessions under way were ended`);
     expect(mail.text).toContain('SET default_transaction_read_only = off');
     expect(mail.text).toContain('at the next hourly measure, its sessions start read-write again');
   });
 
   it('says all of it at exactly 100%, not yet read-only', () => {
     expect(storageMail({ ...facts, share: 100, sizeBytes: 1024n * MB }, 'en').text.split('\n')[0]).toBe(
-      'Your database "orders" in the account "Acme" (000000000001) holds 1,024 MB: all of the 1,024 MB the Beta plan gives each database.',
+      `Your database "orders" in the account "Acme" (000000000001) holds 1,024 MB: all of the 1,024 MB the ${DEFAULT_PLAN_NAME} plan gives each database.`,
     );
   });
 
@@ -108,7 +109,7 @@ describe("the owners' e-mail on a database's storage (L1, ADR 0008)", () => {
 
     expect(mail.subject).toBe('Votre base de données FF « orders » atteint 80\u00a0% de son stockage');
     expect(mail.text.split('\n')[0]).toBe(
-      "Votre base de données « orders » du compte « Acme » (000000000001) occupe 819,3\u00a0Mo : 80\u00a0% ou plus des 1\u00a0024\u00a0Mo que l'offre Beta donne à chaque base.",
+      `Votre base de données « orders » du compte « Acme » (000000000001) occupe 819,3\u00a0Mo : 80\u00a0% ou plus des 1\u00a0024\u00a0Mo que l'offre ${DEFAULT_PLAN_NAME} donne à chaque base.`,
     );
     expect(readOnly.subject).toBe('Votre base de données FF « orders » dépasse son stockage : lecture seule');
     expect(readOnly.text).toContain('occupe 1\u00a0024,5\u00a0Mo, au-delà des 1\u00a0024\u00a0Mo');

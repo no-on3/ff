@@ -363,9 +363,9 @@ ff config set dev_account "$account_b" --profile b
 ff whoami --output json
 check "ff whoami: development mode, acting as account A" "0 $account_a" "$(code) $(out | jq -r '.accounts[0].id')"
 # The sections run one after another, with no wait between them to spread their changes, and A's pass its plan's 60 a
-# minute, after which the rate limit holds the account a minute: A is on a plan of the test's own, with beta's limits
+# minute, after which the rate limit holds the account a minute: A is on a plan of the test's own, with the default plan's limits
 # but that one.
-sql "INSERT INTO plans (id, name, limits) SELECT 'cli-e2e', 'CLI e2e', limits || '{\"writesPerMinute\": 10000}' FROM plans WHERE id = 'beta'"
+sql "INSERT INTO plans (id, name, limits) SELECT 'cli-e2e', 'CLI e2e', limits || '{\"writesPerMinute\": 10000}' FROM plans WHERE id = '$default_plan'"
 sql "UPDATE accounts SET plan_id = 'cli-e2e' WHERE id = '$account_a'"
 
 for example in hello.ts hello.py; do

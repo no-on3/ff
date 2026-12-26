@@ -12,6 +12,7 @@
 # compose project with its volumes; the cluster too if e2e_teardown is true.
 
 source "$FF_REPO_ROOT/hack/lib/checks.sh"
+source "$FF_REPO_ROOT/hack/lib/default-plan.sh"
 source "$FF_REPO_ROOT/hack/lib/evidence.sh"
 source "$FF_REPO_ROOT/hack/lib/backend-build.sh"
 work="$FF_REPO_ROOT/hack/.$E2E_NAME"

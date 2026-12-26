@@ -9,6 +9,7 @@ import { ScratchDatabase, createScratchDatabase } from '../database/scratch-data
 import { EncryptionService } from '../encryption/encryption.service';
 import { onePlan, plan } from '../plans/test-fixtures';
 import { AwsEndpoint, awsEndpointsOf } from '../common/aws-endpoint';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { Bucket } from './bucket.entity';
 import { FUNCTION_KEY_LIFE_MS, FunctionCredentials, FunctionKeys } from './function-keys.service';
 import { EXPIRED, StorageDirectory } from './storage-directory.service';
@@ -45,7 +46,7 @@ run("functions' own keys to their account's buckets, queues, mail and functions,
   beforeAll(async () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
-    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Functions', planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Functions', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     const encryption = new EncryptionService({ getOrThrow: () => [{ id: 'test', key: randomBytes(32) }] } as unknown as ConfigService);
     directory = new StorageDirectory(db.dataSource.getRepository(Bucket), db.dataSource.getRepository(StorageKey), encryption);
     keys = new FunctionKeys(db.dataSource.getRepository(StorageKey), directory, config());

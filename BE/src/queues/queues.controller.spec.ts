@@ -8,6 +8,7 @@ import { Test } from '@nestjs/testing';
 import { AccountStatus } from '../accounts/entities/account.entity';
 import { Principal } from '../auth/principal';
 import { ACTIVE_ACCOUNT, ROLES, SCOPE } from '../auth/route-rules';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { QueuesController } from './queues.controller';
 import { QueuesService } from './queues.service';
 
@@ -34,7 +35,7 @@ describe('/queues (L1)', () => {
     receive: jest.fn(async () => []),
     deleteMessage: jest.fn(async () => undefined),
   };
-  const principal: Principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: 'beta', role: 'developer' };
+  const principal: Principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, role: 'developer' };
   let app: INestApplication;
   let baseUrl: string;
   const call = (method: string, path: string, body?: unknown) =>

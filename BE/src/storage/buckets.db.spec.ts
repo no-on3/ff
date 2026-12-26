@@ -10,7 +10,7 @@ import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { monthPartitions } from '../usage/usage.service';
 import { EncryptionService } from '../encryption/encryption.service';
-import { onePlan, plan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN_NAME, onePlan, plan } from '../plans/test-fixtures';
 import { Bucket } from './bucket.entity';
 import { BucketsService } from './buckets.service';
 import { ResourceTag } from '../tags/resource-tag.entity';
@@ -20,6 +20,7 @@ import { StorageKey } from './storage-key.entity';
 import { StorageKeysService } from './storage-keys.service';
 import { StoreBuckets } from './store-buckets';
 import { testObjectStore, testStoreClient } from '../object-store/test-fixtures';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const ACCOUNT = '710000000001';
@@ -47,8 +48,8 @@ run("buckets and access keys, in FF's database and the store (L2)", () => {
     await db.dataSource.runMigrations({ transaction: 'each' });
     await monthPartitions(db.dataSource, ['2026-10']); // the month its buckets are measured in
     await db.dataSource.getRepository(Account).save([
-      { id: ACCOUNT, name: 'Photos', planId: 'beta', status: AccountStatus.ACTIVE },
-      { id: OTHER, name: 'Other', planId: 'beta', status: AccountStatus.ACTIVE },
+      { id: ACCOUNT, name: 'Photos', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
+      { id: OTHER, name: 'Other', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
     ]);
     storeBuckets = new StoreBuckets(config);
     const encryption = new EncryptionService({ getOrThrow: () => [{ id: 'test', key: randomBytes(32) }] } as unknown as ConfigService);
@@ -173,7 +174,7 @@ run("buckets and access keys, in FF's database and the store (L2)", () => {
     const first = await keys(two).create(ACCOUNT, {});
     const second = await keys(two).create(ACCOUNT, { name: 'shop@uploads', buckets: ['photos'], queues: ['orders'], readOnly: true, functions: ['thumbnails'], functionAccess: 'invoke' });
 
-    await expect(keys(two).create(ACCOUNT, {})).rejects.toThrow(new BadRequestException('The Beta plan allows 2 access keys, and the account has 2: revoke one first'));
+    await expect(keys(two).create(ACCOUNT, {})).rejects.toThrow(new BadRequestException(`The ${DEFAULT_PLAN_NAME} plan allows 2 access keys, and the account has 2: revoke one first`));
     await expect(keys().create(ACCOUNT, { name: 'shop@uploads' })).rejects.toThrow(new ConflictException('The account has an access key named "shop@uploads" already'));
     await expect(keys().create(OTHER, { name: 'shop@uploads' })).resolves.toMatchObject({ name: 'shop@uploads' });
     expect(first).toMatchObject({

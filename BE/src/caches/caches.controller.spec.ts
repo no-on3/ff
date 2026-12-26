@@ -11,6 +11,7 @@ import { Principal } from '../auth/principal';
 import { ACTIVE_ACCOUNT, ROLES, SCOPE } from '../auth/route-rules';
 import { CachesController } from './caches.controller';
 import { CachesService } from './caches.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const ACCOUNT = '000000000001';
 const reflector = new Reflector();
@@ -31,7 +32,7 @@ describe('/caches (L1)', () => {
     resetPassword: jest.fn(async () => ({})),
     remove: jest.fn(async () => undefined),
   };
-  const principal: Principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: 'beta', role: 'developer' };
+  const principal: Principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, role: 'developer' };
   let app: INestApplication;
   let baseUrl: string;
   const call = (method: string, path: string, body?: unknown) =>

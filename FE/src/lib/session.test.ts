@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MeAccount } from '../services/api';
-import { AWS_ENDPOINTS, BETA_PLAN } from '../test-fixtures';
+import { AWS_ENDPOINTS, DEFAULT_PLAN } from '../test-fixtures';
 import {
   accountView,
   can,
@@ -19,7 +19,7 @@ const account = (id: string, status: MeAccount['status'] = 'active'): MeAccount 
   name: `Account ${id}`,
   status,
   role: 'owner',
-  plan: BETA_PLAN,
+  plan: DEFAULT_PLAN,
   internetEgress: false,
   dataDeletionDueAt: null,
   dataDeletedAt: null,

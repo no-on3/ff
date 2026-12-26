@@ -32,6 +32,7 @@ import { refusals } from '../monitoring/operator-metrics';
 import { valueOf } from '../monitoring/test-fixtures';
 import { LedgerService } from './ledger/ledger.service';
 import { LowBalanceService } from './low-balance.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const HOUR = 3_600_000;
@@ -52,7 +53,7 @@ run('the balance check and the low-balance e-mails (L2, P-33)', () => {
 
   async function account(owners: string[] = [], others: Array<[string, Role]> = []): Promise<string> {
     const id = String(700000000000 + ++n);
-    await db.dataSource.getRepository(Account).save({ id, name: `Account ${n}`, planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id, name: `Account ${n}`, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     for (const [email, role] of [...owners.map((email): [string, Role] => [email, 'owner']), ...others]) {
       // In English, as the e-mails these tests read; each in its own language is checked in language.spec.ts.
       const user = await db.dataSource.getRepository(User).save({ oidcSub: `kc-${email}`, email, name: null, locale: 'en' });

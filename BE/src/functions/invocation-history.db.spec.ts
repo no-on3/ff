@@ -24,6 +24,7 @@ import { FunctionsService } from './functions.service';
 import { HISTORY_FIELD_BYTES } from './history';
 import { memoryEnvironments, noFunctionKeys, noPackages } from './test-fixtures';
 import { TracesService } from './traces.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const ACCOUNT = '300000000045';
@@ -68,8 +69,8 @@ run('the invocation history (L2)', () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
     await db.dataSource.getRepository(Account).save([
-      { id: ACCOUNT, name: 'History', planId: 'beta', status: AccountStatus.ACTIVE },
-      { id: OTHER, name: 'Other', planId: 'beta', status: AccountStatus.ACTIVE },
+      { id: ACCOUNT, name: 'History', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
+      { id: OTHER, name: 'Other', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
     ]);
     const config = { get: (_key: string, fallback?: unknown) => fallback } as unknown as ConfigService;
     const usage = new UsageService(db.dataSource.getRepository(UsageRecord), db.dataSource, config);

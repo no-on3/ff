@@ -31,6 +31,7 @@ import { AlarmEvaluator } from './alarm-evaluator.service';
 import { MAX_ALARMS } from './alarm-rules';
 import { AlarmDto } from './alarms.dto';
 import { AlarmsService } from './alarms.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const A = '900000000001';
@@ -132,7 +133,7 @@ run('alarms (L2)', () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
     await monthPartitions(db.dataSource, ['2026-10']);
-    for (const [id, name] of [[A, 'Alarmed'], [B, 'Other']]) await db.dataSource.getRepository(Account).save({ id, name, planId: 'beta', status: AccountStatus.ACTIVE });
+    for (const [id, name] of [[A, 'Alarmed'], [B, 'Other']]) await db.dataSource.getRepository(Account).save({ id, name, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     const owner = await db.dataSource.getRepository(User).save({ oidcSub: 'kc-alarm-owner', email: 'owner@ff.test', name: null, locale: 'fr-TN' }); // the e-mails in the owner's language
     await db.dataSource.getRepository(Membership).save({ accountId: A, userId: owner.id, role: 'owner' });
     const audit = new AuditService(db.dataSource.getRepository(AuditEntry));

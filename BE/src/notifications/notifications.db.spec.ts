@@ -26,6 +26,7 @@ import { valueOf } from '../monitoring/test-fixtures';
 import { DeliveryStatus, NotificationDelivery } from './entities/notification-delivery.entity';
 import { LEASE_MS, NotificationWorker } from './notification-worker.service';
 import { NotificationsService, PREVIOUS_SECRET_MS } from './notifications.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const MINUTE = 60_000;
@@ -48,7 +49,7 @@ run('notifications (L2)', () => {
   const user = (email: string, locale = 'en') => db.dataSource.getRepository(User).save({ oidcSub: `kc-${email}`, email, name: null, locale });
   async function account(members: Array<[User, Role]> = []): Promise<string> {
     const id = String(800000000000 + ++n);
-    await db.dataSource.getRepository(Account).save({ id, name: `Notified ${n}`, planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id, name: `Notified ${n}`, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     for (const [member, role] of members) await db.dataSource.getRepository(Membership).save({ accountId: id, userId: member.id, role });
     return id;
   }

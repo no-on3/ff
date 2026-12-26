@@ -43,9 +43,9 @@ import { AccountStatus } from '../accounts/entities/account.entity';
 import { InsufficientCreditException } from '../billing/credit-policy';
 import { CreditService } from '../billing/credit.service';
 import { currentRequest } from '../common/request-context';
-import { PlanView } from '../plans/plan-limits';
+import { DEFAULT_PLAN, PlanView } from '../plans/plan-limits';
 import { PlansService } from '../plans/plans.service';
-import { plan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN_NAME, plan } from '../plans/test-fixtures';
 import { BucketEvent, BucketEvents } from './bucket-events';
 import { NotificationRule } from './bucket-notifications';
 import { BucketNotificationsService } from './bucket-notifications.service';
@@ -202,7 +202,7 @@ describe('the S3 front door, as AWS\'s SDK for JavaScript calls it', () => {
   } as unknown as StorageDirectory;
   const counts = { count: (request: CountedRequest) => counted.push(request) } as unknown as StorageRequestCountsService;
   const accounts = new Map(
-    [KEY.accountId, OTHERS.accountId].map((id) => [id, { id, status: AccountStatus.ACTIVE, planId: 'beta', storageDisabledAt: null as Date | null, storageDisabledReason: null as string | null }]),
+    [KEY.accountId, OTHERS.accountId].map((id) => [id, { id, status: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, storageDisabledAt: null as Date | null, storageDisabledReason: null as string | null }]),
   );
   Object.assign(directory, { account: async (id: string) => accounts.get(id) ?? null });
   let currentPlan: PlanView = plan();
@@ -473,7 +473,7 @@ describe('the S3 front door, as AWS\'s SDK for JavaScript calls it', () => {
       const failure = (await upload().catch((error: unknown) => error)) as { name: string; message: string };
       expect([failure.name, failure.message]).toEqual([
         'AccountProblem',
-        'There is a problem with your FF account that prevents the action from completing successfully: its buckets hold the 5,120 MB its Beta plan gives them: its files are read and deleted, and uploads wait for room.',
+        `There is a problem with your FF account that prevents the action from completing successfully: its buckets hold the 5,120 MB its ${DEFAULT_PLAN_NAME} plan gives them: its files are read and deleted, and uploads wait for room.`,
       ]);
       expect(await (await client().send(new GetObjectCommand({ Bucket: 'photos', Key: 'kept.txt' }))).Body?.transformToString()).toBe('kept');
       expect(await refused(client().send(new DeleteObjectsCommand({ Bucket: 'photos', Delete: { Objects: [{ Key: 'kept.txt' }] } })))).toBe('accepted');
@@ -600,12 +600,12 @@ describe('the S3 front door, as AWS\'s SDK for JavaScript calls it', () => {
     });
 
     it("says the service's refusals in S3's words: the plan's buckets, a name taken meanwhile, a store away, a bucket not empty", async () => {
-      bucketRefusal = new BadRequestException('The Beta plan allows 5 buckets, and the account has 5: delete one first');
+      bucketRefusal = new BadRequestException(`The ${DEFAULT_PLAN_NAME} plan allows 5 buckets, and the account has 5: delete one first`);
       const tooMany = await create('albums').then(
         () => undefined,
         (error: Error) => error,
       );
-      expect([tooMany?.name, tooMany?.message]).toEqual(['TooManyBuckets', 'You have attempted to create more buckets than allowed: The Beta plan allows 5 buckets, and the account has 5: delete one first']);
+      expect([tooMany?.name, tooMany?.message]).toEqual(['TooManyBuckets', `You have attempted to create more buckets than allowed: The ${DEFAULT_PLAN_NAME} plan allows 5 buckets, and the account has 5: delete one first`]);
       bucketRefusal = new ConflictException('The bucket name "albums" is taken');
       expect(await refused(create('albums'))).toBe('409 BucketAlreadyExists');
       bucketRefusal = new ServiceUnavailableException("The store couldn't do it");

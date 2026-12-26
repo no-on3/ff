@@ -19,6 +19,8 @@ import { EmailMessagesService, SendRefusal, SendRefusalKind } from './email-mess
 import { EmailSuppression, SuppressionReason } from './email-suppression.entity';
 import { EmailSuppressionsService } from './email-suppressions.service';
 import { EmailController } from './email.controller';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
+import { DEFAULT_PLAN_NAME } from '../plans/test-fixtures';
 
 const ACCOUNT = '000000000001';
 const reflector = new Reflector();
@@ -80,7 +82,7 @@ describe('/email (L1)', () => {
     sentAt: AT,
   } as EmailMessage;
   const messages = { send: jest.fn(async () => MESSAGE.id), latest: jest.fn(async () => [MESSAGE]) };
-  const principal: Principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: 'beta', role: 'developer' };
+  const principal: Principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, role: 'developer' };
   let app: INestApplication;
   let baseUrl: string;
   const call = async (method: string, path: string, body?: unknown) => {
@@ -142,7 +144,7 @@ describe('/email (L1)', () => {
   it("answers the service's refusals: one there already 409, past the plan or not a name 400, none by that name 404", async () => {
     identities.create.mockRejectedValueOnce(new IdentityRefusal('exists', 'The account has the identity shop.example.tn already'));
     expect(await call('POST', '/email/identities', { identity: 'shop.example.tn' })).toMatchObject({ status: 409, body: { message: 'The account has the identity shop.example.tn already' } });
-    identities.create.mockRejectedValueOnce(new IdentityRefusal('limit', 'The Beta plan allows 2 domains to send mail from, and the account has 2: delete one first'));
+    identities.create.mockRejectedValueOnce(new IdentityRefusal('limit', `The ${DEFAULT_PLAN_NAME} plan allows 2 domains to send mail from, and the account has 2: delete one first`));
     expect((await call('POST', '/email/identities', { identity: 'third.example.tn' })).status).toBe(400);
     expect(await call('POST', '/email/identities', { identity: 'shop.example.tn', dkimKey: 'mine' })).toMatchObject({ status: 400, body: { message: ['property dkimKey should not exist'] } });
 

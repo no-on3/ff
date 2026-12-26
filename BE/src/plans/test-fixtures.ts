@@ -1,10 +1,13 @@
 // Plans for tests (not part of the build: tsconfig.build.json excludes test-fixtures.ts).
-import { PlanLimits, PlanView } from './plan-limits';
+import { DEFAULT_PLAN, PlanLimits, PlanView } from './plan-limits';
 import { PlansService, tenantLimits } from './plans.service';
 import { TenantLimits } from '../orchestrator/orchestrator.types';
 
-/** The beta plan's limits, as the migrations write them. */
-export const BETA_LIMITS: PlanLimits = {
+/** The default plan's name, as the migrations write it: what the API's refusals say. */
+export const DEFAULT_PLAN_NAME = 'Beta';
+
+/** The default plan's limits, as the migrations write them. */
+export const DEFAULT_LIMITS: PlanLimits = {
   functions: 25,
   memoryMb: 1024,
   timeoutSeconds: 300,
@@ -39,11 +42,11 @@ export const BETA_LIMITS: PlanLimits = {
   accessKeys: 10,
 };
 
-/** A plan: the beta plan, with the given limits changed. */
-export const plan = (limits: Partial<PlanLimits> = {}, id = 'beta', name = 'Beta'): PlanView => ({
+/** A plan: the default plan, with the given limits changed. */
+export const plan = (limits: Partial<PlanLimits> = {}, id = DEFAULT_PLAN, name = DEFAULT_PLAN_NAME): PlanView => ({
   id,
   name,
-  limits: { ...BETA_LIMITS, ...limits },
+  limits: { ...DEFAULT_LIMITS, ...limits },
 });
 
 /**

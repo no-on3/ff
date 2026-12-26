@@ -5,6 +5,7 @@
  * hold less. The measures themselves, against the store: bucket-samples.db.spec.ts.
  */
 import { BYTES_PER_MB } from '../databases/storage-notice';
+import { DEFAULT_PLAN_NAME } from '../plans/test-fixtures';
 import { BucketStorageFacts, bucketStorageMail, bucketStorageStep, fullBuckets } from './bucket-storage';
 
 const MB = BYTES_PER_MB;
@@ -45,7 +46,7 @@ describe("an account's buckets against its plan's storage (L1, ADR 0009)", () =>
   });
 
   it("says why the front door refuses an upload, in AccountProblem's words: the plan, its storage, what still works", () => {
-    expect(fullBuckets(5120, 'Beta')).toBe('its buckets hold the 5,120 MB its Beta plan gives them: its files are read and deleted, and uploads wait for room');
+    expect(fullBuckets(5120, DEFAULT_PLAN_NAME)).toBe(`its buckets hold the 5,120 MB its ${DEFAULT_PLAN_NAME} plan gives them: its files are read and deleted, and uploads wait for room`);
   });
 });
 
@@ -55,7 +56,7 @@ describe("the owners' e-mail (L1, ADR 0009)", () => {
     share,
     sizeBytes: BigInt(sizeMb) * MB + MB / 2n,
     storageMb: 5120,
-    planName: 'Beta',
+    planName: DEFAULT_PLAN_NAME,
     consoleUrl: 'https://console.example.tn',
   });
 
@@ -64,7 +65,7 @@ describe("the owners' e-mail (L1, ADR 0009)", () => {
 
     expect(mail.subject).toBe('Your FF buckets are at 80% of their storage');
     expect(mail.text.split('\n')).toEqual([
-      'The buckets of your account "Sfax Shop" (123456789012) hold 4,200.5 MB together: 80% or more of the 5,120 MB the Beta plan gives them.',
+      `The buckets of your account "Sfax Shop" (123456789012) hold 4,200.5 MB together: 80% or more of the 5,120 MB the ${DEFAULT_PLAN_NAME} plan gives them.`,
       '',
       'At 5,120 MB, uploads to them are refused (AccountProblem) until they hold less; reading and deleting files go on. Their storage is billed by the GB-month, as S3 bills it.',
       '',
@@ -76,7 +77,7 @@ describe("the owners' e-mail (L1, ADR 0009)", () => {
     const mail = bucketStorageMail(facts(100, 5120), 'en');
 
     expect(mail.subject).toBe('Your FF buckets are full: uploads wait for room');
-    expect(mail.text).toContain('hold 5,120.5 MB together: all of the 5,120 MB the Beta plan gives them. Uploads to them are refused (AccountProblem) until they hold less');
+    expect(mail.text).toContain(`hold 5,120.5 MB together: all of the 5,120 MB the ${DEFAULT_PLAN_NAME} plan gives them. Uploads to them are refused (AccountProblem) until they hold less`);
     expect(mail.text).toContain('once they hold less, uploads go in again within a minute');
   });
 
@@ -85,6 +86,6 @@ describe("the owners' e-mail (L1, ADR 0009)", () => {
     expect(bucketStorageMail(facts(80, 4200), 'fr').subject).toBe(`Vos buckets FF atteignent 80${nbsp}% de leur stockage`);
     const full = bucketStorageMail(facts(100, 5120), 'fr');
     expect(full.subject).toBe('Vos buckets FF sont pleins : les envois attendent de la place');
-    expect(full.text).toContain(`occupent 5${nbsp}120,5${nbsp}Mo à eux tous : la totalité des 5${nbsp}120${nbsp}Mo que l'offre Beta leur donne.`);
+    expect(full.text).toContain(`occupent 5${nbsp}120,5${nbsp}Mo à eux tous : la totalité des 5${nbsp}120${nbsp}Mo que l'offre ${DEFAULT_PLAN_NAME} leur donne.`);
   });
 });

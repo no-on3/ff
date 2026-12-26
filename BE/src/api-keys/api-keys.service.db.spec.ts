@@ -15,6 +15,7 @@ import { ScratchDatabase, createScratchDatabase } from '../database/scratch-data
 import { API_KEY } from './api-key-format';
 import { ApiKeysService, MAX_KEYS_PER_ACCOUNT } from './api-keys.service';
 import { ApiKey } from './entities/api-key.entity';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 
@@ -28,7 +29,7 @@ run('API keys (L2, P-13)', () => {
   /** An active account with `owner` as its owner. */
   async function account(): Promise<string> {
     const id = String(100000000000 + ++n);
-    await db.dataSource.getRepository(Account).save({ id, name: `Account ${n}`, planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id, name: `Account ${n}`, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     await db.dataSource.getRepository(Membership).save({ accountId: id, userId: owner.id, role: 'owner' });
     return id;
   }
@@ -69,7 +70,7 @@ run('API keys (L2, P-13)', () => {
     await expect(service.authenticate(key)).resolves.toEqual({
       accountId,
       accountStatus: 'active',
-      planId: 'beta',
+      planId: DEFAULT_PLAN,
       keyId: id,
       keyName: 'deploys',
       userId: owner.id,

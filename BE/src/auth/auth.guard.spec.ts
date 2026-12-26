@@ -22,6 +22,7 @@ import { Principal } from './principal';
 import { Public } from './public.decorator';
 import { AllowAnyApiKey, RequireActiveAccount, RequireRole, RequireScope, WRITERS } from './route-rules';
 import { Identity, InvalidTokenError, TokenVerifier, UnverifiedEmailError } from './token-verifier';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const AUDIENCE = 'ff-api';
 
@@ -98,7 +99,7 @@ const apiKeys = {
     return {
       accountId: '123456789012',
       accountStatus: AccountStatus.ACTIVE,
-      planId: 'beta',
+      planId: DEFAULT_PLAN,
       keyId: '0123456789ab',
       userId: 'creator',
       role: 'owner',
@@ -124,7 +125,7 @@ const accounts = {
   },
   async developmentAccount(id: string) {
     this.developmentAccounts.push(id);
-    return { id, status: this.developmentStatus, planId: 'beta' };
+    return { id, status: this.developmentStatus, planId: DEFAULT_PLAN };
   },
 };
 
@@ -165,7 +166,7 @@ describe('the global guard and token checks (L1, P-11)', () => {
   let baseUrl: string;
   let mode: 'oidc' | 'dev' = 'oidc';
   const asMember = (role: Principal['role'], accountStatus = AccountStatus.ACTIVE): AccountChoice => ({
-    principal: { accountId: '123456789012', accountStatus, planId: 'beta', userId: 'user-of-kc-user-1', role },
+    principal: { accountId: '123456789012', accountStatus, planId: DEFAULT_PLAN, userId: 'user-of-kc-user-1', role },
   });
 
   /** A token as Keycloak would issue it, with `claims` changed. */
@@ -557,7 +558,7 @@ describe('the global guard and token checks (L1, P-11)', () => {
       const res = await get('/functions');
 
       expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ accountId: '000000000001', accountStatus: 'active', planId: 'beta', userId: 'dev', role: 'owner' });
+      expect(await res.json()).toEqual({ accountId: '000000000001', accountStatus: 'active', planId: DEFAULT_PLAN, userId: 'dev', role: 'owner' });
       expect(accounts.developmentAccounts).toEqual(['000000000001']);
       expect(calls).toEqual([]); // nobody joins anything without a user (P-16)
     });

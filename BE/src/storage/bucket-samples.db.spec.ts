@@ -21,7 +21,7 @@ import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { EncryptionService } from '../encryption/encryption.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { PlanLimits } from '../plans/plan-limits';
+import { DEFAULT_PLAN, PlanLimits } from '../plans/plan-limits';
 import { PlansService } from '../plans/plans.service';
 import { onePlan, plan } from '../plans/test-fixtures';
 import { Bucket } from './bucket.entity';
@@ -83,9 +83,9 @@ run("customers' buckets measured every hour (L2, ADR 0009)", () => {
     await db.dataSource.runMigrations({ transaction: 'each' });
     const accounts = db.dataSource.getRepository(Account);
     await accounts.save([
-      { id: A, name: 'Photos', planId: 'beta', status: AccountStatus.ACTIVE },
-      { id: SUSPENDED, name: 'Suspended', planId: 'beta', status: AccountStatus.SUSPENDED },
-      { id: CLOSED, name: 'Closed', planId: 'beta', status: AccountStatus.CLOSED, dataDeletionDueAt: new Date(Date.now() + 30 * 86_400_000) },
+      { id: A, name: 'Photos', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
+      { id: SUSPENDED, name: 'Suspended', planId: DEFAULT_PLAN, status: AccountStatus.SUSPENDED },
+      { id: CLOSED, name: 'Closed', planId: DEFAULT_PLAN, status: AccountStatus.CLOSED, dataDeletionDueAt: new Date(Date.now() + 30 * 86_400_000) },
     ]);
     const user = await db.dataSource.getRepository(User).save({ oidcSub: 'kc-bucket-owner', email: OWNER, name: null, locale: 'en' });
     await db.dataSource.getRepository(Membership).save({ accountId: A, userId: user.id, role: 'owner' });

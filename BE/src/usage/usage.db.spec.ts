@@ -19,6 +19,7 @@ import { UsageRecord, UsageStatus } from './usage-record.entity';
 import { usageRecord } from './usage';
 import { LOST_MESSAGE, UsageService } from './usage.service';
 import { memoryEnvironments, noFunctionKeys, noPackages } from '../functions/test-fixtures';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const ACCOUNT = '300000000001';
@@ -104,7 +105,7 @@ run('usage records (L2, P-20)', () => {
   beforeAll(async () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
-    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Metered', planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Metered', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     const config = {
       get: (key: string, fallback?: unknown) => (key === 'kubernetes.readyTimeoutSeconds' ? COLD_START_SECONDS : fallback),
     } as unknown as ConfigService;

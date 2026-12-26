@@ -12,8 +12,9 @@ import { ThrottlerStorageService } from '@nestjs/throttler';
 import { AccountStatus } from '../accounts/entities/account.entity';
 import { InsufficientCreditException } from '../billing/credit-policy';
 import { EventFormat, FunctionStatus } from '../functions/entities/function.entity';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { countInvocation } from '../plans/rate-limits';
-import { plan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN_NAME, plan } from '../plans/test-fixtures';
 import { Schedule } from './schedule.entity';
 import { SchedulerService } from './scheduler.service';
 
@@ -91,7 +92,7 @@ describe('the scheduler (L1)', () => {
       if (qualifier === '3') return { version: { version: 3, eventFormat: EventFormat.WRAPPED } };
       throw new NotFoundException(`no ${qualifier}`);
     });
-    accounts.findOne.mockImplementation(async () => ({ id: ACCOUNT, status: AccountStatus.ACTIVE, planId: 'beta' }));
+    accounts.findOne.mockImplementation(async () => ({ id: ACCOUNT, status: AccountStatus.ACTIVE, planId: DEFAULT_PLAN }));
     queues.accountBytes.mockImplementation(async () => 0);
     throttler = new ThrottlerStorageService();
     scheduler = new SchedulerService(
@@ -177,7 +178,7 @@ describe('the scheduler (L1)', () => {
     ['a function gone', () => functions.findOne.mockRejectedValue(new NotFoundException()), 'skipped: the function is gone'],
     ['a function not ACTIVE', () => functions.findOne.mockResolvedValue({ ...fn, status: FunctionStatus.ERROR }), 'skipped: the function is not ACTIVE'],
     ["a function with FF's original event", () => functions.findOne.mockResolvedValue({ ...fn, eventFormat: EventFormat.WRAPPED }), "skipped: the function takes FF's original wrapped event"],
-    ['an account not active', () => accounts.findOne.mockResolvedValue({ id: ACCOUNT, status: AccountStatus.SUSPENDED, planId: 'beta' }), 'skipped: the account is not active'],
+    ['an account not active', () => accounts.findOne.mockResolvedValue({ id: ACCOUNT, status: AccountStatus.SUSPENDED, planId: DEFAULT_PLAN }), 'skipped: the account is not active'],
     [
       'an account without credit',
       () =>
@@ -190,7 +191,7 @@ describe('the scheduler (L1)', () => {
         ),
       "skipped: the account's credit has run out",
     ],
-    ["an account whose messages hold the plan's room", () => queues.accountBytes.mockResolvedValue(100 * MB), "skipped: the account's messages hold 100 MB together, the Beta plan's limit"],
+    ["an account whose messages hold the plan's room", () => queues.accountBytes.mockResolvedValue(100 * MB), `skipped: the account's messages hold 100 MB together, the ${DEFAULT_PLAN_NAME} plan's limit`],
     ['a check that fails', () => accounts.findOne.mockRejectedValue(new Error('connection lost')), 'skipped: an internal error'],
   ])('skips the run of %s, moving the schedule on, and says why', async (_case, arrange, outcome) => {
     arrange();

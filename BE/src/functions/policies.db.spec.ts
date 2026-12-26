@@ -16,6 +16,7 @@ import { ScratchDatabase, createScratchDatabase } from '../database/scratch-data
 import { FunctionPolicyStatement } from './entities/function-policy-statement.entity';
 import { Function, FunctionStatus, Runtime } from './entities/function.entity';
 import { FunctionPoliciesService, POLICY_MAX_BYTES } from './policies.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const ACCOUNT = '750000000002';
@@ -33,7 +34,7 @@ run("a function's permissions, in FF's database (L2)", () => {
   beforeAll(async () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
-    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Permissions', planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Permissions', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     policies = new FunctionPoliciesService(db.dataSource.getRepository(FunctionPolicyStatement), new AuditService(db.dataSource.getRepository(AuditEntry)));
   });
 

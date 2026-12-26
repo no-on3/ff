@@ -239,7 +239,7 @@ local app=tf-throttled status
 project "$app" nodejs
 [ -n "$AWS_ACCESS_KEY_ID" ] || fail "no project, or no key for it"
 check "OpenTofu init takes the project" "0" "$(tool tofu "$app" init init -no-color)"
-sql "INSERT INTO plans (id, name, limits) SELECT 'aws-tools-small', 'AWS tools small', limits || '{\"writesPerMinute\": 3}' FROM plans WHERE id = 'beta' ON CONFLICT (id) DO NOTHING"
+sql "INSERT INTO plans (id, name, limits) SELECT 'aws-tools-small', 'AWS tools small', limits || '{\"writesPerMinute\": 3}' FROM plans WHERE id = '$default_plan' ON CONFLICT (id) DO NOTHING"
 sql "UPDATE accounts SET plan_id = 'aws-tools-small' WHERE id = '$account'"
 # The API's function alone: its function, alias, URL with its two permissions and asynchronous settings, six changes.
 status="$(tool tofu "$app" apply apply -auto-approve -no-color -target=module.api)"
@@ -255,7 +255,7 @@ check "  ... Lambda's endpoint answered TooManyRequestsException, and the provid
   done | sort -u | paste -sd' ')"
 check "  ... with Retry-After, the seconds until the minute's changes are through" "true" \
   "$(grep -E 'http.status_code=429' "$work/$app/apply.log" | grep -E 'retry_after="?[0-9]+' >/dev/null && echo true || echo false)"
-sql "UPDATE accounts SET plan_id = 'beta' WHERE id = '$account'"
+sql "UPDATE accounts SET plan_id = '$default_plan' WHERE id = '$account'"
 check "  ... destroyed on the account's own plan" "0 none" "$(tool tofu "$app" destroy destroy -auto-approve -no-color) $(names_left "$app")"
 }
 section_def throttled section_throttled backend budget=360

@@ -204,7 +204,7 @@ run('KubernetesOrchestrator against the dev cluster (L3)', () => {
     await orchestrator.applyTenantLimits(tenant, limits({ pods: 30, cpu: '12', memory: '12Gi' }));
     expect(await hard()).toMatchObject({ pods: '30', 'requests.cpu': '12', 'requests.memory': '12Gi', 'limits.memory': '12Gi' });
 
-    await orchestrator.applyTenantLimits(tenant, limits()); // back to the beta plan's, for the next tests
+    await orchestrator.applyTenantLimits(tenant, limits()); // back to the default plan's, for the next tests
     expect(await hard()).toMatchObject({ pods: '20' });
   });
 

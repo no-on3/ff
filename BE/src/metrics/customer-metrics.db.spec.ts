@@ -23,6 +23,8 @@ import { Queue } from '../queues/queue.entity';
 import { CustomerMetricsService } from './customer-metrics.service';
 import { MetricsWindow } from './customer-metrics';
 import { RefusedInvocationsService } from './refused-invocations.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
+import { DEFAULT_PLAN_NAME } from '../plans/test-fixtures';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const A = '600000000001';
@@ -71,7 +73,7 @@ run('metrics (L2)', () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
     await monthPartitions(db.dataSource, ['2026-10']);
-    for (const [id, name] of [[A, 'A'], [B, 'B']]) await db.dataSource.getRepository(Account).save({ id, name, planId: 'beta', status: AccountStatus.ACTIVE });
+    for (const [id, name] of [[A, 'A'], [B, 'B']]) await db.dataSource.getRepository(Account).save({ id, name, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     metrics = new CustomerMetricsService(db.dataSource);
     f1 = await fn(A, 'f1');
     f2 = await fn(A, 'f2');
@@ -277,7 +279,7 @@ run('metrics (L2)', () => {
 
   it("samples each queue holding a message each minute, as SQS's approximate counts, and gives its metrics by its name, with its requests' counts, no other account's", async () => {
     const queues = new CustomerQueues(db.dataSource, db.dataSource.getRepository(Queue));
-    const made = async (accountId: string, name: string) => (await queues.create(accountId, name, {}, { limit: 10, name: 'Beta' }, 'tn-tunis-1')).queue;
+    const made = async (accountId: string, name: string) => (await queues.create(accountId, name, {}, { limit: 10, name: DEFAULT_PLAN_NAME }, 'tn-tunis-1')).queue;
     const [orders, , theirs] = [await made(A, 'm-orders'), await made(A, 'm-empty'), await made(B, 'm-theirs')];
     const message = (body: string, delaySeconds = 0) => ({ messageId: randomUUID(), body, meta: {}, sizeBytes: Buffer.byteLength(body), delaySeconds });
     const now = new Date();

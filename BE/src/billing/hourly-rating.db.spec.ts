@@ -36,6 +36,7 @@ import { PriceDocument } from './price-book';
 import { PricingService } from './pricing.service';
 import { HOUR_MS } from './rating-hours';
 import { reconcile, reconciled } from './reconciliation';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 /**
@@ -76,7 +77,7 @@ async function ratingWorld() {
     query,
     async account(): Promise<string> {
       const id = String(600000000000 + ++n);
-      await ds.getRepository(Account).save({ id, name: `Account ${n}`, planId: 'beta', status: AccountStatus.ACTIVE });
+      await ds.getRepository(Account).save({ id, name: `Account ${n}`, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
       return id;
     },
     /** A call that started at `start`, billed as given. */
@@ -859,7 +860,7 @@ run('the hourly rating, interrupted (L2, P-32)', () => {
     await expect(w.rating.rateHour(hour)).rejects.toThrow(/violates foreign key constraint/);
     expect([await w.charges(first), await w.query(`SELECT count(*)::int AS n FROM rating_runs WHERE hour = $1`, [hour])]).toEqual([[['08-01T00', 1000, 1000, false, true]], [{ n: 0 }]]);
 
-    await w.db.dataSource.getRepository(Account).save({ id: second, name: 'Late', planId: 'beta', status: AccountStatus.ACTIVE });
+    await w.db.dataSource.getRepository(Account).save({ id: second, name: 'Late', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     await w.rating.rateHour(hour);
 
     expect([await w.charges(first), await w.charges(second)]).toEqual([[['08-01T00', 1000, 1000, false, true]], [['08-01T00', 1000, 1000, false, true]]]);

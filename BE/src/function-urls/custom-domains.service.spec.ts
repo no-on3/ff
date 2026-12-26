@@ -8,7 +8,7 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { ConfigService } from '@nestjs/config';
 import { QueryFailedError } from 'typeorm';
 import { FunctionUrl, UrlAuthType } from '../functions/entities/function-url.entity';
-import { plan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN_NAME, plan } from '../plans/test-fixtures';
 import { Bucket, BucketStatus } from '../storage/bucket.entity';
 import { CustomDomain, DomainStatus } from './custom-domain.entity';
 import { CustomDomainsService } from './custom-domains.service';
@@ -177,7 +177,7 @@ describe('CustomDomainsService (L1)', () => {
     limit = 1;
     await service.add(ACCOUNT, FN, 'shop.example.tn');
 
-    await expect(service.add(ACCOUNT, FN, 'blog.example.tn')).rejects.toThrow('The Beta plan allows 1 custom domains, and the account has 1: remove one first');
+    await expect(service.add(ACCOUNT, FN, 'blog.example.tn')).rejects.toThrow(`The ${DEFAULT_PLAN_NAME} plan allows 1 custom domains, and the account has 1: remove one first`);
     limit = 5;
     await expect(service.add(ACCOUNT, FN, 'SHOP.example.tn')).rejects.toBeInstanceOf(ConflictException);
   });
@@ -255,7 +255,7 @@ describe('CustomDomainsService (L1)', () => {
         new ConflictException("The account has shop.example.tn already: a domain serves one function's URL or one site"),
       );
       limit = 1;
-      await expect(service.addToSite(ACCOUNT, 'docs', 'docs.example.tn')).rejects.toThrow('The Beta plan allows 1 custom domains, and the account has 1: remove one first');
+      await expect(service.addToSite(ACCOUNT, 'docs', 'docs.example.tn')).rejects.toThrow(`The ${DEFAULT_PLAN_NAME} plan allows 1 custom domains, and the account has 1: remove one first`);
     });
 
     it("removes the site's domains, and only its own", async () => {

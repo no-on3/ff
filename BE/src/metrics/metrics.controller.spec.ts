@@ -14,6 +14,7 @@ import { ACTIVE_ACCOUNT, ROLES, SCOPE } from '../auth/route-rules';
 import { CustomerMetricsService } from './customer-metrics.service';
 import { MetricsWindow } from './customer-metrics';
 import { MetricsController } from './metrics.controller';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const ACCOUNT = '000000000001';
 const FN = '3f9c2a1e-8b7d-4c6a-9e5f-1a2b3c4d5e6f';
@@ -45,7 +46,7 @@ describe('GET /functions/:id/metrics and GET /metrics (L1)', () => {
     }).compile();
     app = moduleRef.createNestApplication({ logger: false });
     app.use((req: { principal?: Principal }, _res: unknown, next: () => void) => {
-      req.principal = { accountId: ACCOUNT, accountStatus: AccountStatus.SUSPENDED, planId: 'beta', role: 'viewer' };
+      req.principal = { accountId: ACCOUNT, accountStatus: AccountStatus.SUSPENDED, planId: DEFAULT_PLAN, role: 'viewer' };
       next();
     });
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: true })); // as main.ts

@@ -26,6 +26,7 @@ import { Language, Recipient, languageOf } from '../mail/language';
 import { Mail, MailService } from '../mail/mail.service';
 import { onePlan, plan } from '../plans/test-fixtures';
 import { AdminEmailService } from './admin-email.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const ACCOUNT = '830000000001';
@@ -52,8 +53,8 @@ run("an account's sending, changed by FF's operators, in FF's database (L2)", ()
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
     await db.dataSource.getRepository(Account).save([
-      { id: ACCOUNT, name: 'Tunis Labs', planId: 'beta', status: AccountStatus.ACTIVE },
-      { id: OTHER, name: 'Other', planId: 'beta', status: AccountStatus.ACTIVE },
+      { id: ACCOUNT, name: 'Tunis Labs', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
+      { id: OTHER, name: 'Other', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
     ]);
     const users = db.dataSource.getRepository(User);
     const amira = await users.save({ oidcSub: 'kc-amira', email: 'amira@ff.test', name: 'Amira', locale: 'fr-TN' });

@@ -17,6 +17,7 @@ import { FunctionInvocation } from './entities/function-invocation.entity';
 import { Function, FunctionStatus, Runtime } from './entities/function.entity';
 import { FunctionsService } from './functions.service';
 import { memoryEnvironments, noFunctionKeys, noPackages } from './test-fixtures';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const ACCOUNT = '400000000001';
@@ -49,8 +50,8 @@ run("functions' names (L2)", () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
     await db.dataSource.getRepository(Account).save([
-      { id: ACCOUNT, name: 'Names', planId: 'beta', status: AccountStatus.ACTIVE },
-      { id: OTHER, name: 'Other names', planId: 'beta', status: AccountStatus.ACTIVE },
+      { id: ACCOUNT, name: 'Names', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
+      { id: OTHER, name: 'Other names', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
     ]);
     const orchestrator = { deploy: async () => undefined, update: async () => undefined, waitUntilReady, scale: async () => undefined };
     functions = new FunctionsService(

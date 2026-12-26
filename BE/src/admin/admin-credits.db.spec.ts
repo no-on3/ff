@@ -30,6 +30,7 @@ import { Mail, MailService } from '../mail/mail.service';
 import { AdminCreditsService, GrantInput } from './admin-credits.service';
 import { PlatformSetting } from './platform-setting.entity';
 import { PlatformSettingsService } from './platform-settings.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const OPERATOR = { id: 'operator:kc-op-1', label: 'operator@ff.test' };
@@ -56,7 +57,7 @@ run('credit grants, for operators (L2, P-74)', () => {
     const id = String(400000000000 + ++n);
     // A closed account always has the date its data is deleted, as closing it sets one.
     const closed = fields.status === AccountStatus.CLOSED ? { dataDeletionDueAt: new Date(Date.now() + 30 * 86_400_000) } : {};
-    await db.dataSource.getRepository(Account).save({ id, name: `Account ${n}`, planId: 'beta', status: AccountStatus.ACTIVE, ...closed, ...fields });
+    await db.dataSource.getRepository(Account).save({ id, name: `Account ${n}`, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE, ...closed, ...fields });
     for (const [member, role] of members) await db.dataSource.getRepository(Membership).save({ accountId: id, userId: member.id, role });
     return id;
   }

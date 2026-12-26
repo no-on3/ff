@@ -10,6 +10,7 @@ import { Principal } from '../auth/principal';
 import { ACTIVE_ACCOUNT, ROLES, SCOPE } from '../auth/route-rules';
 import { EventInvokeConfigController } from './event-invoke-config.controller';
 import { EventInvokeConfigService } from './event-invoke-config.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const ACCOUNT = '000000000001';
 const ID = '3f9c2a1e-8b7d-4c6a-9e5f-1a2b3c4d5e6f';
@@ -37,7 +38,7 @@ describe('/functions/:id/event-invoke-config (L1)', () => {
     }).compile();
     app = moduleRef.createNestApplication({ logger: false });
     app.use((req: { principal?: Principal }, _res: unknown, next: () => void) => {
-      req.principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: 'beta', role: 'developer' };
+      req.principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, role: 'developer' };
       next();
     });
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: true })); // as main.ts

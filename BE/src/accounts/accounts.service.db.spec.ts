@@ -15,12 +15,13 @@ import { ScratchDatabase, createScratchDatabase } from '../database/scratch-data
 import { Mail, MailService } from '../mail/mail.service';
 import { Orchestrator } from '../orchestrator/orchestrator.types';
 import { PlansService } from '../plans/plans.service';
-import { BETA_LIMITS } from '../plans/test-fixtures';
+import { DEFAULT_LIMITS, DEFAULT_PLAN_NAME } from '../plans/test-fixtures';
 import { AccountsService } from './accounts.service';
 import { Account, AccountStatus } from './entities/account.entity';
 import { Membership } from './entities/membership.entity';
 import { Plan } from './entities/plan.entity';
 import { User } from './entities/user.entity';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 /** FF's region and endpoints as GET /me gives them, from the settings below: SQS's and SES's not set. */
@@ -99,7 +100,7 @@ run('accounts, users and memberships (L2, P-12)', () => {
       name: 'Atelier Sfax',
       status: 'pending',
       role: 'owner',
-      planId: 'beta',
+      planId: DEFAULT_PLAN,
       country: 'TN',
       taxId: null,
       internetEgress: false,
@@ -153,7 +154,7 @@ run('accounts, users and memberships (L2, P-12)', () => {
 
     it("acts for the user's only account, with its status and the user's role", async () => {
       expect(await service.choose(user, undefined)).toEqual({
-        principal: { accountId: active, accountStatus: 'active', planId: 'beta', userId: user.id, role: 'owner' },
+        principal: { accountId: active, accountStatus: 'active', planId: DEFAULT_PLAN, userId: user.id, role: 'owner' },
       });
     });
 
@@ -199,28 +200,28 @@ run('accounts, users and memberships (L2, P-12)', () => {
       await expect(service.update(owner, id, { taxId: null })).resolves.toMatchObject({ name: 'Renamed', taxId: null });
     });
 
-    it("lists the user's accounts, roles and plans in GET /me: the beta plan with the limits of P-15's migration", async () => {
+    it("lists the user's accounts, roles and plans in GET /me: the default plan with the limits its migration gave it", async () => {
       const user = await service.userFor(identity(12));
       const { id } = await service.create(user, { name: 'Mine' });
 
       expect(await service.me(user)).toEqual({
         user: { id: user.id, email: 'user12@example.tn', name: 'User 12', locale: 'fr-TN' },
         key: null,
-        accounts: [{ id, name: 'Mine', status: 'pending', role: 'owner', plan: { id: 'beta', name: 'Beta', limits: BETA_LIMITS }, internetEgress: false, dataDeletionDueAt: null, dataDeletedAt: null, storageDisabledAt: null, storageDisabledReason: null, bucketStorageNotice: null, aws: AWS }],
+        accounts: [{ id, name: 'Mine', status: 'pending', role: 'owner', plan: { id: DEFAULT_PLAN, name: DEFAULT_PLAN_NAME, limits: DEFAULT_LIMITS }, internetEgress: false, dataDeletionDueAt: null, dataDeletedAt: null, storageDisabledAt: null, storageDisabledReason: null, bucketStorageNotice: null, aws: AWS }],
       });
     });
 
     it("shows an API key, in GET /me, itself and the account it acts for, with its creator's role, which bounds it", async () => {
       const user = await service.userFor(identity(15));
       const { id } = await service.create(user, { name: 'Keyed' });
-      // FF's operator turned the account's internet egress on, which the beta plan leaves off.
+      // FF's operator turned the account's internet egress on, which the default plan leaves off.
       await db.dataSource.query(`UPDATE accounts SET status = 'active', internet_egress = true WHERE id = $1`, [id]);
-      const principal = { accountId: id, accountStatus: AccountStatus.ACTIVE, planId: 'beta', keyId: '0123456789ab', keyName: 'laptop', userId: user.id, role: 'developer' as const, scopes: ['functions:read', 'logs:read'] };
+      const principal = { accountId: id, accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, keyId: '0123456789ab', keyName: 'laptop', userId: user.id, role: 'developer' as const, scopes: ['functions:read', 'logs:read'] };
 
       expect(await service.keyMe(principal)).toEqual({
         user: null,
         key: { id: '0123456789ab', name: 'laptop', scopes: ['functions:read', 'logs:read'] },
-        accounts: [{ id, name: 'Keyed', status: 'active', role: 'developer', plan: { id: 'beta', name: 'Beta', limits: BETA_LIMITS }, internetEgress: true, dataDeletionDueAt: null, dataDeletedAt: null, storageDisabledAt: null, storageDisabledReason: null, bucketStorageNotice: null, aws: AWS }],
+        accounts: [{ id, name: 'Keyed', status: 'active', role: 'developer', plan: { id: DEFAULT_PLAN, name: DEFAULT_PLAN_NAME, limits: DEFAULT_LIMITS }, internetEgress: true, dataDeletionDueAt: null, dataDeletedAt: null, storageDisabledAt: null, storageDisabledReason: null, bucketStorageNotice: null, aws: AWS }],
       });
     });
 
@@ -251,24 +252,24 @@ run('accounts, users and memberships (L2, P-12)', () => {
   it("creates development mode's account active, once", async () => {
     const [a, b] = await Promise.all([service.developmentAccount('000000000077'), service.developmentAccount('000000000077')]);
 
-    expect(a).toMatchObject({ id: '000000000077', status: 'active', planId: 'beta', name: 'Development account 000000000077', internetEgress: false });
+    expect(a).toMatchObject({ id: '000000000077', status: 'active', planId: DEFAULT_PLAN, name: 'Development account 000000000077', internetEgress: false });
     expect(b.id).toBe(a.id);
     expect(await db.dataSource.getRepository(Account).count({ where: { id: '000000000077' } })).toBe(1);
   });
 
   // The plan's internetEgress is only the default for new accounts: the operator turns it on or off per account.
-  it("gives a new account its plan's internet egress, which the beta plan has off", async () => {
-    const beta = await plans.get('beta', { fresh: true });
-    await db.dataSource.query(`UPDATE plans SET limits = limits || '{"internetEgress": true}' WHERE id = 'beta'`);
-    await plans.get('beta', { fresh: true });
+  it("gives a new account its plan's internet egress, which the default plan has off", async () => {
+    const defaultPlan = await plans.get(DEFAULT_PLAN, { fresh: true });
+    await db.dataSource.query(`UPDATE plans SET limits = limits || '{"internetEgress": true}' WHERE id = '${DEFAULT_PLAN}'`);
+    await plans.get(DEFAULT_PLAN, { fresh: true });
     try {
       const created = await service.create(await service.userFor(identity(90)), { name: 'Open Data Tunis' });
       const development = await service.developmentAccount('000000000078');
 
-      expect([beta.limits.internetEgress, created.internetEgress, development.internetEgress]).toEqual([false, true, true]);
+      expect([defaultPlan.limits.internetEgress, created.internetEgress, development.internetEgress]).toEqual([false, true, true]);
     } finally {
-      await db.dataSource.query(`UPDATE plans SET limits = limits || '{"internetEgress": false}' WHERE id = 'beta'`);
-      await plans.get('beta', { fresh: true });
+      await db.dataSource.query(`UPDATE plans SET limits = limits || '{"internetEgress": false}' WHERE id = '${DEFAULT_PLAN}'`);
+      await plans.get(DEFAULT_PLAN, { fresh: true });
     }
   });
 });

@@ -11,6 +11,7 @@ import { Principal } from '../auth/principal';
 import { ACTIVE_ACCOUNT, ROLES, SCOPE } from '../auth/route-rules';
 import { AlarmsController } from './alarms.controller';
 import { AlarmsService } from './alarms.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const ACCOUNT = '000000000001';
 const ID = '0b7c6f2e-5d1a-4c3b-9e8f-7a6b5c4d3e2f';
@@ -46,7 +47,7 @@ describe('the alarm routes (L1)', () => {
     const moduleRef = await Test.createTestingModule({ controllers: [AlarmsController], providers: [{ provide: AlarmsService, useValue: service }] }).compile();
     app = moduleRef.createNestApplication({ logger: false });
     app.use((req: { principal?: Principal }, _res: unknown, next: () => void) => {
-      req.principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: 'beta', role: 'owner' };
+      req.principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, role: 'owner' };
       next();
     });
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: true })); // as main.ts

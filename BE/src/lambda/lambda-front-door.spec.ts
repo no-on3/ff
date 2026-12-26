@@ -22,12 +22,13 @@ import { EncryptionService } from '../encryption/encryption.service';
 import { DEVELOPMENT_KEY } from '../encryption/key-ring';
 import { Function } from '../functions/entities/function.entity';
 import { FunctionsService } from '../functions/functions.service';
-import { onePlan, plan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN_NAME, onePlan, plan } from '../plans/test-fixtures';
 import { ActiveKey, EXPIRED, StorageDirectory } from '../storage/storage-directory.service';
 import { CODE_LINK_MS, LambdaCodeLinks } from './lambda-code-links';
 import { LambdaFrontDoor } from './lambda-front-door';
 import { LambdaCall, LambdaCaller, LambdaHandler, LambdaOperations, operationOf } from './lambda-operations';
 import { ACCOUNT, REGION, accessKey } from './test-fixtures';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const ARN = `arn:aws:lambda:${REGION}:${ACCOUNT}:function`;
 
@@ -108,7 +109,7 @@ describe("Lambda's endpoint (L1)", () => {
   });
 
   beforeEach(() => {
-    const active = (id: string): [string, AccountRow] => [id, { id, status: AccountStatus.ACTIVE, planId: 'beta', storageDisabledAt: null, storageDisabledReason: null, bucketStorageNotice: null }];
+    const active = (id: string): [string, AccountRow] => [id, { id, status: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, storageDisabledAt: null, storageDisabledReason: null, bucketStorageNotice: null }];
     accounts = new Map([active(ACCOUNT), active('000000000002'), active(SPIKE.accountId)]);
     throttled = false;
     counted = [];
@@ -288,8 +289,8 @@ describe("Lambda's endpoint (L1)", () => {
       throwing(new NotFoundException('Function f-orders not found'));
       expect(refusal(await send('GET', '/2015-03-31/functions/orders'))).toEqual([404, 'ResourceNotFoundException', 'Function f-orders not found']);
       // A refusal that names its error as Lambda's model does keeps that name.
-      throwing(new BadRequestException({ statusCode: 400, error: 'CodeStorageExceededException', message: 'The Beta plan keeps 75 MB of code an account' }));
-      expect(refusal(await send('GET', '/2015-03-31/functions/orders'))).toEqual([400, 'CodeStorageExceededException', 'The Beta plan keeps 75 MB of code an account']);
+      throwing(new BadRequestException({ statusCode: 400, error: 'CodeStorageExceededException', message: `The ${DEFAULT_PLAN_NAME} plan keeps 75 MB of code an account` }));
+      expect(refusal(await send('GET', '/2015-03-31/functions/orders'))).toEqual([400, 'CodeStorageExceededException', `The ${DEFAULT_PLAN_NAME} plan keeps 75 MB of code an account`]);
       throwing(new ServiceUnavailableException("The code registry can't be reached: nothing changed, try again in a moment"));
       const answer = await send('GET', '/2015-03-31/functions/orders');
       expect(refusal(answer)).toEqual([503, 'ServiceException', "The code registry can't be reached: nothing changed, try again in a moment"]);
@@ -375,7 +376,7 @@ describe("Lambda's endpoint (L1)", () => {
       const [{ caller }] = calls;
 
       expect(caller.actor).toEqual({ id: 'access_key:AKFFWRITERAAAAAAAAAA', label: 'access key AKFFWRITERAAAAAAAAAA' });
-      expect([caller.accountId, caller.region, caller.plan.id, caller.key.id]).toEqual([ACCOUNT, REGION, 'beta', WRITER.id]);
+      expect([caller.accountId, caller.region, caller.plan.id, caller.key.id]).toEqual([ACCOUNT, REGION, DEFAULT_PLAN, WRITER.id]);
       expect(touched).toEqual([WRITER.id]);
     });
 
@@ -412,7 +413,7 @@ describe("Lambda's endpoint (L1)", () => {
       throttled = true;
       const answer = await send('DELETE', '/2015-03-31/functions/orders');
 
-      expect(refusal(answer)).toEqual([429, 'TooManyRequestsException', 'Rate exceeded: the Beta plan allows 3 changes per minute.']);
+      expect(refusal(answer)).toEqual([429, 'TooManyRequestsException', `Rate exceeded: the ${DEFAULT_PLAN_NAME} plan allows 3 changes per minute.`]);
       expect([answer.body.Reason, answer.headers['retry-after']]).toEqual(['CallerRateLimitExceeded', '42']);
       // Reads aren't counted, as FF's API counts none.
       expect(counted).toEqual([`writes:account:${ACCOUNT}`, `writes:account:${ACCOUNT}`]);
@@ -495,7 +496,7 @@ describe("the requests AWS's tools sent Lambda's API, replayed as they were sign
     };
     const directory = {
       key: async (id: string) => (id === SPIKE.id ? SPIKE : null),
-      account: async (id: string) => ({ id, status: AccountStatus.ACTIVE, planId: 'beta', storageDisabledAt: null, storageDisabledReason: null, bucketStorageNotice: null }),
+      account: async (id: string) => ({ id, status: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, storageDisabledAt: null, storageDisabledReason: null, bucketStorageNotice: null }),
       touch: () => undefined,
     } as unknown as StorageDirectory;
     const functions = { findAll: async (accountId: string, name: string) => [fn(accountId, name)] } as unknown as FunctionsService;

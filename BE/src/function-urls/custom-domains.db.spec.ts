@@ -17,7 +17,7 @@ import { IsNull } from 'typeorm';
 import { FunctionAlias } from '../functions/entities/function-alias.entity';
 import { FunctionUrl, UrlAuthType } from '../functions/entities/function-url.entity';
 import { Function, FunctionStatus, Runtime } from '../functions/entities/function.entity';
-import { parsePlanLimits } from '../plans/plan-limits';
+import { DEFAULT_PLAN, parsePlanLimits } from '../plans/plan-limits';
 import { plan } from '../plans/test-fixtures';
 import { Bucket } from '../storage/bucket.entity';
 import { CustomDomain, DomainStatus } from './custom-domain.entity';
@@ -65,8 +65,8 @@ run("customers' domains, in the database (L2)", () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
     await db.dataSource.getRepository(Account).save([
-      { id: ONE, name: 'One', planId: 'beta', status: AccountStatus.ACTIVE },
-      { id: TWO, name: 'Two', planId: 'beta', status: AccountStatus.ACTIVE },
+      { id: ONE, name: 'One', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
+      { id: TWO, name: 'Two', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
     ]);
     const urlRows = db.dataSource.getRepository(FunctionUrl);
     // Only what the domains need of the URLs: their account's URL, $LATEST's or the alias's, else 404.
@@ -88,10 +88,10 @@ run("customers' domains, in the database (L2)", () => {
     await db?.drop();
   });
 
-  it('gives every plan its limit on domains: the beta plan 5, read as valid', async () => {
-    const beta = await db.dataSource.getRepository(Plan).findOneByOrFail({ id: 'beta' });
+  it('gives every plan its limit on domains: the default plan 5, read as valid', async () => {
+    const defaultPlan = await db.dataSource.getRepository(Plan).findOneByOrFail({ id: DEFAULT_PLAN });
 
-    expect(parsePlanLimits('beta', beta.limits).customDomains).toBe(5);
+    expect(parsePlanLimits(DEFAULT_PLAN, defaultPlan.limits).customDomains).toBe(5);
   });
 
   it('verifies a domain in one account at most, though both add it: the first to prove it keeps it', async () => {

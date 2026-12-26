@@ -12,6 +12,7 @@ import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { ChangeUnderWay, SUCCEEDED, changeBoundMs, endChange, failedFor, isUnderWay, takeFunction } from './change-under-way';
 import { Function, FunctionStatus, Runtime, UpdateStatus } from './entities/function.entity';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const ACCOUNT = '400000000031';
@@ -43,7 +44,7 @@ run('one change of a function at a time (L2)', () => {
   beforeAll(async () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
-    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Changes', planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Changes', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
   });
 
   afterAll(async () => {

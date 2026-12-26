@@ -26,6 +26,7 @@ import { EnvironmentStore } from './environment.store';
 import { FunctionsService } from './functions.service';
 import { STOPPED_REASONS, StoppedChanges } from './stopped-changes.service';
 import { StandInCluster, noFunctionKeys, noPackages } from './test-fixtures';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const ACCOUNT = '400000000031';
@@ -55,7 +56,7 @@ run('the sweeper of changes a stopped backend left (L2)', () => {
   beforeAll(async () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
-    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Stopped changes', planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Stopped changes', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     const encryption = new EncryptionService({ getOrThrow: () => [{ id: 'test', key: randomBytes(32) }] } as unknown as ConfigService);
     const store = new EnvironmentStore(db.dataSource.getRepository(FunctionEnvironment), encryption);
     const audit = new AuditService(db.dataSource.getRepository(AuditEntry));

@@ -39,6 +39,7 @@ import { EmailSending } from './email-sending.entity';
 import { EmailSuppression, SuppressionReason } from './email-suppression.entity';
 import { EmailSuppressionsService } from './email-suppressions.service';
 import { MailResolver } from './mail-domain';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const ACCOUNT = '820000000001';
@@ -370,8 +371,8 @@ run("customers' messages, sent and come back, in FF's database (L2)", () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
     await db.dataSource.getRepository(Account).save([
-      { id: ACCOUNT, name: 'Shop', planId: 'beta', status: AccountStatus.ACTIVE },
-      { id: OTHER, name: 'Other', planId: 'beta', status: AccountStatus.ACTIVE },
+      { id: ACCOUNT, name: 'Shop', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
+      { id: OTHER, name: 'Other', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
     ]);
     await Promise.all([server.listen(), agent.listen()]);
     config = new ConfigService({

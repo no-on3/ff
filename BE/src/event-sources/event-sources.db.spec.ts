@@ -20,7 +20,7 @@ import { AuditService } from '../audit/audit.service';
 import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { Function, FunctionStatus, Runtime } from '../functions/entities/function.entity';
-import { onePlan, plan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN_NAME, onePlan, plan } from '../plans/test-fixtures';
 import { CustomerQueues } from '../queues/customer-queues';
 import { Queue } from '../queues/queue.entity';
 import { QueueRequestCount } from '../queues/queue-request-count.entity';
@@ -30,6 +30,7 @@ import { QueueSettings } from '../queues/sqs-attributes';
 import { EventSourceMapping } from './event-source-mapping.entity';
 import { EventSourcePoller } from './event-source-poller';
 import { EventSourcesService } from './event-sources.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const ACCOUNT = '810000000001';
@@ -68,7 +69,7 @@ run('functions reading queues, as Lambda\'s event source mappings (L2)', () => {
       status: FunctionStatus.ACTIVE,
     });
   const newQueue = async (settings: Partial<QueueSettings> = {}, name = `queue-${++n}`): Promise<Queue> =>
-    (await queues.create(ACCOUNT, name, settings, { limit: 1000, name: 'Beta' }, REGION)).queue;
+    (await queues.create(ACCOUNT, name, settings, { limit: 1000, name: DEFAULT_PLAN_NAME }, REGION)).queue;
   const send = (queue: Queue, ...bodies: string[]) =>
     queues.send(
       queue,
@@ -83,7 +84,7 @@ run('functions reading queues, as Lambda\'s event source mappings (L2)', () => {
   beforeAll(async () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
-    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Readers', planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Readers', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     queues = new CustomerQueues(db.dataSource, db.dataSource.getRepository(Queue));
     events = new QueueEvents(db.dataSource);
     await events.onModuleInit();
@@ -186,7 +187,7 @@ run('functions reading queues, as Lambda\'s event source mappings (L2)', () => {
 
       expect(made.filter((result) => result.status === 'fulfilled')).toHaveLength(5);
       expect(made.filter((result): result is PromiseRejectedResult => result.status === 'rejected').map((result) => result.reason as unknown)).toEqual([
-        new BadRequestException(`The Beta plan lets a function read 5 queues: ${fn.name} reads 5 already`),
+        new BadRequestException(`The ${DEFAULT_PLAN_NAME} plan lets a function read 5 queues: ${fn.name} reads 5 already`),
       ]);
     });
 

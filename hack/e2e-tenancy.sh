@@ -288,7 +288,7 @@ path_for() {
   local template=$1 method=$2 path name params=()
   case $template in
     /accounts/* | /admin/accounts/*) path="${template//\{id\}/$4}" ;;
-    /admin/plans/*) path="${template//\{id\}/beta}" ;;
+    /admin/plans/*) path="${template//\{id\}/$default_plan}" ;;
     /api-keys/*) path="${template//\{id\}/${5:-0123456789ab}}" ;;
     *) path="${template//\{id\}/$3}" ;;
   esac
@@ -345,7 +345,7 @@ body_for() {
     "POST /api-keys") echo '{"name": "l5", "scopes": ["functions:read"]}' ;;
     "POST /members") echo '{"email": "l5-invitee@ff.test", "role": "viewer"}' ;;
     "PUT /admin/settings") echo '{"settings": {"gracePeriodHours": 1}, "reason": "l5 tries"}' ;;
-    "PUT /admin/accounts/{id}/plan") echo '{"planId": "beta", "reason": "l5 tries"}' ;;
+    "PUT /admin/accounts/{id}/plan") echo "{\"planId\": \"$default_plan\", \"reason\": \"l5 tries\"}" ;;
     "PUT /admin/accounts/{id}/egress") echo '{"internetEgress": true, "reason": "l5 tries"}' ;;
     "PUT /admin/accounts/{id}/storage") echo '{"enabled": false, "reason": "l5 tries"}' ;;
     "PUT /admin/accounts/{id}/email") echo '{"sendingEnabled": false, "reason": "l5 tries"}' ;;
@@ -548,8 +548,8 @@ done < <(jq -r '.paths | to_entries[] | .key as $path | .value | to_entries[] | 
   | "\(.key | ascii_upcase) \($path)\t\([.value.parameters // [] | .[] | select(.in == "query" and .required) | .name] | join(" "))"' <<<"$document")
 [ "${#routes[@]}" -gt 0 ] || fail "the OpenAPI document lists no routes"
 # The loops make more changes in a minute than a plan allows, and the rate limit would hold each a minute: the accounts
-# they run as, B and 2, are on a plan of the test's own, with beta's limits but that one.
-sql "INSERT INTO plans (id, name, limits) SELECT 'l5-loops', 'L5 loops', limits || '{\"writesPerMinute\": 10000}' FROM plans WHERE id = 'beta'"
+# they run as, B and 2, are on a plan of the test's own, with the default plan's limits but that one.
+sql "INSERT INTO plans (id, name, limits) SELECT 'l5-loops', 'L5 loops', limits || '{\"writesPerMinute\": 10000}' FROM plans WHERE id = '$default_plan'"
 as_b GET /me >/dev/null # development mode makes B's account on its first call
 sql "UPDATE accounts SET plan_id = 'l5-loops' WHERE id = '$account_b'"
 
@@ -2158,9 +2158,9 @@ check "a key with logs:read reads them" "200 5" "$(status) $(jq '.lines | length
 check "  ... and a trace: its account's calls in it" "l5-one 200" "$(with_token "$key_logs" GET "/traces/$trace_1" | jq -r '.calls[0].functionName') $(status)"
 with_token "$key_logs" GET "/functions/$fn_1" >/dev/null
 check "and only them" "403 This API key lacks the scope functions:read" "$(status) $(message)"
-beta_limits="$(with_token "$operator_token" GET /admin/plans | jq -c '.[] | select(.id == "beta") | .limits')"
+default_limits="$(with_token "$operator_token" GET /admin/plans | jq -c --arg id "$default_plan" '.[] | select(.id == $id) | .limits')"
 with_token "$operator_token" POST /admin/plans \
-  "$(jq -cn --argjson limits "$beta_limits" '{id: "l5-large", name: "L5 large", limits: ($limits | .quota = {pods: 30, cpu: "12", memory: "12Gi"}), reason: "l5: a plan with room"}')" >/dev/null
+  "$(jq -cn --argjson limits "$default_limits" '{id: "l5-large", name: "L5 large", limits: ($limits | .quota = {pods: 30, cpu: "12", memory: "12Gi"}), reason: "l5: a plan with room"}')" >/dev/null
 check "the operator creates a plan with more room (P-73)" 201 "$(status)"
 moved="$(with_token "$operator_token" PUT "/admin/accounts/$account_1/plan" '{"planId": "l5-large", "reason": "l5: needs more room"}')"
 # Its CPU limits the plan's CPU and a CPU for each pod, as the backend's pods start at a whole CPU.
@@ -2208,14 +2208,14 @@ mail_out="$(with_token "$operator_token" PUT "/admin/accounts/$account_1/email" 
 check "the operator lets account 1's mail out of the sandbox: it sends to an address it never proved" "200 false 201" \
   "$(status) $(jq -r .sandbox <<<"$mail_out") $(as_user_1 POST /email/messages "$message_out" >/dev/null; status)"
 with_token "$operator_token" PUT "/admin/accounts/$account_1/email" '{"sendingEnabled": false, "reason": "l5: spam seen by a provider"}' >/dev/null
-sleep 1 # the Beta plan's rate: a message a second
+sleep 1 # the default plan's rate: a message a second
 check "  ... pauses it: its mail refused, saying so; on again, taken; account 1's log names both, as FF's" \
   "403 Sending is paused for this account: FF's operator stopped it, and says why. 201 account.email,account.email,account.email" \
   "$(as_user_1 POST /email/messages "$message_out" >/dev/null; status) $(message) \
 $(with_token "$operator_token" PUT "/admin/accounts/$account_1/email" '{"sendingEnabled": true, "reason": "l5: a list cleaned"}' >/dev/null; as_user_1 POST /email/messages "$message_out" >/dev/null; status) \
 $(as_user_1 GET /audit-log | jq -r '[.entries[] | select(.action == "account.email") | .action] | join(",")')"
 plan_change="$(with_token "$operator_token" PUT /admin/plans/l5-large \
-  "$(jq -cn --argjson limits "$beta_limits" '{limits: ($limits | .quota = {pods: 32, cpu: "16", memory: "16Gi"}), reason: "l5: pilots need more"}')")"
+  "$(jq -cn --argjson limits "$default_limits" '{limits: ($limits | .quota = {pods: 32, cpu: "16", memory: "16Gi"}), reason: "l5: pilots need more"}')")"
 check "a new quota for the plan reaches its account's namespace at once" "200 1 0 32 16 48 16Gi" \
   "$(status) $(jq -r '"\(.quota.applied) \(.quota.failed)"' <<<"$plan_change") $(kubectl -n "$(tenant_namespace "$account_1")" get resourcequota ff-tenant-quota -o jsonpath='{.spec.hard.pods} {.spec.hard.requests\.cpu} {.spec.hard.limits\.cpu} {.spec.hard.limits\.memory}')"
 }

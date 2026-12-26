@@ -53,6 +53,7 @@ import { StoreBuckets } from './store-buckets';
 import { ResourceTag } from '../tags/resource-tag.entity';
 import { ResourceTagsService } from '../tags/resource-tags.service';
 import { testObjectStore, testStoreClient } from '../object-store/test-fixtures';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const ACCOUNT = '700000000001';
@@ -85,8 +86,8 @@ run("buckets' S3 front door, in front of the store, its keys and buckets in FF's
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
     await db.dataSource.getRepository(Account).save([
-      { id: ACCOUNT, name: 'Photos', planId: 'beta', status: AccountStatus.ACTIVE },
-      { id: OTHER, name: 'Other', planId: 'beta', status: AccountStatus.ACTIVE },
+      { id: ACCOUNT, name: 'Photos', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
+      { id: OTHER, name: 'Other', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
     ]);
     // A store just started answers before it can keep anything: the first bucket waits for it, 30 s at most.
     for (let tries = 0; ; tries++) {
@@ -108,7 +109,7 @@ run("buckets' S3 front door, in front of the store, its keys and buckets in FF's
     await db.dataSource.getRepository(StorageKey).save({ id: key.id, accountId: ACCOUNT, secret: directory.sealSecret(key.id, key.secret) });
     counts = new StorageRequestCountsService(db.dataSource.getRepository(StorageRequestCount));
     keyUses = new KeyUses(db.dataSource.getRepository(KeyUse));
-    // Every account on the beta plan, with credit, and as many requests a second as it sends: the API's checks have their own tests.
+    // Every account on the default plan, with credit, and as many requests a second as it sends: the API's checks have their own tests.
     const credit = { admit: async () => undefined } as unknown as CreditService;
     const audit = new AuditService(db.dataSource.getRepository(AuditEntry));
     const throttler = { increment: async () => ({ totalHits: 1, timeToExpire: 1, isBlocked: false, timeToBlockExpire: 0 }) };

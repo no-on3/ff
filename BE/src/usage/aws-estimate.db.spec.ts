@@ -18,6 +18,7 @@ import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { monthPartitions } from './usage.service';
 import { Orchestrator } from '../orchestrator/orchestrator.types';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { PlansService } from '../plans/plans.service';
 import { AwsEstimateService } from './aws-estimate.service';
 
@@ -34,7 +35,7 @@ run("the estimate at AWS's prices (L2)", () => {
   const query = <T = unknown>(sql: string, parameters?: unknown[]) => db.dataSource.query<T>(sql, parameters);
   async function account(): Promise<string> {
     const id = String(300000000000 + ++n);
-    await db.dataSource.getRepository(Account).save({ id, name: `Account ${n}`, planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id, name: `Account ${n}`, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     return id;
   }
   /** `count` calls from `at` on, a minute apart, of `billedMs` at `memoryMb`, the first `cold` of them cold starts of `initMs`. */

@@ -10,7 +10,7 @@ import { FindOperator, QueryFailedError } from 'typeorm';
 import { FunctionAlias } from '../functions/entities/function-alias.entity';
 import { EventFormat } from '../functions/entities/function.entity';
 import { FunctionVersion } from '../functions/entities/function-version.entity';
-import { plan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN_NAME, plan } from '../plans/test-fixtures';
 import { Schedule } from './schedule.entity';
 import { SchedulesService, WRAPPED_SCHEDULE_REFUSAL, wrappedQualifierRefusal } from './schedules.service';
 
@@ -143,7 +143,7 @@ describe('SchedulesService (L1)', () => {
     limit = 1;
     await service.create(ACCOUNT, FN, { name: 'one', expression: 'rate(1 hour)' }, NOW);
     await expect(service.create(ACCOUNT, FN, { name: 'two', expression: 'rate(1 hour)' }, NOW)).rejects.toThrow(
-      'The Beta plan allows 1 schedules, and the account has 1: delete one first',
+      `The ${DEFAULT_PLAN_NAME} plan allows 1 schedules, and the account has 1: delete one first`,
     );
 
     limit = 5;

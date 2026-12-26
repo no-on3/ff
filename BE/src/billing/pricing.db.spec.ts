@@ -17,6 +17,7 @@ import { Decimal } from './decimal';
 import { PriceBook } from './price-book.entity';
 import { PriceDocument } from './price-book';
 import { PricingService } from './pricing.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const d = (text: string) => Decimal.parse(text);
@@ -31,7 +32,7 @@ run('price books and pricing (L2, P-30)', () => {
   const fn = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
   async function account(): Promise<string> {
     const id = String(400000000000 + ++n);
-    await db.dataSource.getRepository(Account).save({ id, name: `Account ${n}`, planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id, name: `Account ${n}`, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     return id;
   }
   const call = (accountId: string, functionId: string, at: string, fields: { billedMs: number; memoryMb: number; minInstances?: number; status?: string }) =>

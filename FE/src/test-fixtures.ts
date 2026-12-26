@@ -1,8 +1,8 @@
 // Shared by the unit tests: nothing in the console imports it, so it never ships.
 import type { AwsEndpoints, Plan } from './services/api';
 
-/** The beta plan, as GET /me shows it (P-15). */
-export const BETA_PLAN: Plan = {
+/** The plan every new account starts on, as GET /me shows it. */
+export const DEFAULT_PLAN: Plan = {
   id: 'beta',
   name: 'Beta',
   limits: {

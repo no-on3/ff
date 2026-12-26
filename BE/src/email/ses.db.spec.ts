@@ -25,7 +25,7 @@ import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { EncryptionService } from '../encryption/encryption.service';
 import { Mail, MailService } from '../mail/mail.service';
-import { onePlan, plan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN_NAME, onePlan, plan } from '../plans/test-fixtures';
 import { Bucket } from '../storage/bucket.entity';
 import { StorageDirectory } from '../storage/storage-directory.service';
 import { KeyUse } from '../storage/key-use.entity';
@@ -44,6 +44,7 @@ import { EmailSuppressionsService } from './email-suppressions.service';
 import { MailResolver } from './mail-domain';
 import { SesFrontDoor } from './ses-front-door';
 import { SesOperations } from './ses-operations';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const ACCOUNT = '810000000001';
@@ -129,9 +130,9 @@ run("customers' mail's identities through the SES endpoint, in FF's database (L2
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
     await db.dataSource.getRepository(Account).save([
-      { id: ACCOUNT, name: 'Shop', planId: 'beta', status: AccountStatus.ACTIVE },
-      { id: OTHER, name: 'Other', planId: 'beta', status: AccountStatus.ACTIVE },
-      { id: SUSPENDED, name: 'Late', planId: 'beta', status: AccountStatus.SUSPENDED },
+      { id: ACCOUNT, name: 'Shop', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
+      { id: OTHER, name: 'Other', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
+      { id: SUSPENDED, name: 'Late', planId: DEFAULT_PLAN, status: AccountStatus.SUSPENDED },
     ]);
     const keys = db.dataSource.getRepository(StorageKey);
     const directory = new StorageDirectory(db.dataSource.getRepository(Bucket), keys, encryption);
@@ -213,7 +214,7 @@ run("customers' mail's identities through the SES endpoint, in FF's database (L2
       expect(await ses('POST', '/v2/email/identities', { input: { EmailIdentity: 'third.example.tn' } })).toMatchObject({
         status: 400,
         error: 'LimitExceededException',
-        body: { message: 'The Beta plan allows 2 domains to send mail from, and the account has 2: delete one first' },
+        body: { message: `The ${DEFAULT_PLAN_NAME} plan allows 2 domains to send mail from, and the account has 2: delete one first` },
       });
       expect((await ses('POST', '/v2/email/identities', { input: { EmailIdentity: 'other.example.tn', DkimSigningAttributes: { DomainSigningSelector: 's1' } } })).error).toBe('BadRequestException');
       expect((await ses('POST', '/v2/email/identities', { input: { EmailIdentity: 'not a domain' } })).error).toBe('BadRequestException');

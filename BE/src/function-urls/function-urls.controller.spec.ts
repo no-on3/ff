@@ -12,6 +12,7 @@ import { INVOCATION } from '../plans/rate-limits';
 import { CustomDomainsController } from './custom-domains.controller';
 import { FunctionUrlListController, FunctionUrlsController } from './function-urls.controller';
 import { FunctionUrlsService } from './function-urls.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const reflector = new Reflector();
 const rules = (handler: keyof FunctionUrlsController) => {
@@ -84,7 +85,7 @@ describe('POST and PUT /functions/:id/url, validated (L1)', () => {
     }).compile();
     app = moduleRef.createNestApplication({ logger: false });
     app.use((req: { principal?: Principal }, _res: unknown, next: () => void) => {
-      req.principal = { accountId: '123456789012', accountStatus: AccountStatus.ACTIVE, planId: 'beta', role: 'owner' };
+      req.principal = { accountId: '123456789012', accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, role: 'owner' };
       next();
     });
     // As main.ts validates every body.

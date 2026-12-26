@@ -15,11 +15,12 @@ import { Account, AccountStatus } from '../accounts/entities/account.entity';
 import { DataDbSettings, databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { Orchestrator } from '../orchestrator/orchestrator.types';
-import { onePlan, plan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN_NAME, onePlan, plan } from '../plans/test-fixtures';
 import { PostgresDataServer } from './data-server';
 import { Database, DatabaseStatus } from './database.entity';
 import { DatabasesService } from './databases.service';
 import { DatabaseWithPassword } from './dto/database.dto';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const env = process.env;
 const run = env.FF_DB_IT === '1' && env.FF_DATA_DB_HOST ? describe : describe.skip;
@@ -75,7 +76,7 @@ run("customers' databases, on the server of customers' databases (L2)", () => {
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
-    for (const id of [A, B]) await db.dataSource.getRepository(Account).save({ id, name: id, planId: 'beta', status: AccountStatus.ACTIVE });
+    for (const id of [A, B]) await db.dataSource.getRepository(Account).save({ id, name: id, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     server = new PostgresDataServer(settings);
     admin = new Client({
       host: settings.adminHost,
@@ -133,7 +134,7 @@ run("customers' databases, on the server of customers' databases (L2)", () => {
     const made = results.filter((result) => result.status === 'fulfilled');
     expect(made).toHaveLength(1);
     expect(results.find((result) => result.status === 'rejected')).toMatchObject({
-      reason: new BadRequestException('The Beta plan allows 1 database, and the account has 1: delete one first'),
+      reason: new BadRequestException(`The ${DEFAULT_PLAN_NAME} plan allows 1 database, and the account has 1: delete one first`),
     });
     await service().remove(A, made[0].value.id);
   });

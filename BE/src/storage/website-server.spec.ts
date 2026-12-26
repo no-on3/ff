@@ -10,9 +10,9 @@ import { IncomingMessage, Server, ServerResponse, createServer, request as httpR
 import { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { AccountStatus } from '../accounts/entities/account.entity';
-import { PlanView } from '../plans/plan-limits';
+import { DEFAULT_PLAN, PlanView } from '../plans/plan-limits';
 import { PlansService } from '../plans/plans.service';
-import { plan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN_NAME, plan } from '../plans/test-fixtures';
 import { Bucket, BucketStatus } from './bucket.entity';
 import { CountedRequest } from './request-tally';
 import { SiteTransfer } from './site-transfer.service';
@@ -106,7 +106,7 @@ describe("a bucket's site, as S3's website endpoint answers it", () => {
   const sent: Array<[string, number]> = [];
   let site: Bucket;
   const buckets = new Map<string, Bucket>();
-  const account = { id: ACCOUNT, status: AccountStatus.ACTIVE, planId: 'beta', storageDisabledAt: null as Date | null, storageDisabledReason: null as string | null };
+  const account = { id: ACCOUNT, status: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, storageDisabledAt: null as Date | null, storageDisabledReason: null as string | null };
   let currentPlan: PlanView = plan();
   let sentThisMonth = 0n;
   const directory = {
@@ -270,7 +270,7 @@ describe("a bucket's site, as S3's website endpoint answers it", () => {
     sentThisMonth = 2n * 1024n ** 3n;
     const over = await visit('/');
     expect(over.status).toBe(403);
-    expect(over.body).toContain("sent the Beta plan&#39;s 2 GB from its sites this month");
+    expect(over.body).toContain(`sent the ${DEFAULT_PLAN_NAME} plan&#39;s 2 GB from its sites this month`);
     expect(asked).toEqual([]);
 
     sentThisMonth -= 1n;

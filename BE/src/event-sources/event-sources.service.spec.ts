@@ -11,6 +11,7 @@ import { FunctionAlias } from '../functions/entities/function-alias.entity';
 import { FunctionVersion } from '../functions/entities/function-version.entity';
 import { EventSourceMapping } from './event-source-mapping.entity';
 import { EventSourcesService } from './event-sources.service';
+import { DEFAULT_PLAN_NAME } from '../plans/test-fixtures';
 
 const ACCOUNT = '000000000001';
 const FUNCTION = { id: 'fn-1', accountId: ACCOUNT, name: 'orders-worker', timeout: 30 };
@@ -48,7 +49,7 @@ describe('event source mappings, before anything is written', () => {
       { manager: { ...manager, transaction }, find: jest.fn(async () => []), ...mappings } as never,
       { findOne: jest.fn(async () => FUNCTION) } as never,
       queues as never,
-      { forAccount: jest.fn(async () => ({ name: 'Beta', limits: { eventSourceMappingsPerFunction: 5 } })) } as never,
+      { forAccount: jest.fn(async () => ({ name: DEFAULT_PLAN_NAME, limits: { eventSourceMappingsPerFunction: 5 } })) } as never,
       { record: jest.fn() } as never,
       { changed: jest.fn() } as never,
       new ConfigService({ sqs: { region: 'tn-tunis-1' } }),

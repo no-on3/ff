@@ -16,6 +16,7 @@ import { Principal } from '../auth/principal';
 import { ACTIVE_ACCOUNT, ROLES, SCOPE } from '../auth/route-rules';
 import { PackagesController } from './packages.controller';
 import { PackageView, PackagesService } from './packages.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const ACCOUNT = '123456789012';
 const VIEW: PackageView = {
@@ -62,7 +63,7 @@ describe('PackagesController', () => {
       const moduleRef = await Test.createTestingModule({ controllers: [PackagesController], providers: [{ provide: PackagesService, useValue: service }] }).compile();
       app = moduleRef.createNestApplication({ logger: false });
       app.use((request: { principal?: Principal }, _response: unknown, next: () => void) => {
-        request.principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: 'beta', role: 'developer' };
+        request.principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, role: 'developer' };
         next();
       });
       const settings: Record<string, unknown> = { 'cors.origins': [], 'http.trustProxy': [], 'http.apiDocs': false };

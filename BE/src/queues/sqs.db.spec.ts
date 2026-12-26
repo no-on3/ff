@@ -42,7 +42,8 @@ import { CreditService } from '../billing/credit.service';
 import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { EncryptionService } from '../encryption/encryption.service';
-import { onePlan, plan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
+import { DEFAULT_PLAN_NAME, onePlan, plan } from '../plans/test-fixtures';
 import { Bucket } from '../storage/bucket.entity';
 import { StorageDirectory } from '../storage/storage-directory.service';
 import { KeyUse } from '../storage/key-use.entity';
@@ -66,7 +67,7 @@ const ACCOUNT = '800000000001';
 const OTHER = '800000000002';
 const REGION = 'tn-tunis-1';
 const BASE = 'http://sqs.localhost:3003';
-/** The plan of these tests: the beta plan, with 4 queues and 1 MB of messages, to reach its limits soon. */
+/** The plan of these tests: the default plan, with 4 queues and 1 MB of messages, to reach its limits soon. */
 const PLAN = plan({ queues: 4, queueStorageMb: 1 });
 
 run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
@@ -120,8 +121,8 @@ run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
     await db.dataSource.getRepository(Account).save([
-      { id: ACCOUNT, name: 'Shop', planId: 'beta', status: AccountStatus.ACTIVE },
-      { id: OTHER, name: 'Other', planId: 'beta', status: AccountStatus.ACTIVE },
+      { id: ACCOUNT, name: 'Shop', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
+      { id: OTHER, name: 'Other', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
     ]);
     const keys = db.dataSource.getRepository(StorageKey);
     const directory = new StorageDirectory(db.dataSource.getRepository(Bucket), keys, encryption);
@@ -213,7 +214,7 @@ run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
       expect(made.filter((result) => result.status === 'fulfilled')).toHaveLength(PLAN.limits.queues);
       const refused = made.find((result) => result.status === 'rejected') as PromiseRejectedResult;
       expect((refused.reason as Error).name).toBe('OverLimit');
-      expect((refused.reason as Error).message).toBe('The Beta plan allows 4 queues per account: delete one first.');
+      expect((refused.reason as Error).message).toBe(`The ${DEFAULT_PLAN_NAME} plan allows 4 queues per account: delete one first.`);
     });
 
     it('answers its attributes, changes them, and deletes it with its messages', async () => {
@@ -408,7 +409,7 @@ run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
       await sqs.send(new SendMessageCommand({ QueueUrl, MessageBody: big }));
       expect(await failure(sqs.send(new SendMessageCommand({ QueueUrl, MessageBody: big })))).toMatchObject({
         name: 'OverLimit',
-        message: "The account's messages hold 1 MB together, the Beta plan's limit, its functions' asynchronous calls among them: try again once some are deleted.",
+        message: `The account's messages hold 1 MB together, the ${DEFAULT_PLAN_NAME} plan's limit, its functions' asynchronous calls among them: try again once some are deleted.`,
       });
       const message = (await sqs.send(new ReceiveMessageCommand({ QueueUrl }))).Messages?.[0];
       await sqs.send(new DeleteMessageCommand({ QueueUrl, ReceiptHandle: message?.ReceiptHandle }));
@@ -417,7 +418,7 @@ run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
   });
 
   describe("FF's API, beside the endpoint", () => {
-    const owner: Principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: 'beta', role: 'owner', userId: 'u-1' };
+    const owner: Principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, role: 'owner', userId: 'u-1' };
 
     it("writes what the key used at the endpoint, for the export's roles, by SQS's names: nothing of FF's API, which no key signs", async () => {
       const QueueUrl = await newQueue();

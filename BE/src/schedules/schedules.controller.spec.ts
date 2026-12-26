@@ -8,6 +8,7 @@ import { Test } from '@nestjs/testing';
 import { AccountStatus } from '../accounts/entities/account.entity';
 import { Principal } from '../auth/principal';
 import { ACTIVE_ACCOUNT, ROLES, SCOPE } from '../auth/route-rules';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { ScheduleRunsController, SchedulesController } from './schedules.controller';
 import { SchedulesService } from './schedules.service';
 
@@ -46,7 +47,7 @@ describe('POST /functions/:id/schedules, validated (L1)', () => {
     const moduleRef = await Test.createTestingModule({ controllers: [SchedulesController], providers: [{ provide: SchedulesService, useValue: schedules }] }).compile();
     app = moduleRef.createNestApplication({ logger: false });
     app.use((req: { principal?: Principal }, _res: unknown, next: () => void) => {
-      req.principal = { accountId: '123456789012', accountStatus: AccountStatus.ACTIVE, planId: 'beta', role: 'owner' };
+      req.principal = { accountId: '123456789012', accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, role: 'owner' };
       next();
     });
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: true }));

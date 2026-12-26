@@ -22,7 +22,8 @@ import { withQueuePrices } from '../migrations/1792816013937-QueueBilling';
 import { withCachePrices } from '../migrations/1793333328301-CacheMeasures';
 import { withEmailPrices } from '../migrations/1793345460517-EmailBilling';
 import { withEstimatePrices } from '../migrations/1793486079752-AwsEstimatePrices';
-import { BETA_LIMITS } from '../plans/test-fixtures';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
+import { DEFAULT_LIMITS, DEFAULT_PLAN_NAME } from '../plans/test-fixtures';
 import { PendingMigrationsError, assertSchemaUpToDate, pendingMigrations, schemaDrift } from './schema-check';
 import { ScratchDatabase, createScratchDatabase, withScratchDatabase } from './scratch-database';
 
@@ -35,6 +36,16 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const migrationNames = MIGRATIONS.map((migration) => (new migration() as { name: string }).name);
 /** A development account: functions belong to accounts since P-12. */
 const ACCOUNT = '000000000001';
+
+/** An account on the plan every new one starts on. */
+const addAccount = (dataSource: DataSource, id = ACCOUNT, name = 'A', status = 'active') =>
+  dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, $2, $3, $4)`, [id, name, status, DEFAULT_PLAN]);
+
+/** The plan every new account starts on, as the schema's migrations have left it. */
+async function defaultPlan(dataSource: DataSource): Promise<{ id: string; name: string; limits: Record<string, unknown> }> {
+  const [plan] = await dataSource.query(`SELECT id, name, limits FROM plans WHERE id = $1`, [DEFAULT_PLAN]);
+  return plan;
+}
 
 /** Undoes migrations, newest first, until `name` is the newest one applied: later migrations don't change where a test starts. */
 async function migrateDownTo(dataSource: DataSource, name: string): Promise<void> {
@@ -217,11 +228,11 @@ run('database schema (L2, real PostgreSQL)', () => {
     });
   });
 
-  it('the plan-limits migration gives the beta plan its limits and invocations THROTTLED, and reverts with one present (P-15)', async () => {
+  it('the plan-limits migration gives the default plan its limits and invocations THROTTLED, and reverts with one present', async () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
-      expect(await dataSource.query(`SELECT name, limits FROM plans WHERE id = 'beta'`)).toEqual([{ name: 'Beta', limits: BETA_LIMITS }]);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      expect(await defaultPlan(dataSource)).toEqual({ id: DEFAULT_PLAN, name: DEFAULT_PLAN_NAME, limits: DEFAULT_LIMITS });
+      await addAccount(dataSource);
       const [{ id }] = await dataSource.query(
         `INSERT INTO functions (name, account_id, runtime, code, memory, timeout, status) VALUES ('f', $1, 'nodejs', 'x', 128, 5, 'ACTIVE') RETURNING id`,
         [ACCOUNT],
@@ -233,7 +244,7 @@ run('database schema (L2, real PostgreSQL)', () => {
       await migrateDownTo(dataSource, API_KEYS);
 
       expect(await dataSource.query(`SELECT status FROM function_invocations`)).toEqual([{ status: 'ERROR' }]);
-      expect(await dataSource.query(`SELECT limits FROM plans WHERE id = 'beta'`)).toEqual([{ limits: {} }]);
+      expect((await defaultPlan(dataSource)).limits).toEqual({});
       await expect(throttled()).rejects.toThrow(/invalid input value for enum/);
 
       await dataSource.runMigrations({ transaction: 'each' });
@@ -247,7 +258,7 @@ run('database schema (L2, real PostgreSQL)', () => {
       await dataSource.runMigrations({ transaction: 'each' });
       const partitions = () => partitionsOf(dataSource, 'usage_records');
       expect(await partitions()).toEqual([{ relname: usagePartition(0) }, { relname: usagePartition(1) }]);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const [{ id }] = await dataSource.query(
         `INSERT INTO functions (name, account_id, runtime, code, memory, timeout, status) VALUES ('f', $1, 'nodejs', 'x', 128, 5, 'ACTIVE') RETURNING id`,
         [ACCOUNT],
@@ -303,7 +314,7 @@ run('database schema (L2, real PostgreSQL)', () => {
         { kind: 'stamp_duty', from: '2023-01-01', percent: null, amount: 1000, currency: 'TND' },
         { kind: 'vat', from: '2018-01-01', percent: 19, amount: null, currency: null },
       ]);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       await dataSource.query(
         `INSERT INTO invoices (id, account_id, kind, number, fiscal_year, sequence, month, issued_on, issued_by, currency, subtotal_minor, vat_minor, stamp_duty_minor, total_minor, buyer_name, pdf_key)
          VALUES (gen_random_uuid(), $1, 'invoice', 'FAC-2026-000001', 2026, 1, '2026-10', '2026-11-02', 'operator:kc-op-1', 'TND', 50000, 9500, 0, 59500, 'A', 'invoices/FAC-2026-000001.pdf')`,
@@ -335,7 +346,7 @@ run('database schema (L2, real PostgreSQL)', () => {
                ${cancelled ? "now(), 'user:x'" : 'NULL, NULL'})`;
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       await dataSource.query(proForma('cancelled', true));
       await migrateDownTo(dataSource, CANCELLED_PRO_FORMAS);
 
@@ -344,7 +355,7 @@ run('database schema (L2, real PostgreSQL)', () => {
 
       await withScratchDatabase(settings, 'ff_test', async (fresh) => {
         await fresh.runMigrations({ transaction: 'each' });
-        await fresh.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+        await addAccount(fresh);
         await fresh.query(proForma('pending', false));
 
         await migrateDownTo(fresh, INVOICES);
@@ -361,7 +372,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, CANCELLED_PRO_FORMAS);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const [{ id }] = await dataSource.query(
         `INSERT INTO functions (name, account_id, runtime, code, memory, timeout, status) VALUES ('f', $1, 'nodejs', 'x', 128, 5, 'ACTIVE') RETURNING id`,
         [ACCOUNT],
@@ -392,7 +403,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, QUEUE_LIMITS);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const [{ id }] = await dataSource.query(
         `INSERT INTO functions (name, account_id, runtime, code, memory, timeout, status) VALUES ('f', $1, 'nodejs', 'x', 128, 5, 'ACTIVE') RETURNING id`,
         [ACCOUNT],
@@ -428,7 +439,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, EVENT_INVOKE_CONFIGS);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const [{ id: orders }] = await dataSource.query(`INSERT INTO queues (account_id, name, kind) VALUES ($1, 'orders', 'customer') RETURNING id`, [ACCOUNT]);
       const [{ id: dead }] = await dataSource.query(`INSERT INTO queues (account_id, name, kind) VALUES ($1, 'orders-dlq', 'customer') RETURNING id`, [ACCOUNT]);
       const message = `INSERT INTO queue_messages (queue_id, message_id, body, size_bytes, expires_at) VALUES ($1, gen_random_uuid(), 'harissa', 7, now() + interval '1 day') RETURNING id`;
@@ -479,7 +490,7 @@ run('database schema (L2, real PostgreSQL)', () => {
   it("the async-notify migration tells a function's asynchronous calls on a channel of their own, ff_async, and customers' messages on ff_queue, and reverts", async () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const [{ id: fn }] = await dataSource.query(
         `INSERT INTO functions (name, account_id, runtime, code, memory, timeout, status) VALUES ('f', $1, 'nodejs', 'x', 128, 5, 'ACTIVE') RETURNING id`,
         [ACCOUNT],
@@ -521,7 +532,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, ASYNC_NOTIFY);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       await dataSource.query(`INSERT INTO storage_keys (id, account_id, secret, buckets) VALUES ('AKFFAAAAAAAAAAAAAAAA', $1, '{}', '{photos}')`, [ACCOUNT]);
 
       await dataSource.runMigrations({ transaction: 'each' });
@@ -543,7 +554,7 @@ run('database schema (L2, real PostgreSQL)', () => {
   it("the event-source-mappings migration maps a function to a queue once, the pair going with either, gives the history its source sqs, and reverts with both, a queue's call becoming an asynchronous one", async () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const [{ id: fn }] = await dataSource.query(
         `INSERT INTO functions (name, account_id, runtime, code, memory, timeout, status) VALUES ('reader', $1, 'nodejs', 'x', 128, 5, 'ACTIVE') RETURNING id`,
         [ACCOUNT],
@@ -585,7 +596,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, EVENT_SOURCE_MAPPINGS);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       await dataSource.query(`INSERT INTO buckets (account_id, name, store_name) VALUES ($1, 'before', 'ff-0123456789abcdef01234567')`, [ACCOUNT]);
 
       await dataSource.runMigrations({ transaction: 'each' });
@@ -659,7 +670,7 @@ run('database schema (L2, real PostgreSQL)', () => {
   it("the queue-metrics migration samples queues and counts asynchronous calls by month, append-only, lets an alarm watch a queue and go with it, and reverts dropping the alarms on what it adds", async () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const queue = async (name: string) => (await dataSource.query(`INSERT INTO queues (account_id, name, kind) VALUES ($1, $2, 'customer') RETURNING id`, [ACCOUNT, name]))[0].id as string;
       const alarm = (queueId: string | null, metric: string, statistic: string) =>
         dataSource.query(
@@ -701,7 +712,7 @@ run('database schema (L2, real PostgreSQL)', () => {
   it("the sites' migration counts their requests in a class of their own, gives every plan its monthly limit, and reverts dropping the sites' minutes alone", async () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const [{ id: bucket }] = await dataSource.query(`INSERT INTO buckets (account_id, name, store_name) VALUES ($1, 'shop', 'ff-000000000000000000000001') RETURNING id`, [ACCOUNT]);
       const counted = (kind: string) =>
         dataSource.query(
@@ -712,14 +723,14 @@ run('database schema (L2, real PostgreSQL)', () => {
       await counted('tier2');
       await counted('website');
       await expect(counted('cdn')).rejects.toThrow(/violates check constraint/);
-      expect((await dataSource.query(`SELECT limits FROM plans WHERE id = 'beta'`))[0].limits.siteTransferGbPerMonth).toBe(10);
+      expect((await defaultPlan(dataSource)).limits.siteTransferGbPerMonth).toBe(10);
 
       await migrateDownTo(dataSource, BUCKET_WEBSITES);
 
       expect(await dataSource.query(`SELECT class FROM storage_request_counts`)).toEqual([{ class: 'tier2' }]);
       await expect(counted('website')).rejects.toThrow(/violates check constraint/);
       await expect(dataSource.query(`DELETE FROM storage_request_counts`)).rejects.toThrow(/is append-only: DELETE refused/);
-      expect((await dataSource.query(`SELECT limits FROM plans WHERE id = 'beta'`))[0].limits.siteTransferGbPerMonth).toBeUndefined();
+      expect((await defaultPlan(dataSource)).limits.siteTransferGbPerMonth).toBeUndefined();
       await dataSource.runMigrations({ transaction: 'each' });
       expect(await schemaDrift(dataSource)).toEqual([]);
     });
@@ -739,12 +750,12 @@ run('database schema (L2, real PostgreSQL)', () => {
       await expect(cache(ACCOUNT, 'rates', 'fc-000000000000000000000003', 6400)).rejects.toThrow(/duplicate key/);
       await expect(cache(ACCOUNT, 'rates', 'fc-000000000000000000000001', 6402)).rejects.toThrow(/duplicate key/);
       await expect(cache(ACCOUNT, 'rates', 'fc-000000000000000000000003', 6402, 'read_only')).rejects.toThrow(/violates check constraint/);
-      expect((await dataSource.query(`SELECT limits FROM plans WHERE id = 'beta'`))[0].limits).toMatchObject({ caches: 1, cacheMb: 64 });
+      expect((await defaultPlan(dataSource)).limits).toMatchObject({ caches: 1, cacheMb: 64 });
 
       await migrateDownTo(dataSource, DEPLOY_KEYS);
 
       expect(await dataSource.query(`SELECT to_regclass('caches') AS t`)).toEqual([{ t: null }]);
-      const [{ limits }] = await dataSource.query(`SELECT limits FROM plans WHERE id = 'beta'`);
+      const { limits } = await defaultPlan(dataSource);
       expect([limits.caches, limits.cacheMb]).toEqual([undefined, undefined]);
       await dataSource.runMigrations({ transaction: 'each' });
       expect(await schemaDrift(dataSource)).toEqual([]);
@@ -772,7 +783,7 @@ run('database schema (L2, real PostgreSQL)', () => {
         { valid_from: next, prices: withEstimatePrices(withEmailPrices(current)), created_by: 'system' },
         { valid_from: new Date('2099-01-01T00:00:00Z'), prices: withEstimatePrices(withEmailPrices(cached)), created_by: 'test' },
       ]);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       await dataSource.query(
         `INSERT INTO email_sends (message_id, sent_at, account_id, identity, recipients, attachment_bytes) VALUES (gen_random_uuid(), now(), $1, 'shop.example.tn', 3, 12)`,
         [ACCOUNT],
@@ -857,7 +868,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, AWS_ESTIMATE_PRICES);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       for (const name of ['a', 'b']) {
         await dataSource.query(`INSERT INTO functions (name, account_id, runtime, code, memory, timeout) VALUES ($1, $2, 'nodejs', 'v1', 128, 5)`, [name, ACCOUNT]);
       }
@@ -886,7 +897,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, FUNCTION_VERSIONS);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const [{ id }] = await dataSource.query(`INSERT INTO functions (name, account_id, runtime, code, memory, timeout) VALUES ('f', $1, 'nodejs', 'v1', 128, 5) RETURNING id`, [ACCOUNT]);
       await dataSource.query(
         `INSERT INTO function_versions (function_id, version, account_id, runtime, handler, package_type, code, code_sha256, code_size, package_sha256, memory, timeout, event_format, aws_endpoints)
@@ -915,22 +926,22 @@ run('database schema (L2, real PostgreSQL)', () => {
     });
   });
 
-  it("the code-storage migration gives every plan the beta plan's 5 GB, keeps a plan's own, and reverts", async () => {
+  it("the code-storage migration gives every plan 5 GB, keeps a plan's own, and reverts", async () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, FUNCTION_ALIASES);
-      await dataSource.query(`INSERT INTO plans (id, name, limits) SELECT 'shop', 'Shop', limits || '{"codeStorageMb": 20480}'::jsonb FROM plans WHERE id = 'beta'`);
+      await dataSource.query(`INSERT INTO plans (id, name, limits) SELECT 'shop', 'Shop', limits || '{"codeStorageMb": 20480}'::jsonb FROM plans WHERE id = '${DEFAULT_PLAN}'`);
 
       await dataSource.runMigrations({ transaction: 'each' });
-      const storage = () => dataSource.query<unknown[]>(`SELECT id, limits->'codeStorageMb' AS mb FROM plans WHERE id IN ('beta', 'shop') ORDER BY id`);
+      const storage = () => dataSource.query<unknown[]>(`SELECT id, limits->'codeStorageMb' AS mb FROM plans WHERE id IN ('${DEFAULT_PLAN}', 'shop') ORDER BY id = 'shop'`);
       expect(await storage()).toEqual([
-        { id: 'beta', mb: 5120 },
+        { id: DEFAULT_PLAN, mb: 5120 },
         { id: 'shop', mb: 20480 },
       ]);
 
       await migrateDownTo(dataSource, FUNCTION_ALIASES);
       expect(await storage()).toEqual([
-        { id: 'beta', mb: null },
+        { id: DEFAULT_PLAN, mb: null },
         { id: 'shop', mb: null },
       ]);
       await dataSource.runMigrations({ transaction: 'each' });
@@ -942,7 +953,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, CODE_STORAGE);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const [{ id }] = await dataSource.query(`INSERT INTO functions (name, account_id, runtime, code, memory, timeout) VALUES ('before', $1, 'nodejs', 'x', 128, 5) RETURNING id`, [
         ACCOUNT,
       ]);
@@ -1019,7 +1030,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, CAPACITY_VERSIONS);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const [{ id }] = await dataSource.query(`INSERT INTO functions (name, account_id, runtime, code, memory, timeout) VALUES ('before', $1, 'nodejs', 'x', 128, 5) RETURNING id`, [
         ACCOUNT,
       ]);
@@ -1070,7 +1081,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, URL_ALIASES);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const [{ id }] = await dataSource.query(`INSERT INTO functions (name, account_id, runtime, code, memory, timeout) VALUES ('before', $1, 'nodejs', 'x', 128, 5) RETURNING id`, [
         ACCOUNT,
       ]);
@@ -1106,8 +1117,8 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, ALARM_DIMENSIONS);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
-      await dataSource.query(`INSERT INTO plans (id, name, limits) SELECT 'shop', 'Shop', limits || '{"accessKeys": 3}'::jsonb FROM plans WHERE id = 'beta'`);
+      await addAccount(dataSource);
+      await dataSource.query(`INSERT INTO plans (id, name, limits) SELECT 'shop', 'Shop', limits || '{"accessKeys": 3}'::jsonb FROM plans WHERE id = '${DEFAULT_PLAN}'`);
       const key = (id: string, more = '') => dataSource.query(`INSERT INTO storage_keys (id, account_id, secret${more ? ', expires_at' : ''}) VALUES ($1, $2, '{}'${more})`, [id, ACCOUNT]);
       await key('AKFFAAAAAAAAAAAAAAAA');
       await key('AKFFBBBBBBBBBBBBBBBB', ", now() + interval '1 hour'");
@@ -1118,9 +1129,9 @@ run('database schema (L2, real PostgreSQL)', () => {
         { id: 'AKFFAAAAAAAAAAAAAAAA', name: 'AKFFAAAAAAAAAAAAAAAA', functions: null, functionAccess: null, revoked: false },
         { id: 'AKFFBBBBBBBBBBBBBBBB', name: null, functions: null, functionAccess: null, revoked: false },
       ]);
-      const plans = () => dataSource.query(`SELECT id, limits->'accessKeys' AS keys FROM plans WHERE id IN ('beta', 'shop') ORDER BY id`);
+      const plans = () => dataSource.query(`SELECT id, limits->'accessKeys' AS keys FROM plans WHERE id IN ('${DEFAULT_PLAN}', 'shop') ORDER BY id = 'shop'`);
       expect(await plans()).toEqual([
-        { id: 'beta', keys: 10 },
+        { id: DEFAULT_PLAN, keys: 10 },
         { id: 'shop', keys: 3 },
       ]);
       // A name once among the account's working keys; functions with their level, and a level with functions, alone.
@@ -1140,7 +1151,7 @@ run('database schema (L2, real PostgreSQL)', () => {
         'AKFFDDDDDDDDDDDDDDDD false',
       ]);
       expect(await plans()).toEqual([
-        { id: 'beta', keys: null },
+        { id: DEFAULT_PLAN, keys: null },
         { id: 'shop', keys: null },
       ]);
       await expect(keys()).rejects.toThrow('column "name" does not exist');
@@ -1153,7 +1164,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, FUNCTION_KEY_RENEWAL);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const fn = async (name: string, endpoints?: string): Promise<string> => {
         const columns = endpoints === undefined ? '' : ', aws_endpoints';
         const values = endpoints === undefined ? [name, ACCOUNT] : [name, ACCOUNT, endpoints];
@@ -1203,7 +1214,7 @@ run('database schema (L2, real PostgreSQL)', () => {
       await migrateDownTo(dataSource, LAMBDA_ENDPOINT);
       expect(await dataSource.query(`SELECT to_regclass('resource_tags') AS t`)).toEqual([{ t: null }]);
       await dataSource.runMigrations({ transaction: 'each' });
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const [{ id }] = await dataSource.query(`INSERT INTO functions (name, account_id, runtime, code, memory, timeout) VALUES ('tagged', $1, 'nodejs', 'v1', 128, 5) RETURNING id`, [ACCOUNT]);
       const tag = (key: string, value: string) => dataSource.query(`INSERT INTO resource_tags (account_id, function_id, key, value) VALUES ($1, $2, $3, $4)`, [ACCOUNT, id, key, value]);
       await tag('team', 'shop');
@@ -1228,7 +1239,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, RESOURCE_TAGS);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       await dataSource.query(`INSERT INTO functions (name, account_id, runtime, code, memory, timeout) VALUES ('before', $1, 'nodejs', 'v1', 128, 5)`, [ACCOUNT]);
       await dataSource.runMigrations({ transaction: 'each' });
 
@@ -1247,7 +1258,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, FUNCTION_DESCRIPTIONS);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const insert = (name: string, status: string, error: string | null) =>
         dataSource.query(`INSERT INTO functions (name, account_id, runtime, code, memory, timeout, status, error, created_at) VALUES ($1, $2, 'nodejs', 'v1', 128, 5, $3, $4, '2026-11-02T12:00:00Z')`, [
           name,
@@ -1296,7 +1307,7 @@ run('database schema (L2, real PostgreSQL)', () => {
         { valid_from: next, prices: withEstimatePrices(withEmailPrices(withCachePrices(current))), created_by: 'system' },
         { valid_from: new Date('2099-01-01T00:00:00Z'), prices: withEstimatePrices(withEmailPrices(withCachePrices(queued))), created_by: 'test' },
       ]);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const cache = async (name: string, port: number) =>
         (
           await dataSource.query(
@@ -1361,12 +1372,12 @@ run('database schema (L2, real PostgreSQL)', () => {
       await suppressed('gone@example.tn', 'BOUNCE');
       await expect(suppressed('gone@example.tn', 'COMPLAINT')).rejects.toThrow(/duplicate key/);
       await expect(suppressed('angry@example.tn', 'SPAM')).rejects.toThrow(/violates check constraint/);
-      expect((await dataSource.query(`SELECT limits FROM plans WHERE id = 'beta'`))[0].limits).toMatchObject({ emailIdentities: 2, emailsPerDay: 200, emailsPerSecond: 1 });
+      expect((await defaultPlan(dataSource)).limits).toMatchObject({ emailIdentities: 2, emailsPerDay: 200, emailsPerSecond: 1 });
 
       await migrateDownTo(dataSource, CACHE_MEASURES);
 
       expect(await dataSource.query(`SELECT to_regclass('email_identities') AS i, to_regclass('email_suppressions') AS s`)).toEqual([{ i: null, s: null }]);
-      const [{ limits }] = await dataSource.query(`SELECT limits FROM plans WHERE id = 'beta'`);
+      const { limits } = await defaultPlan(dataSource);
       expect([limits.emailIdentities, limits.emailsPerDay, limits.emailsPerSecond]).toEqual([undefined, undefined, undefined]);
       await dataSource.runMigrations({ transaction: 'each' });
       expect(await schemaDrift(dataSource)).toEqual([]);
@@ -1404,7 +1415,8 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, INVOCATION_HISTORY);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ('000000000001', 'Open', 'active', 'beta'), ('000000000002', 'Shut', 'closed', 'beta')`);
+      await addAccount(dataSource, '000000000001', 'Open');
+      await addAccount(dataSource, '000000000002', 'Shut', 'closed');
 
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, CLOSED_ACCOUNT_DELETION);
@@ -1434,7 +1446,8 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, ALARMS);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ('000000000001', 'A', 'active', 'beta'), ('000000000002', 'B', 'active', 'beta')`);
+      await addAccount(dataSource, '000000000001');
+      await addAccount(dataSource, '000000000002', 'B');
       const created = async (accountId: string, name: string, minutesAgo: number): Promise<string> => {
         const [{ id }] = await dataSource.query(
           `INSERT INTO functions (name, account_id, runtime, code, memory, timeout, status, created_at)
@@ -1505,7 +1518,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, FUNCTION_ENVIRONMENTS);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ('000000000001', 'A', 'active', 'beta')`);
+      await addAccount(dataSource, '000000000001');
       const insert = (name: string) =>
         dataSource.query(`INSERT INTO functions (name, account_id, runtime, code, memory, timeout) VALUES ($1, '000000000001', 'nodejs', 'x', 128, 5)`, [name]);
       await insert('reads-event-body');
@@ -1534,7 +1547,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, SCHEDULES);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ('000000000001', 'A', 'active', 'beta')`);
+      await addAccount(dataSource, '000000000001');
       // A letter outside ASCII: the size counts the bytes of its UTF-8, two.
       const code = "export const handler = async () => 'café';\n";
       await dataSource.query(`INSERT INTO functions (name, account_id, runtime, code, memory, timeout) VALUES ('made-before', '000000000001', 'nodejs', $1, 128, 5)`, [code]);
@@ -1557,7 +1570,7 @@ run('database schema (L2, real PostgreSQL)', () => {
   it("keeps inline code's hash and size with its code, whatever writes the row, and a package's as the backend gives them", async () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ('000000000001', 'A', 'active', 'beta')`);
+      await addAccount(dataSource, '000000000001');
       const facts = async (name: string) => (await dataSource.query(`SELECT code_sha256, code_size FROM functions WHERE name = $1`, [name]))[0];
       const of = (code: string) => {
         const { codeSha256, codeSize } = inlineCodeFacts(code);
@@ -1593,7 +1606,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, CODE_IMAGES);
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const zipped = 'n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=';
       await dataSource.query(
         `INSERT INTO functions (name, account_id, runtime, code, package_type, code_sha256, code_size, memory, timeout) VALUES ('zipped', $1, 'python', '', 'zip', $2, 4096, 128, 5)`,
@@ -1624,7 +1637,7 @@ run('database schema (L2, real PostgreSQL)', () => {
   it('the bank-transfers migration reverts with a pro-forma present, unless a withholding receivable exists, which the ledger keeps (P-35)', async () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       await dataSource.query(
         `INSERT INTO payments (account_id, method, reference, currency, credit_minor, vat_percent, vat_minor, total_minor, buyer_name, requested_by)
          VALUES ($1, 'bank_transfer', 'FF-ABCD-EFGH', 'TND', 50000, 19, 9500, 59500, 'A', 'dev')`,
@@ -1638,7 +1651,7 @@ run('database schema (L2, real PostgreSQL)', () => {
 
       await withScratchDatabase(settings, 'ff_test', async (fresh) => {
         await fresh.runMigrations({ transaction: 'each' });
-        await fresh.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+        await addAccount(fresh);
         await fresh.query(
           `INSERT INTO payments (account_id, method, reference, currency, credit_minor, vat_percent, vat_minor, total_minor, buyer_name, requested_by)
            VALUES ($1, 'bank_transfer', 'FF-ABCD-EFGH', 'TND', 50000, 19, 9500, 59500, 'A', 'dev')`,
@@ -1658,7 +1671,7 @@ run('database schema (L2, real PostgreSQL)', () => {
   it("the credit-controls migration reverts with e-mails sent and an owner's shares, and the ledger stops notifying (P-33)", async () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id, low_balance_percents) VALUES ($1, 'A', 'active', 'beta', '{80,20}')`, [ACCOUNT]);
+      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id, low_balance_percents) VALUES ($1, 'A', 'active', '${DEFAULT_PLAN}', '{80,20}')`, [ACCOUNT]);
       const posted = await new LedgerService(dataSource).grantCredit({ accountId: ACCOUNT, currency: 'TND', amountMinor: 5000n, kind: LedgerTransactionKind.PROMO, idempotencyKey: 'promo:1' });
       await dataSource.query(`INSERT INTO low_balance_notices (account_id, credit_transaction_id, percent, balance_minor) VALUES ($1, $2, 80, 4000)`, [ACCOUNT, posted.transaction.id]);
 
@@ -1678,7 +1691,7 @@ run('database schema (L2, real PostgreSQL)', () => {
   it('the rating migration reverts with charges present; applied again, it refuses a price book that starts within an hour, naming it (P-32)', async () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const hour = `date_trunc('hour', now())`;
       await dataSource.query(`INSERT INTO rating_runs (hour, accounts, shadow) VALUES (${hour}, 1, true)`);
       await dataSource.query(
@@ -1706,7 +1719,7 @@ run('database schema (L2, real PostgreSQL)', () => {
   it('the ledger migration reverts with entries present, though its tables refuse every change but an insert (P-31)', async () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       await new LedgerService(dataSource).grantCredit({ accountId: ACCOUNT, currency: 'TND', amountMinor: 5000n, kind: LedgerTransactionKind.PROMO, idempotencyKey: 'promo:1' });
 
       await migrateDownTo(dataSource, PRICE_BOOKS);
@@ -1723,7 +1736,7 @@ run('database schema (L2, real PostgreSQL)', () => {
   it("the database-billing migration gives books not started yet databases' and buckets' SKUs, adds its own from next month's first hour, keeps samples append-only, and reverts with them present", async () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id) VALUES ($1, 'A', 'active', 'beta')`, [ACCOUNT]);
+      await addAccount(dataSource);
       const [{ id: database }] = await dataSource.query(
         `INSERT INTO databases (account_id, name, db_name, status, storage_notice) VALUES ($1, 'orders', 'ff_0123456789abcdef01234567', 'read_only', 100) RETURNING id`,
         [ACCOUNT],
@@ -1769,7 +1782,7 @@ run('database schema (L2, real PostgreSQL)', () => {
   it("the database-operations migration lets an alarm watch a database and go with it, and an account's storage be off with its reason only; it reverts with both present", async () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
-      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id, storage_disabled_at, storage_disabled_reason) VALUES ($1, 'A', 'active', 'beta', now(), 'Abuse')`, [ACCOUNT]);
+      await dataSource.query(`INSERT INTO accounts (id, name, status, plan_id, storage_disabled_at, storage_disabled_reason) VALUES ($1, 'A', 'active', '${DEFAULT_PLAN}', now(), 'Abuse')`, [ACCOUNT]);
       await expect(dataSource.query(`UPDATE accounts SET storage_disabled_reason = NULL`)).rejects.toThrow(/violates check constraint/);
       const database = async (name: string, dbName: string) =>
         (await dataSource.query(`INSERT INTO databases (account_id, name, db_name, status) VALUES ($1, $2, $3, 'active') RETURNING id`, [ACCOUNT, name, dbName]))[0].id as string;
@@ -1831,7 +1844,7 @@ run('database schema (L2, real PostgreSQL)', () => {
   it("the bucket samples migration keeps each bucket's hours by month, append-only, and an account's buckets' storage notice at 80 or 100; it reverts", async () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
-      await dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Samples', planId: 'beta', status: AccountStatus.ACTIVE });
+      await dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Samples', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
       const hour = `date_trunc('hour', now())`;
       await dataSource.query(
         `INSERT INTO bucket_samples (bucket_id, hour, account_id, name, size_bytes, objects) VALUES (gen_random_uuid(), ${hour}, $1, 'photos', 161480253, 1204)`,
@@ -1859,7 +1872,7 @@ run('database schema (L2, real PostgreSQL)', () => {
       db = await createScratchDatabase(settings, 'ff_test');
       await db.dataSource.runMigrations({ transaction: 'each' });
       // Functions belong to accounts (P-12).
-      await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Test', planId: 'beta', status: AccountStatus.ACTIVE });
+      await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Test', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     });
 
     afterAll(async () => {

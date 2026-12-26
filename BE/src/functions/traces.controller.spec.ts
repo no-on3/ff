@@ -7,6 +7,7 @@ import { AccountStatus } from '../accounts/entities/account.entity';
 import { ACTIVE_ACCOUNT, ROLES, SCOPE } from '../auth/route-rules';
 import { TracesController } from './traces.controller';
 import { TracesService } from './traces.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 describe('GET /traces/:id (L1)', () => {
   const reflector = new Reflector();
@@ -21,7 +22,7 @@ describe('GET /traces/:id (L1)', () => {
     const traces = { get: jest.fn(async () => view) };
     const controller = new TracesController(traces as unknown as TracesService);
 
-    const read = await controller.get(view.traceId, { accountId: '000000000001', accountStatus: AccountStatus.ACTIVE, planId: 'beta', role: 'viewer' });
+    const read = await controller.get(view.traceId, { accountId: '000000000001', accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, role: 'viewer' });
 
     expect(read).toBe(view);
     expect(traces.get).toHaveBeenCalledWith('000000000001', view.traceId);

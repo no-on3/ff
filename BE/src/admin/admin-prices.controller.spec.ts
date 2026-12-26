@@ -9,11 +9,12 @@ import { Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import { FIRST_PRICE_BOOK } from '../migrations/1792235773406-PriceBooks';
 import { PlansService } from '../plans/plans.service';
-import { BETA_LIMITS } from '../plans/test-fixtures';
+import { DEFAULT_LIMITS, DEFAULT_PLAN_NAME } from '../plans/test-fixtures';
 import { AdminPlansController } from './admin-plans.controller';
 import { AdminPricesController } from './admin-prices.controller';
 import { AdminPricesService, earliestStart, lastMonth } from './admin-prices.service';
 import { CHANGES_NOTHING, IS_ADMIN, Operator } from './operator';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const OPERATOR: Operator = { id: 'kc-op-1', email: 'operator@ff.test' };
 const BOOK_ID = '7d0b8a3e-9a51-4c7e-8d5f-1b2c3d4e5f60';
@@ -30,7 +31,7 @@ describe('the admin price book and plan routes (L1, P-73)', () => {
   const plans = {
     list: jest.fn(async () => []),
     create: jest.fn(async () => ({ id: 'pro' })),
-    update: jest.fn(async () => ({ plan: { id: 'beta' }, quota: { applied: 1, failed: 0 } })),
+    update: jest.fn(async () => ({ plan: { id: DEFAULT_PLAN }, quota: { applied: 1, failed: 0 } })),
   };
   const call = (method: string, path: string, body?: object) =>
     fetch(`${baseUrl}${path}`, { method, headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
@@ -101,21 +102,21 @@ describe('the admin price book and plan routes (L1, P-73)', () => {
 
   describe('the plans', () => {
     it('change one: the name, the limits and the reason passed on, and the quota applied answered', async () => {
-      const res = await call('PUT', '/admin/plans/beta', { name: 'Beta', limits: BETA_LIMITS, reason: 'Pilots need room' });
+      const res = await call('PUT', `/admin/plans/${DEFAULT_PLAN}`, { name: DEFAULT_PLAN_NAME, limits: DEFAULT_LIMITS, reason: 'Pilots need room' });
 
-      expect([res.status, await res.json()]).toEqual([200, { plan: { id: 'beta' }, quota: { applied: 1, failed: 0 } }]);
-      expect(plans.update).toHaveBeenCalledWith('beta', { name: 'Beta', limits: BETA_LIMITS }, 'Pilots need room');
+      expect([res.status, await res.json()]).toEqual([200, { plan: { id: DEFAULT_PLAN }, quota: { applied: 1, failed: 0 } }]);
+      expect(plans.update).toHaveBeenCalledWith(DEFAULT_PLAN, { name: DEFAULT_PLAN_NAME, limits: DEFAULT_LIMITS }, 'Pilots need room');
     });
 
     it('create one, and refuse an ID that is not a plan ID', async () => {
-      expect((await call('POST', '/admin/plans', { id: 'pro', name: 'Pro', limits: BETA_LIMITS, reason: 'For the pilots' })).status).toBe(201);
-      expect(plans.create).toHaveBeenCalledWith('pro', 'Pro', BETA_LIMITS, 'For the pilots');
+      expect((await call('POST', '/admin/plans', { id: 'pro', name: 'Pro', limits: DEFAULT_LIMITS, reason: 'For the pilots' })).status).toBe(201);
+      expect(plans.create).toHaveBeenCalledWith('pro', 'Pro', DEFAULT_LIMITS, 'For the pilots');
 
-      expect(await refusal(await call('POST', '/admin/plans', { id: 'Pro Plan', name: 'Pro', limits: BETA_LIMITS, reason: 'For the pilots' }))).toEqual([
+      expect(await refusal(await call('POST', '/admin/plans', { id: 'Pro Plan', name: 'Pro', limits: DEFAULT_LIMITS, reason: 'For the pilots' }))).toEqual([
         400,
         ['id must be a plan ID: lowercase letters, digits, - and _, such as pro'],
       ]);
-      expect(await refusal(await call('PUT', '/admin/plans/Beta!', { limits: BETA_LIMITS, reason: 'x y z' }))).toEqual([400, ['id must be a plan ID, such as beta']]);
+      expect(await refusal(await call('PUT', '/admin/plans/Beta!', { limits: DEFAULT_LIMITS, reason: 'x y z' }))).toEqual([400, ['id must be a plan ID, such as beta']]);
     });
   });
 });

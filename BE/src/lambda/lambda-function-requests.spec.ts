@@ -4,7 +4,7 @@
  * each field kept, mapped onto FF's, or refused saying why.
  */
 import { Runtime } from '../functions/entities/function.entity';
-import { plan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN_NAME, plan } from '../plans/test-fixtures';
 import { LambdaError } from './lambda-error';
 import { createFunctionRequest, updateCodeRequest, updateConfigurationRequest } from './lambda-function-requests';
 import { ACCOUNT, CLI, REGION, ROLE, TERRAFORM, ZIP } from './test-fixtures';
@@ -92,9 +92,9 @@ describe("CreateFunction's request, checked (L1)", () => {
 
   it("refuses sizes past Lambda's bounds or the plan's, a description past 256 characters, and Publish that isn't a boolean", () => {
     expect(refusal(() => createFunctionRequest({ ...CLI, MemorySize: 64 }, CALLER))).toBe('MemorySize must be a whole number of MB from 128 to 10240, not 64.');
-    expect(refusal(() => createFunctionRequest({ ...CLI, MemorySize: 2048 }, CALLER))).toBe('MemorySize must be at most 1024 MB on the Beta plan.');
+    expect(refusal(() => createFunctionRequest({ ...CLI, MemorySize: 2048 }, CALLER))).toBe(`MemorySize must be at most 1024 MB on the ${DEFAULT_PLAN_NAME} plan.`);
     expect(refusal(() => createFunctionRequest({ ...CLI, Timeout: 1.5 }, CALLER))).toBe('Timeout must be a whole number of seconds from 1 to 900, not 1.5.');
-    expect(refusal(() => createFunctionRequest({ ...CLI, Timeout: 600 }, CALLER))).toBe('Timeout must be at most 300 seconds on the Beta plan.');
+    expect(refusal(() => createFunctionRequest({ ...CLI, Timeout: 600 }, CALLER))).toBe(`Timeout must be at most 300 seconds on the ${DEFAULT_PLAN_NAME} plan.`);
     expect(refusal(() => createFunctionRequest({ ...CLI, Description: 'd'.repeat(257) }, CALLER))).toBe('Description must be a string of 256 characters at most.');
     expect(refusal(() => createFunctionRequest({ ...CLI, Publish: 'yes' }, CALLER))).toBe('Publish must be true or false.');
   });
@@ -173,7 +173,7 @@ describe("UpdateFunctionConfiguration's request, checked (L1)", () => {
 
   it("keeps the function's own size past the plan's, which an older plan gave it, and refuses another", () => {
     expect(change({ MemorySize: 2048 }).fields).toEqual({ memory: 2048 });
-    expect(refusal(() => change({ MemorySize: 1536 }))).toBe('MemorySize must be at most 1024 MB on the Beta plan.');
+    expect(refusal(() => change({ MemorySize: 1536 }))).toBe(`MemorySize must be at most 1024 MB on the ${DEFAULT_PLAN_NAME} plan.`);
   });
 
   it("refuses what CreateFunction refuses, saying so for this operation, and what it doesn't take", () => {

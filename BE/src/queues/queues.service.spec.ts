@@ -2,7 +2,8 @@ import { BadRequestException, ConflictException, HttpException } from '@nestjs/c
 import { ConfigService } from '@nestjs/config';
 import { AccountStatus } from '../accounts/entities/account.entity';
 import { Principal } from '../auth/principal';
-import { onePlan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
+import { DEFAULT_PLAN_NAME, onePlan } from '../plans/test-fixtures';
 import { Queue, QueueKind } from './queue.entity';
 import { QueuesService } from './queues.service';
 import { DEFAULT_SETTINGS } from './sqs-attributes';
@@ -23,7 +24,7 @@ const ORDERS: Queue = Object.assign(new Queue(), {
   createdAt: new Date('2026-10-23T08:00:00Z'),
   updatedAt: new Date('2026-10-23T09:00:00Z'),
 });
-const user: Principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: 'beta', role: 'developer', userId: 'u-1' };
+const user: Principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, role: 'developer', userId: 'u-1' };
 
 describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)", () => {
   let operations: { run: jest.Mock };
@@ -88,15 +89,15 @@ describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)
     expect(operations.run).toHaveBeenCalledWith(
       'CreateQueue',
       { QueueName: 'orders', Attributes: { VisibilityTimeout: '60', RedrivePolicy: '{"deadLetterTargetArn":"arn:aws:sqs:tn-tunis-1:000000000001:dlq","maxReceiveCount":3}' } },
-      { accountId: ACCOUNT, keyId: 'user:u-1', readOnly: false, plan: expect.objectContaining({ id: 'beta' }), endpoint: BASE, signal: undefined },
+      { accountId: ACCOUNT, keyId: 'user:u-1', readOnly: false, plan: expect.objectContaining({ id: DEFAULT_PLAN }), endpoint: BASE, signal: undefined },
     );
     expect(await status(service.create(user, { name: 'orders' }))).toEqual([409, 'The account has a queue named "orders" already']);
   });
 
   it("answers SQS's errors as HTTP's: the plan's queues 400, a value refused 400 naming SQS's error, a key's denial 403", async () => {
     queues.find.mockResolvedValue(null);
-    operations.run.mockRejectedValueOnce(overLimit('The Beta plan allows 10 queues per account: delete one first.'));
-    expect(await status(service.create(user, { name: 'many' }))).toEqual([400, 'The Beta plan allows 10 queues per account: delete one first.']);
+    operations.run.mockRejectedValueOnce(overLimit(`The ${DEFAULT_PLAN_NAME} plan allows 10 queues per account: delete one first.`));
+    expect(await status(service.create(user, { name: 'many' }))).toEqual([400, `The ${DEFAULT_PLAN_NAME} plan allows 10 queues per account: delete one first.`]);
     operations.run.mockRejectedValueOnce(invalidParameter('Value for parameter RedrivePolicy is invalid.'));
     expect(await status(service.create(user, { name: 'bad' }))).toEqual([400, 'InvalidParameterValue: Value for parameter RedrivePolicy is invalid.']);
     operations.run.mockRejectedValueOnce(accessDenied('no'));

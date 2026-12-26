@@ -17,10 +17,11 @@ import { Account, AccountStatus } from '../accounts/entities/account.entity';
 import { CacheSettings, databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { Orchestrator } from '../orchestrator/orchestrator.types';
-import { onePlan, plan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN_NAME, onePlan, plan } from '../plans/test-fixtures';
 import { AgentCacheServer } from './cache-server';
 import { Cache, CacheStatus } from './cache.entity';
 import { CachesService } from './caches.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const env = process.env;
 const run = env.FF_DB_IT === '1' && env.FF_CACHE_HOST ? describe : describe.skip;
@@ -116,7 +117,7 @@ run("customers' caches, on the server of customers' caches (L2)", () => {
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
-    for (const id of [A, B]) await db.dataSource.getRepository(Account).save({ id, name: id, planId: 'beta', status: AccountStatus.ACTIVE });
+    for (const id of [A, B]) await db.dataSource.getRepository(Account).save({ id, name: id, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
   });
 
   afterAll(async () => {
@@ -155,7 +156,7 @@ run("customers' caches, on the server of customers' caches (L2)", () => {
 
   it('refuses a second cache of a name, and one past the plan', async () => {
     await expect(service().create(A, { name: 'sessions' })).rejects.toThrow(new ConflictException('The account has a cache named "sessions" already'));
-    await expect(service({ caches: 1 }).create(A, { name: 'rates' })).rejects.toThrow(new BadRequestException('The Beta plan allows 1 cache, and the account has 1: delete one first'));
+    await expect(service({ caches: 1 }).create(A, { name: 'rates' })).rejects.toThrow(new BadRequestException(`The ${DEFAULT_PLAN_NAME} plan allows 1 cache, and the account has 1: delete one first`));
   });
 
   it('gives a new password at once: the old one refused for new connections, those under way kept', async () => {

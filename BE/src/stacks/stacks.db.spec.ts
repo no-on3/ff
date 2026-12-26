@@ -13,6 +13,7 @@ import { AuditService } from '../audit/audit.service';
 import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { Function, FunctionStatus, Runtime } from '../functions/entities/function.entity';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { Queue, QueueKind } from '../queues/queue.entity';
 import { Bucket } from '../storage/bucket.entity';
 import { newStoreName } from '../storage/storage-names';
@@ -56,7 +57,7 @@ run('stacks, in FF\'s database (L2)', () => {
   beforeAll(async () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
-    for (const id of [ACCOUNT, OTHER]) await db.dataSource.getRepository(Account).save({ id, name: `Stacks ${id}`, planId: 'beta', status: AccountStatus.ACTIVE });
+    for (const id of [ACCOUNT, OTHER]) await db.dataSource.getRepository(Account).save({ id, name: `Stacks ${id}`, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     const repository = <T extends object>(entity: new () => T) => db.dataSource.getRepository(entity);
     stacks = new StacksService(repository(Stack), repository(StackResource), repository(Function), repository(Queue), repository(Bucket), new AuditService(repository(AuditEntry)));
   });

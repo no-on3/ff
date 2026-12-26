@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { INVOCATION_STATUSES, type Function } from '../services/api';
-import { BETA_PLAN } from '../test-fixtures';
+import { DEFAULT_PLAN } from '../test-fixtures';
 import {
   INVOCATION_STATUS_INFO,
   apiErrorMessage,
@@ -172,18 +172,18 @@ describe('formatting', () => {
 
 describe('scalingLimitsError', () => {
   it('accepts limits the API accepts', () => {
-    expect(scalingLimitsError({ minInstances: 0, maxInstances: 3 }, BETA_PLAN)).toBeNull();
-    expect(scalingLimitsError({ minInstances: 10, maxInstances: 10 }, BETA_PLAN)).toBeNull();
+    expect(scalingLimitsError({ minInstances: 0, maxInstances: 3 }, DEFAULT_PLAN)).toBeNull();
+    expect(scalingLimitsError({ minInstances: 10, maxInstances: 10 }, DEFAULT_PLAN)).toBeNull();
   });
 
   it.each([
-    [{ minInstances: -1, maxInstances: 3 }, 'Minimum instances must be a whole number from 0 to 10 on the Beta plan'],
-    [{ minInstances: 1.5, maxInstances: 3 }, 'Minimum instances must be a whole number from 0 to 10 on the Beta plan'],
-    [{ minInstances: 0, maxInstances: 0 }, 'Maximum instances must be a whole number from 1 to 10 on the Beta plan'],
-    [{ minInstances: 0, maxInstances: 11 }, 'Maximum instances must be a whole number from 1 to 10 on the Beta plan'],
+    [{ minInstances: -1, maxInstances: 3 }, `Minimum instances must be a whole number from 0 to 10 on the ${DEFAULT_PLAN.name} plan`],
+    [{ minInstances: 1.5, maxInstances: 3 }, `Minimum instances must be a whole number from 0 to 10 on the ${DEFAULT_PLAN.name} plan`],
+    [{ minInstances: 0, maxInstances: 0 }, `Maximum instances must be a whole number from 1 to 10 on the ${DEFAULT_PLAN.name} plan`],
+    [{ minInstances: 0, maxInstances: 11 }, `Maximum instances must be a whole number from 1 to 10 on the ${DEFAULT_PLAN.name} plan`],
     [{ minInstances: 4, maxInstances: 3 }, "Minimum instances can't be more than maximum instances"],
   ])('refuses %o', (limits, message) => {
-    expect(scalingLimitsError(limits, BETA_PLAN)).toBe(message);
+    expect(scalingLimitsError(limits, DEFAULT_PLAN)).toBe(message);
   });
 
   it("takes the maximum from the account's plan, as the API does (P-15)", () => {

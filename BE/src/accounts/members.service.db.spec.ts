@@ -18,6 +18,7 @@ import { Invitation } from './entities/invitation.entity';
 import { Membership } from './entities/membership.entity';
 import { User } from './entities/user.entity';
 import { MAX_OPEN_INVITATIONS, MembersService } from './members.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 
@@ -36,7 +37,7 @@ run('members and invitations (L2, P-16)', () => {
   /** An active account, with `owner` as its owner. */
   async function account(owner: User): Promise<string> {
     const id = String(300000000000 + ++n);
-    await db.dataSource.getRepository(Account).save({ id, name: `Atelier ${n}`, planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id, name: `Atelier ${n}`, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     await db.dataSource.getRepository(Membership).save({ accountId: id, userId: owner.id, role: 'owner' });
     return id;
   }

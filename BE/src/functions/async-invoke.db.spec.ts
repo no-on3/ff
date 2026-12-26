@@ -27,7 +27,7 @@ import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { FunctionRuntimeError } from '../orchestrator/orchestrator.errors';
 import { InvokeResult, Orchestrator } from '../orchestrator/orchestrator.types';
-import { onePlan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN_NAME, onePlan } from '../plans/test-fixtures';
 import { AsyncEventCount } from '../queues/async-event-count.entity';
 import { AsyncEventCounts } from '../queues/async-event-counts.service';
 import { CustomerQueues } from '../queues/customer-queues';
@@ -46,6 +46,7 @@ import { FunctionInvocation, InvocationSource, InvocationStatus } from './entiti
 import { Function, FunctionStatus, Runtime } from './entities/function.entity';
 import { FunctionsService } from './functions.service';
 import { eventually, memoryEnvironments, noFunctionKeys, noPackages } from './test-fixtures';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const ACCOUNT = '400000000051';
@@ -138,7 +139,7 @@ run('asynchronous calls, in the database (L2)', () => {
   beforeAll(async () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
-    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Async', planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Async', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     asyncCounts = new AsyncEventCounts(db.dataSource.getRepository(AsyncEventCount));
     queues = new QueueStore(db.dataSource, asyncCounts);
     usage = new UsageService(db.dataSource.getRepository(UsageRecord), db.dataSource, config);
@@ -468,7 +469,7 @@ run('asynchronous calls, in the database (L2)', () => {
 
   it("hands the record of a call that failed for good to a queue of the account, its body Lambda's record, in the transaction that deletes it", async () => {
     const orders = await newFunction();
-    const { queue: failed } = await customerQueues.create(ACCOUNT, `failed-${++n}`, {}, { limit: 10, name: 'Beta' }, 'tn-tunis-1');
+    const { queue: failed } = await customerQueues.create(ACCOUNT, `failed-${++n}`, {}, { limit: 10, name: DEFAULT_PLAN_NAME }, 'tn-tunis-1');
     await configs.put(ACCOUNT, orders.id, { maximumRetryAttempts: 0, destinationConfig: { onFailure: { destination: queueArn('tn-tunis-1', ACCOUNT, failed.name) } } });
     const requestId = uuid(850);
     await send(orders, requestId, '{"order":85}', undefined, { trace: '1-5759e988-bd862e3fe1be46a994272793' });

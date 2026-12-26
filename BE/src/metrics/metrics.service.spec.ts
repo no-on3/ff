@@ -52,7 +52,7 @@ describe('MetricsService', () => {
       clock.mockRestore();
     }
   };
-  /** Each account's plan; an account not listed has the beta plan. */
+  /** Each account's plan; an account not listed has the default plan. */
   let plans: Map<string, PlanView>;
   let forAccounts: jest.Mock;
 
@@ -413,7 +413,7 @@ describe('MetricsService', () => {
       expect(orchestrator.scale).not.toHaveBeenCalled();
     });
 
-    it("uses each account's plan: idle for 61 s scales a function on a 60 s plan to zero, not one on the beta plan's 900 s", async () => {
+    it("uses each account's plan: idle for 61 s scales a function on a 60 s plan to zero, not one on the default plan's 900 s", async () => {
       plans.set('000000000060', plan({ idleSeconds: 60 }, 'quick', 'Quick'));
       functionRepository.find.mockResolvedValue([
         fn({ id: 'quick', accountId: '000000000060' }),

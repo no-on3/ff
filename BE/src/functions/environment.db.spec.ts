@@ -20,6 +20,7 @@ import { FunctionInvocation } from './entities/function-invocation.entity';
 import { Function, Runtime } from './entities/function.entity';
 import { EnvironmentStore } from './environment.store';
 import { FunctionsService } from './functions.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const ACCOUNT = '400000000011';
@@ -45,7 +46,7 @@ run("functions' environments, sealed in the database (L2)", () => {
   beforeAll(async () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
-    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Environments', planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Environments', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     store = new EnvironmentStore(db.dataSource.getRepository(FunctionEnvironment), encryption());
     const orchestrator = {
       deploy: async (fn: unknown) => deployed.push(fn),

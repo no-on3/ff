@@ -1,12 +1,13 @@
 import { BadRequestException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { AccountStatus } from '../accounts/entities/account.entity';
 import { Principal, resolvePrincipal } from './principal';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 describe('resolvePrincipal (P-10, P-12)', () => {
   const principal: Principal = {
     accountId: '123456789012',
     accountStatus: AccountStatus.ACTIVE,
-    planId: 'beta',
+    planId: DEFAULT_PLAN,
     userId: 'u-7',
     role: 'developer',
   };

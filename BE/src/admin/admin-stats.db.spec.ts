@@ -28,6 +28,7 @@ import { capturingMail } from '../mail/capturing-mail';
 import { Mail } from '../mail/mail.service';
 import { ObjectStoreService } from '../object-store/object-store.service';
 import { AdminStatsService, OVERVIEW_TTL_MS } from './admin-stats.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 /** Now, for every test: 20 November, so last month in Tunisia is October, over, its invoices due. */
@@ -46,7 +47,7 @@ run("the admin dashboard's overview (L2)", () => {
 
   const account = async (status: AccountStatus) => {
     const id = String(800000000000 + ++n);
-    await db.dataSource.getRepository(Account).save({ id, name: `Account ${n}`, planId: 'beta', status, taxId: '7654321/B/A/M/000' });
+    await db.dataSource.getRepository(Account).save({ id, name: `Account ${n}`, planId: DEFAULT_PLAN, status, taxId: '7654321/B/A/M/000' });
     return id;
   };
   const fn = (accountId: string, status: FunctionStatus) =>

@@ -13,6 +13,7 @@ import { Account, AccountStatus } from '../accounts/entities/account.entity';
 import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { Function, Runtime } from '../functions/entities/function.entity';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { UsageRecord } from './usage-record.entity';
 import { UsageService, monthPartitions } from './usage.service';
 
@@ -44,7 +45,7 @@ run("an account's usage in a month (L2, P-22)", () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
     for (const id of [A, B]) {
-      await db.dataSource.getRepository(Account).save({ id, name: `Account ${id}`, planId: 'beta', status: AccountStatus.ACTIVE });
+      await db.dataSource.getRepository(Account).save({ id, name: `Account ${id}`, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     }
     await monthPartitions(db.dataSource, ['2026-09', '2026-10', '2026-11']);
     kept = await db.dataSource.getRepository(Function).save({ name: 'new', accountId: A, runtime: Runtime.NODEJS, code: 'x', memory: 256, timeout: 5 });

@@ -10,6 +10,7 @@ import { Principal } from '../auth/principal';
 import { ACTIVE_ACCOUNT, ROLES, SCOPE } from '../auth/route-rules';
 import { EventSourcesController } from './event-sources.controller';
 import { EventSourcesService } from './event-sources.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const ACCOUNT = '000000000001';
 const FUNCTION = '6c2a1e8b-7d4c-4a9e-8f1a-2b3c4d5e6f70';
@@ -34,7 +35,7 @@ describe('/functions/:id/event-sources and /event-sources (L1)', () => {
     update: jest.fn(async () => ({})),
     remove: jest.fn(async () => undefined),
   };
-  const principal: Principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: 'beta', role: 'developer' };
+  const principal: Principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, role: 'developer' };
   let app: INestApplication;
   let baseUrl: string;
   const call = (method: string, path: string, body?: unknown) =>

@@ -23,6 +23,7 @@ import { Orchestrator } from '../orchestrator/orchestrator.types';
 import { onePlan } from '../plans/test-fixtures';
 import { UsageRecord } from '../usage/usage-record.entity';
 import { FunctionUrlsService } from './function-urls.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const ACCOUNT = '400000000021';
@@ -47,7 +48,7 @@ run("functions' URLs, in the database (L2)", () => {
   beforeAll(async () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
-    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'URLs', planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'URLs', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     const orchestrator = { invoke: async () => ({ output: { statusCode: 200, body: '/' }, durationMs: 4, memoryUsedMb: 20 }) };
     const audit = { record: async () => undefined };
     functions = new FunctionsService(

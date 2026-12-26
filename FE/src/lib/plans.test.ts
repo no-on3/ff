@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { BETA_PLAN } from '../test-fixtures';
+import { DEFAULT_PLAN } from '../test-fixtures';
 import { formatMegabytes, formatSeconds, planLimitRows } from './plans';
 
 describe('planLimitRows', () => {
-  it("shows every limit of the beta plan, as the account page lists them", () => {
-    expect(planLimitRows(BETA_PLAN)).toEqual([
+  it("shows every limit of the default plan, as the account page lists them", () => {
+    expect(planLimitRows(DEFAULT_PLAN)).toEqual([
       ['Functions', '25'],
       ['Memory per function', 'up to 1024 MB'],
       ['Timeout per function', 'up to 300 s'],
@@ -40,7 +40,7 @@ describe('planLimitRows', () => {
   });
 
   it("says a plan's internet access is where an account starts, which FF changes for each account", () => {
-    const open = { ...BETA_PLAN, limits: { ...BETA_PLAN.limits, internetEgress: true } };
+    const open = { ...DEFAULT_PLAN, limits: { ...DEFAULT_PLAN.limits, internetEgress: true } };
 
     expect(planLimitRows(open).find(([label]) => label === 'Internet access for functions')).toEqual(['Internet access for functions', 'Yes, unless turned off for the account']);
   });

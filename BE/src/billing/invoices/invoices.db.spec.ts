@@ -33,6 +33,7 @@ import { InvoiceNoticesService } from './invoice-notices.service';
 import { InvoiceKind } from './invoice.entity';
 import { InvoicesService } from './invoices.service';
 import { pdfRows } from './pdf-text';
+import { DEFAULT_PLAN } from '../../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const SELLER = { name: 'FF SARL', taxId: '1234567/A/M/000', address: '1 rue du Lac, 1053 Tunis' };
@@ -58,7 +59,7 @@ run('monthly invoices (L2, P-36)', () => {
   /** An active account, with its owners, and developers who must never get the owners' e-mails. */
   async function account(name = `Account ${++n}`, owners: string[] = [], developers: string[] = []): Promise<string> {
     const id = String(700000000000 + ++n);
-    await db.dataSource.getRepository(Account).save({ id, name, planId: 'beta', status: AccountStatus.ACTIVE, taxId: '7654321/B/A/M/000' });
+    await db.dataSource.getRepository(Account).save({ id, name, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE, taxId: '7654321/B/A/M/000' });
     for (const [email, role] of [...owners.map((e) => [e, 'owner'] as const), ...developers.map((e) => [e, 'developer'] as const)]) {
       // In English, as the e-mails these tests read; each in its own language is checked in language.spec.ts.
       const user = await db.dataSource.getRepository(User).save({ oidcSub: `kc-${email}`, email, name: null, locale: 'en' });

@@ -13,6 +13,8 @@ import { AdminPlansController } from './admin-plans.controller';
 import { AdminAccountsService } from './admin-accounts.service';
 import { AdminCreditsService } from './admin-credits.service';
 import { IS_ADMIN } from './operator';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
+import { DEFAULT_PLAN_NAME } from '../plans/test-fixtures';
 
 const ID = '000000000042';
 const PAGE = { accounts: [], next: null };
@@ -32,7 +34,7 @@ describe('the admin account routes (L1, P-71)', () => {
     setEgress: jest.fn(async () => VIEW),
     setStorage: jest.fn(async () => VIEW),
   };
-  const plans = { list: jest.fn(async () => [{ id: 'beta', name: 'Beta', limits: {} }]) };
+  const plans = { list: jest.fn(async () => [{ id: DEFAULT_PLAN, name: DEFAULT_PLAN_NAME, limits: {} }]) };
   const credits = { grant: jest.fn(async () => GRANT) };
 
   const call = (method: string, path: string, body?: object) =>
@@ -68,7 +70,7 @@ describe('the admin account routes (L1, P-71)', () => {
       const res = await call('GET', `/admin/accounts?q=%20amira%20&status=pending&plan=beta&limit=10&before=${before}`);
 
       expect([res.status, await res.json()]).toEqual([200, PAGE]);
-      expect(accounts.list).toHaveBeenCalledWith({ q: ' amira ', status: 'pending', planId: 'beta' }, { limit: 10, before });
+      expect(accounts.list).toHaveBeenCalledWith({ q: ' amira ', status: 'pending', planId: DEFAULT_PLAN }, { limit: 10, before });
     });
 
     it('gives 50 accounts a page by default', async () => {
@@ -207,6 +209,6 @@ describe('the admin account routes (L1, P-71)', () => {
   it('GET /admin/plans lists the plans an account can move to', async () => {
     const res = await call('GET', '/admin/plans');
 
-    expect([res.status, await res.json()]).toEqual([200, [{ id: 'beta', name: 'Beta', limits: {} }]]);
+    expect([res.status, await res.json()]).toEqual([200, [{ id: DEFAULT_PLAN, name: DEFAULT_PLAN_NAME, limits: {} }]]);
   });
 });

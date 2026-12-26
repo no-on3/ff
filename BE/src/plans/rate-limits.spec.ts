@@ -10,7 +10,7 @@ import { Test } from '@nestjs/testing';
 import { ThrottlerModule, ThrottlerStorage, getStorageToken } from '@nestjs/throttler';
 import { AccountStatus } from '../accounts/entities/account.entity';
 import { RequestWithPrincipal } from '../auth/principal';
-import { PlanView } from './plan-limits';
+import { DEFAULT_PLAN, PlanView } from './plan-limits';
 import { PlansService } from './plans.service';
 import { Invocation, RateLimitGuard, countInvocation, countWrite, rateLimitOf, rateLimitOptions } from './rate-limits';
 import { RefusedInvocationsService } from '../metrics/refused-invocations.service';
@@ -51,14 +51,14 @@ class StandInAuthGuard implements CanActivate {
     if (request.headers['x-operator']) request.operator = { id: request.headers['x-operator'], email: 'operator@ff.test' };
     const accountId = request.headers['x-account'];
     if (accountId) {
-      request.principal = { accountId, planId: request.headers['x-plan'] ?? 'beta', accountStatus: AccountStatus.ACTIVE, role: 'owner' };
+      request.principal = { accountId, planId: request.headers['x-plan'] ?? DEFAULT_PLAN, accountStatus: AccountStatus.ACTIVE, role: 'owner' };
     }
     return true;
   }
 }
 
 const PLANS: Record<string, PlanView> = {
-  beta: plan({ writesPerMinute: 5, invokesPerSecond: 4 }),
+  [DEFAULT_PLAN]: plan({ writesPerMinute: 5, invokesPerSecond: 4 }),
   tight: plan({ writesPerMinute: 3, invokesPerSecond: 2 }, 'tight', 'Tight'),
 };
 const plans = { get: async (id: string) => PLANS[id] } as unknown as PlansService;
@@ -180,7 +180,7 @@ describe('rate limits per account (L1, P-15)', () => {
   });
 
   it("sizes the limits by the account's plan", async () => {
-    const change = () => call('POST', '/probe', 'b1', 'beta');
+    const change = () => call('POST', '/probe', 'b1', DEFAULT_PLAN);
 
     expect(await statuses([change, change, change, change, change, change])).toEqual([201, 201, 201, 201, 201, 429]);
   });

@@ -23,7 +23,7 @@ import { CallOutcome, CallTarget, FunctionsService } from '../functions/function
 import { TRACE_HEADER } from '../functions/trace';
 import { RefusedInvocationsService } from '../metrics/refused-invocations.service';
 import { ACCOUNT_AT_ITS_LIMIT, FunctionRuntimeError, FunctionThrottledError, FunctionTimeoutError, OrchestratorError } from '../orchestrator/orchestrator.errors';
-import { plan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN_NAME, plan } from '../plans/test-fixtures';
 import { LambdaError } from './lambda-error';
 import { CLIENT_CONTEXT_BYTES, LambdaInvoke } from './lambda-invoke';
 import { LambdaAnswer } from './lambda-operations';
@@ -304,7 +304,7 @@ describe("Lambda's Invoke (L1)", () => {
       expect(error).toMatchObject({
         status: 429,
         type: 'TooManyRequestsException',
-        message: 'Rate exceeded: the Beta plan allows 5 invocations per second.',
+        message: `Rate exceeded: the ${DEFAULT_PLAN_NAME} plan allows 5 invocations per second.`,
         fields: { Reason: 'CallerRateLimitExceeded' },
         headers: { 'retry-after': '1' },
       });

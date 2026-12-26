@@ -47,6 +47,7 @@ import { StorageRequestCount } from './storage-request-count.entity';
 import { StorageRequestCountsService } from './storage-request-counts.service';
 import { WebsiteServer } from './website-server';
 import { testObjectStore, testStoreClient } from '../object-store/test-fixtures';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { notedUses } from './test-fixtures';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
@@ -85,7 +86,7 @@ run("buckets' sites, from the S3 front door to a browser (L2)", () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
     const ds = db.dataSource;
-    await ds.getRepository(Account).save({ id: ACCOUNT, name: 'Shop', planId: 'beta', status: AccountStatus.ACTIVE });
+    await ds.getRepository(Account).save({ id: ACCOUNT, name: 'Shop', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     // A store just started answers before it can keep anything: the buckets wait for it, 30 s at most.
     for (let tries = 0; ; tries++) {
       try {

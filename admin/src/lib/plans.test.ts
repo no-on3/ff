@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PlanLimits, formOfLimits, limitChanges, limitsOfForm, quotaLabel } from './plans';
 
-const BETA: PlanLimits = {
+const DEFAULT_LIMITS: PlanLimits = {
   functions: 25,
   memoryMb: 1024,
   timeoutSeconds: 300,
@@ -38,17 +38,17 @@ const BETA: PlanLimits = {
 
 describe("a plan's limits, in a form (P-73)", () => {
   it('give the same limits back, the quota included', () => {
-    expect(limitsOfForm(formOfLimits(BETA))).toEqual({ limits: BETA });
+    expect(limitsOfForm(formOfLimits(DEFAULT_LIMITS))).toEqual({ limits: DEFAULT_LIMITS });
   });
 
   it('read each field as its kind: whole numbers, Kubernetes quantities, on or off', () => {
-    const form = { ...formOfLimits(BETA), functions: ' 50 ', 'quota.cpu': '500m', internetEgress: 'true' };
+    const form = { ...formOfLimits(DEFAULT_LIMITS), functions: ' 50 ', 'quota.cpu': '500m', internetEgress: 'true' };
 
-    expect(limitsOfForm(form)).toEqual({ limits: { ...BETA, functions: 50, quota: { ...BETA.quota, cpu: '500m' }, internetEgress: true } });
+    expect(limitsOfForm(form)).toEqual({ limits: { ...DEFAULT_LIMITS, functions: 50, quota: { ...DEFAULT_LIMITS.quota, cpu: '500m' }, internetEgress: true } });
   });
 
   it('name each field that is not one', () => {
-    const form = { ...formOfLimits(BETA), memoryMb: '1.5', 'quota.memory': '8 GB', idleSeconds: '0' };
+    const form = { ...formOfLimits(DEFAULT_LIMITS), memoryMb: '1.5', 'quota.memory': '8 GB', idleSeconds: '0' };
 
     expect(limitsOfForm(form)).toEqual({
       problems: [
@@ -60,13 +60,13 @@ describe("a plan's limits, in a form (P-73)", () => {
   });
 
   it('list what changes, from → to, and nothing for the rest', () => {
-    const after = { ...BETA, functions: 50, quota: { ...BETA.quota, pods: 40 }, internetEgress: true };
+    const after = { ...DEFAULT_LIMITS, functions: 50, quota: { ...DEFAULT_LIMITS.quota, pods: 40 }, internetEgress: true };
 
-    expect(limitChanges(BETA, after)).toEqual(['Functions per account: 25 → 50', 'Quota: instances: 20 → 40', 'Internet egress, by default: off → on']);
-    expect(limitChanges(BETA, BETA)).toEqual([]);
+    expect(limitChanges(DEFAULT_LIMITS, after)).toEqual(['Functions per account: 25 → 50', 'Quota: instances: 20 → 40', 'Internet egress, by default: off → on']);
+    expect(limitChanges(DEFAULT_LIMITS, DEFAULT_LIMITS)).toEqual([]);
   });
 
   it('read a quota in one line', () => {
-    expect(quotaLabel(BETA.quota)).toBe('20 instances, 8 CPU, 8Gi');
+    expect(quotaLabel(DEFAULT_LIMITS.quota)).toBe('20 instances, 8 CPU, 8Gi');
   });
 });

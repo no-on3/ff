@@ -19,6 +19,7 @@ import { monthPartitions } from '../usage/usage.service';
 import { MonitoringService } from './monitoring.service';
 import { alarmLagSeconds, databaseSizeBytes, deliveriesPending, ratingLagSeconds, reconciliationMismatches } from './operator-metrics';
 import { valueOf } from './test-fixtures';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const HOUR = 3_600_000;
@@ -55,7 +56,7 @@ run("the operator's gauges (L2)", () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
     await monthPartitions(db.dataSource, [`${Y}-03`]);
-    for (const id of [A, B]) await db.dataSource.getRepository(Account).save({ id, name: `Account ${id}`, planId: 'beta', status: AccountStatus.ACTIVE });
+    for (const id of [A, B]) await db.dataSource.getRepository(Account).save({ id, name: `Account ${id}`, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     const pricing = new PricingService(db.dataSource.getRepository(PriceBook), db.dataSource.getRepository(Currency));
     monitoring = new MonitoringService(db.dataSource, pricing, {} as ConfigService);
     // The month's reconciliation is tested on its own, below.

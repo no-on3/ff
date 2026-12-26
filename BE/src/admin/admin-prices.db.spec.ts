@@ -26,8 +26,9 @@ import { withEmailPrices } from '../migrations/1793345460517-EmailBilling';
 import { withEstimatePrices } from '../migrations/1793486079752-AwsEstimatePrices';
 import { Orchestrator, TenantLimits } from '../orchestrator/orchestrator.types';
 import { PlansService } from '../plans/plans.service';
-import { BETA_LIMITS } from '../plans/test-fixtures';
+import { DEFAULT_LIMITS } from '../plans/test-fixtures';
 import { AdminPricesService } from './admin-prices.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const OPERATOR = { id: 'kc-op-1', email: 'operator@ff.test' };
@@ -65,7 +66,7 @@ run('price books and plans, for operators (L2, P-73)', () => {
   let n = 0;
   const query = <T = unknown>(sql: string, parameters?: unknown[]) => db.dataSource.query<T>(sql, parameters);
   const entries = (action: string) => db.dataSource.getRepository(AuditEntry).find({ where: { action }, order: { id: 'ASC' } });
-  async function account(planId = 'beta'): Promise<string> {
+  async function account(planId = DEFAULT_PLAN): Promise<string> {
     const id = String(500000000000 + ++n);
     await db.dataSource.getRepository(Account).save({ id, name: `Account ${n}`, planId, status: AccountStatus.ACTIVE });
     return id;
@@ -210,15 +211,15 @@ run('price books and plans, for operators (L2, P-73)', () => {
 
   describe('plans', () => {
     it("change a plan's limits for the reason, from what to what, apply its new quota to every account on it at once, with each one's egress, and read it fresh", async () => {
-      await plans.create('team', 'Team', BETA_LIMITS, 'For pilots with a team');
+      await plans.create('team', 'Team', DEFAULT_LIMITS, 'For pilots with a team');
       const [one, two] = [await account('team'), await account('team')];
       await query('UPDATE accounts SET internet_egress = true WHERE id = $1', [two]);
       await plans.get('team'); // in the cache now
       const quota = { pods: 40, cpu: '16', memory: '16Gi' };
 
-      const changed = await plans.update('team', { name: 'Teams', limits: { ...BETA_LIMITS, functions: 50, quota } }, 'Pilots need room');
+      const changed = await plans.update('team', { name: 'Teams', limits: { ...DEFAULT_LIMITS, functions: 50, quota } }, 'Pilots need room');
 
-      expect(changed).toEqual({ plan: { id: 'team', name: 'Teams', limits: { ...BETA_LIMITS, functions: 50, quota } }, quota: { applied: 2, failed: 0 } });
+      expect(changed).toEqual({ plan: { id: 'team', name: 'Teams', limits: { ...DEFAULT_LIMITS, functions: 50, quota } }, quota: { applied: 2, failed: 0 } });
       expect(applied).toEqual([
         { accountId: one, tenant: { quota, internetEgress: false } },
         { accountId: two, tenant: { quota, internetEgress: true } },
@@ -227,29 +228,29 @@ run('price books and plans, for operators (L2, P-73)', () => {
       expect((await entries('plan.update')).map((entry) => entry.details)).toEqual([
         {
           reason: 'Pilots need room',
-          changes: { name: { from: 'Team', to: 'Teams' }, functions: { from: 25, to: 50 }, quota: { from: BETA_LIMITS.quota, to: quota } },
+          changes: { name: { from: 'Team', to: 'Teams' }, functions: { from: 25, to: 50 }, quota: { from: DEFAULT_LIMITS.quota, to: quota } },
         },
       ]);
     });
 
     it("write nothing for limits unchanged, apply nothing when the quota is the same, and count an account the cluster refused", async () => {
-      await plans.create('solo', 'Solo', BETA_LIMITS, 'For one person');
+      await plans.create('solo', 'Solo', DEFAULT_LIMITS, 'For one person');
       const refused = await account('solo');
       const before = (await entries('plan.update')).length;
 
-      await plans.update('solo', { limits: BETA_LIMITS }, 'nothing');
+      await plans.update('solo', { limits: DEFAULT_LIMITS }, 'nothing');
       expect([(await entries('plan.update')).length, applied]).toEqual([before, []]);
 
-      await plans.update('solo', { limits: { ...BETA_LIMITS, idleSeconds: 600 } }, 'Faster scale to zero');
+      await plans.update('solo', { limits: { ...DEFAULT_LIMITS, idleSeconds: 600 } }, 'Faster scale to zero');
       expect(applied).toEqual([]);
 
       failQuotaOf = refused;
-      const changed = await plans.update('solo', { limits: { ...BETA_LIMITS, idleSeconds: 600, quota: { pods: 5, cpu: '2', memory: '2Gi' } } }, 'Smaller');
+      const changed = await plans.update('solo', { limits: { ...DEFAULT_LIMITS, idleSeconds: 600, quota: { pods: 5, cpu: '2', memory: '2Gi' } } }, 'Smaller');
       expect(changed.quota).toEqual({ applied: 0, failed: 1 });
     });
 
     it('refuse limits that do not fit, naming each, a plan that does not exist, and a plan ID taken', async () => {
-      const refused = await plans.update('beta', { limits: { ...BETA_LIMITS, memoryMb: 64, quota: { pods: 0 } } }, 'x y z').catch((error) => error);
+      const refused = await plans.update(DEFAULT_PLAN, { limits: { ...DEFAULT_LIMITS, memoryMb: 64, quota: { pods: 0 } } }, 'x y z').catch((error) => error);
       expect((refused as BadRequestException).getResponse()).toMatchObject({
         message: [
           'limits.memoryMb: Too small: expected number to be >=128',
@@ -258,8 +259,8 @@ run('price books and plans, for operators (L2, P-73)', () => {
           'limits.quota.memory: Invalid input: expected string, received undefined',
         ],
       });
-      await expect(plans.update('gold', { limits: BETA_LIMITS }, 'x y z')).rejects.toThrow(new NotFoundException('Plan gold not found'));
-      await expect(plans.create('beta', 'Beta again', BETA_LIMITS, 'x y z')).rejects.toThrow(new ConflictException('Plan beta exists already'));
+      await expect(plans.update('gold', { limits: DEFAULT_LIMITS }, 'x y z')).rejects.toThrow(new NotFoundException('Plan gold not found'));
+      await expect(plans.create(DEFAULT_PLAN, 'Beta again', DEFAULT_LIMITS, 'x y z')).rejects.toThrow(new ConflictException(`Plan ${DEFAULT_PLAN} exists already`));
       expect((await entries('plan.create')).map((entry) => [entry.resource, (entry.details as { reason: string }).reason])).toEqual([
         ['plan:team', 'For pilots with a team'],
         ['plan:solo', 'For one person'],

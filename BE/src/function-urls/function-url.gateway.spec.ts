@@ -31,6 +31,7 @@ import { CallTarget } from '../functions/functions.service';
 import { ActiveKey, EXPIRED } from '../storage/storage-directory.service';
 import { FunctionUrlGateway, URL_PAYLOAD_LIMIT } from './function-url.gateway';
 import { FunctionUrlEvent } from './url-event';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const ACCOUNT = '123456789012';
 const PUBLIC = 'p0000000000000000000000000000001';
@@ -48,7 +49,7 @@ const urlRow = (urlId: string, authType: UrlAuthType, cors: UrlCors | null = nul
 const KEY: Principal = {
   accountId: ACCOUNT,
   accountStatus: AccountStatus.ACTIVE,
-  planId: 'beta',
+  planId: DEFAULT_PLAN,
   keyId: 'k1a2b3c4d5e6',
   keyName: 'deploy',
   userId: 'u-1',
@@ -208,12 +209,12 @@ describe('the function URL gateway (L1)', () => {
       output,
     }));
     plans.get.mockImplementation(async () => plan({ invokesPerSecond: 100 }));
-    accounts.findOne.mockImplementation(async () => ({ id: ACCOUNT, status: AccountStatus.ACTIVE, planId: 'beta' }));
+    accounts.findOne.mockImplementation(async () => ({ id: ACCOUNT, status: AccountStatus.ACTIVE, planId: DEFAULT_PLAN }));
     apiKeys.authenticate.mockImplementation(async () => KEY);
     accessKeys = [ACCESS];
     // A function's key past its end, AKFFFFFF…, the directory says so of.
     directory.key.mockImplementation(async (id: string) => (id === 'AKFFFFFFFFFFFFFFFFFF' ? EXPIRED : (accessKeys.find((key) => key.id === id) ?? null)));
-    directory.account.mockImplementation(async (id: string) => ({ id, status: AccountStatus.ACTIVE, planId: 'beta' }));
+    directory.account.mockImplementation(async (id: string) => ({ id, status: AccountStatus.ACTIVE, planId: DEFAULT_PLAN }));
     throttler = new ThrottlerStorageService();
     gateway = new FunctionUrlGateway(
       config,
@@ -442,7 +443,7 @@ describe('the function URL gateway (L1)', () => {
     });
 
     it("refuses the calls of an access key whose account is not active, its key's own state", async () => {
-      directory.account.mockResolvedValue({ id: ACCOUNT, status: AccountStatus.SUSPENDED, planId: 'beta' });
+      directory.account.mockResolvedValue({ id: ACCOUNT, status: AccountStatus.SUSPENDED, planId: DEFAULT_PLAN });
 
       const answer = await send(PRIVATE, '/', { headers: await signedHeaders(PRIVATE) });
 
@@ -452,7 +453,7 @@ describe('the function URL gateway (L1)', () => {
   });
 
   it('refuses the calls of an account that is not active, as the API does', async () => {
-    accounts.findOne.mockResolvedValue({ id: ACCOUNT, status: AccountStatus.SUSPENDED, planId: 'beta' });
+    accounts.findOne.mockResolvedValue({ id: ACCOUNT, status: AccountStatus.SUSPENDED, planId: DEFAULT_PLAN });
 
     const answer = await send(PUBLIC);
 

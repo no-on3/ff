@@ -14,6 +14,7 @@ import { AuditService } from '../audit/audit.service';
 import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { Function, FunctionStatus, Runtime } from '../functions/entities/function.entity';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { Bucket } from '../storage/bucket.entity';
 import { newStoreName } from '../storage/storage-names';
 import { ResourceTag } from './resource-tag.entity';
@@ -33,7 +34,7 @@ run("a function's and a bucket's tags, in FF's database (L2)", () => {
   beforeAll(async () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
-    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Tags', planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Tags', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     tags = new ResourceTagsService(db.dataSource.getRepository(ResourceTag), new AuditService(db.dataSource.getRepository(AuditEntry)));
   });
 

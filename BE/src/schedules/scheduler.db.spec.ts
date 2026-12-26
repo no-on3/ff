@@ -16,7 +16,7 @@ import { Plan } from '../accounts/entities/plan.entity';
 import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { EventFormat, Function, FunctionStatus, Runtime } from '../functions/entities/function.entity';
-import { parsePlanLimits } from '../plans/plan-limits';
+import { DEFAULT_PLAN, parsePlanLimits } from '../plans/plan-limits';
 import { plan } from '../plans/test-fixtures';
 import { AsyncEventCounts, AsyncEventUse } from '../queues/async-event-counts.service';
 import { QueueStore } from '../queues/queue-store';
@@ -67,7 +67,7 @@ run('the scheduler, in the database (L2)', () => {
   beforeAll(async () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
-    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Schedules', planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Schedules', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     fn = await db.dataSource.getRepository(Function).save({
       accountId: ACCOUNT,
       name: 'scheduled',
@@ -91,10 +91,10 @@ run('the scheduler, in the database (L2)', () => {
     await db.dataSource.query('DELETE FROM queue_messages');
   });
 
-  it('gives every plan its limit on schedules: the beta plan 20, read as valid', async () => {
-    const beta = await db.dataSource.getRepository(Plan).findOneByOrFail({ id: 'beta' });
+  it('gives every plan its limit on schedules: the default plan 20, read as valid', async () => {
+    const defaultPlan = await db.dataSource.getRepository(Plan).findOneByOrFail({ id: DEFAULT_PLAN });
 
-    expect(parsePlanLimits('beta', beta.limits).schedules).toBe(20);
+    expect(parsePlanLimits(DEFAULT_PLAN, defaultPlan.limits).schedules).toBe(20);
   });
 
   it("never queues a run twice, though two schedulers tick at once: each run once in its function's queue, as its schedule's", async () => {

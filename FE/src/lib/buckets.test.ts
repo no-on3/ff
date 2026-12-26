@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BucketMetrics } from '../services/api';
-import { BETA_PLAN } from '../test-fixtures';
+import { DEFAULT_PLAN } from '../test-fixtures';
 import { addresses, bucketNameProblem, listCommand, measuredHours, storageNotice, total } from './buckets';
 
 describe("a bucket's name, as the API takes it", () => {
@@ -23,13 +23,13 @@ describe("a bucket's name, as the API takes it", () => {
 
 describe("the account's buckets against its plan's storage", () => {
   it('says nothing under 80%, warns at 80%, and at 100% says uploads wait while reading and deleting go on', () => {
-    expect(storageNotice({ bucketStorageNotice: null, plan: BETA_PLAN })).toBeNull();
-    expect(storageNotice({ bucketStorageNotice: 80, plan: BETA_PLAN })).toEqual({
+    expect(storageNotice({ bucketStorageNotice: null, plan: DEFAULT_PLAN })).toBeNull();
+    expect(storageNotice({ bucketStorageNotice: 80, plan: DEFAULT_PLAN })).toEqual({
       tone: 'warning',
       title: "Your buckets hold 80% or more of your plan's storage",
       text: 'At 5,120 MB together, uploads wait for room until they hold less. Delete what you no longer need, or move to a plan with more storage.',
     });
-    const full = storageNotice({ bucketStorageNotice: 100, plan: BETA_PLAN });
+    const full = storageNotice({ bucketStorageNotice: 100, plan: DEFAULT_PLAN });
     expect([full?.tone, full?.title]).toEqual(['danger', 'Your buckets are full: uploads wait for room']);
     expect(full?.text).toContain('Uploads are refused (AccountProblem) until they hold less; reading and deleting files go on');
   });

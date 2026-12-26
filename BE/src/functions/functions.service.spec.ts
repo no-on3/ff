@@ -22,7 +22,7 @@ import { UsageService } from '../usage/usage.service';
 import { CreditService } from '../billing/credit.service';
 import { InsufficientCreditException } from '../billing/credit-policy';
 import { withInitMs } from '../orchestrator/orchestrator.errors';
-import { BETA_LIMITS, plan } from '../plans/test-fixtures';
+import { DEFAULT_LIMITS, DEFAULT_PLAN_NAME, plan } from '../plans/test-fixtures';
 import { FunctionInvocation, InvocationSource, InvocationStatus } from './entities/function-invocation.entity';
 import { FunctionUrl } from './entities/function-url.entity';
 import { FunctionVersion } from './entities/function-version.entity';
@@ -90,7 +90,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
   /** The names the account's other functions have; and those another request takes after an update checked its new name. */
   let namesInUse: Set<string>;
   let takenMeanwhile: Set<string>;
-  const TENANT = { quota: BETA_LIMITS.quota, internetEgress: false };
+  const TENANT = { quota: DEFAULT_LIMITS.quota, internetEgress: false };
   const audit = { record: jest.fn() };
   const usage = { record: jest.fn() };
   /** D9's balance check (P-33): every account may invoke unless a test says otherwise. */
@@ -482,7 +482,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
           statusCode: 400,
           error: 'CodeStorageExceededException',
           message:
-            'The Beta plan keeps 1 MB of code an account, the packages its functions and versions name, each once: this would make 2 MB. ' +
+            `The ${DEFAULT_PLAN_NAME} plan keeps 1 MB of code an account, the packages its functions and versions name, each once: this would make 2 MB. ` +
             'Delete the versions and functions you no longer need, then try again',
         },
       ]);
@@ -1651,7 +1651,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
 
       expect(failure).toBeInstanceOf(BadRequestException);
       expect((failure as BadRequestException).getResponse()).toMatchObject({
-        message: ['memory must be at most 1024 MB on the Beta plan', 'timeout must be at most 300 s on the Beta plan'],
+        message: [`memory must be at most 1024 MB on the ${DEFAULT_PLAN_NAME} plan`, `timeout must be at most 300 s on the ${DEFAULT_PLAN_NAME} plan`],
       });
       nothingHappened();
     });
@@ -1666,7 +1666,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
       existingFunctions = 25;
 
       await expect(service.create('user-1', dto)).rejects.toThrow(
-        new BadRequestException('The Beta plan allows 25 functions per account: delete one first'),
+        new BadRequestException(`The ${DEFAULT_PLAN_NAME} plan allows 25 functions per account: delete one first`),
       );
       expect(transaction.query).toHaveBeenCalledWith('SELECT 1 FROM "accounts" WHERE "id" = $1 FOR NO KEY UPDATE', ['user-1']);
       expect(transaction.countBy).toHaveBeenCalledWith(Function, { accountId: 'user-1' });
@@ -1696,7 +1696,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
 
       const failure = await service.update('user-1', 'fn-1', { memory: 4096 }).catch((error: unknown) => error);
 
-      expect((failure as BadRequestException).getResponse()).toMatchObject({ message: ['memory must be at most 1024 MB on the Beta plan'] });
+      expect((failure as BadRequestException).getResponse()).toMatchObject({ message: [`memory must be at most 1024 MB on the ${DEFAULT_PLAN_NAME} plan`] });
       nothingHappened();
     });
 
@@ -1713,7 +1713,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
       const failure = await service.updateScalingConfig('user-1', 'fn-1', { minInstances: 11, maxInstances: 12 }).catch((e: unknown) => e);
 
       expect((failure as BadRequestException).getResponse()).toMatchObject({
-        message: ['minInstances must be at most 10 on the Beta plan', 'maxInstances must be at most 10 on the Beta plan'],
+        message: [`minInstances must be at most 10 on the ${DEFAULT_PLAN_NAME} plan`, `maxInstances must be at most 10 on the ${DEFAULT_PLAN_NAME} plan`],
       });
       nothingHappened();
     });

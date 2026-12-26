@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { onePlan, plan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN_NAME, onePlan, plan } from '../plans/test-fixtures';
 import { BucketEvent, BucketEvents } from '../storage/bucket-events';
 import { BucketEventDelivery } from './bucket-event-delivery';
 import { Queue } from './queue.entity';
@@ -96,7 +96,7 @@ describe("the delivery of buckets' events", () => {
       `An event of bucket photos was not delivered to ${QUEUE_ARN}: it is no queue of the account any more`,
       `An event of bucket photos was not delivered to ${FUNCTION_ARN}: it is no function of the account any more`,
       'An event of bucket photos was not delivered to arn:aws:sqs:tn-tunis-1:000000000002:uploads: it is no queue of the account any more',
-      `An event of bucket photos was not delivered to ${QUEUE_ARN}: the account's messages hold ${plan().limits.queueStorageMb} MB together, the Beta plan's limit`,
+      `An event of bucket photos was not delivered to ${QUEUE_ARN}: the account's messages hold ${plan().limits.queueStorageMb} MB together, the ${DEFAULT_PLAN_NAME} plan's limit`,
       expect.stringMatching(new RegExp(`^An event of bucket photos was not delivered to ${QUEUE_ARN}: the event is \\d+ bytes, over the queue's maximum message size of 10$`)),
     ]);
   });

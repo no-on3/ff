@@ -12,6 +12,7 @@ import { Principal } from '../../auth/principal';
 import { ACTIVE_ACCOUNT, ROLES, SCOPE } from '../../auth/route-rules';
 import { PaymentsService } from './payments.service';
 import { ProFormasController } from './pro-formas.controller';
+import { DEFAULT_PLAN } from '../../plans/plan-limits';
 
 const ACCOUNT = '000000000001';
 const PAYMENT = '7d0b8a3e-9a51-4c7e-8d5f-1b2c3d4e5f60';
@@ -34,7 +35,7 @@ describe('the pro-forma routes (L1, P-35)', () => {
     }).compile();
     app = moduleRef.createNestApplication({ logger: false });
     app.use((req: { principal?: Principal }, _res: unknown, next: () => void) => {
-      req.principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: 'beta', role: 'owner' };
+      req.principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, role: 'owner' };
       next();
     });
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: true })); // as main.ts

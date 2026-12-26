@@ -21,6 +21,7 @@ import { AsyncInvocationsService } from './async-invocations.service';
 import { EventInvokeConfigService } from './event-invoke-config.service';
 import { InvocationType } from './dto/invoke-function.dto';
 import { of } from 'rxjs';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const ACCOUNT = '000000000001';
 const ID = '3f9c2a1e-8b7d-4c6a-9e5f-1a2b3c4d5e6f';
@@ -56,7 +57,7 @@ async function serve(
   }).compile();
   const app = moduleRef.createNestApplication({ logger: false });
   app.use((req: { principal?: Principal }, _res: unknown, next: () => void) => {
-    req.principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: 'beta', role };
+    req.principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, role };
     next();
   });
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: true }));

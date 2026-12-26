@@ -24,12 +24,13 @@ import { LogStoreUnavailableError } from '../orchestrator/orchestrator.errors';
 import { Orchestrator } from '../orchestrator/orchestrator.types';
 import { Package, packageKey } from '../packages/package.entity';
 import { PackagesService } from '../packages/packages.service';
-import { BETA_LIMITS } from '../plans/test-fixtures';
+import { DEFAULT_LIMITS } from '../plans/test-fixtures';
 import { UsageRecord } from '../usage/usage-record.entity';
 import { UsageService } from '../usage/usage.service';
 import { QueueStore } from '../queues/queue-store';
 import { RetentionService } from './retention.service';
 import { memoryEnvironments, noFunctionKeys, noPackages } from '../functions/test-fixtures';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const MINUTE = 60;
@@ -88,7 +89,7 @@ run('what FF keeps only for a while (L2)', () => {
   beforeAll(async () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
-    await query(`INSERT INTO plans (id, name, limits) VALUES ('short', 'Short', $1)`, [JSON.stringify({ ...BETA_LIMITS, historyRetentionDays: 7 })]);
+    await query(`INSERT INTO plans (id, name, limits) VALUES ('short', 'Short', $1)`, [JSON.stringify({ ...DEFAULT_LIMITS, historyRetentionDays: 7 })]);
     const config = { get: (_key: string, fallback?: unknown) => fallback } as unknown as ConfigService;
     const audit = new AuditService(db.dataSource.getRepository(AuditEntry));
     const functions = new FunctionsService(
@@ -136,16 +137,16 @@ run('what FF keeps only for a while (L2)', () => {
 
   describe("the invocation history's purge", () => {
   it("deletes each account's invocations past its own plan's retention, keeps the others and a call still running, and every usage record", async () => {
-    const onBeta = await functionOn('beta'); // 30 days
+    const onDefault = await functionOn(DEFAULT_PLAN); // 30 days
     const onShort = await functionOn('short'); // 7 days
     const keep = [
-      await invokedAgo(onBeta, 30 * DAY - MINUTE),
-      await invokedAgo(onBeta, 10 * DAY),
-      await invokedAgo(onBeta, 40 * DAY, 'RUNNING'), // the lost-call reaper's, whatever its age
+      await invokedAgo(onDefault, 30 * DAY - MINUTE),
+      await invokedAgo(onDefault, 10 * DAY),
+      await invokedAgo(onDefault, 40 * DAY, 'RUNNING'), // the lost-call reaper's, whatever its age
       await invokedAgo(onShort, 7 * DAY - MINUTE),
       await invokedAgo(onShort, 0),
     ];
-    for (const [fn, secondsAgo] of [[onBeta, 30 * DAY + MINUTE], [onBeta, 90 * DAY], [onShort, 7 * DAY + MINUTE], [onShort, 20 * DAY]] as const) {
+    for (const [fn, secondsAgo] of [[onDefault, 30 * DAY + MINUTE], [onDefault, 90 * DAY], [onShort, 7 * DAY + MINUTE], [onShort, 20 * DAY]] as const) {
       await invokedAgo(fn, secondsAgo, 'ERROR');
     }
     const records = await usageRecords();
@@ -159,7 +160,7 @@ run('what FF keeps only for a while (L2)', () => {
 
   it("deletes a batch at a time until none is left, and only the purged accounts' rows", async () => {
     const onShort = await functionOn('short');
-    const other = await functionOn('beta');
+    const other = await functionOn(DEFAULT_PLAN);
     for (let i = 0; i < 5; i++) await invokedAgo(onShort, 8 * DAY + i);
     const untouched = await invokedAgo(other, 8 * DAY);
 
@@ -169,7 +170,7 @@ run('what FF keeps only for a while (L2)', () => {
   });
 
   it("follows the account's plan: moved to a shorter retention, its older history goes at the next purge", async () => {
-    const fn = await functionOn('beta');
+    const fn = await functionOn(DEFAULT_PLAN);
     await invokedAgo(fn, 10 * DAY);
     const yesterday = await invokedAgo(fn, DAY);
     await expect(retention.purgeHistory()).resolves.toBe(0);
@@ -239,7 +240,7 @@ run('what FF keeps only for a while (L2)', () => {
   describe("closed accounts' data", () => {
     /** A closed account whose data is due `dueInSeconds` from now (past when negative): a Node.js and a Python function, each called. */
     async function closedAccount(dueInSeconds: number): Promise<{ id: string; functions: Function[] }> {
-      const node = await functionOn('beta');
+      const node = await functionOn(DEFAULT_PLAN);
       const python = await db.dataSource.getRepository(Function).save({
         name: 'fn-py',
         accountId: node.accountId,
@@ -317,7 +318,7 @@ run('what FF keeps only for a while (L2)', () => {
     it("deletes a closed account's functions, with their code and history, its packages, its namespace, its logs, its notifications and its mail once its date has passed, keeps its usage records, and says so once", async () => {
       const due = await closedAccount(-MINUTE);
       const later = await closedAccount(DAY);
-      const active = await functionOn('beta');
+      const active = await functionOn(DEFAULT_PLAN);
       await invokedAgo(active, DAY);
       for (const id of [due.id, later.id]) await notified(id);
       const [node, python] = due.functions;

@@ -40,6 +40,7 @@ import { AdminSupportService } from './admin-support.service';
 import { PlatformSetting } from './platform-setting.entity';
 import { PlatformSettingsService } from './platform-settings.service';
 import { Plan } from '../accounts/entities/plan.entity';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 const OPERATOR = { id: 'operator:kc-op-1', label: 'operator@ff.test' };
@@ -56,7 +57,7 @@ run('support, for operators (L2)', () => {
   const query = <T = unknown>(sql: string, parameters?: unknown[]) => db.dataSource.query<T>(sql, parameters);
   async function account(name: string, ownerEmail: string): Promise<string> {
     const id = String(500000000000 + ++n);
-    await db.dataSource.getRepository(Account).save({ id, name, planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id, name, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     const user = await db.dataSource.getRepository(User).save({ oidcSub: `kc-${ownerEmail}`, email: ownerEmail, name: null });
     await db.dataSource.getRepository(Membership).save({ accountId: id, userId: user.id, role: 'owner' });
     return id;

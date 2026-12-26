@@ -34,7 +34,7 @@ import { ScratchDatabase, createScratchDatabase } from '../database/scratch-data
 import { EncryptionService } from '../encryption/encryption.service';
 import { FunctionAlias } from '../functions/entities/function-alias.entity';
 import { Function, FunctionStatus, Runtime } from '../functions/entities/function.entity';
-import { onePlan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN_NAME, onePlan } from '../plans/test-fixtures';
 import { BucketEventDelivery } from '../queues/bucket-event-delivery';
 import { CustomerQueues } from '../queues/customer-queues';
 import { Queue } from '../queues/queue.entity';
@@ -54,6 +54,7 @@ import { newAccessKeyId, newSecretAccessKey, newStoreName } from './storage-name
 import { StorageRequestCount } from './storage-request-count.entity';
 import { StorageRequestCountsService } from './storage-request-counts.service';
 import { testObjectStore, testStoreClient } from '../object-store/test-fixtures';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { notedUses } from './test-fixtures';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
@@ -107,8 +108,8 @@ run("buckets' notifications, as S3's, through the S3 front door and FF's API (L2
     await db.dataSource.runMigrations({ transaction: 'each' });
     const ds = db.dataSource;
     await ds.getRepository(Account).save([
-      { id: ACCOUNT, name: 'Photos', planId: 'beta', status: AccountStatus.ACTIVE },
-      { id: OTHER, name: 'Other', planId: 'beta', status: AccountStatus.ACTIVE },
+      { id: ACCOUNT, name: 'Photos', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
+      { id: OTHER, name: 'Other', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE },
     ]);
     // A store just started answers before it can keep anything: the bucket waits for it, 30 s at most.
     for (let tries = 0; ; tries++) {
@@ -134,8 +135,8 @@ run("buckets' notifications, as S3's, through the S3 front door and FF's API (L2
       status: FunctionStatus.ACTIVE,
     });
     const customerQueues = new CustomerQueues(ds, ds.getRepository(Queue));
-    await customerQueues.create(ACCOUNT, 'uploads', {}, { limit: 10, name: 'Beta' }, REGION);
-    await customerQueues.create(OTHER, 'uploads', {}, { limit: 10, name: 'Beta' }, REGION);
+    await customerQueues.create(ACCOUNT, 'uploads', {}, { limit: 10, name: DEFAULT_PLAN_NAME }, REGION);
+    await customerQueues.create(OTHER, 'uploads', {}, { limit: 10, name: DEFAULT_PLAN_NAME }, REGION);
     const config = new ConfigService({ storage: { base: 'http://s3.localhost:3002', region: REGION }, objectStore });
     const events = new BucketEvents();
     notifications = new BucketNotificationsService(buckets, ds.getRepository(Function), ds.getRepository(Queue), new AuditService(ds.getRepository(AuditEntry)), events, config);

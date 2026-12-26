@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { AccountStatus } from '../accounts/entities/account.entity';
 import { InsufficientCreditException } from '../billing/credit-policy';
 import { FunctionRuntimeError, FunctionThrottledError, FunctionTimeoutError, OrchestratorError } from '../orchestrator/orchestrator.errors';
-import { plan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN_NAME, plan } from '../plans/test-fixtures';
 import { ClaimedEvent } from '../queues/queue-store';
 import { messageSize } from '../queues/sqs-messages';
 import { LAMBDA_RETRY_POLICY, MAX_ASYNC_INPUT_BYTES } from './async-invoke';
@@ -569,7 +569,7 @@ describe('AsyncInvokeWorker: the attempts of asynchronous calls (L1)', () => {
     expect(warnings).toHaveBeenCalledWith(`The record of asynchronous call req-1 of function fn-1 was not delivered: its destination ${QUEUE_ARN} is no queue of the account any more`);
     expect(warnings).toHaveBeenCalledWith(expect.stringMatching(/^The record of asynchronous call req-2 of function fn-1 was not delivered: its record is \d+ bytes, over the queue's maximum message size of 1024$/));
     expect(warnings).toHaveBeenCalledWith(
-      `The record of asynchronous call req-3 of function fn-1 was not delivered: the account's messages hold ${plan().limits.queueStorageMb} MB together, the Beta plan's limit`,
+      `The record of asynchronous call req-3 of function fn-1 was not delivered: the account's messages hold ${plan().limits.queueStorageMb} MB together, the ${DEFAULT_PLAN_NAME} plan's limit`,
     );
   });
 

@@ -31,6 +31,7 @@ cleanup() {
   rm -rf "$work"
 }
 source "$repo/hack/lib/checks.sh"
+source "$repo/hack/lib/default-plan.sh"
 on_exit cleanup
 random() { head -c 18 /dev/urandom | base64 | tr -d '/+=\n'; }
 "$repo/hack/check-resources.sh"
@@ -107,7 +108,7 @@ check "a base backup at the second site" 1 "$(docker exec -u postgres "${walg[@]
 # credit <account> <millimes> <key>: a balanced ledger transaction, as a transfer received writes it.
 credit() {
   psql_on "$prefix-primary" ff "
-    INSERT INTO accounts (id, name, plan_id, status) VALUES ('$1', 'Drill $1', 'beta', 'active');
+    INSERT INTO accounts (id, name, plan_id, status) VALUES ('$1', 'Drill $1', '$default_plan', 'active');
     INSERT INTO ledger_accounts (account_id, type, currency) VALUES ('$1', 'wallet', 'TND');
     INSERT INTO ledger_accounts (type, currency) VALUES ('provider_clearing', 'TND') ON CONFLICT DO NOTHING;
     WITH t AS (INSERT INTO ledger_transactions (kind, idempotency_key) VALUES ('topup', '$3') RETURNING id)

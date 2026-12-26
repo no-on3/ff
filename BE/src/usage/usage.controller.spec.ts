@@ -12,6 +12,7 @@ import { Principal } from '../auth/principal';
 import { ACTIVE_ACCOUNT, ROLES, SCOPE } from '../auth/route-rules';
 import { Decimal } from '../billing/decimal';
 import { AccountEstimate, PricingService } from '../billing/pricing.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { AwsEstimateService } from './aws-estimate.service';
 import { usageCsv } from './usage-csv';
 import { UsageController } from './usage.controller';
@@ -131,7 +132,7 @@ describe('GET /usage (L1, P-22, P-30)', () => {
     }).compile();
     app = moduleRef.createNestApplication({ logger: false });
     app.use((req: { principal?: Principal }, _res: unknown, next: () => void) => {
-      req.principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: 'beta', role: 'viewer' };
+      req.principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, role: 'viewer' };
       next();
     });
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: true })); // as main.ts

@@ -15,6 +15,7 @@ import { AccountStatus } from '../accounts/entities/account.entity';
 import { AuditService } from '../audit/audit.service';
 import { InsufficientCreditException } from '../billing/credit-policy';
 import { CreditService } from '../billing/credit.service';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { onePlan, plan } from '../plans/test-fixtures';
 import { ActiveKey, EXPIRED, StorageDirectory } from '../storage/storage-directory.service';
 import { notedUses, useLine } from '../storage/test-fixtures';
@@ -126,7 +127,7 @@ describe("queues' SQS endpoint, as AWS's SDK calls it", () => {
 
   beforeEach(() => {
     accounts = new Map<string, AccountRow>([
-      [KEY.accountId, { id: KEY.accountId, status: AccountStatus.ACTIVE, planId: 'beta', storageDisabledAt: null, storageDisabledReason: null, bucketStorageNotice: null }],
+      [KEY.accountId, { id: KEY.accountId, status: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, storageDisabledAt: null, storageDisabledReason: null, bucketStorageNotice: null }],
     ]);
     throttled = false;
     creditless = false;

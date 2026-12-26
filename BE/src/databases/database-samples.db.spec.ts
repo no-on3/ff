@@ -24,7 +24,7 @@ import { DataDbSettings, databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { NotificationsService } from '../notifications/notifications.service';
 import { Orchestrator } from '../orchestrator/orchestrator.types';
-import { PlanLimits } from '../plans/plan-limits';
+import { DEFAULT_PLAN, PlanLimits } from '../plans/plan-limits';
 import { PlansService } from '../plans/plans.service';
 import { plan } from '../plans/test-fixtures';
 import { PostgresDataServer } from './data-server';
@@ -110,7 +110,7 @@ run("customers' databases measured every hour (L2, ADR 0008)", () => {
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
-    for (const id of [A, CLOSED]) await db.dataSource.getRepository(Account).save({ id, name: `Account ${id}`, planId: 'beta', status: AccountStatus.ACTIVE });
+    for (const id of [A, CLOSED]) await db.dataSource.getRepository(Account).save({ id, name: `Account ${id}`, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     const user = await db.dataSource.getRepository(User).save({ oidcSub: 'kc-owner', email: OWNER, name: null, locale: 'en' });
     await db.dataSource.getRepository(Membership).save({ accountId: A, userId: user.id, role: 'owner' });
     server = new PostgresDataServer(settings);

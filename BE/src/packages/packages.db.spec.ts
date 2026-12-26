@@ -24,6 +24,7 @@ import { inlinePackage } from '../functions/inline-package';
 import { Package, packageKey } from './package.entity';
 import { MAX_UNUSED_PACKAGES, PackagesService } from './packages.service';
 import { zipOf } from './test-fixtures';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
 
@@ -44,7 +45,7 @@ run("functions' packages (L2)", () => {
   /** A new account of its own for each test. */
   const account = async (): Promise<string> => {
     const id = `50000000${String(++accounts).padStart(4, '0')}`;
-    await db.dataSource.getRepository(Account).save({ id, name: `Packages ${accounts}`, planId: 'beta', status: AccountStatus.ACTIVE });
+    await db.dataSource.getRepository(Account).save({ id, name: `Packages ${accounts}`, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     return id;
   };
   const zip = (code: string) => zipOf([{ name: 'app.js', data: code }, { name: 'lib/util.js', data: '// util' }]);

@@ -1,6 +1,6 @@
 import { BadRequestException, HttpException, HttpStatus, NotFoundException } from '@nestjs/common';
 import { withRequestContext } from '../common/request-context';
-import { plan } from '../plans/test-fixtures';
+import { DEFAULT_PLAN_NAME, plan } from '../plans/test-fixtures';
 import { AsyncInvocationsService } from './async-invocations.service';
 import { MAX_ASYNC_INPUT_BYTES } from './async-invoke';
 import { FunctionStatus } from './entities/function.entity';
@@ -136,7 +136,7 @@ describe('AsyncInvocationsService: the invocation types Event and DryRun (L1)', 
 
     expect([refused.getStatus(), (refused.getResponse() as { message: string }).message]).toEqual([
       429,
-      "TooManyRequestsException: the account's messages hold 100 MB together, the Beta plan's limit, its asynchronous calls waiting to run among them: " +
+      `TooManyRequestsException: the account's messages hold 100 MB together, the ${DEFAULT_PLAN_NAME} plan's limit, its asynchronous calls waiting to run among them: ` +
         'this call was not kept. Try again once they are handled.',
     ]);
     expect(queues.accountBytes).toHaveBeenCalledWith(ACCOUNT);

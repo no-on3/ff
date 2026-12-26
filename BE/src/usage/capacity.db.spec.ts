@@ -13,6 +13,7 @@ import { ScratchDatabase, createScratchDatabase } from '../database/scratch-data
 import { monthPartitions } from './usage.service';
 import { Function, FunctionStatus, Runtime } from '../functions/entities/function.entity';
 import { Orchestrator, WorkloadInstances } from '../orchestrator/orchestrator.types';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { capacityReport } from './capacity-report';
 import { CapacityService } from './capacity.service';
 
@@ -78,7 +79,7 @@ run('capacity samples (L2)', () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
     for (const id of [A, B]) {
-      await db.dataSource.getRepository(Account).save({ id, name: `Account ${id}`, planId: 'beta', status: AccountStatus.ACTIVE });
+      await db.dataSource.getRepository(Account).save({ id, name: `Account ${id}`, planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     }
     // Months the fixtures use, as the backend's partition job creates them.
     await monthPartitions(db.dataSource, ['2026-08', '2026-09', '2026-10']);

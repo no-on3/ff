@@ -9,6 +9,7 @@ import { Function } from '../functions/entities/function.entity';
 import { FunctionsService } from '../functions/functions.service';
 import { LambdaConcurrency, reservedConcurrency } from './lambda-concurrency';
 import { ACCOUNT, lambdaCall, lambdaCaller, refused } from './test-fixtures';
+import { DEFAULT_PLAN_NAME } from '../plans/test-fixtures';
 
 const PUT = '/2017-10-31/functions/orders/concurrency';
 const GET = '/2019-09-30/functions/orders/concurrency';
@@ -72,7 +73,7 @@ describe("Lambda's reserved concurrency (L1)", () => {
     expect(await refused(put(11))).toEqual([
       400,
       'InvalidParameterValueException',
-      "ReservedConcurrentExecutions must be at most 10 on the Beta plan: each of a function's instances serves one call at a time.",
+      `ReservedConcurrentExecutions must be at most 10 on the ${DEFAULT_PLAN_NAME} plan: each of a function's instances serves one call at a time.`,
     ]);
     function_.minInstances = 2;
     for (const reserved of [1, 0]) {

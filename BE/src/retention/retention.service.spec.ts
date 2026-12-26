@@ -11,7 +11,8 @@ import { Function } from '../functions/entities/function.entity';
 import { FunctionsService } from '../functions/functions.service';
 import { Orchestrator } from '../orchestrator/orchestrator.types';
 import { PackagesService } from '../packages/packages.service';
-import { BETA_LIMITS } from '../plans/test-fixtures';
+import { DEFAULT_PLAN } from '../plans/plan-limits';
+import { DEFAULT_LIMITS } from '../plans/test-fixtures';
 import { QueueStore } from '../queues/queue-store';
 import { DELIVERY_DAYS, EMAIL_DAYS, RetentionService } from './retention.service';
 
@@ -47,7 +48,7 @@ describe('RetentionService', () => {
 
   beforeEach(() => {
     jest.useRealTimers();
-    plans = [{ id: 'beta', limits: BETA_LIMITS }];
+    plans = [{ id: DEFAULT_PLAN, limits: DEFAULT_LIMITS }];
     dueAccounts = [];
     functionsOf = {};
     marked = 1;
@@ -131,17 +132,17 @@ describe('RetentionService', () => {
   describe("the invocation history's purge", () => {
     it('deletes a batch at a time until one comes back short, for each plan with its own retention, in days of 24 hours, and says how many', async () => {
       plans = [
-        { id: 'beta', limits: BETA_LIMITS },
-        { id: 'short', limits: { ...BETA_LIMITS, historyRetentionDays: 7 } },
+        { id: DEFAULT_PLAN, limits: DEFAULT_LIMITS },
+        { id: 'short', limits: { ...DEFAULT_LIMITS, historyRetentionDays: 7 } },
       ];
       for (const count of [2, 2, 1, 0]) query.mockResolvedValueOnce([[], count]);
 
       await expect(service.purgeHistory(undefined, 2)).resolves.toBe(5);
 
       expect(deletes()).toEqual([
-        ['beta', 30 * 86_400, 2],
-        ['beta', 30 * 86_400, 2],
-        ['beta', 30 * 86_400, 2],
+        [DEFAULT_PLAN, 30 * 86_400, 2],
+        [DEFAULT_PLAN, 30 * 86_400, 2],
+        [DEFAULT_PLAN, 30 * 86_400, 2],
         ['short', 7 * 86_400, 2],
       ]);
       expect(logs).toHaveBeenCalledWith("Deleted 5 invocation(s) past their plan's history retention");
@@ -150,19 +151,19 @@ describe('RetentionService', () => {
     it('says nothing when nothing was past its retention', async () => {
       await expect(service.purgeHistory()).resolves.toBe(0);
 
-      expect(deletes()).toEqual([['beta', 30 * 86_400, 1_000]]);
+      expect(deletes()).toEqual([[DEFAULT_PLAN, 30 * 86_400, 1_000]]);
       expect(logs).not.toHaveBeenCalled();
     });
 
     it("keeps the history of a plan whose limits can't be read, says so, and purges the others", async () => {
       plans = [
-        { id: 'broken', limits: { ...BETA_LIMITS, historyRetentionDays: 'thirty' } },
-        { id: 'beta', limits: BETA_LIMITS },
+        { id: 'broken', limits: { ...DEFAULT_LIMITS, historyRetentionDays: 'thirty' } },
+        { id: DEFAULT_PLAN, limits: DEFAULT_LIMITS },
       ];
 
       await service.purgeHistory();
 
-      expect(deletes()).toEqual([['beta', 30 * 86_400, 1_000]]);
+      expect(deletes()).toEqual([[DEFAULT_PLAN, 30 * 86_400, 1_000]]);
       expect(errors).toHaveBeenCalledWith(expect.stringMatching(/^The history of plan broken's accounts is kept: its retention can't be read: .*historyRetentionDays/));
     });
   });
