@@ -183,6 +183,7 @@ stage_static() {
   step "ff: formatting" in_dir cli cargo fmt --check
   step "ff: lints, its tests included, and its build (clippy)" in_dir cli cargo clippy --all-targets --locked -- -D warnings
   step "docs: the checker itself, on documents with one problem each" hack/test-check-docs.sh
+  step "the visit counter's code, put into sites of its own" hack/test-site-analytics.sh
   step "npm audit's checker, on reports of each kind" hack/test-npm-audit.sh
   step "the nightly run's issue, against a stand-in gh" hack/test-nightly-issue.sh
   step "the suites' checks, on suites of their own" hack/test-checks.sh

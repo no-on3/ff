@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The documentation site's folder, https://docs.ffunc.cloud's, built from www/docs by mdBook as hack/install-tools.sh
-# pins it: the pages, mdBook's scripts and style, FF's own (www/docs/theme), and the website's two fonts beside the
-# style that names them, so that both sites serve the same files. Refused, with nothing built, when mdBook isn't
-# installed or the folder holds something else than a site built here; failed when mdBook warns, as it does of a page
-# the contents list names and the folder lacks, or when a page links to a heading another page hasn't.
+# pins it: the pages, mdBook's scripts and style, FF's own (www/docs/theme), the website's two fonts beside the
+# style that names them, so that both sites serve the same files, and the visit counter's code in every page
+# (hack/site-analytics.py). Refused, with nothing built, when mdBook isn't installed or the folder holds something
+# else than a site built here; failed when mdBook warns, as it does of a page the contents list names and the folder
+# lacks, when a page links to a heading another page hasn't, or when a page can't take the counter's code.
 #   hack/docs-site.sh [<site folder>]     hack/.docs-site (git-ignored) without one
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -44,4 +45,5 @@ done < <(cd "$repo/www/docs/src" && grep -o -H '](\([a-z0-9-]*\.md\)\?#[^)]*)' -
 rm -f "$site/.nojekyll" # GitHub Pages' marker, which no one reads here
 cp "$repo"/www/site/assets/fonts/geist-latin-wght-normal.woff2 "$repo"/www/site/assets/fonts/geist-mono-latin-wght-normal.woff2 \
   "$repo"/www/site/assets/fonts/OFL.txt "$site/fonts/"
+python3 "$repo/hack/site-analytics.py" "$site"
 echo "the documentation site: $site ($(find "$site" -name '*.html' | wc -l | tr -d ' ') pages)"

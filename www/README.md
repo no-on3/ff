@@ -1,10 +1,10 @@
 # FF's website and its documentation
 
-Two static sites, each served by FF as it serves a customer's site: the landing page, below, with [its blog](#the-blog) at `/blog/`, built from `blog/`, and [the documentation site](#the-documentation-site), `https://docs.ffunc.cloud`, built from `docs/`.
+Two static sites, each served by FF as it serves a customer's site: the landing page, below, with [its blog](#the-blog) at `/blog/`, built from `blog/`, and [the documentation site](#the-documentation-site), `https://docs.ffunc.cloud`, built from `docs/`. Every page of both [counts its visits](#counting-visits).
 
 ## The landing page
 
-FF's landing page, `https://www.ffunc.cloud`: one static page, no build, no script but the few lines that draw the bar's border once the page scrolls; the blog, which Zola builds, goes into its `blog/` folder when the site is put together for a deploy. FF serves it as it serves a customer's site: it is the site of the bucket `ff-www`, in the account "FF downloads", beside the downloads site ([the development server](../deploy/dev-server/README.md#the-website)).
+FF's landing page, `https://www.ffunc.cloud`: one static page, no build, no script but the few lines that draw the bar's border once the page scrolls and [the visit counter's code](#counting-visits), which the site's build adds; the blog, which Zola builds, goes into its `blog/` folder when the site is put together for a deploy. FF serves it as it serves a customer's site: it is the site of the bucket `ff-www`, in the account "FF downloads", beside the downloads site ([the development server](../deploy/dev-server/README.md#the-website)).
 
 | File | What it is |
 |---|---|
@@ -56,7 +56,7 @@ It uploads the files whose content changed, pages last, and deletes those the fo
 
 ## The blog
 
-`https://www.ffunc.cloud/blog/`: how FF is built and run, in short technical posts, in English. Each post is a Markdown file in `blog/content`, which [Zola](https://www.getzola.org/) builds into pages in the website's look, with an Atom feed, `/blog/atom.xml`. No script; the website's style for the bar, the fonts and the colors, and a few rules of its own for reading.
+`https://www.ffunc.cloud/blog/`: how FF is built and run, in short technical posts, in English. Each post is a Markdown file in `blog/content`, which [Zola](https://www.getzola.org/) builds into pages in the website's look, with an Atom feed, `/blog/atom.xml`. No script but the visit counter's; the website's style for the bar, the fonts and the colors, and a few rules of its own for reading.
 
 | File | What it is |
 |---|---|
@@ -159,3 +159,18 @@ FF_ENDPOINT=https://api.dev.ffunc.cloud FF_TOKEN=<the key> ff sites deploy ff-do
 ```
 
 It is the site of the bucket `ff-docs`, beside `ff-www`. Made on 2026-12-18: `ff buckets create ff-docs`, `ff sites deploy ff-docs hack/.docs-site`, then `ff sites domains add ff-docs docs.ffunc.cloud`. `docs.ffunc.cloud` is a CNAME to `ff-docs.site.dev.ffunc.cloud`, which proves the domain to FF, and the server's proxy gives it its certificate from Let's Encrypt, in the block of [`ff.caddy`](../deploy/dev-server/ff.caddy) that has `www`; `server.sh` waits for it with the others.
+
+## Counting visits
+
+Every page of the landing page, the blog and the documentation site loads Google Tag Manager, the container `GTM-MR6HC5PQ`, which holds a Google Analytics tag. What is counted, and where the figures are read, is set in Tag Manager and in Google Analytics.
+
+| File | What it is |
+|---|---|
+| `analytics.html` | The code, as Tag Manager gives it for a page's head |
+| [`../hack/site-analytics.py`](../hack/site-analytics.py) | Puts the code into every page of a built site, right after the page's charset line; `hack/test-site-analytics.sh` tests it, in `hack/ci.sh static` |
+
+`hack/www-site.sh` and `hack/docs-site.sh` run it at the end of a build. The three sites are built by three tools, so the code is kept in one file and added to what they built, where no page can be left out: a page that can't take it fails the build. A change to `analytics.html` reaches the visitors when both sites are deployed again.
+
+A page counts once it is deployed. The landing page opened from its file has no counter, and a build with the blog's drafts gets none. A built site read on the machine that made it does count, under the host name `127.0.0.1`.
+
+The pages show no notice about cookies and ask no consent before the code loads.
