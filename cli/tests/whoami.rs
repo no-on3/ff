@@ -116,8 +116,11 @@ fn a_refused_token_says_to_save_another() {
 #[test]
 fn a_read_refused_for_the_rate_is_tried_once_more_after_retry_after() {
     let busy = || {
-        Reply::json(429, json!({ "statusCode": 429, "message": "Too many requests: the Starter plan allows 10 a second" }))
-            .header("retry-after", "1")
+        Reply::json(
+            429,
+            json!({ "statusCode": 429, "message": "Too many requests: the Starter plan allows 10 a second" }),
+        )
+        .header("retry-after", "1")
     };
     let api = Server::start(vec![busy(), Reply::json(200, key_me())]);
     ff(&with_key(&api.url)).arg("whoami").assert().success();

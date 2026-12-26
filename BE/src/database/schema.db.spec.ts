@@ -212,8 +212,8 @@ run('database schema (L2, real PostgreSQL)', () => {
       await dataSource.runMigrations({ transaction: 'each' });
 
       expect(await dataSource.query(`SELECT id, status, plan_id, name FROM accounts ORDER BY id`)).toEqual([
-        { id: '000000000001', status: 'active', plan_id: 'beta', name: 'Account 000000000001' },
-        { id: '000000000002', status: 'active', plan_id: 'beta', name: 'Account 000000000002' },
+        { id: '000000000001', status: 'active', plan_id: DEFAULT_PLAN, name: 'Account 000000000001' },
+        { id: '000000000002', status: 'active', plan_id: DEFAULT_PLAN, name: 'Account 000000000002' },
       ]);
       expect(await dataSource.query(`SELECT account_id, count(*)::int AS n FROM functions GROUP BY 1 ORDER BY 1`)).toEqual([
         { account_id: '000000000001', n: 2 },
