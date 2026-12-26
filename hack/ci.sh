@@ -193,11 +193,13 @@ stage_static() {
   step "the nightly's SBOMs, the branch's last, against a stand-in gh" hack/test-last-sboms.sh
   step "the nightly's latest tools, compared with the pinned ones, on recordings of its own" hack/test-tools-compare.sh
   step "the resource guard, its limits and the load's off" hack/test-check-resources.sh
+  step "the wording's checker, on a repository of its own" hack/test-check-wording.sh
   step "a release's files signed and listed, with a throwaway key" hack/test-release.sh
   step "the install scripts against a copy of the downloads site, with stand-in builds" hack/test-install.sh
   step "the suites' sections, alone and with what they need, on suites of their own" hack/test-sections.sh
   # shellcheck disable=SC2046 # one argument per file
   step "docs: fences, tables and relative links" python3 hack/check-docs.py $(git ls-files '*.md')
+  step "FF isn't called a beta where people read of it" hack/check-wording.sh
   step "how-it-works.html: its script parses" how_it_works_parses
   step "the documentation site builds, without a warning, its links to headings found" hack/docs-site.sh "$ci_dir/docs-site"
   step "the website and its blog build, every post with its date and its description" hack/www-site.sh "$ci_dir/www-site"
