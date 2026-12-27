@@ -1,5 +1,5 @@
 import { ANNOTATIONS, FUNCTION_CONTAINER, LABELS, LATEST_VERSION, functionResourceName, versionResourceName } from './naming';
-import { FunctionPod, PodView, functionPod } from './pod-view';
+import { FunctionPod, PodView, countedWhileStopping, functionPod } from './pod-view';
 import { WatchingApi, listAnswer, until, watchLine } from './test-fixtures';
 
 const NS = 'ff-t-abc';
@@ -17,9 +17,13 @@ interface Life {
   started?: string;
   ready?: boolean;
   cpu?: string;
+  /** Its container's memory, requested and limited; none said where not given. */
+  memory?: string;
   runningCpu?: string;
   cpuAfterStart?: string;
   stopping?: boolean;
+  /** The grace period its deletion gave it, in seconds, once told to stop. */
+  grace?: number;
   overhead?: { cpu?: string; memory?: string };
 }
 
@@ -37,8 +41,12 @@ function k8sPod(name: string, life: Life = {}) {
       labels: life.labels ?? { [LABELS.functionId]: ID, ...(life.version ? { [LABELS.version]: life.version } : {}) },
       ...(life.cpuAfterStart ? { annotations: { [ANNOTATIONS.cpuAfterStart]: life.cpuAfterStart } } : {}),
       ...(life.stopping ? { deletionTimestamp: '2026-12-21T10:00:30Z' } : {}),
+      ...(life.stopping && life.grace !== undefined ? { deletionGracePeriodSeconds: life.grace } : {}),
     },
-    spec: { containers: [{ name: FUNCTION_CONTAINER, resources: { limits: { cpu: life.cpu ?? '100m' } } }], ...(life.overhead ? { overhead: life.overhead } : {}) },
+    spec: {
+      containers: [{ name: FUNCTION_CONTAINER, resources: { ...(life.memory ? { requests: { memory: life.memory } } : {}), limits: { cpu: life.cpu ?? '100m', ...(life.memory ? { memory: life.memory } : {}) } } }],
+      ...(life.overhead ? { overhead: life.overhead } : {}),
+    },
     status: {
       phase: life.phase ?? 'Pending',
       ...(life.ip ? { podIP: life.ip } : {}),
@@ -176,6 +184,33 @@ describe('PodView', () => {
   it("gives what the pod's RuntimeClass adds to it, which its quota counts, and nothing without one", () => {
     expect(functionPod(k8sPod('fn-a', { overhead: { memory: '40Mi', cpu: '25m' } }), 'ff-t-')?.overhead).toEqual({ memory: '40Mi', cpu: '25m' });
     expect(functionPod(k8sPod('fn-a'), 'ff-t-')).not.toHaveProperty('overhead');
+  });
+
+  it("gives what the pod counts against its account's quota: its container's requests and limits as its spec says them now, with its RuntimeClass's overhead", () => {
+    const MIB = 1024 ** 2;
+    expect(functionPod(k8sPod('fn-a', { memory: '512Mi', cpu: '1', overhead: { memory: '40Mi', cpu: '25m' } }), 'ff-t-')?.charge).toEqual({
+      pods: 1,
+      'requests.memory': 552 * MIB,
+      'limits.cpu': 1025,
+      'limits.memory': 552 * MIB,
+    });
+    // Its CPU limit lowered once started, as the resize writes it in its spec.
+    expect(functionPod(k8sPod('fn-a', { memory: '128Mi', cpu: '72m', stopping: true }), 'ff-t-')).toMatchObject({ stopping: true, charge: { pods: 1, 'requests.memory': 128 * MIB, 'limits.cpu': 72 } });
+  });
+
+  it("says whether a pod told to stop is counted by its quota still: until its containers have ended, or its deletion's grace has passed again", () => {
+    const deleted = Date.parse('2026-12-21T10:00:30Z');
+    const stopping = functionPod(k8sPod('fn-a', { phase: 'Running', stopping: true, grace: 16 }), 'ff-t-')!;
+
+    expect(stopping.stopCountedUntil).toBe(deleted + 16_000);
+    expect(countedWhileStopping(stopping, deleted + 16_000)).toBe(true);
+    // Stuck past its grace, as Kubernetes counts it: the quota counts it no more.
+    expect(countedWhileStopping(stopping, deleted + 16_001)).toBe(false);
+    // Its containers ended: the kubelet says so before the pod goes, and the quota counts it no more.
+    for (const phase of ['Succeeded', 'Failed']) expect(countedWhileStopping({ ...stopping, phase }, deleted)).toBe(false);
+    // Running, it is no room on its way; without a grace said, counted until it goes.
+    expect(countedWhileStopping(functionPod(k8sPod('fn-a', { phase: 'Running' }), 'ff-t-')!, deleted)).toBe(false);
+    expect(countedWhileStopping(functionPod(k8sPod('fn-a', { phase: 'Running', stopping: true }), 'ff-t-')!, deleted + 3_600_000)).toBe(true);
   });
 
   it('tells its listeners of each pod listed, changed and gone, a listener that fails leaving the others told', async () => {

@@ -46,7 +46,7 @@ Every account starts on the Starter plan. `ff account` shows these, and a reques
 | Access keys for AWS's tools | 10 |
 | Your own domains | 5 |
 
-When a function needs a new instance and your instances already fill the plan, the ones that aren't running a call stop to make room, the one idle the longest first, and the call waits for them to go, about 5 to 7 seconds on our server. When every instance is running a call, the call is refused at once with `429 TooManyRequestsException` (on Lambda's API, `Reason: ConcurrentInvocationLimitExceeded`), and nothing is charged for it: send it again a moment later. AWS's SDKs do that by themselves. A call whose room hasn't come after 15 seconds is refused the same way.
+When a function needs a new instance and your instances already fill the plan, the ones that aren't running a call stop to make room, the one idle the longest first, and the call waits for them to go, about 5 to 7 seconds on our server. Most calls don't have to wait, because FF makes room ahead: when a new instance leaves too little room for another one of 1,024 MB, the instance idle the longest stops right away, if one isn't running a call. That instance's function then starts from zero at its next call. When every instance is running a call, the call is refused at once with `429 TooManyRequestsException` (on Lambda's API, `Reason: ConcurrentInvocationLimitExceeded`), and nothing is charged for it: send it again a moment later. AWS's SDKs do that by themselves. A call whose room hasn't come after 15 seconds is refused the same way.
 
 ## What FF doesn't have
 

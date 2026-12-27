@@ -18,9 +18,9 @@ import { ColdStartMoments, ColdStartStages, RuntimeStart, startMoments, stagesOf
 import { KubeApi, KubeRequestTimeoutError, KubeResponse, isConflict, paths } from './kube-client';
 import { KubernetesSettings } from './kubernetes.settings';
 import { LogStore, namespaceFilter, pageQuery, quoted, tailQuery, toLine, toPage } from './log-store';
-import { FunctionPod, PodWatch } from './pod-view';
+import { FunctionPod, PodWatch, countedWhileStopping } from './pod-view';
 import { describeAmounts, sumOf } from '../quota-amounts';
-import { Resources, podCharge, shortOf } from './quota-room';
+import { QuotaStatus, Resources, podCharge, shortOf } from './quota-room';
 import { EARLY_CALL_PROTOCOL } from '../runtime-protocol';
 import {
   K8sObject,
@@ -75,7 +75,7 @@ interface PodTemplate {
 /** An account's quota, of what FF reads of it: its limits as written, and as Kubernetes compares a new pod with them. */
 interface ResourceQuota extends K8sObject {
   spec?: { hard?: Record<string, string> };
-  status?: { hard?: Record<string, string>; used?: Record<string, string> };
+  status?: QuotaStatus;
 }
 
 interface Deployment extends K8sObject {
@@ -106,6 +106,12 @@ const ROOM_READ_MS = 250;
 const ROOM_WAIT_MS = (STOP_DELAY_SECONDS + 10) * 1000;
 /** How long the room a cold start found is held for it, at most, before its pod shows in the view, which the quota then counts. */
 const ROOM_HELD_MS = 10_000;
+/**
+ * How long the room kept ahead of a cold start waits, at most, for the view to show the pods it stopped told to stop,
+ * reading it every `STOPS_SEEN_READ_MS`: the account's next check counts them as room on its way from then.
+ */
+const STOPS_SEEN_MS = 2_000;
+const STOPS_SEEN_READ_MS = 50;
 
 /** The room a cold start found in its account's quota, held for it until its pod shows: a pod the view didn't show as it was found. */
 interface HeldRoom {
@@ -902,42 +908,113 @@ export class KubernetesOrchestrator implements Orchestrator {
   }
 
   /**
-   * Before a cold start asks for its pod: room for it in its account's quota. Where the quota lacks it, beside the
-   * room other cold starts found a moment ago for pods it doesn't count yet, `makeRoom` stops instances of the
-   * account's that run no call, and the call waits for their pods to go, which the quota counts until then; where
-   * nothing can give it, the call is refused at once, as Lambda refuses a call past its account's limit. Asked for
-   * without room, the pod would be refused by the quota, and the ReplicaSet's controller would try again after a pause
-   * that doubles each time, whatever room came meanwhile. An account's checks run one at a time. Nothing is read
-   * without the view, which knows what a pod's RuntimeClass adds to it, or in an account with no pod, where nothing
-   * holds room.
+   * Before a cold start asks for its pod: room for it in its account's quota (waitForRoom). Asked for without room, the
+   * pod would be refused by the quota, and the ReplicaSet's controller would try again after a pause that doubles each
+   * time, whatever room came meanwhile. Once the call has its room, the account keeps room for the next cold start
+   * (keepRoomAhead), while the call goes on. An account's checks run one at a time, the room kept ahead in its check's
+   * turn. Nothing is read without the view, which knows what a pod's RuntimeClass adds to it, or in an account with no
+   * pod, where nothing holds room.
    */
-  private async roomFor(fn: FunctionWorkload, makeRoom: InvokeOptions['makeRoom'], deadline: number): Promise<void> {
+  private async roomFor(fn: FunctionWorkload, room: Pick<InvokeOptions, 'makeRoom' | 'roomAheadMb'>, deadline: number): Promise<void> {
     const view = this.view;
     const ns = this.namespaceOf(fn);
     const pods = view?.current ? view.podsIn(ns) : [];
     if (pods.length === 0) return;
-    const need = podCharge(functionResources(fn.memory, this.settings.startCpu.millicores), pods.find((pod) => pod.overhead)?.overhead);
-    const quota = paths.core(ns, 'resourcequotas', TENANT_QUOTA_NAME);
-    const lacking = async () => shortOf((await this.api.get<ResourceQuota>(quota))?.status, need, this.roomHeld(ns));
-    await this.inTurn(ns, async () => {
-      const short = await lacking();
-      if (short) {
-        if (!(await makeRoom?.(short))) {
-          this.logger.log(`Cold start: ${fn.id} refused, its account's quota ${describeAmounts(short)} short, and no instance of the account's free to stop`);
-          throw new FunctionThrottledError(ACCOUNT_AT_ITS_LIMIT, 'account');
-        }
-        this.logger.log(`Cold start: ${fn.id} waits for room in its account's quota, ${describeAmounts(short)} short, instances that ran no call stopped`);
-        const until = Math.min(deadline, Date.now() + ROOM_WAIT_MS);
-        for (let left: QuotaAmounts | undefined = short; left; left = await lacking()) {
-          if (Date.now() + ROOM_READ_MS > until) {
-            this.logger.warn(`Cold start: ${fn.id} refused, its account's quota still ${describeAmounts(left)} short after its instances were stopped`);
-            throw new FunctionThrottledError(ACCOUNT_AT_ITS_LIMIT, 'account');
-          }
-          await sleep(ROOM_READ_MS);
-        }
-      }
+    const overhead = pods.find((pod) => pod.overhead)?.overhead;
+    const need = this.startCharge(fn.memory, overhead);
+    // The call goes on once it has its room, or ends with the turn's failure; the turn goes on for the room kept ahead.
+    let roomFound!: () => void;
+    const found = new Promise<void>((resolve) => (roomFound = resolve));
+    const turn = this.inTurn(ns, async () => {
+      const status = await this.waitForRoom(fn, need, room.makeRoom, deadline);
       this.holdRoom(ns, workloadResourceName(fn), need);
+      // What the quota as read doesn't count yet, and what it counts still, as the call goes on.
+      const after = { held: this.roomHeld(ns), stopping: this.podsStopping(ns) };
+      roomFound();
+      try {
+        await this.keepRoomAhead(fn, status, after, overhead, room);
+      } catch (error) {
+        this.logger.error(`Cold start: ${fn.id}'s room kept ahead in its account's quota failed: ${describeError(error)}`);
+      }
     });
+    await Promise.race([found, turn]);
+  }
+
+  /**
+   * Room for a cold start's pod, `need`, in its account's quota, beside the room other cold starts found a moment ago
+   * for pods it doesn't count yet: at once where it has it. Else, where the pods told to stop wouldn't give it either
+   * once gone, `makeRoom` stops instances of the account's that run no call; the call then waits for the room, which
+   * the quota counts once their pods have gone. Where nothing can give it, or it hasn't come by the wait's end, the
+   * call is refused, as Lambda refuses a call past its account's limit. The quota as last read, with the room.
+   */
+  private async waitForRoom(fn: FunctionWorkload, need: QuotaAmounts, makeRoom: InvokeOptions['makeRoom'], deadline: number): Promise<QuotaStatus | undefined> {
+    const ns = this.namespaceOf(fn);
+    const path = paths.core(ns, 'resourcequotas', TENANT_QUOTA_NAME);
+    const read = async () => (await this.api.get<ResourceQuota>(path))?.status;
+    let status = await read();
+    const short = shortOf(status, need, this.roomHeld(ns));
+    if (!short) return status;
+    const beyond = shortOf(status, need, this.roomHeld(ns), sumOf([...this.podsStopping(ns).values()]));
+    if (beyond && !(await makeRoom?.(beyond))) {
+      this.logger.log(`Cold start: ${fn.id} refused, its account's quota ${describeAmounts(beyond)} short, and no instance of the account's free to stop`);
+      throw new FunctionThrottledError(ACCOUNT_AT_ITS_LIMIT, 'account');
+    }
+    const freeing = beyond ? 'instances that ran no call stopped' : 'pods told to stop on their way';
+    this.logger.log(`Cold start: ${fn.id} waits for room in its account's quota, ${describeAmounts(short)} short, ${freeing}`);
+    const until = Math.min(deadline, Date.now() + ROOM_WAIT_MS);
+    for (let left: QuotaAmounts | undefined = short; left; left = shortOf((status = await read()), need, this.roomHeld(ns))) {
+      if (Date.now() + ROOM_READ_MS > until) {
+        this.logger.warn(`Cold start: ${fn.id} refused, its account's quota still ${describeAmounts(left)} short when its wait for room ended`);
+        throw new FunctionThrottledError(ACCOUNT_AT_ITS_LIMIT, 'account');
+      }
+      await sleep(ROOM_READ_MS);
+    }
+    return status;
+  }
+
+  /**
+   * Once a cold start has its room: room kept for one more instance of the largest size the account may start, so
+   * that the next cold start finds it at once rather than waiting for a stop, which takes the stop's delay and more.
+   * Where the quota as the cold start last read it, with the room held, would lack it once the pods told to stop have
+   * gone, `makeRoom` stops instances of the account's that run no call, the longest idle first, if they can give it.
+   * Still in the account's turn: the next check waits until the view shows their pods told to stop, a moment at most,
+   * and counts them as room on its way.
+   */
+  private async keepRoomAhead(
+    fn: FunctionWorkload,
+    status: QuotaStatus | undefined,
+    after: { held: QuotaAmounts; stopping: Map<string, QuotaAmounts> },
+    overhead: FunctionPod['overhead'],
+    room: Pick<InvokeOptions, 'makeRoom' | 'roomAheadMb'>,
+  ): Promise<void> {
+    if (!status || !room.makeRoom || !room.roomAheadMb) return;
+    const ns = this.namespaceOf(fn);
+    const largestMb = await room.roomAheadMb();
+    const next = this.startCharge(largestMb, overhead);
+    // Pods told to stop since the quota was read are on their way too, and stay so once gone, which it counted.
+    const lacking = () => {
+      for (const [pod, charge] of this.podsStopping(ns)) after.stopping.set(pod, charge);
+      return shortOf(status, next, after.held, sumOf([...after.stopping.values()]));
+    };
+    const short = lacking();
+    if (!short || !(await room.makeRoom(short, true))) return;
+    this.logger.log(`Cold start: ${fn.id} left its account's quota ${describeAmounts(short)} short of room for another ${largestMb} MB instance: instances that ran no call stopped`);
+    const until = Date.now() + STOPS_SEEN_MS;
+    while (lacking() && this.view?.current && Date.now() < until) await sleep(STOPS_SEEN_READ_MS);
+  }
+
+  /** What a pod of `memoryMb` counts against its account's quota as it starts, with what its RuntimeClass adds to it. */
+  private startCharge(memoryMb: number, overhead: FunctionPod['overhead']): QuotaAmounts {
+    return podCharge(functionResources(memoryMb, this.settings.startCpu.millicores), overhead);
+  }
+
+  /**
+   * The account's pods told to stop that its quota counts still, by name, with what each counts until it has gone: not
+   * one the quota counts no more, though it hasn't gone, whose room is there already.
+   */
+  private podsStopping(ns: string): Map<string, QuotaAmounts> {
+    const now = Date.now();
+    return new Map((this.view?.podsIn(ns) ?? []).flatMap((pod) => (pod.charge && countedWhileStopping(pod, now) ? [[pod.name, pod.charge] as const] : [])));
   }
 
   /** `work`, once the namespace's room checks before it have ended, whatever their outcome. */
@@ -1101,14 +1178,14 @@ export class KubernetesOrchestrator implements Orchestrator {
             // A version's first call, or its first since it went idle: its objects made, with one instance.
             const workload = await start?.();
             if (!workload) throw new OrchestratorError(`Version ${fn.version} of function ${fn.id} has no Deployment, and the call gave no way to make one`);
-            await this.roomFor(fn, options.makeRoom, deadline);
+            await this.roomFor(fn, options, deadline);
             this.logger.log(`Cold start: deploying version ${fn.version} of ${fn.id}`);
             await this.deployVersion(workload);
             moments.podAsked = Date.now();
           } else if (desired === 0) {
             // Only raise from zero: an instance may already be starting, perhaps asked for by the scaler for a burst of
             // calls, and setting 1 here would take the others away again.
-            await this.roomFor(fn, options.makeRoom, deadline);
+            await this.roomFor(fn, options, deadline);
             await this.raiseFromZero(fn, resourceVersion, start);
             moments.podAsked = Date.now();
           }

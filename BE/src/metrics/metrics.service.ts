@@ -4,6 +4,7 @@ import { In, Repository } from 'typeorm';
 import { AccountStatus } from '../accounts/entities/account.entity';
 import { Function, FunctionStatus, UpdateStatus } from '../functions/entities/function.entity';
 import { describeError } from '../common/describe-error';
+import { instancesStoppedForRoom } from '../monitoring/operator-metrics';
 import { ORCHESTRATOR, Orchestrator, QuotaAmounts, WorkloadInstances } from '../orchestrator/orchestrator.types';
 import { covers, describeAmounts, sumOf } from '../orchestrator/quota-amounts';
 import { PlansService } from '../plans/plans.service';
@@ -314,13 +315,14 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Room in an account's quota for a cold start that has none: the account's instances that run no call stopped, the
-   * longest idle first, as many as give back what the quota lacks, `short`, and no more. $LATEST keeps its
-   * minInstances, and a change rolling out keeps its own; a version's last instance goes with its objects, as its idle
-   * sweep removes them. Nothing is stopped when they couldn't give it all: false, and the call is refused. The
-   * workload the call is for, `calling`, is left as it is.
+   * Room in an account's quota for a cold start that has none, or, `ahead`, for the next one: the account's instances
+   * that run no call stopped, the longest idle first, as many as give back what the quota lacks, `short`, and no more.
+   * $LATEST keeps its minInstances, and a change rolling out keeps its own; a version's last instance goes with its
+   * objects, as its idle sweep removes them. Nothing is stopped when they couldn't give it all: false, and a cold
+   * start waiting for it is refused. The workload the call is for, `calling`, is left as it is. Each instance stopped
+   * is counted, by reason, as it may be one more cold start for its function.
    */
-  async makeRoom(accountId: string, short: QuotaAmounts, calling: WorkloadRef): Promise<boolean> {
+  async makeRoom(accountId: string, short: QuotaAmounts, calling: WorkloadRef, ahead = false): Promise<boolean> {
     const workloads = (await this.orchestrator.accountWorkloads(accountId)).filter((workload) => workload.desired > 0 && workload.charge);
     const functions = new Map((await this.functionRepository.find({ where: { id: In([...new Set(workloads.map((workload) => workload.functionId))]) } })).map((found) => [found.id, found]));
     const spare: Array<{ function_: Function; workload: WorkloadInstances; key: string; keep: number; idleSince: number }> = [];
@@ -362,9 +364,12 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
         await this.orchestrator.scale(running, target);
       }
       if (target <= Math.max(1, one.keep)) this.scaledUp.delete(key);
-      this.logger.log(`Stopped ${count} of the instances of ${describeWorkload({ id: function_.id, version: workload.version })} that ran no call: room for a cold start in its account's quota`);
+      instancesStoppedForRoom.inc({ reason: ahead ? 'ahead' : 'cold_start' }, count);
+      const why = ahead ? 'room kept for the next cold start' : 'room for a cold start';
+      this.logger.log(`Stopped ${count} of the instances of ${describeWorkload({ id: function_.id, version: workload.version })} that ran no call: ${why} in its account's quota`);
     }
-    this.logger.log(`Made room in account ${accountId}'s quota: ${describeAmounts(short)} short, ${describeAmounts(given)} given back`);
+    const made = ahead ? 'Kept room ahead' : 'Made room';
+    this.logger.log(`${made} in account ${accountId}'s quota: ${describeAmounts(short)} short, ${describeAmounts(given)} given back`);
     return true;
   }
 

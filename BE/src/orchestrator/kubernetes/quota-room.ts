@@ -33,22 +33,25 @@ export function podCharge(resources: Resources, overhead: { cpu?: string; memory
   return charge;
 }
 
+/** A quota's status, as Kubernetes keeps it: its hard limits, and what it counts. */
+export interface QuotaStatus {
+  hard?: Record<string, string>;
+  used?: Record<string, string>;
+}
+
 /**
  * What the quota lacks for `need` beside what is `reserved` already, by resource; none when it has room. Its status's
  * hard limits and use are what Kubernetes compares a new pod with: a resource it doesn't limit, or whose amounts it
- * doesn't say yet, lacks nothing.
+ * doesn't say yet, lacks nothing. `coming` is room on its way, counted as there: pods told to stop, which the quota
+ * counts until they have gone.
  */
-export function shortOf(
-  status: { hard?: Record<string, string>; used?: Record<string, string> } | undefined,
-  need: QuotaAmounts,
-  reserved: QuotaAmounts = {},
-): QuotaAmounts | undefined {
+export function shortOf(status: QuotaStatus | undefined, need: QuotaAmounts, reserved: QuotaAmounts = {}, coming: QuotaAmounts = {}): QuotaAmounts | undefined {
   const short: QuotaAmounts = {};
   for (const [resource, wanted] of Object.entries(need)) {
     const hard = amountOf(resource, status?.hard?.[resource]);
     const used = amountOf(resource, status?.used?.[resource] ?? '0');
     if (hard === undefined || used === undefined) continue;
-    const lack = wanted - (hard - used - (reserved[resource] ?? 0));
+    const lack = wanted - (hard - used - (reserved[resource] ?? 0) + (coming[resource] ?? 0));
     if (lack > 0) short[resource] = lack;
   }
   return Object.keys(short).length > 0 ? short : undefined;

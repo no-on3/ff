@@ -1,6 +1,8 @@
+import { Logger } from '@nestjs/common';
 import { In } from 'typeorm';
 import { Account, AccountStatus } from '../accounts/entities/account.entity';
 import { Function, FunctionStatus, Runtime, UpdateStatus } from '../functions/entities/function.entity';
+import { instancesStoppedForRoom } from '../monitoring/operator-metrics';
 import { Orchestrator } from '../orchestrator/orchestrator.types';
 import { PlanView } from '../plans/plan-limits';
 import { PlansService } from '../plans/plans.service';
@@ -616,6 +618,35 @@ describe('MetricsService', () => {
 
       expect(orchestrator.scale.mock.calls.map(([workload, count]) => [workload.id, count])).toEqual([['warm', 1]]);
       expect(orchestrator.removeVersion).toHaveBeenCalledWith({ id: 'f', accountId: '123456789012', version: 2 });
+    });
+
+    it('keeps room for the next cold start as it makes room for one, from the same instances, and says and counts each by its reason', async () => {
+      const counted = async (reason: string) => (await instancesStoppedForRoom.get()).values.find((value) => value.labels.reason === reason)?.value ?? 0;
+      const before = [await counted('ahead'), await counted('cold_start')];
+      functionRepository.find.mockResolvedValue([fn({ id: 'a' }), fn({ id: 'b' })]);
+      orchestrator.accountWorkloads.mockResolvedValueOnce([deployment('a', 2), deployment('b', 1)]).mockResolvedValueOnce([deployment('b', 1)]);
+      calledAt(1_000, fn({ id: 'a' }));
+      calledAt(5_000, fn({ id: 'b' }));
+      const logged = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+      try {
+        // Two of a's give 1,104 MiB, for the next; then b's for a cold start.
+        expect(await service.makeRoom('123456789012', short(1_000), calling, true)).toBe(true);
+        expect(await service.makeRoom('123456789012', short(500), calling)).toBe(true);
+
+        expect(orchestrator.scale.mock.calls.map(([workload, count]) => [workload.id, count])).toEqual([
+          ['a', 0],
+          ['b', 0],
+        ]);
+        expect([await counted('ahead'), await counted('cold_start')]).toEqual([before[0] + 2, before[1] + 1]);
+        expect(logged.mock.calls.map(([line]) => line)).toEqual([
+          "Stopped 2 of the instances of function a that ran no call: room kept for the next cold start in its account's quota",
+          "Kept room ahead in account 123456789012's quota: requests.memory 1000Mi, limits.memory 1000Mi short, pods 2, requests.memory 1104Mi, limits.memory 1104Mi given back",
+          "Stopped 1 of the instances of function b that ran no call: room for a cold start in its account's quota",
+          "Made room in account 123456789012's quota: requests.memory 500Mi, limits.memory 500Mi short, pods 1, requests.memory 552Mi, limits.memory 552Mi given back",
+        ]);
+      } finally {
+        logged.mockRestore();
+      }
     });
 
     it('stops nothing where all it could stop would not give the room, nor a $LATEST whose change is rolling out: the call is refused', async () => {

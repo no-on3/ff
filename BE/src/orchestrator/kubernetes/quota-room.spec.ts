@@ -41,6 +41,19 @@ describe('quota room', () => {
     });
   });
 
+  it('counts room on its way as there: pods told to stop, which the quota counts until they have gone', () => {
+    // Seven 1,064 MiB pods, 744 MiB free.
+    const status = { hard: { pods: '20', 'requests.memory': '8Gi', 'limits.memory': '8Gi' }, used: { pods: '7', 'requests.memory': '7448Mi', 'limits.memory': '7448Mi' } };
+    const one = podCharge(functionResources(1024, 0), GVISOR);
+    const short = { 'requests.memory': 320 * MIB, 'limits.memory': 320 * MIB };
+
+    expect(shortOf(status, one)).toEqual(short);
+    // One of them told to stop: room for one more once it has gone, and for none beside the room a cold start holds.
+    expect(shortOf(status, one, {}, one)).toBeUndefined();
+    expect(shortOf(status, one, one, one)).toEqual(short);
+    expect(shortOf(status, one, one, sumOf([one, one]))).toBeUndefined();
+  });
+
   it("lacks nothing in a resource the quota doesn't limit, or whose use it doesn't say in a form it reads", () => {
     const need = podCharge(functionResources(1024, 0), GVISOR);
 

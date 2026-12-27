@@ -787,6 +787,73 @@ export async function handler() {
     }
   });
 
+  it("keeps room in an account's quota for the next cold start: a cold start that leaves too little stops an instance that runs no call, which the next finds gone", async () => {
+    // Room for three 128 MB instances, not four, in gVisor (168 MiB each) or not (128): a and b running, c and d at zero.
+    const sized = sandboxClass ? { ...s, runtimeClass: sandboxClass } : s;
+    const plan = limits({ pods: 10, cpu: '2', memory: '508Mi' });
+    const instanceMi = sandboxClass ? 168 : 128;
+    const account = `it-${randomUUID()}`;
+    const accountNs = accountNamespace(s.namespacePrefix, account);
+    const view = new PodView(client, s.namespacePrefix);
+    view.start();
+    const driver = new KubernetesOrchestrator(sized, client, { view });
+    const [a, b, c, d] = await Promise.all(
+      ['a', 'b', 'c', 'd'].map((letter) => imaged({ id: randomUUID(), accountId: account, name: `it-ahead-${letter}`, code: greeter(1), memory: 128, timeout: 5 })),
+    );
+    const quotaUsed = async () =>
+      (await client.get<{ status?: { used?: Record<string, string> } }>(paths.core(accountNs, 'resourcequotas', TENANT_QUOTA_NAME)))?.status?.used?.pods;
+    try {
+      await eventually(async () => view.current, 15_000);
+      for (const f of [c, d]) await driver.deploy(f, plan);
+      for (const f of [c, d]) await driver.waitUntilReady(f, 90_000);
+      for (const f of [c, d]) await driver.scale(f, 0);
+      await eventually(async () => (await quotaUsed()) === '0', 60_000);
+      for (const f of [a, b]) await driver.deploy(f, plan);
+      for (const f of [a, b]) await driver.waitUntilReady(f, 90_000);
+      await eventually(async () => (await quotaUsed()) === '2', 30_000);
+      const charge = (await driver.accountWorkloads(account)).find((workload) => workload.functionId === a.id)!.charge!;
+
+      // The longest idle first: a, then b.
+      const asked: Array<[Record<string, number>, boolean | undefined]> = [];
+      const idle = [a, b];
+      const makeRoom = async (short: Record<string, number>, ahead?: boolean) => {
+        asked.push([short, ahead]);
+        const stopping = idle.shift();
+        if (!stopping) return false;
+        await driver.scale(stopping, 0);
+        return true;
+      };
+      const room = { makeRoom, roomAheadMb: async () => 128 };
+      let started = Date.now();
+      expect((await driver.invoke(c, { name: 'c' }, room)).output).toEqual({ version: 1, message: 'Hello c' });
+      const first = Date.now() - started;
+
+      // c found room at once, and left too little for another 128 MB instance: a was stopped for the next.
+      await eventually(async () => asked.length === 1, 10_000);
+      expect(asked).toEqual([[expect.objectContaining({ 'requests.memory': (instanceMi - (508 - 3 * instanceMi)) * 1024 ** 2 }), true]]);
+      expect(await driver.desiredInstances(a)).toBe(0);
+      // While it goes, the view counts a's pod as the quota does, as room on its way.
+      await eventually(async () => view.podsIn(accountNs).some((pod) => pod.stopping), 10_000);
+      const going = view.podsIn(accountNs).find((pod) => pod.stopping)?.charge ?? {};
+      for (const resource of ['pods', 'requests.memory', 'limits.memory', 'requests.cpu']) expect([resource, going[resource]]).toEqual([resource, charge[resource]]);
+      await eventually(async () => (await quotaUsed()) === '2', 60_000);
+
+      // d finds the room a gave back at once, asking for none for itself, and keeps room again, from b.
+      started = Date.now();
+      expect((await driver.invoke(d, { name: 'd' }, room)).output).toEqual({ version: 1, message: 'Hello d' });
+      const next = Date.now() - started;
+      await eventually(async () => asked.length === 2, 10_000);
+      expect(asked.map(([, ahead]) => ahead)).toEqual([true, true]);
+      expect(await driver.desiredInstances(b)).toBe(0);
+      expect(next).toBeLessThan(15_000);
+      console.log(`Room kept ahead at an account's quota: c answered in ${first} ms, a stopped for the next; d answered in ${next} ms, its room there, b stopped for the next`);
+    } finally {
+      await view.stop();
+      for (const f of [a, b, c, d]) await driver.remove(f).catch(() => undefined);
+      await client.delete(paths.namespace(accountNs)).catch(() => undefined);
+    }
+  });
+
   it('explains a missing RuntimeClass instead of waiting silently', async () => {
     const misconfigured = new KubernetesOrchestrator({ ...s, runtimeClass: 'ff-missing' }, client);
     const lost = await imaged({ id: randomUUID(), accountId: tenant, name: 'it-no-runtimeclass', code: greeter(1), timeout: 3 });

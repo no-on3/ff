@@ -34,7 +34,7 @@ import {
 } from './manifests';
 import { podCharge } from './quota-room';
 import { ANNOTATIONS, LABELS, functionResourceName, accountNamespace } from './naming';
-import { settings, tenant, workload } from './test-fixtures';
+import { settings, tenant, until, workload } from './test-fixtures';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const rolledOut = (replicas: number) => ({
@@ -2444,6 +2444,128 @@ describe('KubernetesOrchestrator', () => {
         setTimeout(() => api.objects.set(deploymentPath, rolledOut(1)), 50);
       };
       await driver.invoke(fn, {});
+    });
+
+    describe('pods told to stop, counted as room on its way, and room kept for the next cold start', () => {
+      /** What one 512 MB instance in gVisor counts against the quota. */
+      const instance = { pods: 1, 'requests.memory': 552 * MIB, 'limits.memory': 552 * MIB };
+      /** A pod of another function of the account's, told to stop: the quota counts it until it has gone. */
+      const stopping: FunctionPod = { ...other, name: 'fn-other-2', stopping: true, charge: instance };
+      const short = (mib: number) => ({ 'requests.memory': mib * MIB, 'limits.memory': mib * MIB });
+      /** The plan's largest size. */
+      const largest = async () => 512;
+
+      it("stops for a cold start only what the pods told to stop won't give once gone", async () => {
+        // 348 MiB free, 552 needed: a 100 MiB pod on its way.
+        view.others = [other, { ...stopping, charge: { pods: 1, 'requests.memory': 100 * MIB, 'limits.memory': 100 * MIB } }];
+        api.objects.set(quotaPath, quota(1700));
+        const makeRoom = jest.fn(async () => {
+          setTimeout(() => api.objects.set(quotaPath, quota(1100)), 100);
+          return true;
+        });
+
+        await driver.invoke(fn, {}, { makeRoom });
+
+        expect(makeRoom.mock.calls).toEqual([[short(104)]]);
+        expect(api.scaled).toEqual([1]);
+      });
+
+      it("stops instances that run no call where the quota would then lack room for one more of the plan's largest size, while the call goes on", async () => {
+        // 1,048 MiB free: this pod's 552, and 496 left, 56 short of another 512 MB one.
+        api.objects.set(quotaPath, quota(1000));
+        let stopped!: (done: boolean) => void;
+        const makeRoom = jest.fn((_short: Record<string, number>, _ahead?: boolean) => new Promise<boolean>((resolve) => (stopped = resolve)));
+
+        await driver.invoke(fn, {}, { makeRoom, roomAheadMb: largest });
+
+        // Answered while the instances were being stopped.
+        expect(api.scaled).toEqual([1]);
+        expect(makeRoom.mock.calls).toEqual([[short(56), true]]);
+        view.others = [other, stopping];
+        stopped(true);
+        await until(() => logged.mock.calls.some(([line]) => String(line).includes('short of room for another')), 'the log line');
+        expect(logged).toHaveBeenCalledWith(
+          `Cold start: ${fn.id} left its account's quota requests.memory 56Mi, limits.memory 56Mi short of room for another 512 MB instance: instances that ran no call stopped`,
+        );
+      });
+
+      it('has the next cold start count the pods stopped for it as room on its way, and wait for them rather than stop more', async () => {
+        api.objects.set(quotaPath, quota(1000));
+        const makeRoom = jest.fn(async (_short: Record<string, number>, ahead?: boolean) => {
+          if (!ahead || makeRoom.mock.calls.length > 1) return false;
+          // The view shows the stopped instance's pod told to stop a moment later.
+          setTimeout(() => (view.others = [other, stopping]), 100);
+          return true;
+        });
+        await driver.invoke(fn, {}, { makeRoom, roomAheadMb: largest });
+        // Its pod shows, and the quota counts it and the stopped one still: 496 MiB free. The stopped one goes later.
+        view.change([{ ...other, name: 'fn-new', workload: name }]);
+        api.objects.set(quotaPath, quota(1552));
+        api.objects.set(deploymentPath, atZero('2'));
+        setTimeout(() => {
+          view.others = [other];
+          api.objects.set(quotaPath, quota(1000));
+        }, 300);
+
+        await driver.invoke(fn, {}, { makeRoom, roomAheadMb: largest });
+
+        expect(scaledAt[1]).toBeGreaterThanOrEqual(300);
+        expect(makeRoom.mock.calls).toEqual([
+          [short(56), true],
+          [short(56), true],
+        ]);
+        expect(logged).toHaveBeenCalledWith(`Cold start: ${fn.id} waits for room in its account's quota, requests.memory 56Mi, limits.memory 56Mi short, pods told to stop on their way`);
+      });
+
+      it('counts no pod told to stop as room on its way once the quota counts it no more, its containers ended or its grace passed: its room is there already', async () => {
+        const makeRoom = jest.fn(async () => false);
+        for (const [index, gone] of [{ ...stopping, phase: 'Succeeded' }, { ...stopping, phase: 'Failed' }, { ...stopping, stopCountedUntil: Date.now() - 1 }].entries()) {
+          const fresh = new KubernetesOrchestrator(settings(), api, { pollIntervalMs: 5, view });
+          view.others = [other, gone];
+          api.objects.set(quotaPath, quota(1000));
+          api.objects.set(deploymentPath, atZero(String(index + 2)));
+          await fresh.invoke(fn, {}, { makeRoom, roomAheadMb: largest });
+        }
+
+        expect(makeRoom.mock.calls).toEqual([
+          [short(56), true],
+          [short(56), true],
+          [short(56), true],
+        ]);
+      });
+
+      it("keeps none where the quota has room for one more of the largest size, a pod told to stop counted, or without the plan's size; the call goes on where none can be kept, or keeping it fails", async () => {
+        const errored = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+        const makeRoom = jest.fn(async () => false);
+        const failing = async (): Promise<number> => {
+          throw new Error('database down');
+        };
+        try {
+          const cases: Array<[number, (() => Promise<number>) | undefined, FunctionPod[]]> = [
+            [0, largest, [other]],
+            [1000, largest, [other, stopping]],
+            [1000, undefined, [other]],
+            [1000, largest, [other]],
+            [1000, failing, [other]],
+          ];
+          for (const [index, [usedMi, roomAheadMb, others]] of cases.entries()) {
+            // A driver of its own each time: no room held for the one before, whose pod the view doesn't show.
+            const fresh = new KubernetesOrchestrator(settings(), api, { pollIntervalMs: 5, view });
+            view.others = others;
+            api.objects.set(quotaPath, quota(usedMi));
+            api.objects.set(deploymentPath, atZero(String(index + 2)));
+            await fresh.invoke(fn, {}, { makeRoom, roomAheadMb });
+          }
+          await until(() => errored.mock.calls.length > 0, 'the failure logged');
+
+          expect(api.scaled).toEqual([1, 1, 1, 1, 1]);
+          expect(makeRoom.mock.calls).toEqual([[short(56), true]]);
+          expect(logged.mock.calls.map(([line]) => String(line))).not.toContainEqual(expect.stringContaining('short of room for another'));
+          expect(errored).toHaveBeenCalledWith(`Cold start: ${fn.id}'s room kept ahead in its account's quota failed: database down`);
+        } finally {
+          errored.mockRestore();
+        }
+      });
     });
   });
 

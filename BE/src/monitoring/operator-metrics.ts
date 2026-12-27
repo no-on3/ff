@@ -156,4 +156,18 @@ export const startCpuObserver = {
   overdue: (pods: number) => startCpuOverduePods.set(pods),
 };
 
+/**
+ * Instances of an account's functions stopped for room in its quota, by reason: a cold start that waits for it
+ * (cold_start), or the room kept for the next cold start (ahead). Each may be one more cold start for its function, at
+ * its next call. Both series are there from the start, at zero.
+ */
+export const ROOM_REASONS = ['cold_start', 'ahead'] as const;
+export const instancesStoppedForRoom = new Counter({
+  name: 'ff_instances_stopped_for_room_total',
+  help: "Instances of an account's functions that ran no call, stopped for room in the account's quota, by reason: cold_start (a cold start waited for it), ahead (kept for the next cold start)",
+  labelNames: ['reason'],
+  registers: [registry],
+});
+for (const reason of ROOM_REASONS) instancesStoppedForRoom.inc({ reason }, 0);
+
 export const statusClass = (status: number): string => `${Math.floor(status / 100)}xx`;

@@ -159,9 +159,17 @@ export interface InvokeOptions {
   /**
    * For a cold start that its account's quota has no room for: stops instances of the account's that run no call,
    * enough to give back what the quota lacks, `short`, and says whether it could. Without it, or when it couldn't, the
-   * call is refused at once, as Lambda refuses a call past its account's limit.
+   * call is refused at once, as Lambda refuses a call past its account's limit. `ahead` when the room is kept for the
+   * next cold start, before it comes (`roomAheadMb`).
    */
-  makeRoom?: (short: QuotaAmounts) => Promise<boolean>;
+  makeRoom?: (short: QuotaAmounts, ahead?: boolean) => Promise<boolean>;
+  /**
+   * The size, in MB, of the largest instance the account may start: its plan's. Once a cold start has its room, the
+   * account keeps room for one more instance of it, `makeRoom` stopping instances that run no call where the quota
+   * would lack it, so that the next cold start finds room at once rather than waiting for a stop. Without it, no room
+   * is kept ahead.
+   */
+  roomAheadMb?: () => Promise<number>;
 }
 
 export interface Orchestrator {

@@ -1365,9 +1365,11 @@ export class FunctionsService {
       // A version's first call, or its first since it went idle, makes its pods of its workload whole; $LATEST at
       // zero starts with a fresh key when its key is due a renewal.
       const start = version ? () => this.versionWorkload(running, version.version) : () => this.withFreshKey(function_.id);
-      // A cold start its account's plan has no room for stops the account's instances that run no call, if it can.
-      const makeRoom = (short: QuotaAmounts) => this.metricsService.makeRoom(function_.accountId, short, running);
-      const result = await this.orchestrator.invoke(running, payload, { requestId: invocation.requestId, traceId, start, makeRoom, ...options.asks });
+      // A cold start its account's plan has no room for stops the account's instances that run no call, if it can; one
+      // that leaves no room for another of the plan's largest size stops them then, for the next.
+      const makeRoom = (short: QuotaAmounts, ahead?: boolean) => this.metricsService.makeRoom(function_.accountId, short, running, ahead);
+      const roomAheadMb = async () => (await this.plans.forAccount(function_.accountId)).limits.memoryMb;
+      const result = await this.orchestrator.invoke(running, payload, { requestId: invocation.requestId, traceId, start, makeRoom, roomAheadMb, ...options.asks });
       const duration = Date.now() - startTime;
 
       // Record metrics (end-to-end latency, as seen by callers)

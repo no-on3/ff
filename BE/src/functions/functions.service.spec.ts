@@ -14,7 +14,7 @@ import {
   LogStoreUnavailableError,
   OrchestratorError,
 } from '../orchestrator/orchestrator.errors';
-import { ORCHESTRATOR, Orchestrator } from '../orchestrator/orchestrator.types';
+import { InvokeOptions, ORCHESTRATOR, Orchestrator } from '../orchestrator/orchestrator.types';
 import { PlanView } from '../plans/plan-limits';
 import { PlansService } from '../plans/plans.service';
 import { AuditService } from '../audit/audit.service';
@@ -65,7 +65,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
   };
   const invocationsRepo = { create: jest.fn(), save: jest.fn(), insert: jest.fn(), findAndCount: jest.fn() };
   const storage = { uploadCode: jest.fn(), deleteCode: jest.fn(), getDocument: jest.fn() };
-  const metrics = { recordMetric: jest.fn(), invocationStarted: jest.fn(), invocationFinished: jest.fn() };
+  const metrics = { recordMetric: jest.fn(), invocationStarted: jest.fn(), invocationFinished: jest.fn(), makeRoom: jest.fn() };
   /** The account's plan, and how many functions it has: the transaction that saves a new one counts them. */
   let accountPlan: PlanView;
   let existingFunctions: number;
@@ -1203,8 +1203,27 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
 
       expect(outcome.invocation).toMatchObject({ requestId: 'req-3', attempt: 2, traceId, source: InvocationSource.ASYNC, status: InvocationStatus.COMPLETED });
       expect(outcome.invocation.id).toMatch(UUID);
-      expect(orchestrator.invoke).toHaveBeenCalledWith(expect.objectContaining({ id: 'fn-1' }), { n: 1 }, { requestId: 'req-3', traceId, start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function) });
+      expect(orchestrator.invoke).toHaveBeenCalledWith(expect.objectContaining({ id: 'fn-1' }), { n: 1 }, { requestId: 'req-3', traceId, start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function), roomAheadMb: expect.any(globalThis.Function) });
       expect(usage.record).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'req-3' }), ending);
+    });
+
+    it("gives a cold start its account's room: instances that run no call stopped by the metrics, for the call or for the next cold start, and the plan's largest size to keep room for", async () => {
+      orchestrator.invoke.mockResolvedValue({ output: 'done', durationMs: 4 });
+      accountPlan = plan({ memoryMb: 2048 });
+      metrics.makeRoom.mockResolvedValue(true);
+      const short = { 'requests.memory': 1024 };
+
+      await service.call(activeFunction(), {}, { source: InvocationSource.API });
+      const { makeRoom, roomAheadMb } = orchestrator.invoke.mock.calls[0][2] as InvokeOptions;
+
+      expect(await makeRoom!(short)).toBe(true);
+      expect(await makeRoom!(short, true)).toBe(true);
+      expect(metrics.makeRoom.mock.calls).toEqual([
+        ['user-1', short, expect.objectContaining({ id: 'fn-1' }), undefined],
+        ['user-1', short, expect.objectContaining({ id: 'fn-1' }), true],
+      ]);
+      expect(await roomAheadMb!()).toBe(2048);
+      expect(plans.forAccount).toHaveBeenLastCalledWith('user-1');
     });
 
     it('records a call that came another way under the ID its caller chose, keeping what the caller says to keep', async () => {
@@ -1227,7 +1246,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
       expect(orchestrator.invoke).toHaveBeenCalledWith(expect.objectContaining({ id: 'fn-1' }), event, {
         requestId: 'req-1',
         traceId: outcome.invocation.traceId,
-        start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function),
+        start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function), roomAheadMb: expect.any(globalThis.Function),
       });
       expect(outcome.invocation.traceId).toMatch(/^1-[0-9a-f]{8}-[0-9a-f]{24}$/);
       expect(outcome).toMatchObject({ ok: true, output: { statusCode: 204 }, invocation: { id: 'req-1', status: InvocationStatus.COMPLETED } });
@@ -1251,8 +1270,8 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
       const failed = await service.call(activeFunction(), {}, { source: InvocationSource.API, requestId: 'req-5', asks: { logTail: true } });
 
       expect(orchestrator.invoke.mock.calls.map(([, , options]) => options)).toEqual([
-        { requestId: 'req-4', traceId: answered.invocation.traceId, start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function), logTail: true, clientContext: 'e30=' },
-        { requestId: 'req-5', traceId: failed.invocation.traceId, start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function), logTail: true },
+        { requestId: 'req-4', traceId: answered.invocation.traceId, start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function), roomAheadMb: expect.any(globalThis.Function), logTail: true, clientContext: 'e30=' },
+        { requestId: 'req-5', traceId: failed.invocation.traceId, start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function), roomAheadMb: expect.any(globalThis.Function), logTail: true },
       ]);
       expect(answered).toMatchObject({ ok: true, output: { n: 1 }, outputJson: '{ "n": 1 }', logResult: 'U1RBUlQK' });
       expect(failed).toMatchObject({ ok: false, visible: 'TypeError: bad input', logResult: 'RU5ECg==' });
@@ -1276,7 +1295,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
 
       const invocation = await service.invoke('user-1', 'fn-1', { a: 1 });
 
-      expect(orchestrator.invoke).toHaveBeenCalledWith(fn, { a: 1 }, { requestId: created().requestId, traceId: created().traceId, start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function) });
+      expect(orchestrator.invoke).toHaveBeenCalledWith(fn, { a: 1 }, { requestId: created().requestId, traceId: created().traceId, start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function), roomAheadMb: expect.any(globalThis.Function) });
       expect(invocation).toMatchObject({
         status: InvocationStatus.COMPLETED,
         output: { hello: 'world' },
@@ -1315,7 +1334,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
 
       const invocation = await service.invoke('user-1', 'fn-1');
 
-      expect(orchestrator.invoke).toHaveBeenCalledWith(expect.anything(), {}, { requestId: created().requestId, traceId: created().traceId, start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function) });
+      expect(orchestrator.invoke).toHaveBeenCalledWith(expect.anything(), {}, { requestId: created().requestId, traceId: created().traceId, start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function), roomAheadMb: expect.any(globalThis.Function) });
       expect(invocation.duration).toBeGreaterThanOrEqual(0);
     });
 
@@ -1898,7 +1917,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
       expect(orchestrator.invoke).toHaveBeenCalledWith(expect.objectContaining({ id: 'fn-1' }), { name: 'x' }, {
         requestId: created().requestId,
         traceId: created().traceId,
-        start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function),
+        start: expect.any(globalThis.Function), makeRoom: expect.any(globalThis.Function), roomAheadMb: expect.any(globalThis.Function),
       });
       expect(usage.record).toHaveBeenCalledWith(
         {

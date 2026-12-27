@@ -1,7 +1,9 @@
 import { Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { KubeApi } from './kube-client';
 import { watch, WatchEventType } from './kube-watch';
+import { QuotaAmounts } from '../orchestrator.types';
 import { ANNOTATIONS, FUNCTION_CONTAINER, LABELS, isVersionLabelled, workloadResourceName } from './naming';
+import { Resources, podCharge } from './quota-room';
 
 /** A function's pod, as the view holds it: what a wait for an instance, and a start's stages, need of it. */
 export interface FunctionPod {
@@ -29,8 +31,18 @@ export interface FunctionPod {
   protocol?: number;
   /** What its RuntimeClass adds to its requests and limits, gVisor's sandbox, which its quota counts too; none without one. */
   overhead?: { cpu?: string; memory?: string };
+  /**
+   * What it counts against its account's quota: its container's requests and limits as its spec says them now, its
+   * CPU limit lowered once started, with its RuntimeClass's overhead; none without them.
+   */
+  charge?: QuotaAmounts;
   /** Whether it has been told to stop: it may answer a little longer, and takes no new call. */
   stopping: boolean;
+  /**
+   * Once told to stop: when its quota stops counting it, gone or not, on the API server's clock: its deletion's time
+   * and its grace period again, as Kubernetes stops counting a pod stuck stopping.
+   */
+  stopCountedUntil?: number;
   /** When the view learned of it as it is, on the backend's clock. */
   seenAt: number;
 }
@@ -65,8 +77,9 @@ interface K8sPod {
     labels?: Record<string, string>;
     annotations?: Record<string, string>;
     deletionTimestamp?: string;
+    deletionGracePeriodSeconds?: number;
   };
-  spec?: { containers?: Array<{ name: string; resources?: { limits?: { cpu?: string } } }>; overhead?: { cpu?: string; memory?: string } };
+  spec?: { containers?: Array<{ name: string; resources?: Resources }>; overhead?: { cpu?: string; memory?: string } };
   status?: {
     phase?: string;
     podIP?: string;
@@ -116,9 +129,26 @@ export function functionPod(pod: K8sPod, namespacePrefix: string, now = Date.now
     ...(pod.metadata.annotations?.[ANNOTATIONS.cpuAfterStart] ? { cpuAfterStart: pod.metadata.annotations[ANNOTATIONS.cpuAfterStart] } : {}),
     ...protocolOf(pod.metadata.labels),
     ...(pod.spec?.overhead ? { overhead: { ...pod.spec.overhead } } : {}),
+    ...(spec?.resources ? { charge: podCharge(spec.resources, pod.spec?.overhead) } : {}),
     stopping: pod.metadata.deletionTimestamp !== undefined,
+    ...stopCounted(pod.metadata),
     seenAt: now,
   };
+}
+
+function stopCounted({ deletionTimestamp, deletionGracePeriodSeconds }: K8sPod['metadata']): Pick<FunctionPod, 'stopCountedUntil'> {
+  const deletion = time(deletionTimestamp);
+  return deletion === undefined || deletionGracePeriodSeconds === undefined ? {} : { stopCountedUntil: deletion + deletionGracePeriodSeconds * 1000 };
+}
+
+/**
+ * Whether a pod told to stop is still counted by its account's quota, which counts it until it has gone, as room on
+ * its way: not once its containers have ended (Succeeded or Failed), which the kubelet says before the pod goes, nor
+ * past its deletion's grace, as Kubernetes counts a pod stuck stopping.
+ */
+export function countedWhileStopping(pod: FunctionPod, now = Date.now()): boolean {
+  if (!pod.stopping || pod.phase === 'Succeeded' || pod.phase === 'Failed') return false;
+  return pod.stopCountedUntil === undefined || now <= pod.stopCountedUntil;
 }
 
 const key = (namespace: string, workload: string) => `${namespace}/${workload}`;
