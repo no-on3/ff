@@ -33,4 +33,21 @@ describe('ConcurrencyTracker', () => {
     expect(tracker.takePeak('a')).toBe(0);
     expect(tracker.takePeak('never-called')).toBe(0);
   });
+
+  it("forgets the most at once until now when a new window is started early, keeping the calls still running and another key's", () => {
+    const tracker = new ConcurrencyTracker();
+    for (let i = 0; i < 3; i++) tracker.begin('a');
+    tracker.begin('b');
+    tracker.begin('b');
+    tracker.end('a');
+    tracker.end('a');
+
+    tracker.restartWindow('a');
+    tracker.restartWindow('never-called');
+
+    expect([tracker.takePeak('a'), tracker.takePeak('b'), tracker.takePeak('never-called')]).toEqual([1, 2, 0]);
+    tracker.end('a');
+    tracker.restartWindow('a');
+    expect([tracker.current('a'), tracker.takePeak('a')]).toEqual([0, 0]);
+  });
 });

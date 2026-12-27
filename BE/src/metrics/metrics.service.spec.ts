@@ -251,6 +251,17 @@ describe('MetricsService', () => {
       expect(replicas).toBe(2);
     });
 
+    it("leaves a function at zero to its calls' cold starts, one waiting for room in its account's quota among them", async () => {
+      functionRepository.findOne.mockResolvedValue(fn());
+      replicas = 0;
+      service.invocationStarted(fn()); // its cold start waits for room
+
+      await service.aggregate();
+
+      expect(orchestrator.scale).not.toHaveBeenCalled();
+      expect(replicas).toBe(0);
+    });
+
     it("leaves a suspended account's function at zero: no step back to minInstances, and no longer stepped down (P-71)", async () => {
       const f = fn({ minInstances: 2, maxInstances: 5 });
       for (let i = 0; i < 4; i++) service.invocationStarted(f);
@@ -647,6 +658,58 @@ describe('MetricsService', () => {
       } finally {
         logged.mockRestore();
       }
+    });
+
+    /** fn-1's $LATEST scaled to `count` instances by a burst of its calls, all ended since, as makeRoom finds it. */
+    const burstTo = async (count: number) => {
+      const f = fn({ maxInstances: 5 });
+      functionRepository.findOne.mockResolvedValue(f);
+      functionRepository.find.mockResolvedValue([f]);
+      for (let i = 0; i < count; i++) service.invocationStarted(f);
+      await settle();
+      for (let i = 0; i < count; i++) service.invocationFinished(f);
+      expect(replicas).toBe(count);
+      orchestrator.scale.mockClear();
+      orchestrator.accountWorkloads.mockResolvedValue([deployment('fn-1', replicas)]);
+      return f;
+    };
+
+    it("forgets the minute's calls of a workload it stops instances of, so that the minute doesn't start them again", async () => {
+      await burstTo(3);
+
+      expect(await service.makeRoom('123456789012', short(1_000), calling, true)).toBe(true);
+      await service.aggregate();
+
+      expect(orchestrator.scale.mock.calls.map(([, count]) => count)).toEqual([1]);
+      expect(replicas).toBe(1);
+    });
+
+    it('has the next burst of a workload it stopped instances of compare with its Deployment again', async () => {
+      const f = await burstTo(3);
+      expect(await service.makeRoom('123456789012', short(1_000), calling, true)).toBe(true);
+
+      service.invocationStarted(f);
+      service.invocationStarted(f);
+      await settle();
+
+      expect(orchestrator.scale.mock.calls.map(([, count]) => count)).toEqual([1, 2]);
+    });
+
+    it('leaves a workload to the next minute when its instances were stopped for room after the minute read them', async () => {
+      await burstTo(4);
+      await service.aggregate(); // the peak of that minute was 4: no change
+      orchestrator.accountWorkloads.mockResolvedValue([deployment('fn-1', 4)]);
+      orchestrator.workloads.mockImplementationOnce(async () => {
+        const read = [{ functionId: 'fn-1', version: undefined, desired: replicas, ready: replicas }];
+        expect(await service.makeRoom('123456789012', short(1_000), calling, true)).toBe(true);
+        return read;
+      });
+
+      await service.aggregate(); // read at four, two stopped meanwhile: no step to three
+      await service.aggregate(); // a fresh read: one step down
+
+      expect(orchestrator.scale.mock.calls.map(([, count]) => count)).toEqual([2, 1]);
+      expect(replicas).toBe(1);
     });
 
     it('stops nothing where all it could stop would not give the room, nor a $LATEST whose change is rolling out: the call is refused', async () => {

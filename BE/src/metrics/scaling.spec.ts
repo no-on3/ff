@@ -22,7 +22,8 @@ describe('decideReplicas', () => {
     ['raises to minInstances', { desiredInstances: 1, peakConcurrency: 1, minInstances: 2 }, 2],
     ['raises a function at zero to minInstances', { desiredInstances: 0, peakConcurrency: 0, minInstances: 1 }, 1],
     ['leaves a quiet function at zero alone', { desiredInstances: 0, peakConcurrency: 0 }, null],
-    ['gives a function at zero with calls one instance per call', { desiredInstances: 0, peakConcurrency: 2 }, 2],
+    ["leaves a function at zero with calls to their cold starts, each with its room in the account's quota", { desiredInstances: 0, peakConcurrency: 2 }, null],
+    ['raises a function at zero with calls to its minInstances alone', { desiredInstances: 0, peakConcurrency: 3, minInstances: 1 }, 1],
   ])('%s', (_label, overrides, expected) => {
     expect(decideReplicas(input(overrides))).toBe(expected);
   });

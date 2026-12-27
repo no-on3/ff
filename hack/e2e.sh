@@ -2597,8 +2597,7 @@ ended_fn="$(key_function e2e-key-ended)"
 made="$(http POST "/functions/$key_fn/url" '{"authType": "AWS_IAM"}')"
 local url_host
 url_host="$(jq -r .functionUrl <<<"$made" | sed -E 's#^http://([^:/]+).*#\1#')"
-# at_zero <function>: scaled to zero, as the idle sweep leaves a function, no pod holding its key. Before any call: the
-# backend's autoscaler steps a function called in the last minute back up from zero, its pod on the key it had.
+# at_zero <function>: scaled to zero, as the idle sweep leaves a function, no pod holding its key.
 at_zero() {
   kubectl -n "$tenant_ns" scale deployment "fn-$1" --replicas=0 >/dev/null
   for _ in $(seq 60); do [ -z "$(kubectl -n "$tenant_ns" get deployment "fn-$1" -o jsonpath='{.status.readyReplicas}')" ] && break; sleep 1; done
@@ -2877,8 +2876,7 @@ created="$(http POST /functions "$(jq -n --arg code "$meter" '{name: "e2e-meter"
 check "create returns 201" "201 ACTIVE" "$(status) $(jq -r .status <<<"$created")"
 meter_id="$(jq -r .id <<<"$created")"
 
-# A cold start first: no instance left, as after the idle window. Before any call, so the backend's
-# autoscaler, which steps up a function that had calls in the last minute, leaves it at zero.
+# A cold start first: no instance left, as after the idle window.
 kubectl -n "$tenant_ns" scale deployment "fn-$meter_id" --replicas=0 >/dev/null
 for _ in $(seq 1 90); do
   [ -z "$(kubectl -n "$tenant_ns" get pods -l "ff.dev/function-id=$meter_id" -o name 2>/dev/null)" ] && break
@@ -3275,9 +3273,7 @@ check "a third function's pods mount an older image of its package, of one layer
   "201 201 2 1 $older_image ${older_image##*@} null" \
   "$config_put $manifest_put $(jq '.layers | length' <<<"$(curl -s -H 'accept: application/vnd.oci.image.manifest.v1+json' "$registry/v2/$older_repository/manifests/${older_new##*@}")") \
 $(jq '.layers | length' <<<"$older_manifest") $(code_image_of "$older_id") $(q "SELECT image_digest, coalesce(image_format::text, 'null') FROM packages WHERE (account_id, code_sha256) = $older_package")"
-# Stopped, to be restarted below as the runbook says after losing the registry: until then no autoscaler's minute
-# steps a function called in the last one, as the balance section's calls are, back up from zero. Under
-# hack/k8s/test-monitoring.sh, which sets FF_E2E_METRICS_HOST, the cluster's store reads this backend's counters every
+# Stopped, to be restarted below as the runbook says after losing the registry. Under hack/k8s/test-monitoring.sh, which sets FF_E2E_METRICS_HOST, the cluster's store reads this backend's counters every
 # 30 s, and the test checks what it read: the refusal for credit and the alarms' changes are counted here. So the
 # backend waits for two more reads before it goes, as a dashboard's rate needs two of a counter's samples.
 [ -z "${FF_E2E_METRICS_HOST:-}" ] || sleep 65

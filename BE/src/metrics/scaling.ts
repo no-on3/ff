@@ -6,8 +6,10 @@
  * concurrency: the calls in flight at once. As soon as a call finds every
  * instance busy, the backend raises the replica count (burstTarget). Once a
  * minute, decideReplicas steps it back down, one instance at a time, but never
- * below one while the function has instances or traffic: scaling to zero is
- * the idle sweep's job (shouldScaleToZero). A function's $LATEST and each of
+ * below one while the function has instances: scaling to zero is the idle
+ * sweep's job (shouldScaleToZero). A function at zero is started by its calls,
+ * each cold start once its account's quota has room for it: the minute keeps
+ * only its minInstances. A function's $LATEST and each of
  * its versions scale apart, on their own calls, within what of maxInstances
  * the others leave them (instancesOf).
  */
@@ -25,13 +27,18 @@ export interface ScalingInput {
  * Returns the new replica count, or null to leave the function alone. Raises
  * to what the peak needed at once; lowers by one per window, so a short lull
  * doesn't take the capacity of a busy function away; stays within
- * [minInstances, maxInstances].
+ * [minInstances, maxInstances]. A function at zero is raised to its
+ * minInstances alone, whatever its calls: each started its instance itself, a
+ * cold start that waits for room in its account's quota, and a raise here would
+ * ask for pods without that room, which the quota refuses, a waiting cold
+ * start's among them, or start again the instances just stopped to give it.
  */
 export function decideReplicas(input: ScalingInput): number | null {
   const current = Math.max(0, input.desiredInstances);
-  const floor = Math.max(0, input.minInstances, current > 0 || input.peakConcurrency > 0 ? 1 : 0);
+  const peak = current > 0 ? input.peakConcurrency : 0;
+  const floor = Math.max(0, input.minInstances, current > 0 ? 1 : 0);
   const ceiling = Math.max(floor, input.maxInstances);
-  const wanted = Math.min(ceiling, Math.max(floor, input.peakConcurrency));
+  const wanted = Math.min(ceiling, Math.max(floor, peak));
   if (wanted > current) return wanted; // normally done already, as the calls arrived
   if (wanted < current) return current - 1;
   return null;

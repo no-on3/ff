@@ -30,10 +30,15 @@ export class ConcurrencyTracker {
 
   /** The most calls in flight at once since the last read, then a new window starts with those still running. */
   takePeak(functionId: string): number {
+    const peak = Math.max(this.peaks.get(functionId) ?? 0, this.current(functionId));
+    this.restartWindow(functionId);
+    return peak;
+  }
+
+  /** A new window starts now, with the calls still running: the most at once until now is forgotten. */
+  restartWindow(functionId: string): void {
     const now = this.current(functionId);
-    const peak = Math.max(this.peaks.get(functionId) ?? 0, now);
     if (now > 0) this.peaks.set(functionId, now);
     else this.peaks.delete(functionId);
-    return peak;
   }
 }

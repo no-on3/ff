@@ -59,6 +59,12 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
   private called = new Map<string, WorkloadRef>();
   /** Workloads this process scaled above one instance (or minInstances), by workloadKey: each tick may step them down. */
   private readonly scaledUp = new Map<string, WorkloadRef>();
+  /**
+   * Stops for room in an account's quota, numbered in turn, and each workload's last, by workloadKey: a minute that
+   * took a workload's calls or read its instances before its last stop would undo the stop, and leaves it to the next.
+   */
+  private stopsForRoom = 0;
+  private readonly lastStopForRoom = new Map<string, number>();
 
   constructor(
     @InjectRepository(FunctionMetrics)
@@ -165,12 +171,15 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
     this.metricsWindows = new Map();
     const called = this.called;
     this.called = new Map();
+    // The stops for room so far are seen by this minute's reads, which all come after.
+    this.lastStopForRoom.clear();
 
     // Workloads with calls in the window, and those scaled up earlier that may now step down, by function.
     const workloads = new Map<string, Array<[string, WorkloadRef]>>();
     for (const [key, workload] of new Map([...called, ...this.scaledUp])) workloads.set(workload.id, [...(workloads.get(workload.id) ?? []), [key, workload]]);
     for (const functionId of new Set([...windows.keys(), ...workloads.keys()])) {
       const window = windows.get(functionId);
+      const since = this.stopsForRoom;
       const peakConcurrency = this.concurrency.takePeak(functionId);
       // Each one's peak, and the next burst compares with its Deployment again.
       const peaks = (workloads.get(functionId) ?? []).map(([key, workload]) => {
@@ -203,7 +212,7 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
 
         for (const { key, workload, peak } of peaks) {
           // A suspended or closed account's functions stay at zero (holdStoppedAccounts): no step to minInstances.
-          if (function_.account?.status === AccountStatus.ACTIVE) await this.applyScalingDecision(function_, workload, key, peak, deployments);
+          if (function_.account?.status === AccountStatus.ACTIVE) await this.applyScalingDecision(function_, workload, key, peak, deployments, since);
           else this.scaledUp.delete(key);
         }
       } catch (error) {
@@ -212,8 +221,13 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /** Steps one of the function's workloads to what its last minute needed, within what of maxInstances its others leave it. */
-  private async applyScalingDecision(function_: Function, workload: WorkloadRef, key: string, peakConcurrency: number, deployments: WorkloadInstances[]): Promise<void> {
+  /**
+   * Steps one of the function's workloads to what its last minute needed, within what of maxInstances its others leave
+   * it; not one whose instances were stopped to make room after the stop numbered `since`, when its calls were taken
+   * and its instances read: a count from before the stop.
+   */
+  private async applyScalingDecision(function_: Function, workload: WorkloadRef, key: string, peakConcurrency: number, deployments: WorkloadInstances[], since: number): Promise<void> {
+    if ((this.lastStopForRoom.get(key) ?? 0) > since) return;
     const { own, others } = instancesOf(deployments, workload.version);
     if (own === undefined) {
       this.scaledUp.delete(key); // a version's objects removed since, or a $LATEST not deployed yet
@@ -320,7 +334,9 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
    * $LATEST keeps its minInstances, and a change rolling out keeps its own; a version's last instance goes with its
    * objects, as its idle sweep removes them. Nothing is stopped when they couldn't give it all: false, and a cold
    * start waiting for it is refused. The workload the call is for, `calling`, is left as it is. Each instance stopped
-   * is counted, by reason, as it may be one more cold start for its function.
+   * is counted, by reason, as it may be one more cold start for its function. A workload stopped is no longer counted
+   * as called in this minute, so that the minute doesn't start its instances again, and its next burst compares with
+   * its Deployment again.
    */
   async makeRoom(accountId: string, short: QuotaAmounts, calling: WorkloadRef, ahead = false): Promise<boolean> {
     const workloads = (await this.orchestrator.accountWorkloads(accountId)).filter((workload) => workload.desired > 0 && workload.charge);
@@ -356,6 +372,9 @@ export class MetricsService implements OnModuleInit, OnModuleDestroy {
     for (const { one, count } of stopping) {
       const { function_, workload, key } = one;
       const target = workload.desired - count;
+      this.lastStopForRoom.set(key, ++this.stopsForRoom);
+      this.concurrency.restartWindow(key);
+      this.burstTargets.delete(key);
       if (workload.version !== undefined && target === 0) {
         await this.orchestrator.removeVersion({ id: function_.id, accountId: function_.accountId, version: workload.version });
         this.lastActiveAt.delete(key);
