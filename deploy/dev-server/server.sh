@@ -14,6 +14,7 @@ src="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 secrets=$home/secrets
 proxy=/data/proxy
 source "$src/deploy/dev-server/mail-relay.sh"
+source "$src/deploy/dev-server/data-folder.sh"
 # FF's names on this server, as the edge's settings give them (k8s/edge.env): api.<domain> and the others.
 domain="$(sed -n 's/^FF_API_HOST=api\.//p' "$src/deploy/dev-server/k8s/edge.env")"
 # FF's website is at the domain above: its www, its bare name, which the proxy sends on to www, and docs, its
@@ -175,6 +176,8 @@ chown deploy:deploy "$home/.env"
 for name in data-db cache mail; do
   docker build -q --provenance=false -t "ff-$name:dev-server" "$src/deploy/$name" >/dev/null
 done
+# Last before the start, as FF is down from the moment PostgreSQL stops until Compose starts it in the folder.
+data_in_folder postgres ff_postgres /var/lib/ff/postgres || fail "FF's PostgreSQL has no data folder: the line above says why"
 "${compose[@]}" up -d --no-build --wait --quiet-pull >"$work/compose.log" 2>&1 ||
   { tail -20 "$work/compose.log" >&2; fail "the services beside the cluster didn't start"; }
 # The backend's and Keycloak's databases, each with its user: made once, their passwords set each run. The SQL,

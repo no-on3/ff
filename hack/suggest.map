@@ -87,6 +87,7 @@ deploy/dev-server/operator-mail.sh      static unit
 deploy/dev-server/status/web/*          static security images
 deploy/dev-server/status/*              static unit
 deploy/dev-server/mail-relay.sh         static unit platform
+deploy/dev-server/data-folder.sh        static unit platform
 deploy/dev-server/docker-compose.yml    static unit platform
 deploy/dev-server/*                     static platform
 infrastructure/*                        static l4 l5 cli
@@ -108,6 +109,7 @@ hack/test-sam-fixtures.sh               static unit
 hack/test-updater.sh                    static unit
 hack/test-status.sh                     static unit
 hack/test-mail-relay.sh                 static unit
+hack/test-data-folder.sh                static unit
 hack/test-evidence.sh                   static l3
 hack/k8s/test-it.sh                     static l3
 hack/k8s/cold-start*                    static l3 l4:cold_start_api_read

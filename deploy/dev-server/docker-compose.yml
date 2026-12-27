@@ -20,7 +20,14 @@ services:
     ports:
       - "${FF_HOST_ADDRESS:?}:5433:5432"
     volumes:
-      - postgres:/var/lib/postgresql/data
+      # On the server's own disk, not on /data, which every project's databases share and keep busy (README.md, "FF's
+      # database"). server.sh makes the folder, or moves the data there (data-folder.sh); Compose refuses to start
+      # without it, where a folder it made would start an empty database.
+      - type: bind
+        source: /var/lib/ff/postgres
+        target: /var/lib/postgresql/data
+        bind:
+          create_host_path: false
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
       interval: 5s
@@ -195,7 +202,6 @@ networks:
           gateway: ${FF_CUSTOMERS_GATEWAY:?}
 
 volumes:
-  postgres:
   s3:
   mail:
   data_db:
