@@ -62,7 +62,7 @@ asked="lego *.fn.dev.ffunc.cloud *.s3.dev.ffunc.cloud *.site.dev.ffunc.cloud ;"
 check "no key: nothing done, and it says who signs the wildcards" "0 nothing 1" \
   "$(run) $(recorded) $(said "the proxy's own authority signs dev.ffunc.cloud's wildcards")"
 
-printf 'OVH_ENDPOINT=ovh-eu\nOVH_APPLICATION_KEY=a1\nOVH_APPLICATION_SECRET=b2\nOVH_CONSUMER_KEY=c3\n' >"$home/certificates/dns-key"
+printf 'OVH_ENDPOINT=ovh-eu\nOVH_APPLICATION_KEY=a1\nOVH_APPLICATION_SECRET=the-dns-secret\nOVH_CONSUMER_KEY=c3\n' >"$home/certificates/dns-key"
 certificate 90
 check "the first certificate: asked for the three names, installed, root's alone; no reload, as no route names it yet" \
   "0 $asked installed 600 700" \
@@ -107,12 +107,13 @@ check "the trial: staging asked, nothing installed, no reload, nothing of it lef
   "0 ${asked%;}letsencrypt-staging; the one before kept 0" \
   "$(run --trial) $(recorded) $(kept) $(find "$home/certificates" -name '.run-*' | wc -l)"
 
-key_file() { printf "$1" >"$work/key" && echo "$(run --check-key "$work/key") $(said b2)"; } # <lines>: its status, and how often its secret is printed
+# The secret has dashes, which mktemp never puts in a folder's name: the refusals print the file's path.
+key_file() { printf "$1" >"$work/key" && echo "$(run --check-key "$work/key") $(said the-dns-secret)"; } # <lines>: its status, and how often its secret is printed
 check "the key's file: the four settings, comments let through; one missing, empty or added refused, its secret never printed" \
   "0 0|1 0|1 0|1 0" \
-  "$(key_file '# FF\nOVH_ENDPOINT=ovh-eu\nOVH_APPLICATION_KEY=a1\nOVH_APPLICATION_SECRET=b2\n\nOVH_CONSUMER_KEY=c3\n')|$(
-    key_file 'OVH_ENDPOINT=ovh-eu\nOVH_APPLICATION_KEY=a1\nOVH_APPLICATION_SECRET=b2\n')|$(
-    key_file 'OVH_ENDPOINT=ovh-eu\nOVH_APPLICATION_KEY=\nOVH_APPLICATION_SECRET=b2\nOVH_CONSUMER_KEY=c3\n')|$(
-    key_file 'OVH_ENDPOINT=ovh-eu\nOVH_APPLICATION_KEY=a1\nOVH_APPLICATION_SECRET=b2\nOVH_CONSUMER_KEY=c3\nPATH=x\n')"
+  "$(key_file '# FF\nOVH_ENDPOINT=ovh-eu\nOVH_APPLICATION_KEY=a1\nOVH_APPLICATION_SECRET=the-dns-secret\n\nOVH_CONSUMER_KEY=c3\n')|$(
+    key_file 'OVH_ENDPOINT=ovh-eu\nOVH_APPLICATION_KEY=a1\nOVH_APPLICATION_SECRET=the-dns-secret\n')|$(
+    key_file 'OVH_ENDPOINT=ovh-eu\nOVH_APPLICATION_KEY=\nOVH_APPLICATION_SECRET=the-dns-secret\nOVH_CONSUMER_KEY=c3\n')|$(
+    key_file 'OVH_ENDPOINT=ovh-eu\nOVH_APPLICATION_KEY=a1\nOVH_APPLICATION_SECRET=the-dns-secret\nOVH_CONSUMER_KEY=c3\nPATH=x\n')"
 
 checks_done certificates
