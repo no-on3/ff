@@ -110,6 +110,7 @@ const EMAIL_MESSAGES = migrationNames.find((name) => name.startsWith('EmailMessa
 const KEY_USES = migrationNames.find((name) => name.startsWith('KeyUses')) as string;
 const AWS_ESTIMATE_PRICES = migrationNames.find((name) => name.startsWith('AwsEstimatePrices')) as string;
 const STARTER_PLAN = migrationNames.find((name) => name.startsWith('StarterPlan')) as string;
+const OWN_PRICE_BOOK = migrationNames.find((name) => name.startsWith('OwnPrices')) as string;
 const FUNCTION_VERSIONS = migrationNames.find((name) => name.startsWith('FunctionVersions')) as string;
 const FUNCTION_ALIASES = migrationNames.find((name) => name.startsWith('FunctionAliases')) as string;
 const CODE_STORAGE = migrationNames.find((name) => name.startsWith('CodeStorage')) as string;
@@ -1868,7 +1869,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     });
   });
 
-  describe("the migration that renames the default plan", () => {
+  describe("the migrations that rename the default plan", () => {
     const before = async (dataSource: DataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
       await migrateDownTo(dataSource, CODE_IMAGE_FORMATS);
@@ -1876,7 +1877,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     const accounts = (dataSource: DataSource) => dataSource.query(`SELECT id, status, plan_id AS plan FROM accounts ORDER BY id`);
     const plans = async (dataSource: DataSource) => (await dataSource.query<Array<{ id: string; name: string }>>(`SELECT id, name FROM plans ORDER BY id`)).map(({ id, name }) => `${id} ${name}`);
 
-    it('moves every account on it, closed ones too, leaves the other plans alone, keeps the old row for the backend still running, and reverts', async () => {
+    it('move every account on it, closed ones too, leave the other plans alone, and revert', async () => {
       await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
         await before(dataSource);
         await dataSource.query(`UPDATE plans SET limits = limits || '{"functions": 40}' WHERE id = 'beta'`); // as an operator changed it
@@ -1893,7 +1894,7 @@ run('database schema (L2, real PostgreSQL)', () => {
           { id: '000000000002', status: 'closed', plan: 'starter' },
           { id: '000000000003', status: 'active', plan: 'shop' },
         ]);
-        expect(await plans(dataSource)).toEqual(['beta Beta', 'shop Shop', 'starter Starter']);
+        expect(await plans(dataSource)).toEqual(['shop Shop', 'starter Starter']);
         expect((await defaultPlan(dataSource)).limits).toEqual({ ...DEFAULT_LIMITS, functions: 40 });
 
         // An operator's change since goes back with the accounts.
@@ -1905,18 +1906,33 @@ run('database schema (L2, real PostgreSQL)', () => {
       });
     });
 
-    it('keeps a name an operator gave the plan, both ways', async () => {
+    it('keep the old row until the second, for the backend still running, whose accounts made on it in the meantime move then', async () => {
+      await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
+        await dataSource.runMigrations({ transaction: 'each' });
+        await migrateDownTo(dataSource, OWN_PRICE_BOOK);
+        expect(await plans(dataSource)).toEqual(['beta Beta', 'starter Starter']);
+        await addAccount(dataSource);
+        await dataSource.query(`UPDATE accounts SET plan_id = 'beta'`);
+
+        await dataSource.runMigrations({ transaction: 'each' });
+
+        expect(await plans(dataSource)).toEqual(['starter Starter']);
+        expect((await accounts(dataSource)).map(({ plan }: { plan: string }) => plan)).toEqual([DEFAULT_PLAN]);
+      });
+    });
+
+    it('keep a name an operator gave the plan, both ways', async () => {
       await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
         await before(dataSource);
         await dataSource.query(`UPDATE plans SET name = 'Pilots' WHERE id = 'beta'`);
         await dataSource.runMigrations({ transaction: 'each' });
-        expect(await plans(dataSource)).toEqual(['beta Pilots', 'starter Pilots']);
+        expect(await plans(dataSource)).toEqual(['starter Pilots']);
         await migrateDownTo(dataSource, CODE_IMAGE_FORMATS);
         expect(await plans(dataSource)).toEqual(['beta Pilots']);
       });
     });
 
-    it('refuses, changing nothing, where a plan of that ID exists already', async () => {
+    it('refuse, changing nothing, where a plan of that ID exists already', async () => {
       await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
         await before(dataSource);
         await addAccount(dataSource);
