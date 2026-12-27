@@ -177,7 +177,7 @@ for name in data-db cache mail; do
   docker build -q --provenance=false -t "ff-$name:dev-server" "$src/deploy/$name" >/dev/null
 done
 # Last before the start, as FF is down from the moment PostgreSQL stops until Compose starts it in the folder.
-data_in_folder postgres ff_postgres /var/lib/ff/postgres || fail "FF's PostgreSQL has no data folder: the line above says why"
+postgres_in_folder postgres ff_postgres /var/lib/ff/postgres || fail "FF's PostgreSQL has no data folder: the line above says why"
 "${compose[@]}" up -d --no-build --wait --quiet-pull >"$work/compose.log" 2>&1 ||
   { tail -20 "$work/compose.log" >&2; fail "the services beside the cluster didn't start"; }
 # The backend's and Keycloak's databases, each with its user: made once, their passwords set each run. The SQL,
@@ -230,7 +230,7 @@ changed=false
 install -d -m 0755 /etc/rancher/k3s
 write_if_changed /etc/rancher/k3s/config.yaml "# FF's development server (deploy/dev-server/server.sh). The server's proxy owns ports 80 and 443: no ingress,
 # no load balancer, and node ports on the loopback alone, so that no Service is public by mistake. Secrets
-# encrypted in etcd, everything on the data disk, and the node ready for gVisor.
+# encrypted in its store, everything but the store on the data disk, and the node ready for gVisor.
 data-dir: $k3s_data
 disable: [traefik, servicelb]
 secrets-encryption: true
@@ -265,6 +265,9 @@ write_if_changed "$k3s_data/agent/etc/containerd/config-v3.toml.d/10-gvisor.toml
 
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc]
   runtime_type = \"io.containerd.runsc.v1\"" 0644 && changed=true
+# Last before its restart, as the cluster changes nothing from the moment k3s stops: a move leaves it stopped.
+k3s_store_in_folder "$k3s_data" /var/lib/ff/k3s-store || fail "k3s's store has no folder: the line above says why"
+systemctl is-active --quiet k3s || changed=true
 if [ "$(k3s --version 2>/dev/null | awk 'NR == 1 {print $3}')" != "$k3s_version" ]; then
   # The install script of that very release, which checks the binary against the release's SHA-256.
   curl -fsSL --retry 3 -o "$work/install-k3s.sh" "https://raw.githubusercontent.com/k3s-io/k3s/$k3s_version/install.sh"
@@ -273,7 +276,7 @@ if [ "$(k3s --version 2>/dev/null | awk 'NR == 1 {print $3}')" != "$k3s_version"
   echo "  k3s $k3s_version installed"
 elif [ "$changed" = true ]; then
   systemctl restart k3s
-  echo "  k3s restarted for its new settings"
+  echo "  k3s restarted, for new settings or its store's move"
 fi
 for _ in $(seq 1 90); do kubectl get nodes 2>/dev/null | grep ' Ready ' >/dev/null && break; sleep 2; done
 kubectl wait --for=condition=Ready node --all --timeout=180s >/dev/null
