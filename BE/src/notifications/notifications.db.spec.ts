@@ -344,6 +344,8 @@ run('notifications (L2)', () => {
       await webhook(other, '/other');
       const first = await webhook(id, '/first');
       const second = await webhook(id, '/second');
+      // Dated by the test: PostgreSQL's clock, which dates them, can be set back between the two on a machine that corrects its own.
+      await db.dataSource.query(`UPDATE notification_deliveries SET created_at = now() - interval '1 minute' WHERE id = $1`, [first.id]);
 
       expect((await notifications.deliveries(id)).map((d) => d.id)).toEqual([second.id, first.id]);
       expect((await notifications.deliveries(id, 1)).map((d) => d.id)).toEqual([second.id]);
