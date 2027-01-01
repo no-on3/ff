@@ -14,7 +14,7 @@ FF fait le travail qui peut attendre **comme AWS** : une fonction appelée sans 
 | Une fonction qui lit une file | Comme les mappages de source d'événements de Lambda : des lots de 1 à 10 000 messages, une fenêtre d'attente, les échecs message par message (`ReportBatchItemFailures`), une concurrence maximale | Les mêmes |
 | Un fichier qui lance une fonction | Comme les notifications de S3 : un fichier créé ou supprimé, filtré par préfixe et suffixe, vers une fonction ou une file | Les mêmes, plus SNS et EventBridge |
 | Limites | Celles de l'offre : sur la bêta, 100 Mo de messages en attente au total, files et appels sans attente ensemble, et 100 requêtes par seconde ; 1 Mo par message | Pas de limite de stockage ; 1 Mo par message |
-| Facturation | Comme SQS : par million de requêtes, chaque tranche de 64 Ko d'un message comptant pour une requête, le premier million offert chaque mois. Chaque tentative d'un appel est facturée comme un appel ; l'attente ne l'est pas | La même |
+| Facturation | Comme SQS : par million de requêtes, chaque tranche de 64 Ko d'un message comptant pour une requête. Chaque tentative d'un appel est facturée comme un appel ; l'attente ne l'est pas | La même |
 
 ## Appeler une fonction sans attendre
 

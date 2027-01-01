@@ -14,7 +14,7 @@ Les fonctions de FF sont **celles d'AWS Lambda** : le même handler, `handler(ev
 | L'API | Celle de Lambda : ses 41 opérations qu'appellent les outils d'AWS ; les 47 autres refusées, en le disant | Toutes |
 | Une adresse web | Comme les URL de fonction : à tout le monde, ou aux requêtes signées par une clé du compte (l'`AWS_IAM` de Lambda), son CORS, vos domaines | Les mêmes, les domaines derrière CloudFront |
 | Planifications | Les expressions d'EventBridge, en UTC | EventBridge et EventBridge Scheduler |
-| Facturation | Comme Lambda, en dinars : les requêtes et les GB-secondes, avec la même offre gratuite, un million de requêtes et 400 000 GB-s par compte et par mois ; les instances gardées chaudes comme la concurrence provisionnée | La même, en dollars |
+| Facturation | Comme Lambda, en dinars : les requêtes et les GB-secondes ; offertes chaque mois, les 10 000 premières GB-s de chaque compte ; les instances gardées chaudes comme la concurrence provisionnée | Les mêmes unités, en dollars |
 
 ## Une fonction
 

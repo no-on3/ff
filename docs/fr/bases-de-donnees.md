@@ -14,7 +14,7 @@ FF donne à chaque compte des bases de données PostgreSQL, **comme AWS RDS** do
 | Depuis votre poste | Oui, en TLS, comme l'option « publicly accessible » de RDS | Selon l'option |
 | Mot de passe | 32 octets aléatoires, montrés une seule fois ; FF n'en garde aucune copie | Le vôtre, ou Secrets Manager |
 | Limites | Celles de l'offre : sur la bêta, une base, 1 024 Mo de stockage, 10 sessions à la fois | Celles de l'instance |
-| Facturation | Le stockage au Go-mois, au prix de RDS (gp3), 1 Go-mois offert chaque mois | Le stockage, et les heures d'instance |
+| Facturation | Le stockage au Go-mois, en dinars | Le stockage, et les heures d'instance |
 | Sauvegardes | Restauration à un instant donné, 7 jours, sur un second site | Sauvegardes automatiques, 7 jours par défaut |
 
 ## Créer une base

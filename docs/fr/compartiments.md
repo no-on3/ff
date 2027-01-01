@@ -14,7 +14,7 @@ FF donne à chaque compte des compartiments pour ses fichiers, **comme AWS S3** 
 | Depuis vos fonctions | Sans réglage : chaque fonction a sa propre clé dans son environnement | Le rôle de la fonction |
 | Versions des fichiers | Non : un fichier supprimé ou remplacé l'est pour de bon | Au choix |
 | Limites | Celles de l'offre : sur la bêta, 5 compartiments, 5 Go à eux tous, 100 requêtes par seconde, 5 Go par envoi simple (un envoi en plusieurs parties va au-delà) | Pas de limite de stockage |
-| Facturation | Comme S3 Standard : le stockage au Go-mois, les requêtes selon les deux classes de S3, aux prix de S3 en dinars ; offerts chaque mois, 5 Go-mois, 2 000 requêtes PUT et 20 000 GET ; les suppressions sont gratuites. Les octets envoyés sont comptés, pas facturés | Le stockage, les requêtes, et les données envoyées vers Internet au-delà de 100 Go par mois |
+| Facturation | Comme S3 Standard : le stockage au Go-mois, les requêtes selon les deux classes de S3, en dinars ; les suppressions ne sont pas facturées. Les octets envoyés sont comptés, pas facturés | Le stockage, les requêtes, et les données envoyées vers Internet au-delà de 100 Go par mois |
 | Copie ailleurs | Aucune sur un second site : la redondance du stockage les garde | Plusieurs zones de disponibilité |
 
 ## Créer un compartiment et une clé

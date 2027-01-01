@@ -12,7 +12,7 @@ FF donne à chaque compte des caches Valkey, **comme Amazon ElastiCache** : un s
 | Sur disque | Rien : un cache redémarré repart vide | Des instantanés, au choix |
 | Depuis vos fonctions | Quel que soit leur accès à Internet, et depuis votre machine | De l'intérieur du VPC |
 | Commandes | Toutes, sauf celles qui changeraient le serveur (`CONFIG`, `DEBUG`, `MODULE`, `ACL`, `SAVE`, `SHUTDOWN`, `REPLICAOF`…) | Presque les mêmes |
-| Facturation | Comme un nœud d'ElastiCache : sa mémoire par Go-heure, au prix d'ElastiCache pour Valkey en dinars ; pas de palier gratuit | Le nœud à l'heure |
+| Facturation | Comme un nœud d'ElastiCache : sa mémoire par Go-heure, en dinars ; pas de palier gratuit | Le nœud à l'heure |
 
 ## Créer un cache
 

@@ -13,7 +13,7 @@ FF envoie les e-mails de vos applications (reçus, confirmations, réinitialisat
 | Quotas | Ceux de l'offre : sur la bêta, 2 domaines, 200 destinataires par jour et 1 par seconde ; 50 destinataires et 10 Mo par message | Ceux du compte, relevés par AWS sur demande |
 | Retours | Un rejet définitif ou une plainte met l'adresse sur la liste de suppression du compte | Le même |
 | Réputation | Sur 14 jours : au-delà de 5 % de rejets définitifs ou de 0,1 % de plaintes, le compte est examiné ; au-delà de 10 % ou de 0,5 %, ses envois s'arrêtent | Les mêmes taux |
-| Facturation | Comme SES : 0,10 US$ pour 1 000 destinataires et 0,12 US$ par Go de pièces jointes, en dinars au taux du barème ; pas de palier gratuit | Les mêmes prix, en dollars |
+| Facturation | Comme SES : par millier de destinataires et par Go de pièces jointes, en dinars ; pas de palier gratuit | Les mêmes unités, en dollars |
 
 **Le port 25 est fermé à toutes les fonctions,** quel que soit leur accès à Internet, comme sur AWS : le courrier passe par FF, avec ses quotas. Les ports 465 et 587 restent ouverts, vers un service d'envoi à vous.
 
