@@ -102,6 +102,9 @@ export type AuditAction =
   // A customer's queue, made, changed, purged and deleted through FF's API or the SQS endpoint's (ADR 0010).
   | 'queue.create'
   | 'queue.update'
+  // A permission, a statement of its policy, kept without effect.
+  | 'queue.add_permission'
+  | 'queue.remove_permission'
   | 'queue.purge'
   | 'queue.delete'
   // A queue's tags, as SQS's: put and removed by key, through the SQS endpoint.

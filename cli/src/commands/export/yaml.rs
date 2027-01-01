@@ -39,15 +39,21 @@ impl Yaml {
 
     /// A JSON value as YAML, its objects' keys as they come; none for null, which a template leaves out.
     pub fn json(value: &serde_json::Value) -> Option<Yaml> {
+        Yaml::json_with(value, &|text| Yaml::from(text))
+    }
+
+    /// The same, each of its strings as `text` writes it.
+    pub fn json_with(value: &serde_json::Value, text: &dyn Fn(&str) -> Yaml) -> Option<Yaml> {
         use serde_json::Value;
         Some(match value {
             Value::Null => return None,
             Value::Bool(value) => Yaml::Bool(*value),
             Value::Number(number) => number.as_i64().map_or_else(|| Yaml::Str(number.to_string()), Yaml::Int),
-            Value::String(text) => Yaml::Str(text.clone()),
-            Value::Array(items) => Yaml::List(items.iter().filter_map(Yaml::json).collect()),
+            Value::String(string) => text(string),
+            Value::Array(items) => Yaml::List(items.iter().filter_map(|item| Yaml::json_with(item, text)).collect()),
             Value::Object(entries) => {
-                Yaml::Map(entries.iter().filter_map(|(key, value)| Some((key.clone(), Yaml::json(value)?))).collect())
+                let entry = |(key, value): (&String, &Value)| Some((key.clone(), Yaml::json_with(value, text)?));
+                Yaml::Map(entries.iter().filter_map(entry).collect())
             }
         })
     }

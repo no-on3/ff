@@ -13,6 +13,7 @@ const queue = (values: Partial<Queue> = {}): Queue => ({
   maximumMessageSize: 1_048_576,
   receiveMessageWaitTimeSeconds: 0,
   redrivePolicy: null,
+  policy: null,
   messages: { available: 3, inFlight: 1, delayed: 0 },
   sizeBytes: 2048,
   createdAt: '2026-10-23T08:00:00.000Z',
@@ -95,6 +96,18 @@ describe("a queue's attributes, as the form changes them", () => {
     const withPolicy = queue({ redrivePolicy: { deadLetterTargetArn: `${ARN}:orders-dlq`, maxReceiveCount: 3 } });
     expect(queueForm(withPolicy)).toMatchObject({ deadLetterQueue: 'orders-dlq', maxReceiveCount: '3' });
     expect(queueAttributesBody({ ...queueForm(withPolicy), deadLetterQueue: '' }, withPolicy)).toEqual({ body: { redrivePolicy: null } });
+  });
+
+  it('sends the policy when its text changed, null once emptied, and refuses what is no policy', () => {
+    const policy = { Version: '2012-10-17', Statement: [] };
+    const held = queue({ policy });
+    expect(queueForm(held).policy).toBe(JSON.stringify(policy, null, 2));
+    expect(queueAttributesBody(queueForm(held), held)).toEqual({ body: {} });
+    expect(queueAttributesBody({ ...queueForm(held), policy: ' ' }, held)).toEqual({ body: { policy: null } });
+    expect(queueAttributesBody({ ...queueForm(queue()), policy: '{"Statement": []}' }, queue())).toEqual({ body: { policy: { Statement: [] } } });
+    for (const text of ['{', '[]', '"Statement"', '{"Version": "2012-10-17"}']) {
+      expect(queueAttributesBody({ ...queueForm(queue()), policy: text }, queue())).toEqual({ problem: "Policy: a JSON object with a Statement, as SQS's; empty for none" });
+    }
   });
 
   it.each([

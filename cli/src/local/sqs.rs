@@ -43,20 +43,22 @@ const MAX_BATCH_BYTES: usize = 1_048_576;
 const POLL: Duration = Duration::from_secs(1);
 
 /// SQS's operations FF doesn't offer, which answer UnsupportedOperation in FF's words.
-const NOT_OFFERED: [&str; 6] = [
+const NOT_OFFERED: [&str; 4] =
+    ["ListDeadLetterSourceQueues", "StartMessageMoveTask", "CancelMessageMoveTask", "ListMessageMoveTasks"];
+/// FF's operations on the queues themselves, which the template does here.
+const THE_TEMPLATES: [&str; 8] = [
+    "CreateQueue",
+    "DeleteQueue",
+    "SetQueueAttributes",
     "AddPermission",
     "RemovePermission",
-    "ListDeadLetterSourceQueues",
-    "StartMessageMoveTask",
-    "CancelMessageMoveTask",
-    "ListMessageMoveTasks",
+    "TagQueue",
+    "UntagQueue",
+    "ListQueueTags",
 ];
-/// FF's operations on the queues themselves, which the template does here.
-const THE_TEMPLATES: [&str; 6] =
-    ["CreateQueue", "DeleteQueue", "SetQueueAttributes", "TagQueue", "UntagQueue", "ListQueueTags"];
 
 /// The attributes GetQueueAttributes answers, `All` aside.
-const ATTRIBUTE_NAMES: [&str; 13] = [
+const ATTRIBUTE_NAMES: [&str; 14] = [
     "QueueArn",
     "ApproximateNumberOfMessages",
     "ApproximateNumberOfMessagesNotVisible",
@@ -69,6 +71,7 @@ const ATTRIBUTE_NAMES: [&str; 13] = [
     "MaximumMessageSize",
     "ReceiveMessageWaitTimeSeconds",
     "RedrivePolicy",
+    "Policy",
     "SqsManagedSseEnabled",
 ];
 
@@ -459,6 +462,8 @@ pub struct QueueSettings {
     pub maximum_message_size: usize,
     pub receive_wait_seconds: i64,
     pub redrive: Option<Redrive>,
+    /// Its policy's text, without effect.
+    pub policy: Option<String>,
 }
 
 impl Default for QueueSettings {
@@ -471,6 +476,7 @@ impl Default for QueueSettings {
             maximum_message_size: 1_048_576,
             receive_wait_seconds: 0,
             redrive: None,
+            policy: None,
         }
     }
 }
@@ -496,6 +502,7 @@ impl QueueSettings {
                 .map_or(defaults.maximum_message_size, |size| usize::try_from(size).unwrap_or(usize::MAX)),
             receive_wait_seconds: number("receiveMessageWaitTimeSeconds", defaults.receive_wait_seconds),
             redrive,
+            policy: attributes.get("policy").filter(|policy| !policy.is_null()).map(Value::to_string),
         }
     }
 }
@@ -977,6 +984,9 @@ impl Queues {
                 redrive.max_receive_count
             );
             all.push(("RedrivePolicy", policy));
+        }
+        if let Some(policy) = &settings.policy {
+            all.push(("Policy", policy.clone()));
         }
         let every = asked.iter().any(|wanted| wanted == "All");
         let chosen = all.into_iter().filter(|(attribute, _)| every || asked.iter().any(|wanted| wanted == attribute));
@@ -1464,7 +1474,7 @@ pub mod tests {
                 cases += 1;
             }
         }
-        assert_eq!(cases, 50, "every case of the table");
+        assert_eq!(cases, 53, "every case of the table");
     }
 
     /// A queue holding `orders` and its dead-letter queue, `dead`, after two receives.
@@ -1472,7 +1482,8 @@ pub mod tests {
         let at = Arc::new(AtomicI64::new(millis(NOON)));
         let redrive =
             Redrive { dead_letter_target_arn: format!("arn:aws:sqs:{REGION}:{ACCOUNT}:dead"), max_receive_count: 2 };
-        let orders = QueueSettings { redrive: Some(redrive), ..QueueSettings::default() };
+        let policy = Some(r#"{"Statement":[]}"#.to_owned());
+        let orders = QueueSettings { redrive: Some(redrive), policy, ..QueueSettings::default() };
         let dead = QueueSettings { retention_seconds: 60, ..QueueSettings::default() };
         let queues = Queues::new(REGION, ACCOUNT, [("orders".into(), orders), ("dead".into(), dead)], clock_at(&at));
         (queues, at)
@@ -1508,7 +1519,7 @@ pub mod tests {
         let attributes = queues
             .run(
                 "GetQueueAttributes",
-                &json!({ "QueueUrl": orders["QueueUrl"], "AttributeNames": ["RedrivePolicy", "QueueArn"] }),
+                &json!({ "QueueUrl": orders["QueueUrl"], "AttributeNames": ["RedrivePolicy", "Policy", "QueueArn"] }),
                 &caller,
             )
             .unwrap();
@@ -1517,6 +1528,7 @@ pub mod tests {
             json!({
                 "QueueArn": format!("arn:aws:sqs:{REGION}:{ACCOUNT}:orders"),
                 "RedrivePolicy": format!(r#"{{"deadLetterTargetArn":"arn:aws:sqs:{REGION}:{ACCOUNT}:dead","maxReceiveCount":2}}"#),
+                "Policy": r#"{"Statement":[]}"#,
             })
         );
     }

@@ -28,7 +28,7 @@ pub const RULE: &str = "AWS::Events::Rule";
 pub const SCHEDULE: &str = "AWS::Scheduler::Schedule";
 pub const MAPPING: &str = "AWS::Lambda::EventSourceMapping";
 pub const QUEUE: &str = "AWS::SQS::Queue";
-/// A queue's policy, kept without effect: on FF a queue's own account sends to it.
+/// A queue's policy, which FF keeps without effect, as one of the queue's attributes: its own account sends to it.
 pub const QUEUE_POLICY: &str = "AWS::SQS::QueuePolicy";
 pub const BUCKET: &str = "AWS::S3::Bucket";
 /// A bucket's policy, kept without effect: on FF a bucket's own account reaches it, and its website configuration
@@ -51,6 +51,8 @@ const QUEUE_ATTRIBUTES: [(&str, &str, i64, i64, &str, u32); 5] = [
 /// value, an index document and an error document have at most, as S3's.
 const MOST_NOTIFICATIONS: usize = 100;
 const MOST_KEY: usize = 1024;
+/// The most a queue's policy holds on FF, in bytes of JSON.
+const MOST_POLICY_BYTES: usize = 20_480;
 
 /// Lambda's defaults, which a template's functions get, as on AWS.
 const DEFAULT_MEMORY: u32 = 128;
@@ -178,7 +180,7 @@ pub struct Queue {
     pub id: String,
     pub name: String,
     /// Its attributes by FF's API's names, each of them: the template's, else SQS's default; and its redrive policy, or
-    /// null for none.
+    /// null for none; its policy when the template gives it one, or null when the stack's last deploy did.
     pub attributes: Value,
     pub tags: BTreeMap<String, String>,
     pub policies: Policies,
@@ -1364,6 +1366,39 @@ fn queue(reading: &mut Reading, name: String, place: &Place, policies: Policies)
     complete.then(|| Queue { id: reading.id.to_owned(), name, attributes: Value::Object(attributes), tags, policies })
 }
 
+/// The policy each queue is given by the template's AWS::SQS::QueuePolicy of those IDs, by the queue's name: the last
+/// one, as CloudFormation's. None for a policy that names what FF doesn't know before the deploy, such as a role of
+/// IAM's, which isn't sent. One FF's API would refuse is a problem here, before the deploy makes anything.
+fn queue_policies(resolved: &Value, ids: &[String], problems: &mut Problems) -> BTreeMap<String, Option<Value>> {
+    let empty = Map::new();
+    let mut policies = BTreeMap::new();
+    for id in ids {
+        let mut reading = Reading::of(resolved, &empty, id, "the queue");
+        let document = match reading.at("PolicyDocument") {
+            Some(Value::String(text)) => serde_json::from_str(text).unwrap_or_default(),
+            document => document.cloned().unwrap_or_default(),
+        };
+        let policy = match unresolved(&document) {
+            Some(_) => None,
+            None => {
+                if document.get("Statement").is_none() {
+                    reading
+                        .problem("PolicyDocument", "PolicyDocument is a policy: a map with its Statement".to_owned());
+                } else if document.to_string().len() > MOST_POLICY_BYTES {
+                    let message =
+                        format!("PolicyDocument holds more than {MOST_POLICY_BYTES} bytes, the most FF keeps");
+                    reading.problem("PolicyDocument", message);
+                }
+                Some(document)
+            }
+        };
+        let urls = reading.at("Queues").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+        policies.extend(urls.map(|url| (url.rsplit('/').next().unwrap_or(url).to_owned(), policy.clone())));
+        problems.append(&mut reading.problems);
+    }
+    policies
+}
+
 /// A queue's RedrivePolicy as FF's API takes it: another queue of the account, by its ARN, and the receives a message
 /// has before it goes there.
 fn redrive_policy(reading: &mut Reading, name: &str, place: &Place) -> Option<Value> {
@@ -1634,12 +1669,22 @@ pub fn plan(
         problems.append(&mut reading.problems);
         functions.extend(function);
     }
+    let queue_policies = queue_policies(&resolved, &of_type(QUEUE_POLICY), &mut problems);
+    // A policy added by hand stays, unless the stack had one: gone from the template, it is gone from its queue.
+    let had_policies = last.iter().any(|resource| resource.kind == QUEUE_POLICY);
     let mut queues = Vec::new();
     for id in &queue_ids {
         let Some(name) = known.queues.get(id) else { continue };
         let mut reading = Reading::of(&resolved, &empty, id, "the queue");
-        let queue = queue(&mut reading, name.clone(), place, Policies::of(&resources[id]));
+        let mut queue = queue(&mut reading, name.clone(), place, Policies::of(&resources[id]));
         problems.append(&mut reading.problems);
+        let policy = match queue_policies.get(name) {
+            Some(policy) => policy.clone(),
+            None => had_policies.then_some(Value::Null),
+        };
+        if let (Some(queue), Some(policy)) = (&mut queue, policy) {
+            queue.attributes["policy"] = policy;
+        }
         queues.extend(queue);
     }
     let queues = dead_letters_first(queues, &mut problems);
@@ -2196,6 +2241,15 @@ Resources:
                         "maximumMessageSize": 1_048_576,
                         "receiveMessageWaitTimeSeconds": 20,
                         "redrivePolicy": { "deadLetterTargetArn": arn("jobs-failed"), "maxReceiveCount": 5 },
+                        "policy": {
+                            "Version": "2012-10-17",
+                            "Statement": [{
+                                "Effect": "Allow",
+                                "Principal": { "Service": "lambda.amazonaws.com" },
+                                "Action": "sqs:SendMessage",
+                                "Resource": arn(jobs),
+                            }],
+                        },
                     }),
                     tags: [("team".to_owned(), "shop".to_owned())].into(),
                     policies: Policies::default(),
@@ -2240,6 +2294,54 @@ Resources:
                 Output { name: "JobsArn".into(), value: arn(jobs).into(), description: None },
             ]
         );
+    }
+
+    /// Two queues, `first` and `second`, and the policy `policy` for the first.
+    fn with_a_policy(policy: &str) -> String {
+        format!(
+            "Transform: AWS::Serverless-2016-10-31\nResources:\n  First: {{Type: AWS::SQS::Queue, Properties: {{QueueName: first}}}}\n  \
+             Second: {{Type: AWS::SQS::Queue, Properties: {{QueueName: second}}}}\n{policy}"
+        )
+    }
+
+    #[test]
+    fn a_queues_policy_goes_to_each_queue_it_names_and_leaves_with_the_template_but_one_added_by_hand_stays() {
+        let policies = |text: &str, last: &[StackResource]| -> Vec<Option<Value>> {
+            let plan = planned(text, last, &[]).unwrap();
+            plan.queues.iter().map(|queue| queue.attributes.get("policy").cloned()).collect()
+        };
+        let policy = |queues: &str, principal: &str| {
+            with_a_policy(&format!(
+                "  Shared: {{Type: AWS::SQS::QueuePolicy, Properties: {{Queues: {queues}, PolicyDocument: {{Statement: [{{Principal: {principal}}}]}}}}}}\n"
+            ))
+        };
+        let document = json!({ "Statement": [{ "Principal": "*" }] });
+        let had = [resource("Shared", QUEUE_POLICY, None)];
+
+        let both = policies(&policy("[!Ref First, !GetAtt Second.QueueUrl]", "'*'"), &[]);
+        assert_eq!(both, [Some(document.clone()), Some(document.clone())]);
+        // The second's, which the last deploy may have given, goes; a first deploy leaves what the queue has.
+        assert_eq!(policies(&policy("[!Ref First]", "'*'"), &had), [Some(document), Some(Value::Null)]);
+        assert_eq!(policies(&with_a_policy(""), &had), [Some(Value::Null), Some(Value::Null)]);
+        assert_eq!(policies(&with_a_policy(""), &[]), [None, None]);
+        // What names something FF doesn't know isn't sent, and the queue's own is left as it is.
+        assert_eq!(policies(&policy("[!Ref First]", "!Select [0, [a, b]]"), &had), [None, Some(Value::Null)]);
+    }
+
+    #[test]
+    fn a_queues_policy_ffs_api_would_refuse_is_said_before_the_deploy() {
+        let problem = |document: &str| {
+            let text = with_a_policy(&format!(
+                "  Shared: {{Type: AWS::SQS::QueuePolicy, Properties: {{Queues: [!Ref First], PolicyDocument: {document}}}}}\n"
+            ));
+            planned(&text, &[], &[]).unwrap_err()
+        };
+        let at = "/Resources/Shared/Properties/PolicyDocument".to_owned();
+
+        let message = "Shared: PolicyDocument is a policy: a map with its Statement".to_owned();
+        assert_eq!(problem("{Version: '2012-10-17'}"), [(at.clone(), message)]);
+        let message = "Shared: PolicyDocument holds more than 20480 bytes, the most FF keeps".to_owned();
+        assert_eq!(problem(&format!("{{Statement: {}}}", "x".repeat(20_480))), [(at, message)]);
     }
 
     #[test]

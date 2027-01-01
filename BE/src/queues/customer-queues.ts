@@ -6,7 +6,7 @@ import { TRACE_ATTRIBUTE } from '../functions/trace';
 import { QueueEvents } from './queue-events';
 import { Queue, QueueKind } from './queue.entity';
 import { DEFAULT_SETTINGS, QueueCounts, QueueSettings, differentSetting, parseQueueArn } from './sqs-attributes';
-import { SqsError, invalidAttributeValue, overLimit } from './sqs-error';
+import { SqsError, invalidAttributeValue, overLimit, queueDoesNotExist } from './sqs-error';
 import { MessageAttribute, Receipt } from './sqs-messages';
 
 /** What a customer's message keeps beside its body: its attributes as sent, its system attributes, and who sent it. */
@@ -151,6 +151,15 @@ export class CustomerQueues {
     if (Object.keys(settings).length === 0) return;
     if (settings.redrivePolicy) await this.checkDeadLetterQueue(this.dataSource.manager, queue.accountId, queue.name, settings.redrivePolicy.deadLetterTargetArn, region);
     await this.queues.update({ id: queue.id }, settings);
+  }
+
+  /** The queue's policy as `change` leaves it, under the queue's lock, so that of two changes at once none is lost. */
+  async changePolicy(queue: Queue, change: (policy: string | null) => string | null): Promise<void> {
+    await this.dataSource.transaction(async (manager) => {
+      const kept = await manager.findOne(Queue, { where: { id: queue.id }, lock: { mode: 'for_no_key_update' } });
+      if (!kept) throw queueDoesNotExist();
+      await manager.update(Queue, { id: queue.id }, { policy: change(kept.policy) });
+    });
   }
 
   /** The account's queues by name, those whose name begins with `prefix`, `max` at most, after the page `nextToken` ends. */

@@ -39,13 +39,15 @@ pub(super) struct RedrivePolicy {
 pub(super) struct Queue {
     pub(super) name: String,
     url: String,
-    arn: String,
+    pub(super) arn: String,
     pub(super) visibility_timeout: u64,
     pub(super) message_retention_period: u64,
     pub(super) delay_seconds: u64,
     pub(super) maximum_message_size: u64,
     pub(super) receive_message_wait_time_seconds: u64,
     pub(super) redrive_policy: Option<RedrivePolicy>,
+    /// SQS's Policy, kept without effect.
+    pub(super) policy: Option<Value>,
     /// Its tags, in a queue's own answer alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) tags: Option<BTreeMap<String, String>>,
@@ -612,6 +614,7 @@ mod tests {
             "maximumMessageSize": 1_048_576,
             "receiveMessageWaitTimeSeconds": 20,
             "redrivePolicy": { "deadLetterTargetArn": "arn:aws:sqs:tn-tunis-1:000000000001:orders-dlq", "maxReceiveCount": 3 },
+            "policy": null,
             "tags": { "team": "shop" },
             "messages": { "available": 3, "inFlight": 1, "delayed": 0 },
             "sizeBytes": 2048,
@@ -651,7 +654,8 @@ mod tests {
         };
         assert_eq!(sorted_keys(&received), sorted(api_fields("ReceivedMessageView")));
 
-        // The bodies: every attribute's flag, a dead-letter queue's policy, and a message's and a receive's fields.
+        // The bodies: every attribute's flag, a dead-letter queue's policy, what only a template gives, and a message's
+        // and a receive's fields.
         let mut args = attributes();
         args.receive_wait = Some("10s".into());
         for flag in [&mut args.visibility_timeout, &mut args.retention, &mut args.delay] {
@@ -659,7 +663,9 @@ mod tests {
         }
         args.max_message_size = Some(2048);
         let mut body = attributes_body("orders", &args).unwrap();
-        body.insert("redrivePolicy".into(), Value::Null);
+        for policy in ["redrivePolicy", "policy"] {
+            body.insert(policy.into(), Value::Null);
+        }
         assert_eq!(sorted_keys(&body), sorted(api_fields("QueueAttributesDto")));
         assert_eq!(api_fields("CreateQueueDto"), ["name"]);
         assert_eq!(

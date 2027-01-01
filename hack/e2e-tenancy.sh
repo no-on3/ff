@@ -1107,6 +1107,13 @@ check "  ... nor its tags read, put or removed: A's tag is there still" \
   "refused AWS.SimpleQueueService.NonExistentQueue refused AWS.SimpleQueueService.NonExistentQueue refused AWS.SimpleQueueService.NonExistentQueue a" \
   "$(sqs_with "$key_b_id" "$key_b_secret" list-queue-tags --queue-url "$queue_a") $(sqs_with "$key_b_id" "$key_b_secret" tag-queue --queue-url "$queue_a" --tags team=b) \
 $(sqs_with "$key_b_id" "$key_b_secret" untag-queue --queue-url "$queue_a" --tag-keys team) $(sqs_with "$key_a_id" "$key_a_secret" list-queue-tags --queue-url "$queue_a" --query Tags.team)"
+sqs_with "$key_a_id" "$key_a_secret" add-permission --queue-url "$queue_a" --label l5-a --aws-account-ids "$account_b" --actions '*' >/dev/null
+check "  ... nor its policy read or changed, though a permission there names B: FF keeps a policy without effect" \
+  "refused AWS.SimpleQueueService.NonExistentQueue refused AWS.SimpleQueueService.NonExistentQueue refused AWS.SimpleQueueService.NonExistentQueue l5-a" \
+  "$(sqs_with "$key_b_id" "$key_b_secret" get-queue-attributes --queue-url "$queue_a" --attribute-names Policy) \
+$(sqs_with "$key_b_id" "$key_b_secret" add-permission --queue-url "$queue_a" --label l5-b --aws-account-ids "$account_b" --actions '*') \
+$(sqs_with "$key_b_id" "$key_b_secret" remove-permission --queue-url "$queue_a" --label l5-a) \
+$(sqs_with "$key_a_id" "$key_a_secret" get-queue-attributes --queue-url "$queue_a" --attribute-names Policy --query Attributes.Policy | jq -r '[.Statement[].Sid] | join(",")')"
 # Each lists its own: this queue, and the one its account made through FF's API above.
 listed_by() { sqs_with "$1" "$2" list-queues --query QueueUrls | tr '\t' ' '; }
 check "ListQueues lists each key's own account's queues alone" \

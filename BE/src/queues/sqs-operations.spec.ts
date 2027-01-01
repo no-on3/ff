@@ -19,7 +19,7 @@ import { Queue, QueueKind } from './queue.entity';
 import { DEFAULT_SETTINGS } from './sqs-attributes';
 import { SqsError } from './sqs-error';
 import { MessageAttribute, messageSize, parseReceiptHandle, receiptHandle } from './sqs-messages';
-import { Caller, SqsOperations } from './sqs-operations';
+import { Caller, NOT_OFFERED, SqsOperations } from './sqs-operations';
 
 const BASE = 'http://localhost:3003';
 const REGION = 'tn-tunis-1';
@@ -170,6 +170,7 @@ function setup(options: { bytes?: number; receives?: Received[][]; holds?: Held[
       return { queue, created: true };
     }),
     setAttributes: jest.fn(async () => undefined),
+    changePolicy: jest.fn(async (queue: Queue, change: (policy: string | null) => string | null) => void (queue.policy = change(queue.policy))),
     list: jest.fn(async () => ({ queues: [ORDERS] })),
     delete: jest.fn(async () => undefined),
     purge: jest.fn(async () => undefined),
@@ -256,6 +257,8 @@ describe("SQS's operations on an account's queues", () => {
   describe('which operations, for which key', () => {
     it("answers UnsupportedOperation for SQS's operations FF doesn't offer, and for names SQS doesn't have", async () => {
       await answersAsTheTableSays('unsupported');
+      const listed = table.operations.unsupported.map((example) => example.operation).filter((operation) => operation !== 'MakeCoffee');
+      expect([...NOT_OFFERED]).toEqual(listed);
     });
 
     it('lets a read-only key read the queues and receive, but not send, delete or change them', async () => {
@@ -264,7 +267,7 @@ describe("SQS's operations on an account's queues", () => {
       await expect(operations.run('GetQueueUrl', { QueueName: 'orders' }, reader)).resolves.toEqual({ QueueUrl: URL_ });
       await expect(operations.run('ReceiveMessage', { QueueUrl: URL_ }, reader)).resolves.toEqual({});
       await expect(operations.run('ListQueueTags', { QueueUrl: URL_ }, reader)).resolves.toEqual({});
-      for (const operation of ['SendMessage', 'DeleteMessage', 'CreateQueue', 'DeleteQueue', 'PurgeQueue', 'SetQueueAttributes', 'ChangeMessageVisibility', 'TagQueue', 'UntagQueue']) {
+      for (const operation of ['SendMessage', 'DeleteMessage', 'CreateQueue', 'DeleteQueue', 'PurgeQueue', 'SetQueueAttributes', 'AddPermission', 'RemovePermission', 'ChangeMessageVisibility', 'TagQueue', 'UntagQueue']) {
         expect(await refusal(operations.run(operation, { QueueUrl: URL_ }, reader))).toMatchObject({ type: 'AccessDenied', status: 403 });
       }
     });
@@ -533,6 +536,24 @@ describe("SQS's operations on an account's queues", () => {
       { accountId: ACCOUNT, action: 'queue.purge', resource: 'queue:orders', ...who },
       // FF's API names no caller: the audit log takes its request's.
       { accountId: ACCOUNT, action: 'queue.delete', resource: 'queue:orders' },
+    ]);
+  });
+
+  it("keeps a permission as a statement of the queue's policy, which its attributes give, and writes both, and a policy set whole, in the audit log", async () => {
+    const { operations, audit } = setup();
+    const policy = async () => (await operations.run('GetQueueAttributes', { QueueUrl: URL_, AttributeNames: ['Policy'] }, caller())).Attributes as { Policy?: string };
+    await operations.run('AddPermission', { QueueUrl: URL_, Label: 'shop', AWSAccountIds: ['000000000002'], Actions: ['SendMessage'] }, caller());
+    const statement = { Sid: 'shop', Effect: 'Allow', Principal: { AWS: 'arn:aws:iam::000000000002:root' }, Action: 'SQS:SendMessage', Resource: 'arn:aws:sqs:tn-tunis-1:000000000001:orders' };
+    expect((JSON.parse((await policy()).Policy ?? '') as { Statement: unknown }).Statement).toEqual([statement]);
+    await operations.run('RemovePermission', { QueueUrl: URL_, Label: 'shop' }, caller());
+    expect(await policy()).toEqual({});
+    await operations.run('SetQueueAttributes', { QueueUrl: URL_, Attributes: { Policy: '{"Statement": []}' } }, caller());
+
+    const entry = (action: string, details: object) => ({ accountId: ACCOUNT, action, resource: 'queue:orders', details });
+    expect(audit.record.mock.calls.map(([event]) => event)).toEqual([
+      entry('queue.add_permission', statement),
+      entry('queue.remove_permission', { label: 'shop' }),
+      entry('queue.update', { attributes: { policy: { Statement: [] } } }),
     ]);
   });
 

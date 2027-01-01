@@ -227,7 +227,58 @@ pub enum Named<'a> {
     Queue(&'a str),
 }
 
+/// How a file of the export writes, in a text, what is the account's on FF and another on AWS: its region, its ID and
+/// its buckets' names, each by a reference, and the text around them as the file's own.
+pub struct OnAws<'a> {
+    pub region: &'a str,
+    pub account: &'a str,
+    pub bucket: &'a dyn Fn(&str) -> Option<String>,
+    pub literal: fn(&str) -> String,
+}
+
 impl Account {
+    /// A string of a queue's policy, where the files go: a queue of the account by `queue_arn`, what else it names of
+    /// the account by `template`, and any other string as it is.
+    pub fn policy_text<T: for<'t> From<&'t str>>(
+        &self,
+        queue: &Queue,
+        text: &str,
+        to: &OnAws,
+        queue_arn: impl Fn(&str) -> T,
+        template: impl Fn(&str) -> T,
+    ) -> T {
+        let prefix = queue.arn.strip_suffix(queue.name.as_str()).unwrap_or(&queue.arn);
+        if let Some(named) = text.strip_prefix(prefix).and_then(|name| self.queue_named(name)) {
+            return queue_arn(&named.name);
+        }
+        let literal = (to.literal)(text);
+        let of_a_bucket = literal.strip_prefix("arn:aws:s3:::").and_then(|rest| {
+            let (bucket, objects) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            Some(format!("arn:aws:s3:::{}{objects}", (to.bucket)(bucket)?))
+        });
+        let region = prefix.split(':').nth(3).unwrap_or_default();
+        let moved = of_a_bucket.unwrap_or_else(|| literal.clone());
+        let moved = moved.replace(&format!(":{region}:"), &format!(":{}:", to.region)).replace(&self.id, to.account);
+        if moved == literal { T::from(text) } else { template(&moved) }
+    }
+
+    /// Each queue a bucket sends its events to, with those buckets, of the buckets the files hold.
+    pub fn senders(&self, held: impl Fn(&str) -> bool) -> Vec<(&str, Vec<&str>)> {
+        let mut senders: Vec<(&str, Vec<&str>)> = Vec::new();
+        for bucket in self.buckets.iter().filter(|bucket| held(&bucket.name)) {
+            let queues =
+                bucket.notifications.queue_configurations.iter().filter_map(|sends| sends.queue_arn.as_deref());
+            for queue in queues.map(name_in_arn).filter_map(|name| self.queue_named(name)) {
+                match senders.iter_mut().find(|(name, _)| *name == queue.name) {
+                    Some((_, buckets)) if !buckets.contains(&bucket.name.as_str()) => buckets.push(&bucket.name),
+                    Some(_) => {}
+                    None => senders.push((&queue.name, vec![&bucket.name])),
+                }
+            }
+        }
+        senders
+    }
+
     pub fn queue_named(&self, name: &str) -> Option<&Queue> {
         self.queues.iter().find(|queue| queue.name == name)
     }

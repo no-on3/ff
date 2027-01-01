@@ -11,8 +11,9 @@ import { QueueEvents } from './queue-events';
 import { QueueRequestCounts } from './queue-request-counts.service';
 import { QueueStore } from './queue-store';
 import { billedRequests } from './queue-tally';
+import { labelOf, permissionOf, withPermission, withoutPermission } from './queue-policy';
 import { Queue } from './queue.entity';
-import { attributesOf, checkQueueName, queueArn, settingsOf } from './sqs-attributes';
+import { QueueSettings, attributesOf, checkQueueName, queueArn, settingsOf } from './sqs-attributes';
 import { SqsError, accessDenied, invalidParameter, invalidValue, missingParameter, overLimit, queueDoesNotExist, receiptHandleIsInvalid, unsupportedOperation } from './sqs-error';
 import {
   MessageAttribute,
@@ -68,14 +69,7 @@ interface Usage {
 export const READ_OPERATIONS = new Set(['GetQueueUrl', 'GetQueueAttributes', 'ListQueues', 'ListQueueTags', 'ReceiveMessage']);
 
 /** SQS's operations FF doesn't offer, which answer UnsupportedOperation. */
-const NOT_OFFERED = new Set([
-  'AddPermission',
-  'RemovePermission',
-  'ListDeadLetterSourceQueues',
-  'StartMessageMoveTask',
-  'CancelMessageMoveTask',
-  'ListMessageMoveTasks',
-]);
+export const NOT_OFFERED = new Set(['ListDeadLetterSourceQueues', 'StartMessageMoveTask', 'CancelMessageMoveTask', 'ListMessageMoveTasks']);
 
 /** The operations that send messages: they need the account's credit, as an upload to a bucket does. */
 export const SENDING_OPERATIONS = new Set(['SendMessage', 'SendMessageBatch']);
@@ -97,6 +91,12 @@ const text = (input: Input, name: string): string | undefined => {
 
 /** Who the audit log names for the caller's changes, when FF's API's request doesn't. */
 const changedBy = (caller: Caller): ChangedBy => ({ ...(caller.actor ? { actor: caller.actor } : {}), ...(caller.ip ? { ip: caller.ip } : {}) });
+
+/** The settings as the audit log keeps them: the policy's document rather than its text, as a bucket's. */
+const auditedSettings = ({ policy, ...settings }: Partial<QueueSettings>): Record<string, unknown> => ({
+  ...settings,
+  ...(policy === undefined ? {} : { policy: policy === null ? null : (JSON.parse(policy) as unknown) }),
+});
 
 /** TagQueue's Tags, and CreateQueue's tags: an object of strings, each a tag's value by its key. */
 function tagsOf(sent: unknown, name: string): Record<string, string> {
@@ -200,7 +200,22 @@ export class SqsOperations {
       if (input.Attributes === undefined) throw missingParameter('Attributes');
       const settings = settingsOf(input.Attributes, this.region, caller.accountId);
       await this.queues.setAttributes(queue, settings, this.region);
-      await this.record(caller, 'queue.update', queue.name, { attributes: settings });
+      await this.record(caller, 'queue.update', queue.name, { attributes: auditedSettings(settings) });
+      return {};
+    },
+    // Permissions are statements of the queue's policy, which FF keeps without effect.
+    AddPermission: async (input, caller, usage) => {
+      const queue = await this.queueOf(input, caller, usage);
+      const permission = permissionOf(input, this.arnOf(queue));
+      await this.queues.changePolicy(queue, (policy) => withPermission(policy, permission));
+      await this.record(caller, 'queue.add_permission', queue.name, { ...permission });
+      return {};
+    },
+    RemovePermission: async (input, caller, usage) => {
+      const queue = await this.queueOf(input, caller, usage);
+      const label = labelOf(input);
+      await this.queues.changePolicy(queue, (policy) => withoutPermission(policy, label));
+      await this.record(caller, 'queue.remove_permission', queue.name, { label });
       return {};
     },
     DeleteQueue: async (input, caller, usage) => {
@@ -308,7 +323,7 @@ export class SqsOperations {
       this.queues.create(caller.accountId, name, settings, plan, this.region, tagged ? (manager, made) => this.tags.putNew(manager, caller.accountId, taggedQueue(made), tags) : undefined),
     );
     usage.queue = queue;
-    if (created) await this.record(caller, 'queue.create', queue.name, { attributes: settings, ...(tagged ? { tags } : {}) });
+    if (created) await this.record(caller, 'queue.create', queue.name, { attributes: auditedSettings(settings), ...(tagged ? { tags } : {}) });
     return { QueueUrl: this.urlOf(queue, caller.endpoint) };
   }
 

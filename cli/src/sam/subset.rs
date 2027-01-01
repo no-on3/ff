@@ -222,7 +222,7 @@ struct Type {
 const TYPES: [Type; 6] = [
     Type { name: FUNCTION, properties: FUNCTION_PROPERTIES, attributes: &["Arn"] },
     Type { name: "AWS::SQS::Queue", properties: QUEUE_PROPERTIES, attributes: &["Arn", "QueueName", "QueueUrl"] },
-    // Kept without effect, as a function's IAM settings are: on FF a queue's own account sends to it.
+    // Kept without effect, as one of its queues' attributes: on FF a queue's own account sends to it.
     Type { name: "AWS::SQS::QueuePolicy", properties: &[("Queues", V), ("PolicyDocument", Left)], attributes: &[] },
     Type {
         name: "AWS::S3::Bucket",

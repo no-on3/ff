@@ -15,7 +15,8 @@ import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { FunctionPolicyStatement } from './entities/function-policy-statement.entity';
 import { Function, FunctionStatus, Runtime } from './entities/function.entity';
-import { FunctionPoliciesService, POLICY_MAX_BYTES } from './policies.service';
+import { MAX_POLICY_BYTES } from '../common/access-policy';
+import { FunctionPoliciesService } from './policies.service';
 import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
@@ -107,7 +108,7 @@ run("a function's permissions, in FF's database (L2)", () => {
     expect(refusal.getResponse()).toEqual({
       statusCode: 400,
       error: 'PolicyLengthExceededException',
-      message: expect.stringMatching(new RegExp(`^The final policy size \\(\\d+\\) is bigger than the limit \\(${POLICY_MAX_BYTES}\\)\\.$`)),
+      message: expect.stringMatching(new RegExp(`^The final policy size \\(\\d+\\) is bigger than the limit \\(${MAX_POLICY_BYTES}\\)\\.$`)),
     });
     expect(await sids()).toEqual(['a', 'b', 'c', 'd']);
     // Another policy of the function has room of its own.

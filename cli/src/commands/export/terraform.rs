@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde_json::Value;
 
-use super::account::{Account, BucketRecord, Destination, FunctionRecord, Named, Notification};
+use super::account::{Account, BucketRecord, Destination, FunctionRecord, Named, Notification, OnAws};
 use super::aliases;
 use super::hcl::{Block, Hcl, file, literal};
 use super::names::{ResourceNames, lambda_names};
@@ -127,6 +127,13 @@ fn variable(name: &str, kind: &str, default: Option<Hcl>, sensitive: bool, descr
         block = block.attribute("sensitive", true);
     }
     block.attribute("description", description)
+}
+
+/// A queue's policy, by the queue's name in the files.
+fn queue_policy(policy: &str, queue: &str, document: Hcl) -> Block {
+    resource("aws_sqs_queue_policy", policy)
+        .attribute("queue_url", Hcl::reference(format!("aws_sqs_queue.{queue}.id")))
+        .attribute("policy", document)
 }
 
 /// A notification's prefix and suffix, as the provider names them.
@@ -585,7 +592,26 @@ impl<'a> Builder<'a> {
             }
             blocks.push(block);
         }
-        for (queue, buckets) in self.senders() {
+        for queue in &self.account.queues {
+            let Some(held) = &queue.policy else { continue };
+            let name = &self.queues[queue.name.as_str()];
+            let to = OnAws {
+                region: REGION,
+                account: ACCOUNT_ID,
+                bucket: &|bucket| self.buckets.get(bucket).map(|name| format!("${{aws_s3_bucket.{name}.bucket}}")),
+                literal,
+            };
+            let text =
+                |text: &str| self.account.policy_text(queue, text, &to, |queue| self.queue_arn(queue), Hcl::template);
+            let Some(document) = Hcl::json_with(held, &text) else { continue };
+            let policy = self.names.give("aws_sqs_queue_policy", name);
+            blocks.push(queue_policy(&policy, name, Hcl::call("jsonencode", document)));
+        }
+        let without_policy = |queue: &str| self.account.queue_named(queue).is_none_or(|queue| queue.policy.is_none());
+        for (queue, buckets) in self.account.senders(|bucket| self.buckets.contains_key(bucket)) {
+            if !without_policy(queue) {
+                continue;
+            }
             let name = self.queues[queue].clone();
             let document = self.names.give("aws_iam_policy_document", &format!("{queue} from buckets"));
             let sources = Hcl::list(
@@ -619,37 +645,10 @@ impl<'a> Builder<'a> {
                 ),
             );
             let policy = self.names.give("aws_sqs_queue_policy", &name);
-            blocks.push(
-                resource("aws_sqs_queue_policy", &policy)
-                    .attribute("queue_url", Hcl::reference(format!("aws_sqs_queue.{name}.id")))
-                    .attribute("policy", Hcl::reference(format!("data.aws_iam_policy_document.{document}.json"))),
-            );
+            let document = Hcl::reference(format!("data.aws_iam_policy_document.{document}.json"));
+            blocks.push(queue_policy(&policy, &name, document));
         }
         blocks
-    }
-
-    /// Each queue of the files a bucket of them sends its events to, with those buckets.
-    fn senders(&self) -> Vec<(&'a str, Vec<&'a str>)> {
-        let mut senders: Vec<(&str, Vec<&str>)> = Vec::new();
-        for bucket in self.held_buckets() {
-            for queue in bucket
-                .notifications
-                .queue_configurations
-                .iter()
-                .filter_map(|notification| notification.queue_arn.as_deref())
-            {
-                let queue = name_in_arn(queue);
-                if !self.queues.contains_key(queue) {
-                    continue;
-                }
-                match senders.iter_mut().find(|(name, _)| *name == queue) {
-                    Some((_, buckets)) if !buckets.contains(&bucket.name.as_str()) => buckets.push(&bucket.name),
-                    Some(_) => {}
-                    None => senders.push((queue, vec![&bucket.name])),
-                }
-            }
-        }
-        senders
     }
 
     fn held_buckets(&self) -> impl Iterator<Item = &'a BucketRecord> + '_ {
@@ -805,7 +804,7 @@ impl<'a> Builder<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fixtures::shop;
+    use super::super::fixtures::{hold_a_policy, shop};
     use super::*;
 
     const HEADER: &str = "# ff export wrote this on 2026-10-31 from FF's account 123456789012.\n";
@@ -854,6 +853,48 @@ mod tests {
         account.functions.clear();
         let paths: Vec<String> = terraform(&account, false, "").files.into_iter().map(|(path, _)| path).collect();
         assert_eq!(paths, ["terraform/main.tf", "terraform/variables.tf"]);
+    }
+
+    #[test]
+    fn a_queues_own_policy_goes_with_it_in_the_files_region_account_and_buckets_and_lets_out_the_one_worked_out() {
+        let mut account = shop();
+        hold_a_policy(&mut account);
+        let terraform = terraform(&account, false, "");
+        let queues = &terraform.files.iter().find(|(path, _)| path == "terraform/queues.tf").expect("queues.tf").1;
+
+        let policy = r#"resource "aws_sqs_queue_policy" "orders" {
+  queue_url = aws_sqs_queue.orders.id
+  policy = jsonencode({
+    Statement = [
+      {
+        Action = "sqs:SendMessage"
+        Condition = {
+          ArnLike = {
+            "aws:SourceArn" = "arn:aws:s3:::${aws_s3_bucket.photos.bucket}"
+          }
+          StringEquals = {
+            "aws:SourceAccount" = "${data.aws_caller_identity.current.account_id}"
+          }
+        }
+        Effect    = "Allow"
+        Principal = "*"
+        Resource  = aws_sqs_queue.orders.arn
+      },
+      {
+        Action = "sqs:*"
+        Effect = "Deny"
+        Principal = {
+          AWS = ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:user/$${aws:username}", "arn:aws:iam::210987654321:root"]
+        }
+        Resource = "arn:aws:sqs:${var.region}:${data.aws_caller_identity.current.account_id}:gone"
+      },
+    ]
+    Version = "2012-10-17"
+  })
+}
+"#;
+        assert!(queues.contains(policy), "{queues}");
+        assert!(!queues.contains("aws_iam_policy_document"), "{queues}");
     }
 
     #[test]

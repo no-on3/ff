@@ -86,6 +86,16 @@ terraform {
   }
 }
 EOF
+  # What FF keeps without effect, beside what the project makes: the queue's policy, on the project's queue.
+  cat >"$work/$1/policy.tf" <<'EOF'
+resource "aws_sqs_queue_policy" "jobs" {
+  queue_url = module.jobs.queue_url
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Principal = { Service = "s3.amazonaws.com" }, Action = "sqs:SendMessage", Resource = "*" }]
+  })
+}
+EOF
 }
 
 # provider_setting <app> <name>: a setting of the project's provider block, as ff init wrote it.
@@ -176,8 +186,8 @@ applied() {
     "$(tool "$name" "$app" fmt fmt -check -recursive) $(tool "$name" "$app" validate validate -no-color)"
 
   status="$(tool "$name" "$app" apply apply -auto-approve -no-color)"
-  check "$name apply makes the four modules: the API, the queue's worker, the bucket's function and the site" \
-    "0 Apply complete! Resources: 22 added, 0 changed, 0 destroyed." "$status $(grep -o '^Apply complete!.*' "$work/$app/apply.out" || true)"
+  check "$name apply makes the four modules, the API, the queue's worker, the bucket's function and the site, and the queue's policy" \
+    "0 Apply complete! Resources: 23 added, 0 changed, 0 destroyed." "$status $(grep -o '^Apply complete!.*' "$work/$app/apply.out" || true)"
   [ "${status%% *}" = 0 ] || fail "$name's apply failed"
   "$tools_bin/$name" "-chdir=$work/$app" output -json >"$work/$app/outputs.json"
 
@@ -191,6 +201,8 @@ applied() {
     "$(curl -sS -o "$work/$app/index.html" -w '%{http_code}' "$site/") $(grep -o '<h1>.*</h1>' "$work/$app/index.html") \
 $(curl -sS -o "$work/$app/missing.html" -w '%{http_code}' "$site/missing") $(grep -o '<h1>.*</h1>' "$work/$app/missing.html")"
 
+  ff queues get "$app-jobs" --output json
+  check "  ... its queue holds the policy" "0 sqs:SendMessage" "$(code) $(out | jq -r '.policy.Statement[0].Action')"
   ff queues send "$app-jobs" '{"job": 1}'
   for _ in $(seq 90); do [ "$(calls "$app-jobs" sqs)" -ge 1 ] && break; sleep 1; done
   check "  ... a message sent to its queue runs its worker" "0 1" "$(code) $(calls "$app-jobs" sqs)"
@@ -205,7 +217,7 @@ $(curl -sS -o "$work/$app/missing.html" -w '%{http_code}' "$site/missing") $(gre
     "$status$(grep -E '^  # |^Plan: ' "$work/$app/plan.out" | head -12 | paste -sd' ' | sed 's/^./ &/')"
   check "  ... the bucket of uploads emptied, as Terraform deletes a bucket with nothing in it" "204" "$(s3 DELETE "$app-uploads/in/hello.txt")"
   status="$(tool "$name" "$app" destroy destroy -auto-approve -no-color)"
-  check "$name destroy removes it all, and the account holds none of it" "0 Destroy complete! Resources: 22 destroyed. none" \
+  check "$name destroy removes it all, and the account holds none of it" "0 Destroy complete! Resources: 23 destroyed. none" \
     "$status $(grep -o '^Destroy complete!.*' "$work/$app/destroy.out" || true) $(names_left "$app")"
 
   # The move to AWS as the project's README says it. Its providers.tf alone, where the suite's logs are beside it.

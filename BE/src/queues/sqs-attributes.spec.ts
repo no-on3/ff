@@ -68,7 +68,6 @@ describe("SQS's queue attributes", () => {
         type: 'InvalidAttributeName',
         message: "FF's queues are standard queues: FIFO queues come later: FifoQueue is not taken.",
       });
-      expect(refusal(() => settingsOf({ Policy: '{}' }, REGION, ACCOUNT)).type).toBe('InvalidAttributeName');
       expect(refusal(() => settingsOf({ KmsMasterKeyId: 'alias/aws/sqs' }, REGION, ACCOUNT)).type).toBe('InvalidAttributeName');
       expect(refusal(() => settingsOf({ SqsManagedSseEnabled: 'true' }, REGION, ACCOUNT)).type).toBe('InvalidAttributeValue');
       expect(refusal(() => settingsOf({ QueueArn: DLQ }, REGION, ACCOUNT))).toEqual({ type: 'InvalidAttributeName', message: 'Unknown Attribute QueueArn.' });
@@ -88,6 +87,16 @@ describe("SQS's queue attributes", () => {
       expect(refused(JSON.stringify({ deadLetterTargetArn: DLQ, maxReceiveCount: 0 }))).toContain('maxReceiveCount must be a number from 1 to 1000');
       expect(refused(JSON.stringify({ maxReceiveCount: 5 }))).toContain('Invalid value for deadLetterTargetArn');
     });
+  });
+
+  it("keeps a policy's text, gives it back among the attributes, and removes it by an empty one", () => {
+    const policy = '{ "Statement": [] }';
+    expect(settingsOf({ Policy: policy }, REGION, ACCOUNT)).toEqual({ policy });
+    expect(settingsOf({ Policy: '' }, REGION, ACCOUNT)).toEqual({ policy: null });
+    const counts = { visible: 0, notVisible: 0, delayed: 0 };
+    expect(attributesOf(queue({ policy }), counts, ['Policy'], REGION)).toEqual({ Policy: policy });
+    expect(attributesOf(queue(), counts, ['Policy'], REGION)).toEqual({});
+    expect([differentSetting(queue({ policy }), { policy: '{"Statement":[]}' }), differentSetting(queue(), { policy })]).toEqual([undefined, 'Policy']);
   });
 
   describe("a queue there is, made again: SQS's CreateQueue", () => {

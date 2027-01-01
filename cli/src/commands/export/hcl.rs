@@ -44,15 +44,21 @@ impl Hcl {
 
     /// A JSON value as HCL, its objects' keys as they come; none for null, which a file leaves out.
     pub fn json(value: &serde_json::Value) -> Option<Hcl> {
+        Hcl::json_with(value, &|text| Hcl::from(text))
+    }
+
+    /// The same, each of its strings as `text` writes it.
+    pub fn json_with(value: &serde_json::Value, text: &dyn Fn(&str) -> Hcl) -> Option<Hcl> {
         use serde_json::Value;
         Some(match value {
             Value::Null => return None,
             Value::Bool(value) => Hcl::Bool(*value),
             Value::Number(number) => number.as_i64().map_or_else(|| Hcl::Expr(number.to_string()), Hcl::Int),
-            Value::String(text) => Hcl::Str(text.clone()),
-            Value::Array(items) => Hcl::List(items.iter().filter_map(Hcl::json).collect()),
+            Value::String(string) => text(string),
+            Value::Array(items) => Hcl::List(items.iter().filter_map(|item| Hcl::json_with(item, text)).collect()),
             Value::Object(entries) => {
-                Hcl::Object(entries.iter().filter_map(|(key, value)| Some((key.clone(), Hcl::json(value)?))).collect())
+                let entry = |(key, value): (&String, &Value)| Some((key.clone(), Hcl::json_with(value, text)?));
+                Hcl::Object(entries.iter().filter_map(entry).collect())
             }
         })
     }

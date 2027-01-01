@@ -213,3 +213,18 @@ pub fn shop() -> Account {
         )],
     }
 }
+
+/// The queue `orders`, to which the bucket `photos` sends its events, holding a policy that names each, the account,
+/// another one, and a queue the account hasn't.
+pub fn hold_a_policy(account: &mut Account) {
+    let orders = account.queues.iter_mut().find(|queue| queue.name == "orders").expect("the shop's queue");
+    orders.policy = Some(json!({
+        "Version": "2012-10-17",
+        "Statement": [
+            { "Effect": "Allow", "Principal": "*", "Action": "sqs:SendMessage", "Resource": arn("sqs", "orders"),
+              "Condition": { "ArnLike": { "aws:SourceArn": "arn:aws:s3:::photos" }, "StringEquals": { "aws:SourceAccount": ACCOUNT } } },
+            { "Effect": "Deny", "Action": "sqs:*", "Resource": arn("sqs", "gone"),
+              "Principal": { "AWS": [format!("arn:aws:iam::{ACCOUNT}:user/${{aws:username}}"), "arn:aws:iam::210987654321:root"] } },
+        ],
+    }));
+}

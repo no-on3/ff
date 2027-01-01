@@ -3,6 +3,11 @@ import { Type } from 'class-transformer';
 import { IsInt, IsObject, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
 import { IsTags, TAG_LIMITS } from '../../tags/tag-rules';
 
+const POLICY_EXAMPLE = {
+  Version: '2012-10-17',
+  Statement: [{ Effect: 'Allow', Principal: { Service: 's3.amazonaws.com' }, Action: 'sqs:SendMessage', Resource: 'arn:aws:sqs:tn-tunis-1:000000000001:orders' }],
+};
+
 /** SQS's redrive policy: after maxReceiveCount receives, a message goes to the dead-letter queue its ARN names. */
 export class RedrivePolicyDto {
   @ApiProperty({ example: 'arn:aws:sqs:tn-tunis-1:000000000001:orders-dlq', description: "The dead-letter queue: another queue of the account's, by its ARN" })
@@ -59,6 +64,17 @@ export class QueueAttributesDto {
   @ValidateNested()
   @Type(() => RedrivePolicyDto)
   redrivePolicy?: RedrivePolicyDto | null;
+
+  @ApiPropertyOptional({
+    type: 'object',
+    additionalProperties: true,
+    nullable: true,
+    example: POLICY_EXAMPLE,
+    description: "SQS's Policy, a JSON document with a Statement, 20 KB at most: kept and given back for the move to AWS, without effect on FF, where an access key of the account says what it reaches; null removes it",
+  })
+  @IsOptional()
+  @IsObject()
+  policy?: Record<string, unknown> | null;
 }
 
 /** A queue's attributes and its tags, which a make and a change take. */
@@ -128,6 +144,9 @@ export class QueueView {
 
   @ApiProperty({ type: RedrivePolicyDto, nullable: true })
   redrivePolicy: RedrivePolicyDto | null;
+
+  @ApiProperty({ type: 'object', additionalProperties: true, nullable: true, example: POLICY_EXAMPLE, description: "SQS's Policy, kept without effect" })
+  policy: Record<string, unknown> | null;
 
   @ApiPropertyOptional({ type: 'object', additionalProperties: { type: 'string' }, example: { team: 'orders' }, description: "Its tags, in a queue's own answer, as SQS's ListQueueTags gives them; not in the list" })
   tags?: Record<string, string>;

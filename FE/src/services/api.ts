@@ -1733,6 +1733,8 @@ export interface Queue {
   maximumMessageSize: number;
   receiveMessageWaitTimeSeconds: number;
   redrivePolicy: RedrivePolicy | null;
+  /** SQS's Policy, kept for the move to AWS, without effect. */
+  policy: Record<string, unknown> | null;
   /** Its tags, in a queue's own answer alone. */
   tags?: Record<string, string>;
   messages: QueueMessages;
@@ -1753,6 +1755,7 @@ export const QUEUE_FIELDS = [
   'maximumMessageSize',
   'receiveMessageWaitTimeSeconds',
   'redrivePolicy',
+  'policy',
   'tags',
   'messages',
   'sizeBytes',
@@ -1760,9 +1763,10 @@ export const QUEUE_FIELDS = [
   'updatedAt',
 ] as const satisfies ReadonlyArray<keyof Queue>;
 
-/** The attributes a queue is made or changed with: SQS's, each left as it is when not given; a redrive policy of null removes it. */
+/** The attributes a queue is made or changed with: SQS's, each left as it is when not given; a redrive policy of null, or a policy, removes it. */
 export type QueueAttributes = Partial<Pick<Queue, 'visibilityTimeout' | 'messageRetentionPeriod' | 'delaySeconds' | 'maximumMessageSize' | 'receiveMessageWaitTimeSeconds'>> & {
   redrivePolicy?: RedrivePolicy | null;
+  policy?: Record<string, unknown> | null;
 };
 
 /** A message attribute, as SQS's: its type, and a string, or binary in base64. */

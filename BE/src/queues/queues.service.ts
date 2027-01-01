@@ -15,7 +15,7 @@ import { Caller, SqsOperations } from './sqs-operations';
 
 type Output = Record<string, unknown>;
 
-/** The SQS attributes the API's names set, each as SQS writes it, a string; a redrive policy's null removes it. */
+/** The SQS attributes the API's names set, each as SQS writes it, a string; a policy's null, and a redrive policy's, removes it. */
 function sqsAttributes(dto: QueueAttributesDto): Record<string, string> {
   const attributes: Record<string, string> = {};
   const numbers: Array<[keyof QueueAttributesDto, string]> = [
@@ -28,6 +28,7 @@ function sqsAttributes(dto: QueueAttributesDto): Record<string, string> {
   for (const [field, name] of numbers) if (typeof dto[field] === 'number') attributes[name] = String(dto[field]);
   if (dto.redrivePolicy === null) attributes.RedrivePolicy = '';
   else if (dto.redrivePolicy) attributes.RedrivePolicy = JSON.stringify({ deadLetterTargetArn: dto.redrivePolicy.deadLetterTargetArn, maxReceiveCount: dto.redrivePolicy.maxReceiveCount });
+  if (dto.policy !== undefined) attributes.Policy = dto.policy === null ? '' : JSON.stringify(dto.policy);
   return attributes;
 }
 
@@ -236,6 +237,7 @@ export class QueuesService {
       maximumMessageSize: queue.maximumMessageSize,
       receiveMessageWaitTimeSeconds: queue.receiveWaitSeconds,
       redrivePolicy: queue.redrivePolicy ? { deadLetterTargetArn: queue.redrivePolicy.deadLetterTargetArn, maxReceiveCount: queue.redrivePolicy.maxReceiveCount } : null,
+      policy: queue.policy ? (JSON.parse(queue.policy) as Record<string, unknown>) : null,
       messages: { available: counts.visible, inFlight: counts.notVisible, delayed: counts.delayed },
       sizeBytes,
       createdAt: queue.createdAt,

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::Value;
 
 use super::super::queues::Queue;
-use super::account::{Account, AsyncConfig, BucketRecord, Destination, FunctionRecord, Named, Notification};
+use super::account::{Account, AsyncConfig, BucketRecord, Destination, FunctionRecord, Named, Notification, OnAws};
 use super::aliases;
 use super::names::{LogicalIds, lambda_names, renamed};
 use super::roles::{self, Role, Target};
@@ -140,6 +140,9 @@ impl<'a> Builder<'a> {
             .map(|bucket| (bucket.name.as_str(), ids.give(&bucket.name, "BucketName")))
             .collect();
         let mut policies: HashMap<&str, String> = HashMap::new();
+        for queue in account.queues.iter().filter(|queue| queue.policy.is_some()) {
+            policies.insert(&queue.name, ids.give(&queue.name, "QueuePolicy"));
+        }
         for bucket in account.buckets.iter().filter(|bucket| buckets.contains_key(bucket.name.as_str())) {
             for queue in bucket
                 .notifications
@@ -256,9 +259,11 @@ impl<'a> Builder<'a> {
         for bucket in account.buckets.iter().filter(|bucket| self.buckets.contains_key(bucket.name.as_str())) {
             resources.push((self.buckets[bucket.name.as_str()].clone(), self.bucket(bucket, bucket_events)));
         }
+        resources.extend(self.held_policies());
         if bucket_events {
             resources.extend(self.queue_policies());
         }
+        self.policy_notes();
         self.site_notes();
         let mut document = vec![
             ("AWSTemplateFormatVersion".to_owned(), Yaml::from("2010-09-09")),
@@ -724,19 +729,10 @@ impl<'a> Builder<'a> {
     /// For each queue a bucket sends its events to, the policy that lets S3 send them, from those
     /// buckets alone, in the stack's account.
     fn queue_policies(&self) -> Vec<(String, Yaml)> {
-        let mut senders: Vec<(&str, Vec<&str>)> = Vec::new();
-        for bucket in self.account.buckets.iter().filter(|bucket| self.buckets.contains_key(bucket.name.as_str())) {
-            for notification in &bucket.notifications.queue_configurations {
-                let Some(queue) = notification.queue_arn.as_deref().map(name_in_arn) else { continue };
-                match senders.iter_mut().find(|(name, _)| *name == queue) {
-                    Some((_, buckets)) if !buckets.contains(&bucket.name.as_str()) => buckets.push(&bucket.name),
-                    Some(_) => {}
-                    None => senders.push((queue, vec![&bucket.name])),
-                }
-            }
-        }
+        let senders = self.account.senders(|bucket| self.buckets.contains_key(bucket));
         senders
             .into_iter()
+            .filter(|(queue, _)| self.account.queue_named(queue).is_none_or(|queue| queue.policy.is_none()))
             .filter_map(|(queue, buckets)| {
                 let (id, policy) = (self.queues.get(queue)?, self.policies.get(queue)?);
                 let sources = Yaml::list(
@@ -755,19 +751,41 @@ impl<'a> Builder<'a> {
                         ]),
                     ),
                 ]);
-                let properties = Yaml::map([
-                    ("Queues", Yaml::list([Yaml::reference(id)])),
-                    (
-                        "PolicyDocument",
-                        Yaml::map([("Version", Yaml::from("2012-10-17")), ("Statement", Yaml::list([statement]))]),
-                    ),
-                ]);
-                Some((
-                    policy.clone(),
-                    Yaml::map([("Type", Yaml::from("AWS::SQS::QueuePolicy")), ("Properties", properties)]),
-                ))
+                let document =
+                    Yaml::map([("Version", Yaml::from("2012-10-17")), ("Statement", Yaml::list([statement]))]);
+                Some((policy.clone(), queue_policy(id, document)))
             })
             .collect()
+    }
+
+    /// The policies the queues hold, which FF keeps without effect and AWS applies.
+    fn held_policies(&self) -> Vec<(String, Yaml)> {
+        let to = OnAws {
+            region: "${AWS::Region}",
+            account: "${AWS::AccountId}",
+            bucket: &|bucket| self.bucket_names.get(bucket).map(|parameter| format!("${{{parameter}}}")),
+            literal: |text| text.replace("${", "${!"),
+        };
+        let held = self.account.queues.iter().filter_map(|queue| {
+            let (id, resource) = (self.queues.get(queue.name.as_str())?, self.policies.get(queue.name.as_str())?);
+            let text = |text: &str| {
+                self.account.policy_text(queue, text, &to, |queue| self.queue_arn(queue), |text| Yaml::sub(text))
+            };
+            Some((resource.clone(), queue_policy(id, Yaml::json_with(queue.policy.as_ref()?, &text)?)))
+        });
+        held.collect()
+    }
+
+    /// The queues that hold a policy and a bucket sends its events to: AWS wants that policy to let S3 send them.
+    fn policy_notes(&mut self) {
+        for (name, buckets) in self.account.senders(|bucket| self.buckets.contains_key(bucket)) {
+            if self.account.queue_named(name).is_some_and(|queue| queue.policy.is_some()) {
+                self.notes.push(format!(
+                    "The queue **{name}** keeps the policy it has on FF, which applies none: check that it lets S3 send the events of {}, as AWS refuses a bucket's events to a queue that doesn't.",
+                    buckets.iter().map(|bucket| format!("**{bucket}**")).collect::<Vec<_>>().join(" and ")
+                ));
+            }
+        }
     }
 
     /// The sites, which `data/s3-website.md`'s own template serves through CloudFront, as FF serves
@@ -813,6 +831,12 @@ fn url_config(auth_type: &str, cors: Option<&Value>, invoke_mode: Option<&str>) 
     Yaml::Map(properties)
 }
 
+/// A queue's policy, by the queue's ID in the template.
+fn queue_policy(queue: &str, document: Yaml) -> Yaml {
+    let properties = Yaml::map([("Queues", Yaml::list([Yaml::reference(queue)])), ("PolicyDocument", document)]);
+    Yaml::map([("Type", Yaml::from("AWS::SQS::QueuePolicy")), ("Properties", properties)])
+}
+
 /// A notification's filter, as CloudFormation names it: `S3Key`'s rules.
 fn key_filter(notification: &Notification) -> Option<Yaml> {
     let rules = &notification.filter.as_ref()?.key.filter_rules;
@@ -831,7 +855,7 @@ fn key_filter(notification: &Notification) -> Option<Yaml> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fixtures::shop;
+    use super::super::fixtures::{hold_a_policy, shop};
     use super::*;
 
     const HEADER: &str = "# ff export wrote this on 2026-10-31 from FF's account 123456789012.\n";
@@ -913,6 +937,46 @@ mod tests {
         let mut quiet = shop();
         quiet.buckets.retain(|bucket| bucket.website.is_some());
         assert!(super::template(&quiet, false, HEADER).before_copy.is_none(), "no bucket with events, one template");
+    }
+
+    #[test]
+    fn a_queues_own_policy_goes_with_it_in_the_stacks_region_account_and_buckets_and_lets_out_the_one_worked_out() {
+        let mut account = shop();
+        hold_a_policy(&mut account);
+        let template = template(&account, false, HEADER);
+
+        let policy = "  OrdersQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref OrdersQueue
+      PolicyDocument:
+        Statement:
+          - Action: sqs:SendMessage
+            Condition:
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:aws:s3:::${PhotosBucketName}'
+              StringEquals:
+                aws:SourceAccount: !Sub '${AWS::AccountId}'
+            Effect: Allow
+            Principal: '*'
+            Resource: !GetAtt OrdersQueue.Arn
+          - Action: sqs:*
+            Effect: Deny
+            Principal:
+              AWS:
+                - !Sub 'arn:aws:iam::${AWS::AccountId}:user/${!aws:username}'
+                - arn:aws:iam::210987654321:root
+            Resource: !Sub 'arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:gone'
+        Version: '2012-10-17'
+";
+        assert!(template.text.contains(policy), "{}", template.text);
+        assert_eq!(template.text.matches("AWS::SQS::QueuePolicy").count(), 1);
+        // The policy is the queue's, not its bucket's events': a first deploy, without them, gives it too.
+        assert!(template.before_copy.expect("the buckets have events").contains(policy));
+        assert!(
+            template.notes.iter().any(|note| note.starts_with("The queue **orders** keeps the policy it has on FF"))
+        );
     }
 
     #[test]

@@ -1240,6 +1240,23 @@ mod tests {
             queue_changes(&existing, &changed),
             json!({ "visibilityTimeout": 60, "redrivePolicy": null, "tags": {} })
         );
+        // A policy is the same whatever its keys' order; another one is sent, and one gone is removed.
+        let policy = json!({ "Version": "2012-10-17", "Statement": [] });
+        let mut held = existing;
+        held.policy = Some(json!({ "Statement": [], "Version": "2012-10-17" }));
+        let with = |policy: Value| {
+            let queue = plan::Queue {
+                id: "Jobs".into(),
+                name: "jobs".into(),
+                attributes: json!({ "policy": policy }),
+                tags: BTreeMap::new(),
+                policies: plan::Policies::default(),
+            };
+            queue_changes(&held, &queue).get("policy").cloned()
+        };
+        assert_eq!(with(policy), None);
+        assert_eq!(with(json!({ "Statement": [1] })), Some(json!({ "Statement": [1] })));
+        assert_eq!(with(Value::Null), Some(Value::Null));
     }
 
     #[test]

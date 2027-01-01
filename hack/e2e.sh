@@ -2181,6 +2181,19 @@ check "  ... tags its queue and reads its tags, put by the key in the audit log;
   "$(aws_sqs tag-queue --queue-url "$cli_url" --tags team=shop,stage=dev; aws_sqs list-queue-tags --queue-url "$cli_url" --query '[Tags.team, Tags.stage]' --output text | xargs) \
 $(env_q "SELECT actor FROM audit_log WHERE account_id = '$tenant' AND action = 'queue.tag' AND resource = 'queue:e2e-cli-orders'") \
 $(as_other_sqs outcome aws_sqs tag-queue --queue-url "$cli_url" --tags team=theirs)"
+# The policy's text comes back as it was sent, its spaces too: Terraform compares the two.
+cli_policy='{ "Version": "2012-10-17", "Statement": [] }'
+cli_policy_now() { aws_sqs get-queue-attributes --queue-url "$cli_url" --attribute-names Policy --query Attributes.Policy --output text; }
+aws_sqs set-queue-attributes --queue-url "$cli_url" --attributes "$(jq -nc --arg policy "$cli_policy" '{Policy: $policy}')"
+check "  ... keeps the queue's policy as sent, which FF's API gives too" "$cli_policy []" "$(cli_policy_now) $(http GET /queues/e2e-cli-orders | jq -c .policy.Statement)"
+aws_sqs set-queue-attributes --queue-url "$cli_url" --attributes '{"Policy": ""}'
+aws_sqs add-permission --queue-url "$cli_url" --label shop --aws-account-ids "$other" --actions SendMessage
+cli_shop="$(cli_policy_now | jq -r '.Statement[0] | "\(.Sid) \(.Principal.AWS) \(.Action)"')"
+cli_twice="$(outcome aws_sqs add-permission --queue-url "$cli_url" --label shop --aws-account-ids "$other" --actions SendMessage)"
+aws_sqs remove-permission --queue-url "$cli_url" --label shop
+check "  ... a permission a statement of it, its label once, and no policy left once it is removed" \
+  "shop arn:aws:iam::$other:root SQS:SendMessage refused InvalidParameterValue None queue.add_permission queue.remove_permission" \
+  "$cli_shop $cli_twice $(cli_policy_now) $(env_q "SELECT string_agg(action, ' ' ORDER BY at) FROM audit_log WHERE account_id = '$tenant' AND action LIKE 'queue.%_permission' AND resource = 'queue:e2e-cli-orders'")"
 # AWS's SDK for JavaScript v3, pinned to the version ADR 0010 measured, fetched once into hack/.cache; boto3 from the
 # buckets' clients.
 sqs_clients="$FF_REPO_ROOT/hack/.cache/sqs-clients"

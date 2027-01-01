@@ -1,4 +1,5 @@
-import { MAX_POLICY_BYTES, policyFrom, publicAccessBlockFromXml, publicAccessBlockXml } from './bucket-access';
+import { MAX_POLICY_BYTES } from '../common/access-policy';
+import { policyFrom, publicAccessBlockFromXml, publicAccessBlockXml } from './bucket-access';
 import { S3Error } from './s3-error';
 
 const codeOf = (work: () => unknown) => {

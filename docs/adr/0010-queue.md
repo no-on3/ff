@@ -162,6 +162,14 @@ Measured on the development server on 2027-01-01 ([ADR 0021](0021-fifo-queues-an
 
 Measured through the store alone, on the development machine with its database in memory, before and after: 16 senders, one message at a time, 3,091 and 7,444 a second, ten at a time 2,742 and 32,028; a message sent, received and deleted behind 20,000 others, 66 and 713 a second on one connection, 111 and 2,054 on sixteen.
 
+### As built (2027-01-02): a queue's policy, kept
+
+- **`Policy`, by `CreateQueue` and `SetQueueAttributes`, is a column of the queue's** (`queues.policy`, the migration `QueuePolicies`): the text as it was sent, which `GetQueueAttributes` gives back, since Terraform compares the two; a JSON object with a `Statement`, 20 KB at most, the form a bucket's policy and a function's are held to, in one helper; an empty value removes it. A queue made again with a policy that says the same, whatever its spaces and its keys' order, is the same queue.
+- **It has no effect:** an access key of the account says what it reaches (ADR 0009), and no policy lets another account in, which L5 checks with a policy that names it. FF keeps it for the move to AWS.
+- **`AddPermission` and `RemovePermission`** add and remove a statement by its label, under the queue's lock, so that of two at once none is lost: AWS's document, `Id` and version `2008-10-17` included, its two refusals of a label word for word, and no policy once its last statement is gone, as recorded from AWS. The actions taken are those SQS shares with another account; that list, and the words that refuse another action or an account that is none, are AWS's documentation's and haven't been recorded.
+- **The audit log** holds the document (`queue.update`, `queue.create`), the statement added (`queue.add_permission`) and the label removed (`queue.remove_permission`).
+- **FF's API and the console** take and give it as JSON, `null` for none. **`ff deploy`** gives a template's `AWS::SQS::QueuePolicy` to its queues, and **`ff export`** writes the policy a queue holds, FF's region, account and buckets by the files' references, in place of the one it works out for the buckets that send to the queue. **`ff local`** gives the template's among the queue's attributes.
+
 ## Consequences
 
 - One more append-and-delete table in FF's database, its size bounded by the plans' limits on messages (the decision log, 28); the operator's database alerts and backups cover it, its point-in-time recovery possibly redelivering what was handled in the last minutes.

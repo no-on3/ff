@@ -58,10 +58,26 @@ export interface QueueForm {
   values: Record<AttributeField, string>;
   deadLetterQueue: string;
   maxReceiveCount: string;
+  /** Its policy's JSON, '' for none. */
+  policy: string;
 }
 
 /** The name a queue's ARN ends with: arn:aws:sqs:<region>:<account>:<name>. */
 export const nameOfQueueArn = (arn: string): string => arn.slice(arn.lastIndexOf(':') + 1);
+
+/** A queue's policy as its form shows it, '' for none. */
+export const policyText = (queue: Pick<Queue, 'policy'>): string => (queue.policy ? JSON.stringify(queue.policy, null, 2) : '');
+
+/** The policy a form holds: none when empty, undefined when it isn't a JSON object with a Statement. */
+function policyFrom(text: string): Record<string, unknown> | null | undefined {
+  if (text.trim() === '') return null;
+  try {
+    const policy: unknown = JSON.parse(text);
+    return typeof policy === 'object' && policy !== null && 'Statement' in policy ? (policy as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** The form for a queue, as it is. */
 export function queueForm(queue: Queue): QueueForm {
@@ -69,13 +85,14 @@ export function queueForm(queue: Queue): QueueForm {
     values: Object.fromEntries(QUEUE_ATTRIBUTES.map(({ field }) => [field, String(queue[field])])) as Record<AttributeField, string>,
     deadLetterQueue: queue.redrivePolicy ? nameOfQueueArn(queue.redrivePolicy.deadLetterTargetArn) : '',
     maxReceiveCount: String(queue.redrivePolicy?.maxReceiveCount ?? 5),
+    policy: policyText(queue),
   };
 }
 
 /**
- * The body of PATCH /queues/:name: the attributes that changed, and the
- * redrive policy, its dead-letter queue by its ARN, under the queue's own
- * account and region; or what is wrong in the form.
+ * The body of PATCH /queues/:name: the attributes that changed, the redrive
+ * policy, its dead-letter queue by its ARN, under the queue's own account and
+ * region, and the policy; or what is wrong in the form.
  */
 export function queueAttributesBody(form: QueueForm, queue: Queue): { body: QueueAttributes } | { problem: string } {
   const body: QueueAttributes = {};
@@ -91,11 +108,16 @@ export function queueAttributesBody(form: QueueForm, queue: Queue): { body: Queu
   if (form.deadLetterQueue && (!Number.isInteger(count) || count < 1 || count > 1000)) {
     return { problem: 'Received before it goes to the dead-letter queue: from 1 to 1,000 times' };
   }
-  const policy: RedrivePolicy | null = form.deadLetterQueue
+  const redrive: RedrivePolicy | null = form.deadLetterQueue
     ? { deadLetterTargetArn: `${queue.arn.slice(0, queue.arn.lastIndexOf(':') + 1)}${form.deadLetterQueue}`, maxReceiveCount: count }
     : null;
   const before = queue.redrivePolicy;
-  if (policy?.deadLetterTargetArn !== before?.deadLetterTargetArn || policy?.maxReceiveCount !== before?.maxReceiveCount) body.redrivePolicy = policy;
+  if (redrive?.deadLetterTargetArn !== before?.deadLetterTargetArn || redrive?.maxReceiveCount !== before?.maxReceiveCount) body.redrivePolicy = redrive;
+  if (form.policy !== policyText(queue)) {
+    const policy = policyFrom(form.policy);
+    if (policy === undefined) return { problem: "Policy: a JSON object with a Statement, as SQS's; empty for none" };
+    body.policy = policy;
+  }
   return { body };
 }
 

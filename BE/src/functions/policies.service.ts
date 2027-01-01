@@ -2,12 +2,10 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { InjectRepository } from '@nestjs/typeorm';
 import { FindOptionsWhere, IsNull, Repository } from 'typeorm';
 import { AuditService } from '../audit/audit.service';
+import { MAX_POLICY_BYTES } from '../common/access-policy';
 import { FunctionPolicyStatement } from './entities/function-policy-statement.entity';
 import { lockedFunction } from './locked-function';
 import { hasQualifier, parseQualifier, qualifierDetail, qualifierText, storedQualifier } from './qualifier';
-
-/** The most a policy holds, as Lambda's: 20 KB of JSON, its statements together. */
-export const POLICY_MAX_BYTES = 20_480;
 
 /** A policy as GetPolicy gives it back: Lambda's document, its statements in the order they came. */
 export const policyDocument = (statements: ReadonlyArray<Record<string, unknown>>): string =>
@@ -55,8 +53,8 @@ export class FunctionPoliciesService {
         throw new ConflictException(`The statement id (${statementId}) provided already exists. Please provide a new statement id, or remove the existing statement.`);
       }
       const size = Buffer.byteLength(policyDocument([...held.map((row) => row.statement), statement]));
-      if (size > POLICY_MAX_BYTES) {
-        throw new BadRequestException({ statusCode: 400, error: 'PolicyLengthExceededException', message: `The final policy size (${size}) is bigger than the limit (${POLICY_MAX_BYTES}).` });
+      if (size > MAX_POLICY_BYTES) {
+        throw new BadRequestException({ statusCode: 400, error: 'PolicyLengthExceededException', message: `The final policy size (${size}) is bigger than the limit (${MAX_POLICY_BYTES}).` });
       }
       const stored = parseQualifier(qualifier);
       await manager.save(FunctionPolicyStatement, {

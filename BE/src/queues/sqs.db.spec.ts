@@ -13,6 +13,7 @@
  */
 import 'dotenv/config';
 import {
+  AddPermissionCommand,
   ChangeMessageVisibilityCommand,
   CreateQueueCommand,
   DeleteMessageBatchCommand,
@@ -24,6 +25,7 @@ import {
   ListQueuesCommand,
   PurgeQueueCommand,
   ReceiveMessageCommand,
+  RemovePermissionCommand,
   SQSClient,
   SQSServiceException,
   SendMessageBatchCommand,
@@ -517,6 +519,26 @@ run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
       ]);
       expect(entries[0]).toMatchObject({ actorLabel: `access key ${key.id}`, ip: '127.0.0.1', details: { attributes: {} } });
       expect(entries[1].details).toEqual({ attributes: { visibilityTimeout: 90 } });
+    });
+
+    it("keeps a queue's policy as sent, CreateQueue's and SetQueueAttributes', and its permissions, two added at once both kept", async () => {
+      const Policy = '{ "Version": "2012-10-17", "Statement": { "Effect": "Allow", "Principal": "*", "Action": "sqs:SendMessage", "Resource": "*" } }';
+      const { QueueUrl } = await sqs.send(new CreateQueueCommand({ QueueName: 'shared', Attributes: { Policy } }));
+      const policy = async () => (await sqs.send(new GetQueueAttributesCommand({ QueueUrl, AttributeNames: ['Policy'] }))).Attributes?.Policy;
+      expect(await policy()).toBe(Policy);
+      expect((await api.get(ACCOUNT, 'shared')).policy).toEqual(JSON.parse(Policy));
+
+      const add = (Label: string) => sqs.send(new AddPermissionCommand({ QueueUrl, Label, AWSAccountIds: [OTHER], Actions: ['ReceiveMessage'] }));
+      await Promise.all(['a', 'b', 'c', 'd'].map(add));
+      const sids = async () => (JSON.parse((await policy()) ?? '{}') as { Statement: Array<{ Sid?: string }> }).Statement.map((statement) => statement.Sid).sort();
+      expect(await sids()).toEqual(['a', 'b', 'c', 'd', undefined]);
+      expect((await failure(add('a'))).message).toBe('Value a for parameter Label is invalid. Reason: Already exists.');
+      await sqs.send(new RemovePermissionCommand({ QueueUrl, Label: 'b' }));
+      expect(await sids()).toEqual(['a', 'c', 'd', undefined]);
+
+      await sqs.send(new SetQueueAttributesCommand({ QueueUrl, Attributes: { Policy: '' } }));
+      expect([await policy(), (await api.get(ACCOUNT, 'shared')).policy]).toEqual([undefined, null]);
+      await sqs.send(new DeleteQueueCommand({ QueueUrl }));
     });
 
     it("keeps a queue's tags, CreateQueue's and TagQueue's, removed by UntagQueue, read by ListQueueTags, each change under the key in the audit log; gone with the queue", async () => {

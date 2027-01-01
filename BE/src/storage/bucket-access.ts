@@ -1,9 +1,7 @@
+import { MAX_POLICY_BYTES, PolicyProblem, policyProblem } from '../common/access-policy';
 import { S3Error, malformedXml } from './s3-error';
 import { S3_NAMESPACE, XML_DECLARATION } from './xml';
 import { readS3Document } from './xml-reader';
-
-/** S3's largest bucket policy, in bytes. */
-export const MAX_POLICY_BYTES = 20 * 1024;
 
 /**
  * A bucket's public access block, as S3 keeps one: four switches, each false
@@ -24,7 +22,12 @@ const SWITCHES: Array<[string, keyof PublicAccessBlock]> = [
   ['RestrictPublicBuckets', 'restrictPublicBuckets'],
 ];
 
-const malformedPolicy = (message: string) => new S3Error(400, 'MalformedPolicy', message);
+/** What S3 says of a policy whose form is wrong. */
+const MALFORMED: Record<PolicyProblem, string> = {
+  size: `Policies must be no larger than ${MAX_POLICY_BYTES} bytes`,
+  json: "Policies must be valid JSON and the first byte must be '{'",
+  statement: 'Missing required field Statement',
+};
 
 /** S3's answer to GetBucketPolicy for a bucket without one. */
 export const noSuchBucketPolicy = () => new S3Error(404, 'NoSuchBucketPolicy', 'The bucket policy does not exist');
@@ -38,17 +41,8 @@ export const noSuchPublicAccessBlock = () => new S3Error(404, 'NoSuchPublicAcces
  * back as it was written.
  */
 export function policyFrom(text: string): string {
-  if (Buffer.byteLength(text) > MAX_POLICY_BYTES) throw malformedPolicy(`Policies must be no larger than ${MAX_POLICY_BYTES} bytes`);
-  let policy: unknown;
-  try {
-    policy = JSON.parse(text);
-  } catch {
-    policy = undefined;
-  }
-  if (!text.trimStart().startsWith('{') || typeof policy !== 'object' || policy === null) {
-    throw malformedPolicy("Policies must be valid JSON and the first byte must be '{'");
-  }
-  if (!('Statement' in policy)) throw malformedPolicy('Missing required field Statement');
+  const problem = policyProblem(text);
+  if (problem) throw new S3Error(400, 'MalformedPolicy', MALFORMED[problem]);
   return text;
 }
 

@@ -72,6 +72,7 @@ describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)
         maximumMessageSize: 1_048_576,
         receiveMessageWaitTimeSeconds: 0,
         redrivePolicy: { deadLetterTargetArn: `arn:aws:sqs:tn-tunis-1:${ACCOUNT}:orders-dlq`, maxReceiveCount: 5 },
+        policy: null,
         messages: { available: 3, inFlight: 1, delayed: 0 },
         sizeBytes: 2048,
         createdAt: ORDERS.createdAt,
@@ -109,9 +110,11 @@ describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)
   });
 
   it("changes what is given, a redrive policy of null removed, as SetQueueAttributes; a queue gone meanwhile, 404", async () => {
-    await service.update(user, 'orders', { delaySeconds: 10, redrivePolicy: null });
+    await service.update(user, 'orders', { delaySeconds: 10, redrivePolicy: null, policy: { Statement: [] } });
 
-    expect(operations.run).toHaveBeenCalledWith('SetQueueAttributes', { QueueUrl: URL_, Attributes: { DelaySeconds: '10', RedrivePolicy: '' } }, expect.anything());
+    expect(operations.run).toHaveBeenCalledWith('SetQueueAttributes', { QueueUrl: URL_, Attributes: { DelaySeconds: '10', RedrivePolicy: '', Policy: '{"Statement":[]}' } }, expect.anything());
+    await service.update(user, 'orders', { policy: null });
+    expect(operations.run).toHaveBeenLastCalledWith('SetQueueAttributes', { QueueUrl: URL_, Attributes: { Policy: '' } }, expect.anything());
     operations.run.mockRejectedValueOnce(queueDoesNotExist());
     expect(await status(service.update(user, 'orders', {}))).toEqual([404, 'The account has no queue named "orders"']);
     expect(await status(service.remove(user, 'invoices'))).toEqual([404, 'The account has no queue named "invoices"']);

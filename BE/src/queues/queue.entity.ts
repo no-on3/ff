@@ -84,6 +84,10 @@ export class Queue {
   @Column({ type: 'jsonb', nullable: true })
   redrivePolicy: RedrivePolicy | null;
 
+  /** SQS's Policy, as it was sent: kept and given back for the move to AWS, without effect; null: none. */
+  @Column({ type: 'text', nullable: true })
+  policy: string | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;
 

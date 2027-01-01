@@ -11,6 +11,7 @@ import {
   durationText,
   endpointOf,
   nameOfQueueArn,
+  policyText,
   queueAttributesBody,
   queueForm,
   queueHours,
@@ -144,6 +145,8 @@ const QueueAlarms: React.FC<{ queueName: string; mayChange: boolean }> = ({ queu
 /** An attribute as the page says it: seconds as a duration, bytes as a size. */
 const valueText = (unit: string, value: number) => (unit === 'bytes' ? bytesText(value) : durationText(value));
 
+const POLICY_KEPT = "SQS's access policy, in JSON: FF keeps it for the move to AWS and applies none, as an access key says what it reaches.";
+
 /** Its attributes: as they are, or the form that changes them. */
 const Attributes: React.FC<{ queue: Queue; others: Queue[]; mayChange: boolean; onSaved(queue: Queue): void }> = ({ queue, others, mayChange, onSaved }) => {
   const [form, setForm] = useState<QueueForm | null>(null);
@@ -215,6 +218,21 @@ const Attributes: React.FC<{ queue: Queue; others: Queue[]; mayChange: boolean; 
               <span className="text-xs text-gray-500">times, 1 to 1,000: a message received more often goes to the dead-letter queue</span>
             </label>
           )}
+          <label className="grid gap-1 text-[13px] text-gray-700 sm:grid-cols-[10rem_1fr]">
+            <span>Policy</span>
+            <span className="grid gap-1">
+              <textarea
+                className="input min-h-24 w-full font-mono"
+                spellCheck={false}
+                value={form.policy}
+                aria-describedby="policy-help"
+                onChange={(e) => setForm({ ...form, policy: e.target.value })}
+              />
+              <span id="policy-help" className="text-xs text-gray-500">
+                {POLICY_KEPT} Empty for none.
+              </span>
+            </span>
+          </label>
           {problem && (
             <p role="alert" className="text-[13px] text-red-700">
               {problem}
@@ -245,6 +263,19 @@ const Attributes: React.FC<{ queue: Queue; others: Queue[]; mayChange: boolean; 
                     others.some((other) => other.arn === queue.redrivePolicy?.deadLetterTargetArn) ? '' : ': gone since, so none moves, and its messages keep coming back'
                   }`
                 : 'None: a message comes back as often as it is received'}
+            </dd>
+          </div>
+          <div className="grid gap-1 sm:grid-cols-[10rem_1fr]">
+            <dt className="text-[13px] text-gray-600">Policy</dt>
+            <dd className="m-0 text-[13px] text-ink">
+              {queue.policy ? (
+                <>
+                  <pre className="m-0 max-h-64 overflow-auto font-mono text-xs">{policyText(queue)}</pre>
+                  <p className="mt-1 text-xs text-gray-500">{POLICY_KEPT}</p>
+                </>
+              ) : (
+                'None'
+              )}
             </dd>
           </div>
         </dl>
