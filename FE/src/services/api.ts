@@ -1778,6 +1778,8 @@ export interface ReceivedMessage {
   receiptHandle: string;
   body: string;
   attributes: Record<string, MessageAttribute>;
+  /** The group it was sent with, if any. */
+  messageGroupId?: string;
   /** How many times it was received, this time included. */
   receiveCount: number;
   /** Who sent it: an access key, an API key or a user, or a function's ARN for its destination records. */
@@ -1786,7 +1788,7 @@ export interface ReceivedMessage {
 }
 
 /** A received message's fields, as the API's ReceivedMessageView names them: contract.test.ts checks them. */
-export const RECEIVED_MESSAGE_FIELDS = ['messageId', 'receiptHandle', 'body', 'attributes', 'receiveCount', 'senderId', 'sentAt'] as const satisfies ReadonlyArray<keyof ReceivedMessage>;
+export const RECEIVED_MESSAGE_FIELDS = ['messageId', 'receiptHandle', 'body', 'attributes', 'messageGroupId', 'receiveCount', 'senderId', 'sentAt'] as const satisfies ReadonlyArray<keyof ReceivedMessage>;
 
 /** The account's queues: every member reads them; owners and developers make, change and delete them, and send and receive to debug them. */
 export const queuesApi = {
@@ -1796,7 +1798,7 @@ export const queuesApi = {
   update: (name: string, attributes: QueueAttributes) => api.patch<Queue>(`/queues/${name}`, attributes),
   remove: (name: string) => api.delete(`/queues/${name}`),
   purge: (name: string) => api.post(`/queues/${name}/purge`),
-  send: (name: string, message: { body: string; delaySeconds?: number; attributes?: Record<string, MessageAttribute> }) =>
+  send: (name: string, message: { body: string; messageGroupId?: string; delaySeconds?: number; attributes?: Record<string, MessageAttribute> }) =>
     api.post<{ messageId: string; md5OfBody: string }>(`/queues/${name}/messages`, message),
   /** Each message received is hidden for its visibility timeout and its receive counted, as any receive's. */
   receive: (name: string, options: { maxMessages?: number; visibilityTimeout?: number; waitTimeSeconds?: number } = {}) =>

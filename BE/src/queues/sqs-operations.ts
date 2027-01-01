@@ -6,14 +6,14 @@ import { TRACE_ATTRIBUTE, traceRoot, traceSystemAttributes } from '../functions/
 import { PlanView } from '../plans/plan-limits';
 import { KeyNames, reachesQueue } from '../storage/key-reach';
 import { ChangedBy, ResourceTagsService, taggedQueue } from '../tags/resource-tags.service';
-import { CustomerQueues, MessageMeta, Outgoing, Received } from './customer-queues';
+import { CustomerQueues, MessageMeta, Outgoing, Received, systemAttributesOf } from './customer-queues';
 import { QueueEvents } from './queue-events';
 import { QueueRequestCounts } from './queue-request-counts.service';
 import { QueueStore } from './queue-store';
 import { billedRequests } from './queue-tally';
 import { Queue } from './queue.entity';
 import { attributesOf, checkQueueName, queueArn, settingsOf } from './sqs-attributes';
-import { SqsError, accessDenied, invalidParameter, missingParameter, overLimit, queueDoesNotExist, receiptHandleIsInvalid, unsupportedOperation } from './sqs-error';
+import { SqsError, accessDenied, invalidParameter, invalidValue, missingParameter, overLimit, queueDoesNotExist, receiptHandleIsInvalid, unsupportedOperation } from './sqs-error';
 import {
   MessageAttribute,
   Receipt,
@@ -21,6 +21,7 @@ import {
   checkBody,
   checkMessageAttributes,
   checkSystemAttributes,
+  checkToken,
   md5Hex,
   messageSize,
   parseReceiptHandle,
@@ -94,9 +95,6 @@ const text = (input: Input, name: string): string | undefined => {
   return typeof value === 'string' ? value : undefined;
 };
 
-/** A value as an error names it: a string as it is, anything else as JSON. */
-const shown = (value: unknown): string => (typeof value === 'string' ? value : JSON.stringify(value));
-
 /** Who the audit log names for the caller's changes, when FF's API's request doesn't. */
 const changedBy = (caller: Caller): ChangedBy => ({ ...(caller.actor ? { actor: caller.actor } : {}), ...(caller.ip ? { ip: caller.ip } : {}) });
 
@@ -122,7 +120,7 @@ function integer(input: Input, name: string, min: number, max: number, otherwise
   const value = input[name];
   if (value === undefined || value === null) return otherwise;
   if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
-    throw invalidParameter(`Value ${shown(value)} for parameter ${name} is invalid. Reason: Must be between ${min} and ${max}.`);
+    throw invalidValue(value, name, `Must be between ${min} and ${max}.`);
   }
   return value;
 }
@@ -350,15 +348,18 @@ export class SqsOperations {
     if (sizeBytes > queue.maximumMessageSize) {
       throw invalidParameter(`One or more parameters are invalid. Reason: Message must be shorter than ${queue.maximumMessageSize} bytes.`);
     }
-    if (entry.MessageDeduplicationId !== undefined || entry.MessageGroupId !== undefined) {
-      throw invalidParameter("The request includes parameters that are not valid for this queue type: FF's queues are standard queues.");
+    const messageGroupId = checkToken(entry.MessageGroupId, 'MessageGroupId');
+    const deduplicationId = checkToken(entry.MessageDeduplicationId, 'MessageDeduplicationId');
+    if (deduplicationId !== undefined) {
+      throw invalidValue(deduplicationId, 'MessageDeduplicationId', 'The request include parameter that is not valid for this queue type.');
     }
     const meta: MessageMeta = {
       senderId: caller.keyId,
       ...(Object.keys(messageAttributes).length ? { messageAttributes } : {}),
       ...(Object.keys(systemAttributes).length ? { systemAttributes } : {}),
     };
-    return { messageId: randomUUID(), body, meta, sizeBytes, delaySeconds: integer(entry, 'DelaySeconds', 0, 900, queue.delaySeconds) };
+    const delaySeconds = integer(entry, 'DelaySeconds', 0, 900, queue.delaySeconds);
+    return { messageId: randomUUID(), body, ...(messageGroupId === undefined ? {} : { messageGroupId }), meta, sizeBytes, delaySeconds };
   }
 
   /** What the account's messages may hold together, the plan's; past it, sending is refused until some go. */
@@ -452,7 +453,7 @@ export class SqsOperations {
   private receipt(handle: unknown): Receipt {
     if (handle === undefined) throw missingParameter('ReceiptHandle');
     const receipt = parseReceiptHandle(handle);
-    if (!receipt) throw receiptHandleIsInvalid(shown(handle));
+    if (!receipt) throw receiptHandleIsInvalid(handle);
     return receipt;
   }
 
@@ -490,14 +491,7 @@ export class SqsOperations {
 
   /** A message as ReceiveMessage answers it: the attributes asked for, and the MD5 sums of what is answered. */
   private message(message: Received, systemNames: unknown[], attributeNames: unknown): Output {
-    const system: Record<string, string> = {
-      SenderId: message.meta.senderId ?? '',
-      SentTimestamp: String(message.sentAt.getTime()),
-      ApproximateReceiveCount: String(message.receiveCount),
-      ApproximateFirstReceiveTimestamp: String(message.firstReceivedAt.getTime()),
-      ...(message.meta.systemAttributes?.AWSTraceHeader?.StringValue ? { AWSTraceHeader: message.meta.systemAttributes.AWSTraceHeader.StringValue } : {}),
-    };
-    const attributes = Object.fromEntries(Object.entries(system).filter(([name]) => asked(systemNames, name)));
+    const attributes = Object.fromEntries(Object.entries(systemAttributesOf(message)).filter(([name]) => asked(systemNames, name)));
     const messageAttributes: Record<string, MessageAttribute> = Object.fromEntries(
       Object.entries(message.meta.messageAttributes ?? {}).filter(([name]) => asked(attributeNames, name)),
     );

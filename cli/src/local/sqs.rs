@@ -36,7 +36,7 @@ const SERVICE: &str = "sqs";
 /// The most a request's body holds: a batch of messages of 1 MiB together, in JSON, binary attributes in base64.
 pub const MAX_BODY_BYTES: usize = 3 * 1024 * 1024;
 /// SQS's most attributes on one message, entries in a batch, and bytes a batch's messages hold together.
-const MAX_MESSAGE_ATTRIBUTES: usize = 10;
+const MAX_MESSAGE_ATTRIBUTES: usize = 100;
 const MAX_BATCH: usize = 10;
 const MAX_BATCH_BYTES: usize = 1_048_576;
 /// How long a long poll waits for a send before it looks again: delays end and visibility timeouts expire unsent.
@@ -266,7 +266,7 @@ fn is_finite_number(text: &str) -> bool {
     }
 }
 
-/// A message's attributes, as SQS takes them: ten at most, each name SQS's, its type String, Number or Binary with a
+/// A message's attributes, as SQS takes them: a hundred at most, each name SQS's, its type String, Number or Binary with a
 /// custom part if any, and its value. Lists of values, which SQS reserves, are refused.
 fn check_attributes(attributes: Option<&Value>, field: &str) -> Result<Attributes, SqsError> {
     let attributes = match attributes {
@@ -334,6 +334,29 @@ fn check_attributes(attributes: Option<&Value>, field: &str) -> Result<Attribute
         checked.insert(name.clone(), attribute);
     }
     Ok(checked)
+}
+
+/// The refusal of a parameter's value, in SQS's words.
+fn invalid_value(value: impl std::fmt::Display, parameter: &str, reason: &str) -> SqsError {
+    invalid_parameter(format!("Value {value} for parameter {parameter} is invalid. Reason: {reason}"))
+}
+
+/// A message's group or deduplication ID, as SQS takes them: 1 to 128 letters, digits and punctuation.
+fn check_token(input: &Value, parameter: &str) -> Result<Option<String>, SqsError> {
+    let value = match input.get(parameter) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => other.to_string(),
+    };
+    if !input[parameter].is_string()
+        || !(1..=128).contains(&value.len())
+        || !value.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        let reason =
+            format!("{parameter} can only include alphanumeric and punctuation characters. 1 to 128 in length.");
+        return Err(invalid_value(value, parameter, &reason));
+    }
+    Ok(Some(value))
 }
 
 /// The system attributes a message may carry, as SQS takes them: AWSTraceHeader alone, a string.
@@ -483,6 +506,8 @@ pub(super) struct Message {
     pub(super) row: u64,
     pub(super) message_id: String,
     pub(super) body: String,
+    /// The group it was sent with, if any: given back, and no more on a standard queue.
+    pub(super) group: Option<String>,
     pub(super) attributes: Attributes,
     pub(super) trace_header: Option<String>,
     pub(super) sender_id: String,
@@ -501,12 +526,20 @@ impl Message {
 
 /// A message to keep, checked.
 pub struct Outgoing {
-    pub body: String,
-    pub attributes: Attributes,
-    pub trace_header: Option<String>,
-    pub sender_id: String,
+    body: String,
+    group: Option<String>,
+    attributes: Attributes,
+    trace_header: Option<String>,
+    sender_id: String,
     /// Its delay; none, the queue's.
-    pub delay_seconds: Option<i64>,
+    delay_seconds: Option<i64>,
+}
+
+impl Outgoing {
+    /// A message FF itself sends, as `sender_id`: after the queue's own delay.
+    pub fn sent_by_ff(body: String, attributes: Attributes, sender_id: String) -> Self {
+        Outgoing { body, group: None, attributes, trace_header: None, sender_id, delay_seconds: None }
+    }
 }
 
 #[derive(Debug)]
@@ -549,6 +582,7 @@ impl State {
                 row,
                 message_id,
                 body: message.body,
+                group: message.group,
                 attributes: message.attributes,
                 trace_header: message.trace_header,
                 sender_id: message.sender_id,
@@ -635,10 +669,7 @@ fn integer(input: &Value, name: &str, min: i64, max: i64, default: i64) -> Resul
     let whole = value.as_i64().or_else(|| value.as_f64().filter(|number| number.fract() == 0.0).map(|n| n as i64));
     match whole {
         Some(number) if (min..=max).contains(&number) => Ok(number),
-        _ => Err(invalid_parameter(format!(
-            "Value {} for parameter {name} is invalid. Reason: Must be between {min} and {max}.",
-            shown(value)
-        ))),
+        _ => Err(invalid_value(shown(value), name, &format!("Must be between {min} and {max}."))),
     }
 }
 
@@ -964,14 +995,15 @@ impl Queues {
                 settings.maximum_message_size
             )));
         }
-        if entry.get("MessageDeduplicationId").is_some() || entry.get("MessageGroupId").is_some() {
-            return Err(invalid_parameter(
-                "The request includes parameters that are not valid for this queue type: FF's queues are standard queues.",
-            ));
+        let group = check_token(entry, "MessageGroupId")?;
+        if let Some(id) = check_token(entry, "MessageDeduplicationId")? {
+            let reason = "The request include parameter that is not valid for this queue type.";
+            return Err(invalid_value(id, "MessageDeduplicationId", reason));
         }
         let delay = integer(entry, "DelaySeconds", 0, 900, settings.delay_seconds)?;
         Ok(Outgoing {
             body,
+            group,
             attributes,
             trace_header: system.get("AWSTraceHeader").and_then(|header| header.string.clone()),
             sender_id: caller.key_id.to_owned(),
@@ -1196,6 +1228,9 @@ fn answered_message(message: &Message, system_names: &[Value], attribute_names: 
     if let Some(trace) = &message.trace_header {
         system.push(("AWSTraceHeader", trace.clone()));
     }
+    if let Some(group) = &message.group {
+        system.push(("MessageGroupId", group.clone()));
+    }
     let attributes: Map<String, Value> = system
         .into_iter()
         .filter(|(name, _)| asked(system_names, name))
@@ -1308,6 +1343,9 @@ pub mod tests {
                 if let Some(first) = message.first_received_at {
                     held["firstReceivedAt"] = iso(first).into();
                 }
+                if let Some(group) = &message.group {
+                    held["messageGroupId"] = group.as_str().into();
+                }
                 held
             };
             state.queues[name].messages.iter().map(as_table).collect()
@@ -1325,8 +1363,8 @@ pub mod tests {
         }
     }
 
-    /// A message as a table of the backend's writes one held: its row's `id`, `messageId`, `body`, `meta` (its sender,
-    /// its attributes, its trace header), when it was sent, received first and is visible, by default when it was
+    /// A message as a table of the backend's writes one held: its row's `id`, `messageId`, `body`, its group if any,
+    /// `meta` (its sender, its attributes, its trace header), when it was sent, received first and is visible, by default when it was
     /// sent, and its receives; kept for `retention` seconds.
     pub(in crate::local) fn held_message(held: &Value, retention: i64) -> Message {
         let sent_at = millis(held["sentAt"].as_str().unwrap());
@@ -1335,6 +1373,7 @@ pub mod tests {
             row: held["id"].as_str().unwrap().parse().unwrap(),
             message_id: held["messageId"].as_str().unwrap().to_owned(),
             body: held["body"].as_str().unwrap().to_owned(),
+            group: held.get("messageGroupId").and_then(Value::as_str).map(str::to_owned),
             attributes: check_attributes(meta.get("messageAttributes"), "messageAttributes").unwrap(),
             trace_header: meta
                 .pointer("/systemAttributes/AWSTraceHeader/StringValue")
@@ -1406,12 +1445,16 @@ pub mod tests {
                             - millis(message["sentAt"].as_str().unwrap()))
                             / 1000;
                         let attributes = check_attributes(message["meta"].get("messageAttributes"), "kept").unwrap();
-                        json!({
+                        let mut kept = json!({
                             "body": message["body"],
                             "meta": message["meta"],
                             "sizeBytes": message_size(message["body"].as_str().unwrap(), &attributes),
                             "delaySeconds": delay,
-                        })
+                        });
+                        if let Some(group) = message.get("messageGroupId") {
+                            kept["messageGroupId"] = group.clone();
+                        }
+                        kept
                     })
                     .collect();
                 assert_eq!(Value::from(kept_as_table), wanted_kept, "{title}: kept");
@@ -1421,7 +1464,7 @@ pub mod tests {
                 cases += 1;
             }
         }
-        assert_eq!(cases, 42, "every case of the table");
+        assert_eq!(cases, 50, "every case of the table");
     }
 
     /// A queue holding `orders` and its dead-letter queue, `dead`, after two receives.
@@ -1555,13 +1598,8 @@ pub mod tests {
         assert_eq!(refused("CreateQueue").kind, "UnsupportedOperation");
         assert!(refused("CreateQueue").message.starts_with("ff local's queues are the template's: CreateQueue"));
         let attributes = Attributes::from([("RequestID".to_owned(), Attribute::string("String", "a-request"))]);
-        let dead_letter = |body: &str| Outgoing {
-            body: body.into(),
-            attributes: attributes.clone(),
-            trace_header: None,
-            sender_id: "arn:aws:lambda:tn-tunis-1:000000000000:function:Orders".into(),
-            delay_seconds: None,
-        };
+        let function = "arn:aws:lambda:tn-tunis-1:000000000000:function:Orders";
+        let dead_letter = |body: &str| Outgoing::sent_by_ff(body.into(), attributes.clone(), function.into());
         let arn = format!("arn:aws:sqs:{REGION}:{ACCOUNT}:dead");
         assert_eq!(queues.send_as_ff(&arn, dead_letter("{}")), Ok(()));
         assert_eq!(
@@ -1613,9 +1651,17 @@ pub mod tests {
         for refused in [json!(""), json!(42), json!("bell \u{7}"), json!("\u{FFFE}")] {
             assert!(check_body(Some(&refused)).is_err(), "{refused}");
         }
-        let eleven: Map<String, Value> =
-            (0..11).map(|n| (format!("a{n}"), json!({ "DataType": "String", "StringValue": "x" }))).collect();
-        assert!(check_attributes(Some(&Value::Object(eleven)), "MessageAttributes").is_err());
+        let many = |count: usize| -> Value {
+            (0..count)
+                .map(|n| (format!("a{n}"), json!({ "DataType": "String", "StringValue": "x" })))
+                .collect::<Map<_, _>>()
+                .into()
+        };
+        assert_eq!(check_attributes(Some(&many(100)), "MessageAttributes").unwrap().len(), 100);
+        assert_eq!(
+            check_attributes(Some(&many(101)), "MessageAttributes").unwrap_err().message,
+            "Number of message attributes [101] exceeds the allowed maximum [100]."
+        );
         for name in ["AWS.x", "amazon.x", ".x", "x.", "a..b", "a b"] {
             let attributes = json!({ name: { "DataType": "String", "StringValue": "x" } });
             assert!(check_attributes(Some(&attributes), "MessageAttributes").is_err(), "{name}");

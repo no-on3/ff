@@ -75,6 +75,9 @@ struct Received {
     body: String,
     #[serde(default)]
     attributes: BTreeMap<String, MessageAttribute>,
+    /// The group it was sent with, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message_group_id: Option<String>,
     receive_count: u64,
     sender_id: String,
     sent_at: String,
@@ -435,6 +438,7 @@ pub fn send(
     body: &str,
     delay: Option<&str>,
     attributes: &[String],
+    group: Option<&str>,
     context: &Context,
 ) -> Result<(), Error> {
     let name = checked_name(name)?;
@@ -449,6 +453,9 @@ pub fn send(
     }
     if !attributes.is_empty() {
         request["attributes"] = Value::Object(attributes);
+    }
+    if let Some(group) = group {
+        request["messageGroupId"] = json!(group);
     }
     let sent: Value = client.json(&Call::post(format!("/queues/{name}/messages"), request))?;
     context.out.result(&sent, || format!("sent {} to {name}", sent["messageId"].as_str().unwrap_or_default()))
@@ -479,6 +486,7 @@ fn received_text(name: &str, messages: &[Received]) -> String {
                 time(&message.sent_at),
                 message.sender_id
             )];
+            lines.extend(message.message_group_id.iter().map(|group| format!("group {group}")));
             lines.extend(
                 message
                     .attributes
@@ -635,6 +643,7 @@ mod tests {
             receipt_handle: "h".into(),
             body: "b".into(),
             attributes: BTreeMap::new(),
+            message_group_id: Some("g".into()),
             receive_count: 1,
             sender_id: "s".into(),
             sent_at: "t".into(),
@@ -654,7 +663,7 @@ mod tests {
         assert_eq!(sorted_keys(&body), sorted(api_fields("QueueAttributesDto")));
         assert_eq!(api_fields("CreateQueueDto"), ["name"]);
         assert_eq!(
-            sorted(vec!["body".into(), "attributes".into(), "delaySeconds".into()]),
+            sorted(vec!["body".into(), "attributes".into(), "messageGroupId".into(), "delaySeconds".into()]),
             sorted(api_fields("SendMessageDto"))
         );
         assert_eq!(
@@ -738,6 +747,7 @@ mod tests {
             "receiptHandle": "MTo6MTo3ZTRk",
             "body": "{\"order\": 42}",
             "attributes": { "item": { "dataType": "String", "stringValue": "harissa" }, "picture": { "dataType": "Binary", "binaryValue": "AAEC" } },
+            "messageGroupId": "customer-42",
             "receiveCount": 1,
             "senderId": "AKFF7Q2MLKX4RTZB3W5N",
             "sentAt": "2026-10-24T08:00:00.000Z"
@@ -746,7 +756,7 @@ mod tests {
         assert_eq!(
             received_text("orders", &received),
             "message 7e4d1c2a-0000-4000-8000-000000000001, received 1 time, sent 2026-10-24 08:00:00 UTC by AKFF7Q2MLKX4RTZB3W5N\n\
-             attribute item=harissa (String)\nattribute picture=<4 characters of base64> (Binary)\nhandle MTo6MTo3ZTRk\n{\"order\": 42}"
+             group customer-42\nattribute item=harissa (String)\nattribute picture=<4 characters of base64> (Binary)\nhandle MTo6MTo3ZTRk\n{\"order\": 42}"
         );
         received[0].deleted = Some(true);
         assert!(received_text("orders", &received).contains("\ndeleted\n"));

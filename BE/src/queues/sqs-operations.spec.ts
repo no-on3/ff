@@ -43,6 +43,7 @@ interface Held {
   id: string;
   messageId: string;
   body: string;
+  messageGroupId?: string;
   meta: { senderId?: string; messageAttributes?: Record<string, MessageAttribute> };
   sentAt: string;
   receiveCount: number;
@@ -130,6 +131,7 @@ function heldQueue(holds: Held[], at: string) {
             id: message.id,
             messageId: message.messageId,
             body: message.body,
+            messageGroupId: message.messageGroupId,
             meta: message.meta,
             sentAt: new Date(message.sentAt),
             receiveCount: message.receiveCount,
@@ -387,6 +389,12 @@ describe("SQS's operations on an account's queues", () => {
         ['d', null],
         ['e', null],
       ]);
+    });
+  });
+
+  describe("a message's group", () => {
+    it('is kept and given back on a standard queue, a message at a time or ten, and refused as SQS refuses one', async () => {
+      await answersAsTheTableSays('messageGroup');
     });
   });
 

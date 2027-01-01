@@ -121,11 +121,11 @@ describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)
     operations.run.mockResolvedValueOnce({ MessageId: 'm-1', MD5OfMessageBody: 'md5' });
     const key: Principal = { ...user, userId: undefined, keyId: '0123456789ab' };
 
-    expect(await service.send(key, 'orders', { body: 'hello', delaySeconds: 5, attributes: { item: { dataType: 'String', stringValue: 'harissa' } } })).toEqual({ messageId: 'm-1', md5OfBody: 'md5' });
+    expect(await service.send(key, 'orders', { body: 'hello', delaySeconds: 5, messageGroupId: 'customer-42', attributes: { item: { dataType: 'String', stringValue: 'harissa' } } })).toEqual({ messageId: 'm-1', md5OfBody: 'md5' });
     expect(credit.admit).toHaveBeenCalledWith(ACCOUNT);
     expect(operations.run).toHaveBeenCalledWith(
       'SendMessage',
-      { QueueUrl: URL_, MessageBody: 'hello', MessageAttributes: { item: { DataType: 'String', StringValue: 'harissa', BinaryValue: undefined } }, DelaySeconds: 5 },
+      { QueueUrl: URL_, MessageBody: 'hello', MessageAttributes: { item: { DataType: 'String', StringValue: 'harissa', BinaryValue: undefined } }, MessageGroupId: 'customer-42', DelaySeconds: 5 },
       expect.objectContaining({ keyId: '0123456789ab' }),
     );
     operations.run.mockRejectedValueOnce(overLimit("The account's messages hold 100 MB together"));
@@ -139,7 +139,7 @@ describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)
           MessageId: 'm-1',
           ReceiptHandle: 'handle-1',
           Body: 'hello',
-          Attributes: { SenderId: 'AKFF7Q2MLKX4RTZB3W5N', SentTimestamp: String(Date.parse('2026-10-23T10:00:00Z')), ApproximateReceiveCount: '2' },
+          Attributes: { SenderId: 'AKFF7Q2MLKX4RTZB3W5N', SentTimestamp: String(Date.parse('2026-10-23T10:00:00Z')), ApproximateReceiveCount: '2', MessageGroupId: 'customer-42' },
           MessageAttributes: { item: { DataType: 'String', StringValue: 'harissa' }, picture: { DataType: 'Binary', BinaryValue: 'AAEC' } },
         },
       ],
@@ -151,6 +151,7 @@ describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)
         receiptHandle: 'handle-1',
         body: 'hello',
         attributes: { item: { dataType: 'String', stringValue: 'harissa' }, picture: { dataType: 'Binary', binaryValue: 'AAEC' } },
+        messageGroupId: 'customer-42',
         receiveCount: 2,
         senderId: 'AKFF7Q2MLKX4RTZB3W5N',
         sentAt: new Date('2026-10-23T10:00:00Z'),

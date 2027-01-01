@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { afterCommit } from '../database/after-commit';
+import { TRACE_ATTRIBUTE } from '../functions/trace';
 import { QueueEvents } from './queue-events';
 import { Queue, QueueKind } from './queue.entity';
 import { DEFAULT_SETTINGS, QueueCounts, QueueSettings, differentSetting, parseQueueArn } from './sqs-attributes';
@@ -15,10 +16,11 @@ export interface MessageMeta {
   senderId?: string;
 }
 
-/** A message to send: its ID, its body and what it keeps, its size, and how long it waits before it can be received. */
+/** A message to send: its ID, its body, its group if any and what it keeps, its size, and how long it waits before it can be received. */
 export interface Outgoing {
   messageId: string;
   body: string;
+  messageGroupId?: string;
   meta: MessageMeta;
   sizeBytes: number;
   delaySeconds: number;
@@ -29,6 +31,7 @@ export interface Received {
   id: string;
   messageId: string;
   body: string;
+  messageGroupId?: string;
   meta: MessageMeta;
   sentAt: Date;
   receiveCount: number;
@@ -37,10 +40,24 @@ export interface Received {
   sizeBytes: number;
 }
 
+/** A message's system attributes, as a receive answers them and a function's record has them, by SQS's names. */
+export function systemAttributesOf(message: Received): Record<string, string> {
+  const trace = message.meta.systemAttributes?.[TRACE_ATTRIBUTE]?.StringValue;
+  return {
+    ApproximateReceiveCount: String(message.receiveCount),
+    SentTimestamp: String(message.sentAt.getTime()),
+    SenderId: message.meta.senderId ?? '',
+    ApproximateFirstReceiveTimestamp: String(message.firstReceivedAt.getTime()),
+    ...(message.messageGroupId ? { MessageGroupId: message.messageGroupId } : {}),
+    ...(trace ? { [TRACE_ATTRIBUTE]: trace } : {}),
+  };
+}
+
 interface ReceivedRow {
   id: string;
   message_id: string;
   body: string;
+  message_group_id: string | null;
   attributes: MessageMeta | null;
   sent_at: Date;
   receive_count: number;
@@ -206,12 +223,20 @@ export class CustomerQueues {
     if (messages.length === 0) return;
     const values: unknown[] = [];
     const rows = messages.map((message, n) => {
-      const at = n * 6;
-      values.push(message.messageId, message.body, message.meta, message.sizeBytes, new Date(now.getTime() + message.delaySeconds * 1000), new Date(now.getTime() + queue.messageRetentionSeconds * 1000));
-      return `($${at + 2}::uuid, $${at + 3}, $${at + 4}::jsonb, $${at + 5}::integer, $${at + 6}::timestamptz, $${at + 7}::timestamptz)`;
+      const at = n * 7;
+      values.push(
+        message.messageId,
+        message.body,
+        message.messageGroupId ?? null,
+        message.meta,
+        message.sizeBytes,
+        new Date(now.getTime() + message.delaySeconds * 1000),
+        new Date(now.getTime() + queue.messageRetentionSeconds * 1000),
+      );
+      return `($${at + 2}::uuid, $${at + 3}, $${at + 4}::varchar, $${at + 5}::jsonb, $${at + 6}::integer, $${at + 7}::timestamptz, $${at + 8}::timestamptz)`;
     });
     await manager.query(
-      `INSERT INTO "queue_messages" ("queue_id", "message_id", "body", "attributes", "size_bytes", "visible_at", "expires_at", "sent_at")
+      `INSERT INTO "queue_messages" ("queue_id", "message_id", "body", "message_group_id", "attributes", "size_bytes", "visible_at", "expires_at", "sent_at")
        SELECT $1::uuid, v.*, $${values.length + 2}::timestamptz FROM (VALUES ${rows.join(', ')}) AS v`,
       [queue.id, ...values, now],
     );
@@ -259,8 +284,8 @@ export class CustomerQueues {
                 "visible_at" = $2::timestamptz + make_interval(secs => $4)
            FROM "first" f
           WHERE m."id" = f."id" AND ($5::integer IS NULL OR f."receive_count" < $5)
-         RETURNING m."id", m."message_id", m."body", m."attributes", m."sent_at", m."receive_count", m."first_received_at", m."size_bytes")
-       SELECT f."id", r."message_id", r."body", r."attributes", r."sent_at", r."receive_count", r."first_received_at", r."size_bytes"
+         RETURNING m."id", m."message_id", m."body", m."message_group_id", m."attributes", m."sent_at", m."receive_count", m."first_received_at", m."size_bytes")
+       SELECT f."id", r."message_id", r."body", r."message_group_id", r."attributes", r."sent_at", r."receive_count", r."first_received_at", r."size_bytes"
          FROM "first" f LEFT JOIN "received" r ON r."id" = f."id"
         ORDER BY f."visible_at", f."id"`,
       [queue.id, now, max, visibility, allowed],
@@ -272,6 +297,7 @@ export class CustomerQueues {
         id: row.id,
         messageId: row.message_id,
         body: row.body,
+        ...(row.message_group_id === null ? {} : { messageGroupId: row.message_group_id }),
         meta: row.attributes ?? {},
         sentAt: row.sent_at,
         receiveCount: row.receive_count,

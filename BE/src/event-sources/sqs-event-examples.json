@@ -1,5 +1,5 @@
 {
-  "about": "SQS's event as AWS Lambda gives it to a function that reads a queue, as FF builds it: the table the backend's L1 (sqs-event.spec.ts) and ff local's event source mappings read for their tests, so that both give the same event and read a call's answer alike. `records` holds messages as a queue keeps them, by sqs-examples.json's names: its row's `id`, which its receipt handle names, its `messageId`, `body`, `meta` (`senderId`, `messageAttributes`, `systemAttributes`), `sentAt`, its `receiveCount` with this receive, and `firstReceivedAt`; each with its `record` in the event of the queue `queueArn`, in `region`. `order` is Lambda's keys of a record, in its order, `md5OfMessageAttributes` only for a message with attributes. `batchResponses` holds a call's answers to a batch of the messages `batch` names, as Lambda reads a partial batch response (ReportBatchItemFailures): those that name no failure, `none`; those that name some, `named`, with the messages named, `failed`; and those Lambda can't read as one, `all`, which take the whole batch as failed. An answer of nothing, which JSON can't write, is the backend's spec's own.",
+  "about": "SQS's event as AWS Lambda gives it to a function that reads a queue, as FF builds it: the table the backend's L1 (sqs-event.spec.ts) and ff local's event source mappings read for their tests, so that both give the same event and read a call's answer alike. `records` holds messages as a queue keeps them, by sqs-examples.json's names: its row's `id`, which its receipt handle names, its `messageId`, `body`, `messageGroupId` when it has one, `meta` (`senderId`, `messageAttributes`, `systemAttributes`), `sentAt`, its `receiveCount` with this receive, and `firstReceivedAt`; each with its `record` in the event of the queue `queueArn`, in `region`. `order` is Lambda's keys of a record, in its order, `md5OfMessageAttributes` only for a message with attributes. `batchResponses` holds a call's answers to a batch of the messages `batch` names, as Lambda reads a partial batch response (ReportBatchItemFailures): those that name no failure, `none`; those that name some, `named`, with the messages named, `failed`; and those Lambda can't read as one, `all`, which take the whole batch as failed. An answer of nothing, which JSON can't write, is the backend's spec's own.",
   "queueArn": "arn:aws:sqs:tn-tunis-1:000000000001:orders",
   "region": "tn-tunis-1",
   "order": ["messageId", "receiptHandle", "body", "attributes", "messageAttributes", "md5OfBody", "md5OfMessageAttributes", "eventSource", "eventSourceARN", "awsRegion"],
@@ -12,6 +12,21 @@
         "receiptHandle": "NDI6Mjo3ZTRkMWMyYS0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDE",
         "body": "{\"order\": 42}",
         "attributes": {"ApproximateReceiveCount": "2", "SentTimestamp": "1792828800000", "SenderId": "AKFF7Q2MLKX4RTZB3W5N", "ApproximateFirstReceiveTimestamp": "1792828801500"},
+        "messageAttributes": {},
+        "md5OfBody": "b71e9489176c82c46586e26a98a9f10f",
+        "eventSource": "aws:sqs",
+        "eventSourceARN": "arn:aws:sqs:tn-tunis-1:000000000001:orders",
+        "awsRegion": "tn-tunis-1"
+      }
+    },
+    "withGroup": {
+      "title": "the group a standard queue's message was sent with, among the system attributes",
+      "message": {"id": "42", "messageId": "7e4d1c2a-0000-4000-8000-000000000001", "body": "{\"order\": 42}", "messageGroupId": "customer-42", "meta": {"senderId": "AKFF7Q2MLKX4RTZB3W5N"}, "sentAt": "2026-10-24T08:00:00.000Z", "receiveCount": 2, "firstReceivedAt": "2026-10-24T08:00:01.500Z"},
+      "record": {
+        "messageId": "7e4d1c2a-0000-4000-8000-000000000001",
+        "receiptHandle": "NDI6Mjo3ZTRkMWMyYS0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDE",
+        "body": "{\"order\": 42}",
+        "attributes": {"ApproximateReceiveCount": "2", "SentTimestamp": "1792828800000", "SenderId": "AKFF7Q2MLKX4RTZB3W5N", "ApproximateFirstReceiveTimestamp": "1792828801500", "MessageGroupId": "customer-42"},
         "messageAttributes": {},
         "md5OfBody": "b71e9489176c82c46586e26a98a9f10f",
         "eventSource": "aws:sqs",

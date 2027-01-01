@@ -1457,6 +1457,10 @@ pub enum QueuesCommand {
         /// A message attribute, NAME=VALUE, a string; again for each
         #[arg(long = "attribute", value_name = "NAME=VALUE")]
         attributes: Vec<String>,
+
+        /// The message's group, as SQS's MessageGroupId: given back when it is received, with no effect on the order
+        #[arg(long)]
+        group: Option<String>,
     },
 
     /// Receive messages, as SQS's ReceiveMessage: each hidden from other receives for the visibility timeout, then

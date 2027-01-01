@@ -57,16 +57,16 @@ attributes = {
 
 
 def sent_and_received():
-    sent = sqs.send_message(QueueUrl=url, MessageBody='{"order": 8} é', MessageAttributes=attributes)
-    messages = sqs.receive_message(QueueUrl=url, WaitTimeSeconds=2, MessageAttributeNames=["All"]).get("Messages", [])
-    expect([(m["MessageId"], m["Body"]) for m in messages], [(sent["MessageId"], '{"order": 8} é')])
+    sent = sqs.send_message(QueueUrl=url, MessageBody='{"order": 8} é', MessageGroupId="customer-8", MessageAttributes=attributes)
+    messages = sqs.receive_message(QueueUrl=url, WaitTimeSeconds=2, MessageAttributeNames=["All"], AttributeNames=["MessageGroupId"]).get("Messages", [])
+    expect([(m["MessageId"], m["Body"], m["Attributes"]) for m in messages], [(sent["MessageId"], '{"order": 8} é', {"MessageGroupId": "customer-8"})])
     expect({name: value.get("StringValue", value.get("BinaryValue")) for name, value in messages[0]["MessageAttributes"].items()},
            {"item": "harissa", "quantity": "2", "label": bytes([0, 1, 2, 255])})
     sqs.delete_message(QueueUrl=url, ReceiptHandle=messages[0]["ReceiptHandle"])
     return expect(messages[0]["MD5OfMessageAttributes"], sent["MD5OfMessageAttributes"])
 
 
-check("ok", "SendMessage with attributes of each type; ReceiveMessage gives them back, and the same MD5 sum", sent_and_received)
+check("ok", "SendMessage with attributes of each type and a group; ReceiveMessage gives them back, and the same MD5 sum", sent_and_received)
 
 
 def woken():

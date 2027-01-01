@@ -259,6 +259,20 @@ run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
       expect(Math.abs(Number(Messages[0].Attributes?.SentTimestamp) - Date.now())).toBeLessThan(10_000);
     });
 
+    it("keeps each message's group, gives it back to every receive, and keeps the order messages were sent in, whatever the group", async () => {
+      const QueueUrl = await newQueue();
+      const groups = ['customer-1', undefined, 'customer-2', 'customer-1'];
+      await sqs.send(new SendMessageBatchCommand({ QueueUrl, Entries: groups.map((MessageGroupId, n) => ({ Id: `m${n}`, MessageBody: `message ${n}`, MessageGroupId })) }));
+      const receive = async (VisibilityTimeout: number) => {
+        const { Messages = [] } = await sqs.send(new ReceiveMessageCommand({ QueueUrl, MaxNumberOfMessages: 10, VisibilityTimeout, MessageSystemAttributeNames: ['All'] }));
+        return Messages.map((message) => [message.Body, message.Attributes?.MessageGroupId]);
+      };
+      const sent = groups.map((group, n) => [`message ${n}`, group]);
+      expect(await receive(0)).toEqual(sent);
+      // The message in flight of a group hides none of the group's others, as on a standard queue of SQS's.
+      expect(await receive(30)).toEqual(sent);
+    });
+
     it('hides a message received for its visibility timeout, gives it back after, and deletes it by its last receipt only', async () => {
       const QueueUrl = await newQueue({ VisibilityTimeout: '1' });
       await sqs.send(new SendMessageCommand({ QueueUrl, MessageBody: 'once' }));
@@ -461,13 +475,13 @@ run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
       expect(made).toMatchObject({ name: 'orders', url: `${BASE}/${ACCOUNT}/orders`, arn: `arn:aws:sqs:${REGION}:${ACCOUNT}:orders`, visibilityTimeout: 45 });
       expect((await sqs.send(new GetQueueUrlCommand({ QueueName: 'orders' }))).QueueUrl).toBe(made.url);
       await sqs.send(new SendMessageCommand({ QueueUrl: made.url, MessageBody: 'from the SDK', MessageAttributes: { item: { DataType: 'String', StringValue: 'harissa' } } }));
-      await api.send(owner, 'orders', { body: 'from the API', attributes: { size: { dataType: 'Number', stringValue: '2' } } });
+      await api.send(owner, 'orders', { body: 'from the API', messageGroupId: 'customer-42', attributes: { size: { dataType: 'Number', stringValue: '2' } } });
 
       expect((await api.get(ACCOUNT, 'orders')).messages).toEqual({ available: 2, inFlight: 0, delayed: 0 });
       const received = await api.receive(owner, 'orders', { maxMessages: 10 });
-      expect(received.map((message) => [message.body, message.attributes, message.senderId, message.receiveCount])).toEqual([
-        ['from the SDK', { item: { dataType: 'String', stringValue: 'harissa' } }, key.id, 1],
-        ['from the API', { size: { dataType: 'Number', stringValue: '2' } }, 'user:u-1', 1],
+      expect(received.map((message) => [message.body, message.attributes, message.messageGroupId, message.senderId, message.receiveCount])).toEqual([
+        ['from the SDK', { item: { dataType: 'String', stringValue: 'harissa' } }, undefined, key.id, 1],
+        ['from the API', { size: { dataType: 'Number', stringValue: '2' } }, 'customer-42', 'user:u-1', 1],
       ]);
       expect((await api.list(ACCOUNT)).map((queue) => [queue.name, queue.messages])).toEqual([['orders', { available: 0, inFlight: 2, delayed: 0 }]]);
       for (const message of received) await api.deleteMessage(owner, 'orders', message.receiptHandle);

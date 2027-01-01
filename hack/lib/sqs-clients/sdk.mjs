@@ -52,14 +52,14 @@ const attributes = {
   quantity: { DataType: 'Number', StringValue: '2' },
   label: { DataType: 'Binary.png', BinaryValue: new Uint8Array([137, 80, 78, 71]) },
 };
-await check('ok', 'SendMessage with attributes of each type and Arabic text; ReceiveMessage gives them back, the SDK checking the MD5 sums', async () => {
-  const sent = await queues.send(new sqs.SendMessageCommand({ QueueUrl: url, MessageBody: '{"order":7} طلب', MessageAttributes: attributes }));
+await check('ok', 'SendMessage with attributes of each type, a group and Arabic text; ReceiveMessage gives them back, the SDK checking the MD5 sums', async () => {
+  const sent = await queues.send(new sqs.SendMessageCommand({ QueueUrl: url, MessageBody: '{"order":7} طلب', MessageGroupId: 'customer-7', MessageAttributes: attributes }));
   const { Messages = [] } = await queues.send(new sqs.ReceiveMessageCommand({ QueueUrl: url, WaitTimeSeconds: 2, MessageAttributeNames: ['All'], MessageSystemAttributeNames: ['All'] }));
   const [message] = Messages;
   expect([message?.MessageId, message?.Body, message?.MD5OfMessageAttributes], [sent.MessageId, '{"order":7} طلب', sent.MD5OfMessageAttributes]);
   expect([message.MessageAttributes.item.StringValue, message.MessageAttributes.quantity.StringValue, [...message.MessageAttributes.label.BinaryValue]], ['harissa', '2', [137, 80, 78, 71]]);
   await queues.send(new sqs.DeleteMessageCommand({ QueueUrl: url, ReceiptHandle: message.ReceiptHandle }));
-  return expect([message.Attributes.SenderId, message.Attributes.ApproximateReceiveCount], [KEY, '1']);
+  return expect([message.Attributes.SenderId, message.Attributes.ApproximateReceiveCount, message.Attributes.MessageGroupId], [KEY, '1', 'customer-7']);
 });
 await check('ok', 'a long poll: an empty queue answers after its wait, and a message sent during one ends it at once', async () => {
   let started = Date.now();

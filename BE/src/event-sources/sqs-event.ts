@@ -1,5 +1,4 @@
-import { Received } from '../queues/customer-queues';
-import { TRACE_ATTRIBUTE } from '../functions/trace';
+import { Received, systemAttributesOf } from '../queues/customer-queues';
 import { MessageAttribute, attributesMd5, md5Hex, receiptHandle } from '../queues/sqs-messages';
 
 /** A message attribute as Lambda's SQS event gives it: its value, the lists SQS keeps empty, and its type. */
@@ -32,14 +31,6 @@ export interface SqsEvent {
 
 /** The batch's message, as Lambda's record: SQS's system attributes as strings, its message attributes in Lambda's shape. */
 export function sqsRecord(message: Received, queueArn: string, region: string): SqsRecord {
-  const attributes: Record<string, string> = {
-    ApproximateReceiveCount: String(message.receiveCount),
-    SentTimestamp: String(message.sentAt.getTime()),
-    SenderId: message.meta.senderId ?? '',
-    ApproximateFirstReceiveTimestamp: String(message.firstReceivedAt.getTime()),
-  };
-  const trace = message.meta.systemAttributes?.[TRACE_ATTRIBUTE]?.StringValue;
-  if (trace) attributes[TRACE_ATTRIBUTE] = trace;
   const sent: Record<string, MessageAttribute> = message.meta.messageAttributes ?? {};
   const messageAttributes = Object.fromEntries(
     Object.entries(sent).map(([name, value]): [string, SqsRecordAttribute] => [
@@ -58,7 +49,7 @@ export function sqsRecord(message: Received, queueArn: string, region: string): 
     messageId: message.messageId,
     receiptHandle: receiptHandle({ id: message.id, receiveCount: message.receiveCount, messageId: message.messageId }),
     body: message.body,
-    attributes,
+    attributes: systemAttributesOf(message),
     messageAttributes,
     md5OfBody: md5Hex(message.body),
     ...(md5OfMessageAttributes ? { md5OfMessageAttributes } : {}),

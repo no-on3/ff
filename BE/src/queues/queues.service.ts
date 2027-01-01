@@ -119,7 +119,13 @@ export class QueuesService {
     );
     const sent = await this.run(
       'SendMessage',
-      { QueueUrl: this.urlOf(queue), MessageBody: dto.body, ...(dto.attributes ? { MessageAttributes: attributes } : {}), ...(dto.delaySeconds !== undefined ? { DelaySeconds: dto.delaySeconds } : {}) },
+      {
+        QueueUrl: this.urlOf(queue),
+        MessageBody: dto.body,
+        ...(dto.attributes ? { MessageAttributes: attributes } : {}),
+        ...(dto.messageGroupId !== undefined ? { MessageGroupId: dto.messageGroupId } : {}),
+        ...(dto.delaySeconds !== undefined ? { DelaySeconds: dto.delaySeconds } : {}),
+      },
       principal,
       name,
       HttpStatus.TOO_MANY_REQUESTS,
@@ -159,6 +165,7 @@ export class QueuesService {
             { dataType: value.DataType, ...(value.StringValue !== undefined ? { stringValue: value.StringValue } : { binaryValue: value.BinaryValue }) },
           ]),
         ),
+        ...(system.MessageGroupId ? { messageGroupId: system.MessageGroupId } : {}),
         receiveCount: Number(system.ApproximateReceiveCount),
         senderId: system.SenderId,
         sentAt: new Date(Number(system.SentTimestamp)),

@@ -43,6 +43,8 @@ ff queues receive orders --delete        # to look at what waits, while debuggin
 ff queues list
 ```
 
+A message may name its group, `--group customer-42` or SQS's `MessageGroupId`. FF gives it back when the message is received, and does nothing else with it: no order within a group, and no fair share between groups.
+
 From a function, nothing to set: the function has a key of its own, as with [buckets](buckets.md#use-it-from-a-function).
 
 ```js

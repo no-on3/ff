@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { SqsError, invalidParameter, missingParameter } from './sqs-error';
+import { SqsError, invalidParameter, invalidValue, missingParameter } from './sqs-error';
 
 /** A message attribute as SQS takes one: its type, and a string, or binary in base64, as JSON carries it. */
 export interface MessageAttribute {
@@ -9,7 +9,7 @@ export interface MessageAttribute {
 }
 
 /** SQS's most attributes on one message. */
-export const MAX_MESSAGE_ATTRIBUTES = 10;
+export const MAX_MESSAGE_ATTRIBUTES = 100;
 
 /**
  * Whether text holds only the characters SQS allows in a message, as XML 1.0
@@ -45,7 +45,7 @@ export function checkBody(body: unknown): string {
 const isBase64 = (value: string): boolean => /^[A-Za-z0-9+/]*={0,2}$/.test(value) && value.length % 4 === 0;
 
 /**
- * A message's attributes, as SQS takes them: ten at most, each name SQS's
+ * A message's attributes, as SQS takes them: a hundred at most, each name SQS's
  * (letters, digits, "_", "-", "."; no "AWS." or "Amazon." prefix), its type
  * String, Number or Binary with a custom part if any, and its value. Lists of
  * values, which SQS reserves, are refused.
@@ -99,6 +99,15 @@ export function checkSystemAttributes(attributes: unknown): Record<string, Messa
     }
   }
   return checked;
+}
+
+/** A message's group or deduplication ID, as SQS takes them: 1 to 128 letters, digits and punctuation; undefined when it isn't given. */
+export function checkToken(value: unknown, parameter: 'MessageGroupId' | 'MessageDeduplicationId'): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string' || !/^[!-~]{1,128}$/.test(value)) {
+    throw invalidValue(value, parameter, `${parameter} can only include alphanumeric and punctuation characters. 1 to 128 in length.`);
+  }
+  return value;
 }
 
 /** SQS's MD5 of a message's attributes: each, by name, its name, its type and its value, each length-prefixed, a byte saying which kind of value. */

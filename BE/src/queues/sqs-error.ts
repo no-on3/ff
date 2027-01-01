@@ -30,10 +30,15 @@ export class SqsError extends Error {
 
 export const queueDoesNotExist = () => new SqsError(400, 'QueueDoesNotExist', 'The specified queue does not exist.', 'AWS.SimpleQueueService.NonExistentQueue');
 export const invalidParameter = (message: string) => new SqsError(400, 'InvalidParameterValue', message);
+/** A value as an error names it: a string as it is, anything else as JSON. */
+const shown = (value: unknown): string => (typeof value === 'string' ? value : JSON.stringify(value));
+/** A parameter's value refused, in SQS's words. */
+export const invalidValue = (value: unknown, parameter: string, reason: string) =>
+  invalidParameter(`Value ${shown(value)} for parameter ${parameter} is invalid. Reason: ${reason}`);
 export const missingParameter = (name: string) => new SqsError(400, 'MissingParameter', `The request must contain the parameter ${name}.`);
 export const invalidAttributeName = (message: string) => new SqsError(400, 'InvalidAttributeName', message);
 export const invalidAttributeValue = (message: string) => new SqsError(400, 'InvalidAttributeValue', message);
-export const receiptHandleIsInvalid = (handle: string) => new SqsError(400, 'ReceiptHandleIsInvalid', `The input receipt handle "${handle}" is not a valid receipt handle.`);
+export const receiptHandleIsInvalid = (handle: unknown) => new SqsError(400, 'ReceiptHandleIsInvalid', `The input receipt handle "${shown(handle)}" is not a valid receipt handle.`);
 export const accessDenied = (message = 'Access to the resource is denied.') => new SqsError(403, 'AccessDenied', message, 'AccessDenied');
 export const invalidClientTokenId = () => new SqsError(403, 'InvalidClientTokenId', 'The security token included in the request is invalid.');
 export const expiredToken = () => new SqsError(403, 'ExpiredTokenException', 'The security token included in the request is expired', 'ExpiredToken');

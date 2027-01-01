@@ -235,7 +235,7 @@ const TOOLS: &[Tool] = &[
         name: "ff_send_to_queue",
         title: "Send a message",
         command: &["queues", "send"],
-        options: &["name", "body", "delay", "attributes"],
+        options: &["name", "body", "delay", "attributes", "group"],
         many: "message",
         effect: Adds,
     },

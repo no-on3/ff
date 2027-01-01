@@ -47,11 +47,12 @@ describe("SQS's messages", () => {
       expect(checkMessageAttributes(attributes)).toEqual(attributes);
     });
 
-    it('refuses more than ten, as SQS does', () => {
-      const attributes = Object.fromEntries(Array.from({ length: 11 }, (_, n) => [`a${n}`, { DataType: 'String', StringValue: 'x' }]));
-      expect(refusal(() => checkMessageAttributes(attributes))).toEqual({
+    it('takes a hundred, and refuses more, as SQS does', () => {
+      const attributes = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, n) => [`a${n}`, { DataType: 'String', StringValue: 'x' }]));
+      expect(checkMessageAttributes(attributes(100))).toEqual(attributes(100));
+      expect(refusal(() => checkMessageAttributes(attributes(101)))).toEqual({
         type: 'InvalidParameterValue',
-        message: 'Number of message attributes [11] exceeds the allowed maximum [10].',
+        message: 'Number of message attributes [101] exceeds the allowed maximum [100].',
       });
     });
 

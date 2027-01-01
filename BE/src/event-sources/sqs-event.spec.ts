@@ -15,6 +15,7 @@ interface Held {
   id: string;
   messageId: string;
   body: string;
+  messageGroupId?: string;
   meta: Received['meta'];
   sentAt: string;
   receiveCount: number;
@@ -25,7 +26,7 @@ interface Examples {
   queueArn: string;
   region: string;
   order: string[];
-  records: Record<'asSent' | 'withAttributes', { title: string; message: Held; record: SqsRecord }>;
+  records: Record<'asSent' | 'withGroup' | 'withAttributes', { title: string; message: Held; record: SqsRecord }>;
   batchResponses: { batch: string[]; none: unknown[]; named: Array<{ output: unknown; failed: string[] }>; all: unknown[] };
 }
 
@@ -51,6 +52,11 @@ describe("SQS's event, as AWS Lambda gives a function that reads a queue", () =>
     expect(parseReceiptHandle(record.receiptHandle)).toEqual({ id: message.id, receiveCount: message.receiveCount, messageId: message.messageId });
     // Lambda's own keys, in its order.
     expect(Object.keys(record)).toEqual(table.order.filter((key) => key in expected));
+  });
+
+  it("gives the group a standard queue's message was sent with, among the system attributes", () => {
+    const { message, record } = table.records.withGroup;
+    expect(sqsRecord(received(message), ARN, REGION)).toEqual(record);
   });
 
   it("gives message attributes in Lambda's shape, with SQS's empty lists, their MD5, and a trace header among the system attributes", () => {

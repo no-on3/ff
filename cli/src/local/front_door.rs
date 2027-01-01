@@ -731,13 +731,8 @@ impl<R: Runner> FrontDoor<R> {
             let record = events::invocation_record(call, end, Some(response), SystemTime::now());
             let target = named(destination, None);
             if destination.starts_with("arn:aws:sqs:") {
-                let message = Outgoing {
-                    body: record.to_string(),
-                    attributes: sqs::Attributes::new(),
-                    trace_header: None,
-                    sender_id: call.function_arn.to_owned(),
-                    delay_seconds: None,
-                };
+                let message =
+                    Outgoing::sent_by_ff(record.to_string(), sqs::Attributes::new(), call.function_arn.to_owned());
                 if let Err(why) = self.queues.send_as_ff(destination, message) {
                     (self.say)(&format!(
                         "{name}: the asynchronous call {id}'s record was not delivered to its destination {destination}: {why}"
@@ -752,13 +747,11 @@ impl<R: Runner> FrontDoor<R> {
             }
         }
         if let Some(queue) = settings.dead_letter.as_ref().filter(|_| end != End::Succeeded) {
-            let message = Outgoing {
-                body: call.request_payload.to_string(),
-                attributes: events::dead_letter_attributes(id, response),
-                trace_header: None,
-                sender_id: call.function_arn.to_owned(),
-                delay_seconds: None,
-            };
+            let message = Outgoing::sent_by_ff(
+                call.request_payload.to_string(),
+                events::dead_letter_attributes(id, response),
+                call.function_arn.to_owned(),
+            );
             if let Err(why) = self.queues.send_as_ff(queue, message) {
                 (self.say)(&format!(
                     "{name}: the asynchronous call {id}'s event was not sent to its dead-letter queue {queue}: {why}"
@@ -873,13 +866,8 @@ impl<R: Runner> FrontDoor<R> {
                 (self.say)(&format!("An event of bucket {} was not delivered to {arn}: {why}", event.bucket()))
             };
             if event.to_queue() {
-                let message = Outgoing {
-                    body: body.to_string(),
-                    attributes: sqs::Attributes::new(),
-                    trace_header: None,
-                    sender_id: format!("arn:aws:s3:::{}", event.bucket()),
-                    delay_seconds: None,
-                };
+                let sender = format!("arn:aws:s3:::{}", event.bucket());
+                let message = Outgoing::sent_by_ff(body.to_string(), sqs::Attributes::new(), sender);
                 if let Err(why) = self.queues.send_as_ff(arn, message) {
                     dropped(&why);
                 }

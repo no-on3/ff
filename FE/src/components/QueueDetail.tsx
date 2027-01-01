@@ -256,6 +256,7 @@ const Attributes: React.FC<{ queue: Queue; others: Queue[]; mayChange: boolean; 
 /** Sending and receiving, to debug the queue, as SQS's operations do. */
 const Messages: React.FC<{ queue: Queue; open: boolean; onChanged(): void }> = ({ queue, open, onChanged }) => {
   const [body, setBody] = useState('');
+  const [group, setGroup] = useState('');
   const [received, setReceived] = useState<ReceivedMessage[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -277,7 +278,7 @@ const Messages: React.FC<{ queue: Queue; open: boolean; onChanged(): void }> = (
   const send = (event: React.FormEvent) => {
     event.preventDefault();
     void act(async () => {
-      const { data } = await queuesApi.send(queue.name, { body });
+      const { data } = await queuesApi.send(queue.name, { body, ...(group ? { messageGroupId: group } : {}) });
       setBody('');
       setNote(`Sent: message ${data.messageId}.`);
     });
@@ -306,6 +307,13 @@ const Messages: React.FC<{ queue: Queue; open: boolean; onChanged(): void }> = (
             A message&apos;s body
           </label>
           <textarea id="message-body" className="input min-h-20 w-full font-mono text-[13px]" value={body} onChange={(e) => setBody(e.target.value)} placeholder='{"order": 42}' />
+          <label htmlFor="message-group" className="block text-[13px] font-medium text-gray-700">
+            Its group, if it has one
+          </label>
+          <input id="message-group" className="input w-full font-mono text-[13px] sm:max-w-xs" value={group} onChange={(e) => setGroup(e.target.value)} maxLength={128} placeholder="customer-42" aria-describedby="message-group-note" />
+          <p id="message-group-note" className="text-xs text-gray-500">
+            SQS&apos;s MessageGroupId: given back when the message is received. It doesn&apos;t change the order messages are received in.
+          </p>
           <div className="flex flex-wrap gap-3">
             <button type="submit" className="btn btn-secondary" disabled={busy || body === ''}>
               Send
@@ -333,6 +341,7 @@ const Messages: React.FC<{ queue: Queue; open: boolean; onChanged(): void }> = (
               <pre className="overflow-x-auto rounded-md bg-gray-50 p-2.5 font-mono text-[13px] whitespace-pre-wrap break-all text-ink">{message.body}</pre>
               <p className="text-xs text-gray-500">
                 Received {message.receiveCount === 1 ? 'once' : `${message.receiveCount} times`}, sent {formatWhen(message.sentAt)} by {message.senderId}
+                {message.messageGroupId && `, group ${message.messageGroupId}`}
                 {Object.keys(message.attributes).length > 0 &&
                   `; ${Object.entries(message.attributes)
                     .map(([name, value]) => `${name} = ${value.stringValue ?? `(${value.dataType})`}`)

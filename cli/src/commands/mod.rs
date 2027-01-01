@@ -285,8 +285,8 @@ pub fn run(command: Command, context: &Context) -> Result<(), Error> {
         Command::Queues(QueuesCommand::Set { name, attributes, no_dead_letter_queue }) => {
             queues::set(&name, &attributes, no_dead_letter_queue, context)
         }
-        Command::Queues(QueuesCommand::Send { name, body, delay, attributes }) => {
-            queues::send(&name, &body, delay.as_deref(), &attributes, context)
+        Command::Queues(QueuesCommand::Send { name, body, delay, attributes, group }) => {
+            queues::send(&name, &body, delay.as_deref(), &attributes, group.as_deref(), context)
         }
         Command::Queues(QueuesCommand::Receive { name, max, wait, visibility_timeout, delete }) => {
             queues::receive(&name, max, wait.as_deref(), visibility_timeout.as_deref(), delete, context)

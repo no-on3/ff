@@ -89,6 +89,7 @@ import { OwnPrices1793780000000 } from './1793780000000-OwnPrices';
 import { OldPlanRow1793790000000 } from './1793790000000-OldPlanRow';
 import { ServerPrices1793800000000 } from './1793800000000-ServerPrices';
 import { QueueSizes1793810000000 } from './1793810000000-QueueSizes';
+import { MessageGroups1793820000000 } from './1793820000000-MessageGroups';
 
 /**
  * Every migration, oldest first. `npm run migration:generate -- src/migrations/<Name>`
@@ -187,4 +188,5 @@ export const MIGRATIONS: Array<new () => object> = [
   OldPlanRow1793790000000,
   ServerPrices1793800000000,
   QueueSizes1793810000000,
+  MessageGroups1793820000000,
 ];

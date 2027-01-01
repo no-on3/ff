@@ -1997,8 +1997,8 @@ check "ff queues create makes it, and says where AWS's tools reach it" "0 cli-or
 ff queues get cli-orders --output json
 check "  ... with its attributes, its dead-letter queue by the ARN of the queue named" "0 2 86400 2 cli-orders-dlq" \
   "$(code) $(out | jq -r '"\(.visibilityTimeout) \(.messageRetentionPeriod) \(.redrivePolicy.maxReceiveCount) \(.redrivePolicy.deadLetterTargetArn | split(":")[5])"')"
-ff queues send cli-orders '{"order": 1}' --attribute item=bsissa
-check "ff queues send sends a message, an attribute with it" "0 true" "$(code) $(out | grep -E '^sent [0-9a-f-]{36} to cli-orders$' >/dev/null && echo true || echo false)"
+ff queues send cli-orders '{"order": 1}' --attribute item=bsissa --group customer-42
+check "ff queues send sends a message, an attribute and a group with it" "0 true" "$(code) $(out | grep -E '^sent [0-9a-f-]{36} to cli-orders$' >/dev/null && echo true || echo false)"
 ff keys create --queue cli-orders
 check "a key for that queue alone gives the SQS endpoint among its seven variables" "0 7 http://localhost:$sqs_port" \
   "$(code) $(out | grep -c '^export AWS_') $(out | sed -n 's/^export AWS_ENDPOINT_URL_SQS=//p')"
@@ -2014,8 +2014,8 @@ denied="$(aws_sqs get-queue-url --queue-name cli-orders-dlq 2>&1 || true)"
 check "  ... and reaches no other queue of the account" "true" "$(grep -q AccessDenied <<<"$denied" && echo true || echo false)"
 # Hidden for its visibility timeout of 2 s, it comes back to the next receive that waits long enough.
 ff queues receive cli-orders --wait 10s --output json
-check "ff queues receive gets it again once its visibility timeout ends, its second receive" '0 {"order": 1} 2 bsissa' \
-  "$(code) $(out | jq -r '.[0] | "\(.body) \(.receiveCount) \(.attributes.item.stringValue)"')"
+check "ff queues receive gets it again once its visibility timeout ends, its second receive, with its group" '0 {"order": 1} 2 bsissa customer-42' \
+  "$(code) $(out | jq -r '.[0] | "\(.body) \(.receiveCount) \(.attributes.item.stringValue) \(.messageGroupId)"')"
 ff queues receive cli-orders --wait 5s --output json
 check "  ... and the third moves it to the dead-letter queue, as its redrive policy says" "0 0" "$(code) $(out | jq length)"
 ff queues receive cli-orders-dlq --delete --output json
@@ -3080,13 +3080,13 @@ $(grep -E "^  Orders +$url/Orders, to Dead after 2 receives$" "$work/queues.out"
 $(grep -E "^  Records +$url/Records$" "$work/queues.out" >/dev/null && echo true || echo false)"
 check "the AWS CLI lists them and finds one's URL, with the local key" "$url/Dead $url/Jobs $url/JobsDead $url/Orders $url/Records $url/Orders" \
   "$(sqs_cli list-queues | jq -r '.QueueUrls | join(" ")') $(sqs_cli get-queue-url --queue-name Orders | jq -r .QueueUrl)"
-sqs_cli send-message --queue-url "$url/Orders" --message-body 'Ahlan from the CLI' \
+sqs_cli send-message --queue-url "$url/Orders" --message-body 'Ahlan from the CLI' --message-group-id customer-42 \
   --message-attributes '{"source": {"DataType": "String", "StringValue": "aws-cli"}}' >"$work/sent.json"
 received Orders --wait-time-seconds 2 >"$work/received.json"
 key_id="$(sed -n 's/^aws_access_key_id = //p' "$app/.ff/local/credentials")"
-check "  ... sends a message with an attribute, the sums it checks right, and receives it back, sent by the key" \
-  "Ahlan from the CLI aws-cli 1 true" \
-  "$(jq -r '.Messages[0] | "\(.Body) \(.MessageAttributes.source.StringValue) \(.Attributes.ApproximateReceiveCount)"' "$work/received.json") \
+check "  ... sends a message with an attribute and a group, the sums it checks right, and receives it back, sent by the key" \
+  "Ahlan from the CLI aws-cli customer-42 1 true" \
+  "$(jq -r '.Messages[0] | "\(.Body) \(.MessageAttributes.source.StringValue) \(.Attributes.MessageGroupId) \(.Attributes.ApproximateReceiveCount)"' "$work/received.json") \
 $([ "$(jq -r '.Messages[0].Attributes.SenderId' "$work/received.json")" = "$key_id" ] && echo true || echo false)"
 sqs_cli delete-message --queue-url "$url/Orders" --receipt-handle "$(jq -r '.Messages[0].ReceiptHandle' "$work/received.json")"
 check "  ... deletes it, the queue empty after" "0 0" \

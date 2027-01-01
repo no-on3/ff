@@ -168,10 +168,19 @@ export class SendMessageDto {
   @IsString()
   body: string;
 
-  @ApiPropertyOptional({ type: 'object', additionalProperties: { $ref: '#/components/schemas/MessageAttributeDto' }, description: 'Its attributes, ten at most, by name' })
+  @ApiPropertyOptional({ type: 'object', additionalProperties: { $ref: '#/components/schemas/MessageAttributeDto' }, description: 'Its attributes, a hundred at most, by name' })
   @IsOptional()
   @IsObject()
   attributes?: Record<string, MessageAttributeDto>;
+
+  @ApiPropertyOptional({
+    example: 'customer-42',
+    maxLength: 128,
+    description: "Its group, as SQS's MessageGroupId: letters, digits and punctuation, given back when the message is received, with no effect on the order of a standard queue",
+  })
+  @IsOptional()
+  @IsString()
+  messageGroupId?: string;
 
   @ApiPropertyOptional({ example: 0, minimum: 0, maximum: 900, description: "How long it waits before it can be received; the queue's delay without it" })
   @IsOptional()
@@ -227,6 +236,9 @@ export class ReceivedMessageView {
 
   @ApiProperty({ type: 'object', additionalProperties: { $ref: '#/components/schemas/MessageAttributeDto' } })
   attributes: Record<string, MessageAttributeDto>;
+
+  @ApiPropertyOptional({ example: 'customer-42', description: 'The group it was sent with, if any' })
+  messageGroupId?: string;
 
   @ApiProperty({ example: 1, description: 'How many times it was received, this time included' })
   receiveCount: number;

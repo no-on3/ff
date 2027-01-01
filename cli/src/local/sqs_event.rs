@@ -11,8 +11,8 @@ use serde_json::{Map, Value, json};
 use super::sqs::{Attribute, Message, attributes_md5, receipt_handle};
 use crate::md5;
 
-/// The message received, as Lambda's record: SQS's system attributes as strings, its trace header among them, and its
-/// message attributes in Lambda's shape, with the lists SQS keeps empty.
+/// The message received, as Lambda's record: SQS's system attributes as strings, its trace header and its group
+/// among them, and its message attributes in Lambda's shape, with the lists SQS keeps empty.
 pub(super) fn record(message: &Message, queue_arn: &str, region: &str) -> Value {
     let mut attributes = json!({
         "ApproximateReceiveCount": message.receive_count.to_string(),
@@ -22,6 +22,9 @@ pub(super) fn record(message: &Message, queue_arn: &str, region: &str) -> Value 
     });
     if let Some(trace) = message.trace_header.as_deref().filter(|trace| !trace.is_empty()) {
         attributes["AWSTraceHeader"] = trace.into();
+    }
+    if let Some(group) = &message.group {
+        attributes["MessageGroupId"] = group.as_str().into();
     }
     let lambdas = |(name, attribute): (&String, &Attribute)| {
         let mut value = Map::new();
@@ -115,7 +118,7 @@ mod tests {
         for (case, example) in cases {
             assert_eq!(record(&message(&table, case), arn, region), example["record"], "{case}: {}", example["title"]);
         }
-        assert_eq!(cases.len(), 2);
+        assert_eq!(cases.len(), 3);
     }
 
     #[test]

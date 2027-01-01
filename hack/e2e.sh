@@ -2163,11 +2163,11 @@ as_other_sqs() { AWS_KEY="$(jq -r .id <<<"$other_key")" AWS_SECRET="$(jq -r .sec
 check "the AWS CLI makes a queue, its URL under the endpoint and the account" "$sqs_endpoint/$tenant/e2e-cli-orders" \
   "$(aws_sqs create-queue --queue-name e2e-cli-orders --query QueueUrl --output text)"
 cli_url="$sqs_endpoint/$tenant/e2e-cli-orders"
-aws_sqs send-message --queue-url "$cli_url" --message-body 'Ahlan from the CLI' \
+aws_sqs send-message --queue-url "$cli_url" --message-body 'Ahlan from the CLI' --message-group-id customer-42 \
   --message-attributes '{"source": {"DataType": "String", "StringValue": "aws-cli"}}' >/dev/null
-aws_sqs receive-message --queue-url "$cli_url" --wait-time-seconds 2 --message-attribute-names All >"$work/received.json"
-check "  ... sends a message with an attribute, receives it back, and deletes it" "Ahlan from the CLI aws-cli 0" \
-  "$(jq -r '.Messages[0] | "\(.Body) \(.MessageAttributes.source.StringValue)"' "$work/received.json") \
+aws_sqs receive-message --queue-url "$cli_url" --wait-time-seconds 2 --message-attribute-names All --attribute-names MessageGroupId >"$work/received.json"
+check "  ... sends a message with an attribute and a group, receives it back, and deletes it" "Ahlan from the CLI aws-cli customer-42 0" \
+  "$(jq -r '.Messages[0] | "\(.Body) \(.MessageAttributes.source.StringValue) \(.Attributes.MessageGroupId)"' "$work/received.json") \
 $(aws_sqs delete-message --queue-url "$cli_url" --receipt-handle "$(jq -r '.Messages[0].ReceiptHandle' "$work/received.json")" >/dev/null; \
 aws_sqs get-queue-attributes --queue-url "$cli_url" --attribute-names ApproximateNumberOfMessages --query Attributes.ApproximateNumberOfMessages --output text)"
 check "  ... a queue that isn't there, by its query code" "refused AWS.SimpleQueueService.NonExistentQueue" "$(outcome aws_sqs get-queue-url --queue-name nowhere)"
@@ -2310,11 +2310,11 @@ check "  ... once, whatever it runs: another for the same queue names the first,
   "$(status) $(jq -r .message "$work/body" | grep -oE 'Please update or delete the existing mapping with UUID [0-9a-f-]+$')"
 check "  ... which the function's list and the queue's show" "$mapping_id $mapping_id" \
   "$(http GET "/functions/$batch_fn/event-sources" | jq -r '.[0].uuid') $(http GET "/event-sources?eventSourceArn=$(jq -rn --arg arn "$batch_arn" '$arn | @uri')" | jq -r '.[0].uuid')"
-# The third message carries a trace, as SQS keeps a message's AWSTraceHeader.
+# The third message carries a trace, as SQS keeps a message's AWSTraceHeader, and a group.
 batch_trace="$(new_trace)"
 batch_sent="$(aws_sqs send-message-batch --queue-url "$sqs_endpoint/$tenant/e2e-batch" --entries "$(jq -cn --arg trace "Root=$batch_trace" \
   '[range(1; 6) | {Id: "m\(.)", MessageBody: ({order: ., fail: (. == 2 or . == 4)} | tojson)}
-    + (if . == 3 then {MessageSystemAttributes: {AWSTraceHeader: {DataType: "String", StringValue: $trace}}} else {} end)]')")"
+    + (if . == 3 then {MessageGroupId: "customer-3", MessageSystemAttributes: {AWSTraceHeader: {DataType: "String", StringValue: $trace}}} else {} end)]')")"
 # The batch at once, PostgreSQL telling FF; the two that failed back after the 5 s of their visibility timeout, then a
 # second time, and moved by the receive after to the dead-letter queue.
 for _ in $(seq 1 60); do
@@ -2331,6 +2331,8 @@ check "  ... each call in the function's history as the queue's, through the ali
 check "  ... the batch's call in the trace of its message that carried one, as Lambda joins it, naming the queue and that message" \
   "$batch_trace e2e-batch $(jq -r '.Successful[] | select(.Id == "m3") | .MessageId' <<<"$batch_sent")" \
   "$(http GET "/functions/$batch_fn/invocations?limit=10" | jq -r '[.invocations[] | select(.source == "sqs")] | last | "\(.traceId) \(.trigger.queue) \(.trigger.messageId)"')"
+check "  ... and the group of its message that was sent with one, in its record alone" "customer-3" \
+  "$(http GET "/functions/$batch_fn/invocations?limit=10" | jq -r '[.invocations[] | select(.source == "sqs")] | last | [.input.Records[].attributes.MessageGroupId // empty] | join(",")')"
 http PATCH "/event-sources/$mapping_id" '{"enabled": false}' >/dev/null
 check "a mapping disabled, as Lambda's UpdateEventSourceMapping: nothing read" "200 Disabled" "$(status) $(jq -r .state "$work/body")"
 aws_sqs send-message --queue-url "$sqs_endpoint/$tenant/e2e-batch" --message-body '{"order": 6}' >/dev/null

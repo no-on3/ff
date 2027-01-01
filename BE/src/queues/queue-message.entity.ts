@@ -35,6 +35,10 @@ export class QueueMessage {
   @Column({ type: 'text' })
   body: string;
 
+  /** SQS's MessageGroupId, for a message sent with one: given back when it is received, with no effect on a standard queue's order. */
+  @Column({ type: 'varchar', length: 128, nullable: true })
+  messageGroupId: string | null;
+
   /** What a queue's kind keeps beside the body: an asynchronous call's failures, throttles and settled attempts. */
   @Column({ type: 'jsonb', nullable: true })
   attributes: Record<string, unknown> | null;
