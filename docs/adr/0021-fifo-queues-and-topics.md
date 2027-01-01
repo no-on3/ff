@@ -1,0 +1,98 @@
+# ADR 0021: FIFO queues and topics, over the queue's own table
+
+| | |
+|---|---|
+| **Status** | Accepted: the queues plan's decisions, confirmed on 2027-01-01 (the decision log's 149), corrected here where its two spikes and AWS's recorded answers said otherwise. To build |
+| **Date** | 2027-01-02 |
+| **Implementation** | The queues plan, on the branch `feat/queues` |
+| **Related** | [ADR 0010](0010-queue.md) (one table for every queue's messages, which this one adds to); [ADR 0004](0004-identity-and-tenancy.md) (an account's keys); the spikes: [`queues-fifo`](../../hack/spikes/queues-fifo/README.md), [`sns`](../../hack/spikes/sns/README.md) |
+
+## Context
+
+FF has Amazon SQS's standard queues. Code written for AWS also uses FIFO queues, which keep the order of a group of messages and drop one sent twice; the redrive of a dead-letter queue; and Amazon SNS's topics, which hand one message to several queues, functions and addresses. This record says how FF keeps them, and what was measured to decide it.
+
+AWS's pages leave some behavior out. Its real answers were recorded by [LocalStack](https://github.com/localstack/localstack)'s tests, and read here as facts.
+
+## FIFO queues
+
+### When a group can be received, as AWS does it
+
+A group can be received when **the first of its messages that remain is visible**. A receive takes the group's messages in order, up to the first that is hidden. So:
+
+- While a consumer holds a group's first messages, the group gives nothing: its first message is hidden.
+- When the consumer makes its first message visible again and not the second, the first alone is received.
+- A message hidden for longer hides what comes after it in its group, and no other group.
+
+Between groups, the one that has been free the longest comes first.
+
+### The three ways, measured
+
+A receive must find a free group and keep other receivers off it. Three ways were tried over FF's own `queue_messages`, on PostgreSQL 15.20 on the development server, two seconds a measure, with a body of 265 bytes and no trigger:
+
+| Messages a second | Connections | A row for each group | Each group's first message, searched and locked | The same, with an advisory lock |
+|---|---|---|---|---|
+| Sent one at a time, 1 group | 1 / 4 / 16 | 838 / 1,481 / 1,073 | 813 / 1,048 / 905 | 912 / 1,470 / 1,084 |
+| Sent one at a time, 100 groups | 1 / 4 / 16 | 930 / 3,461 / 5,484 | 960 / 3,355 / 5,313 | 829 / 3,574 / 5,792 |
+| Received ten at a time and deleted, 1 group | 1 / 4 / 16 | 2,282 / 1,932 / 772 | 3,164 / 2,776 / 1,526 | 3,294 / 3,510 / 1,557 |
+| Received ten at a time and deleted, 100 groups | 1 / 4 / 16 | 2,111 / 8,336 / 11,158 | 2,357 / 8,698 / 12,440 | 2,291 / 7,603 / 6,334 |
+| Received ten at a time and deleted, 10,000 groups | 1 / 4 / 16 | **1,072 / 3,883 / 5,845** | 39 / 146 / 255 | 48 / 161 / 216 |
+| A million groups of one message each, received and deleted | 4 | **1,771** | 1.5 | 1.3 |
+
+Behind a million messages of one group, held by a consumer, another group's message was sent, received and deleted in 5.1 ms with the first way.
+
+Each way kept its order while consumers stopped before their delete and connections were cut in the middle of a receive, over about 15,000 messages in 8 seconds. With no lock at all the same check found 60 faults.
+
+### Decision: a row for each group
+
+`queue_groups` holds **one row for each group that has messages**: the queue, the group, and `free_at`, when its first message is next visible. Every sender and receiver of a group locks its row first.
+
+- **Sending,** in one statement: the groups' rows, in one order, so that two batches never wait for each other; then a number for each message from one sequence, in the order given; then the deduplication IDs; then the messages whose ID is new. A number is taken once its group is held, and the group is held until the commit: inside a group, the order of numbers is the order of commits, and no receiver sees a message while an earlier one is still being written.
+- **Receiving,** in one transaction: the rows of free groups, `FOR UPDATE SKIP LOCKED`, the longest free first; then, in a statement of its own, so that it reads what was committed before the lock was given, each group's messages up to the first hidden one; then `free_at` again.
+- **Deleting, and changing a visibility:** the group's row, the change, then `free_at` again. A group with no message left loses its row.
+
+Why: it alone keeps its speed when there are many groups, the use a FIFO queue is made for, one group for each customer or order. On few groups the others are faster, by a third to a half, and a group is then bound by its one consumer at a time in any way. Its cost is a row of 109 bytes for each group, and one of 225 bytes for each deduplication ID, for five minutes.
+
+**One group is as fast as one sender and one consumer:** about 800 to 1,500 messages a second sent one at a time, about 2,000 received ten at a time. More groups make a FIFO queue fast, on FF as on AWS.
+
+## What every message costs a queue
+
+Two triggers run at each message written or deleted. One keeps the queue's size in the queue's row; the other wakes its readers, with a notice in the same transaction. Both make senders wait for each other: the row is held until the commit, and PostgreSQL sends notices under one lock for the whole database.
+
+| One transaction a send, 16 connections | No trigger | The two, as they were | As decided |
+|---|---|---|---|
+| Messages sent one at a time, a second | 5,484 | 921 | 4,353 |
+| One message written into 10 queues, times a second | | 498 | 3,109 |
+| One message written into 100 queues, times a second | | 63 | 502 |
+
+Decision: **a queue's size is kept in sixteen counters,** each connection adding to one of them once a statement, and the size is their sum; **its readers are woken once the write has committed,** by one connection, the queues written meanwhile together. A notice lost with a backend costs a waiting reader its next look, a few seconds at most, as it does today when the listener's connection is cut. Topics need it most: a publish writes into each subscribed queue.
+
+A receive from a standard queue read and sorted every message waiting, to hand out one. It follows its index instead: the message that became visible first, first.
+
+## Topics
+
+### What AWS's clients ask
+
+A minimal SNS endpoint, and each client against it with only the endpoint changed:
+
+- **The protocol** is a form in and XML out, `Version=2010-03-31`, the signature over the service `sns`. Every client sent it so.
+- **The AWS CLI, boto3 and the SDK for JavaScript** ran a topic's whole life: made twice, subscribed, published to, filtered, tagged, deleted.
+- **A message's signature:** `sns-validator` and `@aws-sdk/lib-sns` accept FF's own once they are told its host, in both versions of the signature, for a notification and for a confirmation; both refuse it as they come, since they know AWS's hosts alone, and both refuse a changed message.
+- **Celery** (kombu) makes the topic with `FifoTopic` `false` and two tags, subscribes each queue with raw delivery, and writes the queue's policy: it reads `Policy` and sets it, and works with a FIFO topic and FIFO queues too.
+- **Terraform's provider** sets a topic's attributes one call at a time after making it, the delivery logs' sample rates among them, unasked; then reads them. It reads a new queue's attributes again every five seconds for 25 s before it believes them, one queue after another where one names the other, so the spike's stack, with a dead-letter queue, took 82 s to apply. A second plan finds nothing to change.
+
+### Decision
+
+- **Topics behind a front door of their own,** `sns.<domain>`, in SNS's protocol, with AWS's errors as recorded.
+- **A publish writes every delivery itself, in one transaction:** a row in each subscribed queue, in each function's queue of calls that do not wait, and in a table of deliveries for the HTTPS addresses. There is no moment when a publish has answered and a queue has not its message. A topic takes 100 subscriptions: at 100 queues the store carries about 500 publishes a second, and one takes about 9 ms.
+- **A FIFO topic's message carries no signature:** AWS's has none, and its subscribers are queues alone.
+
+## What one server carries
+
+Through FF as installed on the development server (one backend, 8 processors shared with other projects): 380 to 510 requests a second to a queue, whatever they are, each 6 to 10 ms when alone. The backend's one process is the limit, at one processor and a quarter; PostgreSQL has room left. Batches of ten carry more: 1,640 messages a second sent.
+
+## Consequences
+
+- `queue_messages` stays the one store, one backup, one retention job. A standard queue's messages leave the new columns empty.
+- A FIFO queue's order depends on one lock, which one module takes. A test that must fail without it runs beside the one that must pass.
+- A dead-letter queue's message keeps its receive count, as AWS's does; FF's started again at 0.
+- Not settled by any recording: what a message sent twice is answered. FF answers the first message's ID and number.
