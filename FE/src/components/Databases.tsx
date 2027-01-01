@@ -171,7 +171,7 @@ const Databases: React.FC = () => {
     <Page>
       <PageHeader
         title="Databases"
-        description="PostgreSQL 18, as AWS RDS gives it: a database and its user, reached over TLS by your functions, whatever their internet access, and from your machine. Its storage is billed by the GB-month, 1 GB-month free each month."
+        description="PostgreSQL 18, as AWS RDS gives it: a database and its user, reached over TLS by your functions, whatever their internet access, and from your machine. Its storage is billed by the GB-month."
         actions={
           mayCreate &&
           !naming && (

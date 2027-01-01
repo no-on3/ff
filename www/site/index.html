@@ -93,7 +93,7 @@
               <dl>
                 <div class="row">
                   <dt>Requests</dt>
-                  <dd>0.6016 <small>per million</small></dd>
+                  <dd>1 <small>per million</small></dd>
                 </div>
                 <div class="row">
                   <dt>Running time</dt>
@@ -105,7 +105,7 @@
                 </div>
                 <div class="row free">
                   <dt>Free each month</dt>
-                  <dd>1M <small>and</small> 400,000 <small>GB-s</small></dd>
+                  <dd>10,000 <small>GB-s</small></dd>
                 </div>
               </dl>
               <p>Before 19% VAT.</p>
@@ -133,35 +133,27 @@
       <section class="section" id="pricing">
         <div class="container">
           <p class="eyebrow">Paid in dinars</p>
-          <h2>Pay as you go, in dinars. <span class="soft">With a free tier, every month.</span></h2>
+          <h2>Pay as you go, in dinars. <span class="soft">With 10,000 GB-seconds free, every month.</span></h2>
           <p class="intro">
             You pay for what your app uses: its requests, its running time in gigabyte-seconds, and what it keeps in buckets
             and databases.
           </p>
           <dl class="numbers">
-            <div class="free">
-              <dt>Requests free each month</dt>
-              <dd>1,000,000</dd>
-            </div>
-            <div class="free">
-              <dt>GB-seconds free each month</dt>
-              <dd>400,000</dd>
-            </div>
-            <div class="free">
-              <dt>GB of files free each month</dt>
-              <dd>5</dd>
+            <div>
+              <dt>Per million requests</dt>
+              <dd>1<small>TND</small></dd>
             </div>
             <div>
-              <dt>Per million requests after that</dt>
-              <dd>0.6016<small>TND</small></dd>
-            </div>
-            <div>
-              <dt>Per GB-second after that</dt>
+              <dt>Per GB-second of running time</dt>
               <dd>0.00006<small>TND</small></dd>
             </div>
             <div>
-              <dt>Per GB kept for a month after that</dt>
+              <dt>Per GB kept for a month</dt>
               <dd>0.40<small>TND</small></dd>
+            </div>
+            <div class="free">
+              <dt>GB-seconds free each month</dt>
+              <dd>10,000</dd>
             </div>
           </dl>
           <div class="columns">
@@ -255,7 +247,7 @@
               <ul class="items">
                 <li>
                   <span class="name">PostgreSQL 18 <span class="as">RDS for PostgreSQL</span></span>
-                  <p>TLS only. Its connection string is shown once and set on your functions for you. The first GB-month is free.</p>
+                  <p>TLS only. Its connection string is shown once and set on your functions for you.</p>
                 </li>
                 <li>
                   <span class="name">Caches <span class="as">ElastiCache for Valkey</span></span>
@@ -449,7 +441,7 @@ terraform/</code></pre>
 
       <section class="section start">
         <div class="container">
-          <h2>Your first million requests each month are free</h2>
+          <h2>Your first 10,000 GB-seconds each month are free</h2>
           <p class="intro">
             We approve each account by hand. Once yours is approved, deploy with <code>ff</code> or from the console. Before you rely on
             FF, read <a href="https://docs.ffunc.cloud/limits.html">what it doesn't do yet</a>.

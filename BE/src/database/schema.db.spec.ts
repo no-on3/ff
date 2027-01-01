@@ -23,6 +23,8 @@ import { withCachePrices } from '../migrations/1793333328301-CacheMeasures';
 import { withEmailPrices } from '../migrations/1793345460517-EmailBilling';
 import { withEstimatePrices } from '../migrations/1793486079752-AwsEstimatePrices';
 import { OWN_PRICES, replacedByOwnPrices } from '../migrations/1793780000000-OwnPrices';
+import { replacedByServerPrices } from '../migrations/1793800000000-ServerPrices';
+import { FIRST_OWN_BOOK, LAST_AWS_BOOK, OWN_BOOK } from '../billing/test-fixtures';
 import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { DEFAULT_LIMITS, DEFAULT_PLAN_NAME } from '../plans/test-fixtures';
 import { PendingMigrationsError, assertSchemaUpToDate, pendingMigrations, schemaDrift } from './schema-check';
@@ -58,8 +60,11 @@ async function limitOnBoth(dataSource: DataSource, limit: string): Promise<{ def
   return { default: (await defaultPlan(dataSource)).limits[limit] ?? null, shop: shop.limits[limit] ?? null };
 }
 
-/** A book with mail's prices that hasn't started, as the last migrations of the prices leave it: what AWS bills that FF doesn't recorded, then FF's own prices in its place. */
-const withLatestPrices = (book: Parameters<typeof withEstimatePrices>[0]) => replacedByOwnPrices(withEstimatePrices(book));
+/**
+ * A book with mail's prices that hasn't started, as the last migrations of the prices leave it: what AWS bills that FF
+ * doesn't recorded, then FF's own prices in its place, its first five, then all the others.
+ */
+const withLatestPrices = (book: Parameters<typeof withEstimatePrices>[0]) => replacedByServerPrices(replacedByOwnPrices(withEstimatePrices(book)));
 
 /** Undoes migrations, newest first, until `name` is the newest one applied: later migrations don't change where a test starts. */
 async function migrateDownTo(dataSource: DataSource, name: string): Promise<void> {
@@ -111,6 +116,7 @@ const KEY_USES = migrationNames.find((name) => name.startsWith('KeyUses')) as st
 const AWS_ESTIMATE_PRICES = migrationNames.find((name) => name.startsWith('AwsEstimatePrices')) as string;
 const STARTER_PLAN = migrationNames.find((name) => name.startsWith('StarterPlan')) as string;
 const OWN_PRICE_BOOK = migrationNames.find((name) => name.startsWith('OwnPrices')) as string;
+const OLD_PLAN_ROW = migrationNames.find((name) => name.startsWith('OldPlanRow')) as string;
 const FUNCTION_VERSIONS = migrationNames.find((name) => name.startsWith('FunctionVersions')) as string;
 const FUNCTION_ALIASES = migrationNames.find((name) => name.startsWith('FunctionAliases')) as string;
 const CODE_STORAGE = migrationNames.find((name) => name.startsWith('CodeStorage')) as string;
@@ -1945,7 +1951,7 @@ run('database schema (L2, real PostgreSQL)', () => {
   });
 
   describe("the migration that gives FF its own prices, in place of AWS's", () => {
-    const latest = withEstimatePrices(withEmailPrices(withCachePrices(withQueuePrices(withStoragePrices(FIRST_PRICE_BOOK)))));
+    const latest = LAST_AWS_BOOK;
     const LATER = new Date('2099-01-01T00:00:00Z');
     /** FF as it was before it, with one book of AWS's prices valid and one that starts later; that one's ID. */
     const before = async (dataSource: DataSource, prices: unknown = latest): Promise<string> => {
@@ -1966,9 +1972,14 @@ run('database schema (L2, real PostgreSQL)', () => {
 
         await dataSource.runMigrations({ transaction: 'each' });
 
+        // The migration of the prices after it gives both every other price of FF's own, each keeping what this one made of it.
         expect(await scheduled(dataSource)).toEqual([
-          { valid_from: nextHour, prices: { ...valid, source: { kind: 'manual' }, prices: { ...valid.prices, ...OWN_PRICES } }, created_by: 'system' },
-          { valid_from: LATER, prices: { ...latest, source: { kind: 'manual', replaced: latest }, prices: { ...latest.prices, ...OWN_PRICES } }, created_by: 'test' },
+          { valid_from: nextHour, prices: replacedByServerPrices({ ...valid, source: { kind: 'manual' }, prices: { ...valid.prices, ...OWN_PRICES } }), created_by: 'system' },
+          {
+            valid_from: LATER,
+            prices: replacedByServerPrices({ ...latest, source: { kind: 'manual', replaced: latest }, prices: { ...latest.prices, ...OWN_PRICES } }),
+            created_by: 'test',
+          },
         ]);
 
         await migrateDownTo(dataSource, STARTER_PLAN);
@@ -1984,7 +1995,7 @@ run('database schema (L2, real PostgreSQL)', () => {
 
         await dataSource.runMigrations({ transaction: 'each' });
 
-        expect(await scheduled(dataSource)).toEqual([{ valid_from: LATER, prices: replacedByOwnPrices(latest), created_by: 'test' }]);
+        expect(await scheduled(dataSource)).toEqual([{ valid_from: LATER, prices: replacedByServerPrices(replacedByOwnPrices(latest)), created_by: 'test' }]);
       });
     });
 
@@ -1997,6 +2008,72 @@ run('database schema (L2, real PostgreSQL)', () => {
         await dataSource.runMigrations({ transaction: 'each' });
 
         expect(await scheduled(dataSource)).toEqual([{ valid_from: LATER, prices: manual, created_by: 'test' }]);
+      });
+    });
+  });
+
+  describe("the migration that makes FF's own the prices that were still AWS's, and leaves running time alone a free size", () => {
+    const latest = LAST_AWS_BOOK;
+    /** A book of FF's first own prices, as their migration makes one where FF has accounts. */
+    const own = FIRST_OWN_BOOK;
+    const LATER = new Date('2099-01-01T00:00:00Z');
+    /**
+     * FF as it was before it, where it had accounts when its first own prices came: their book in force, and one that
+     * starts later, that one's ID. A book starts in the future, so its guard steps aside for the one in force.
+     */
+    const before = async (dataSource: DataSource, prices: unknown = replacedByOwnPrices(latest)): Promise<string> => {
+      await dataSource.runMigrations({ transaction: 'each' });
+      await migrateDownTo(dataSource, OLD_PLAN_ROW);
+      await dataSource.query(`DELETE FROM price_books WHERE valid_from > now()`);
+      await dataSource.query(`ALTER TABLE price_books DISABLE TRIGGER price_books_guard`);
+      await dataSource.query(`INSERT INTO price_books (currency, valid_from, prices, created_by) VALUES ('TND', date_trunc('hour', now()) - interval '1 hour', $1, 'system')`, [JSON.stringify(own)]);
+      await dataSource.query(`ALTER TABLE price_books ENABLE TRIGGER price_books_guard`);
+      const [{ id }] = await dataSource.query(`INSERT INTO price_books (currency, valid_from, prices, created_by) VALUES ('TND', $1, $2, 'test') RETURNING id`, [LATER, JSON.stringify(prices)]);
+      return id;
+    };
+    const scheduled = (dataSource: DataSource) => dataSource.query(`SELECT valid_from, prices, created_by FROM price_books WHERE valid_from > now() ORDER BY valid_from`);
+
+    it("starts them at the next whole hour where FF has accounts, gives them to the books that haven't started, and reverts", async () => {
+      await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
+        const later = await before(dataSource);
+        await addAccount(dataSource);
+        const nextHour = new Date((Math.floor(Date.now() / 3_600_000) + 1) * 3_600_000);
+
+        await dataSource.runMigrations({ transaction: 'each' });
+
+        expect(await scheduled(dataSource)).toEqual([
+          { valid_from: nextHour, prices: OWN_BOOK, created_by: 'system' },
+          { valid_from: LATER, prices: replacedByServerPrices(replacedByOwnPrices(latest)), created_by: 'test' },
+        ]);
+        // The book in force stays as it was: the hours it priced keep their prices.
+        expect(await dataSource.query(`SELECT prices FROM price_books WHERE valid_from <= now() ORDER BY valid_from DESC LIMIT 1`)).toEqual([{ prices: own }]);
+
+        await migrateDownTo(dataSource, OLD_PLAN_ROW);
+        expect(await dataSource.query(`SELECT id, prices FROM price_books WHERE valid_from > now()`)).toEqual([{ id: later, prices: replacedByOwnPrices(latest) }]);
+        await dataSource.runMigrations({ transaction: 'each' });
+        expect(await schemaDrift(dataSource)).toEqual([]);
+      });
+    });
+
+    it('leaves a new installation, which has no account, the book it has until the next one starts', async () => {
+      await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
+        await before(dataSource);
+
+        await dataSource.runMigrations({ transaction: 'each' });
+
+        expect(await scheduled(dataSource)).toEqual([{ valid_from: LATER, prices: replacedByServerPrices(replacedByOwnPrices(latest)), created_by: 'test' }]);
+      });
+    });
+
+    it('changes nothing where an operator has made a book of other prices', async () => {
+      await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
+        const operators = { ...own, prices: { ...own.prices, requestsPerMillion: '0.5' } };
+        await before(dataSource, operators);
+        await addAccount(dataSource);
+
+        await dataSource.runMigrations({ transaction: 'each' });
+
+        expect(await scheduled(dataSource)).toEqual([{ valid_from: LATER, prices: operators, created_by: 'test' }]);
       });
     });
   });

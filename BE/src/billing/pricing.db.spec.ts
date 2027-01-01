@@ -13,6 +13,7 @@ import { ScratchDatabase, createScratchDatabase } from '../database/scratch-data
 import { monthPartitions } from '../usage/usage.service';
 import { FIRST_PRICE_BOOK } from '../migrations/1792235773406-PriceBooks';
 import { OWN_PRICES } from '../migrations/1793780000000-OwnPrices';
+import { SERVER_PRICES } from '../migrations/1793800000000-ServerPrices';
 import { Currency } from './currency.entity';
 import { Decimal } from './decimal';
 import { PriceBook } from './price-book.entity';
@@ -120,7 +121,7 @@ run('price books and pricing (L2, P-30)', () => {
 
   it("prices a month through a book that starts in its middle: each call with its book, the free tier counted from the month's start", async () => {
     // With a monthly fee, which the book valid at the month's start decides, not this one.
-    const later = await addBook(`${Y}-01-16T00:00:00Z`, { requestsPerMillion: '1', gbSecond: [{ upToGbSeconds: null, price: '0.0001' }], monthlyPlanFee: '9.000' });
+    const later = await addBook(`${Y}-01-16T00:00:00Z`, { requestsPerMillion: '2', gbSecond: [{ upToGbSeconds: null, price: '0.0001' }], monthlyPlanFee: '9.000' });
     const accountId = await account();
     const [onDemand, warm] = [fn(), fn()];
     await call(accountId, onDemand, `${Y}-01-05T10:00:00Z`, { billedMs: 1000, memoryMb: 1024 }); // 1 GB-s, the migrations' last book: FF's own prices
@@ -134,16 +135,18 @@ run('price books and pricing (L2, P-30)', () => {
     const month = await pricing.estimate(accountId, `${Y}-01`);
 
     const first = FIRST_PRICE_BOOK.prices;
-    // The on-demand calls cost their two books' prices, and the free tier takes all of it off.
-    expect(month?.functions.get(onDemand)?.total.toString()).toBe(
-      d(first.requestsPerMillion).times(d('0.000001')).plus(d(OWN_PRICES.gbSecond[0].price)).plus(d('0.000001')).plus(d('0.0001')).toString(),
-    );
-    expect(month?.freeTier.toString()).toBe(month?.functions.get(onDemand)?.total.negated().toString());
+    // The on-demand calls cost their two books' prices, a call and a GB-second each.
+    const firstCall = d(SERVER_PRICES.requestsPerMillion).times(d('0.000001'));
+    const firstSecond = d(OWN_PRICES.gbSecond[0].price);
+    expect(month?.functions.get(onDemand)?.total.toString()).toBe(firstCall.plus(firstSecond).plus(d('0.000002')).plus(d('0.0001')).toString());
+    // The free tier takes all of it off but the first call: the book it ran under gives running time free, and no call.
+    // The later book gives a million calls a month, so the month's second call is free.
+    expect(month?.freeTier.toString()).toBe(firstSecond.plus(d('0.000002')).plus(d('0.0001')).negated().toString());
     // The warm function: its call at the later book's request price and provisioned duration, and the minInstances that
     // were ready, at 1 GB and the provisioned price: 2 for 3 minutes, then 1 for a minute, 420 GB-s.
-    const warmCost = d('0.000001').plus(d(first.provisionedDurationGbSecond)).plus(d('420').times(d(first.provisionedGbSecond)));
+    const warmCost = d('0.000002').plus(d(first.provisionedDurationGbSecond)).plus(d('420').times(d(first.provisionedGbSecond)));
     expect(month?.functions.get(warm)?.total.toString()).toBe(warmCost.toString());
-    expect([month?.total.toString(), month?.total.toFixed(3), month?.currency, month?.exponent]).toEqual([warmCost.toString(), '0.005', 'TND', 3]);
+    expect([month?.total.toString(), month?.total.toFixed(3), month?.currency, month?.exponent]).toEqual([warmCost.plus(firstCall).toString(), '0.005', 'TND', 3]);
     expect(month?.monthlyFee.isZero()).toBe(true);
     expect(month?.books.map((book) => book.validFrom.toISOString())).toEqual([(await lastSystemBook()).validFrom.toISOString(), later.validFrom.toISOString()]);
     expect(month?.pricedFrom.toISOString()).toBe(`${Y}-01-01T00:00:00.000Z`);

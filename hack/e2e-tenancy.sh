@@ -2314,9 +2314,9 @@ section_def support section_support admin logs budget=5
 section_price_books() {
 section "the operator's price books (P-73)"
 books="$(with_token "$operator_token" GET /admin/price-books)"
-check "the first price book is active: AWS's prices at the BCT's rate; the migrations' second, of FF's own prices, databases' and buckets' among them, starts next month" \
-  "200 2 active aws-lambda 3.0080 scheduled manual 0.00006 0.4" \
-  "$(status) $(jq -r '"\(length) \(.[0].status) \(.[0].document.source.kind) \(.[0].document.source.usdRate) \(.[1].status) \(.[1].document | "\(.source.kind) \(.prices.gbSecond[0].price) \(.prices.databaseStorageGbMonth)")"' <<<"$books")"
+check "the first price book is active: AWS's prices at the BCT's rate; the migrations' second, every price FF's own and running time alone with a free size, starts next month" \
+  "200 2 active aws-lambda 3.0080 scheduled manual 0.00006 0.4 1 2 10000,0,0,0,0,0,0" \
+  "$(status) $(jq -r '"\(length) \(.[0].status) \(.[0].document.source.kind) \(.[0].document.source.usdRate) \(.[1].status) \(.[1].document | "\(.source.kind) \(.prices.gbSecond[0].price) \(.prices.databaseStorageGbMonth) \(.prices.requestsPerMillion) \(.prices.queueRequestsPerMillion | map(.price) | join(",")) \(.freeTier | [.gbSeconds, .requests, .requestsTier1, .requestsTier2, .queueRequests, .bucketStorageGbMonths, .databaseStorageGbMonths] | join(","))")"' <<<"$books")"
 first_book="$(jq -c '.[0].document' <<<"$books")"
 latest_book="$(jq -c '.[-1].document' <<<"$books")"
 # The year after next: the migrations' second book starts next month, which in December is next year's January 1st, the

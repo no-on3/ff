@@ -11,6 +11,7 @@ import { withEmailPrices } from '../migrations/1793345460517-EmailBilling';
 import { withEstimatePrices } from '../migrations/1793486079752-AwsEstimatePrices';
 import { withOwnPrices } from '../migrations/1793780000000-OwnPrices';
 import { PriceDocument, keysLeftOut, priceDocumentProblems, priceDocumentSchema } from './price-book';
+import { FIRST_OWN_BOOK, LAST_AWS_BOOK, OWN_BOOK } from './test-fixtures';
 
 const withPrices = (prices: Partial<PriceDocument['prices']>, source: Record<string, unknown> = FIRST_PRICE_BOOK.source) => ({
   ...FIRST_PRICE_BOOK,
@@ -97,7 +98,7 @@ describe("a price book's problems (L1, P-73)", () => {
   });
 
   it("FF's own prices: a book that fits, leaves out nothing the one before has, and keeps nothing of AWS's", () => {
-    const before = withEstimatePrices(withEmailPrices(withCachePrices(withQueuePrices(withStoragePrices(FIRST_PRICE_BOOK)))));
+    const before = LAST_AWS_BOOK;
     const own = withOwnPrices(before);
 
     expect([priceDocumentProblems(own), keysLeftOut(priceDocumentSchema.parse(before), priceDocumentSchema.parse(own))]).toEqual([[], []]);
@@ -110,6 +111,37 @@ describe("a price book's problems (L1, P-73)", () => {
       bucketStorageGbMonth: [{ upToGbMonths: null, price: '0.4' }],
       databaseStorageGbMonth: '0.4',
       cacheGbHour: '0.0770048',
+    });
+  });
+
+  it("every price FF's own: a book that fits and leaves out nothing, with one price where the queues had tiers, and running time alone with a free size, the others 0 and not left out", () => {
+    const before = FIRST_OWN_BOOK;
+    const own = OWN_BOOK;
+
+    expect([priceDocumentProblems(own), keysLeftOut(priceDocumentSchema.parse(before), priceDocumentSchema.parse(own))]).toEqual([[], []]);
+    // The whole book, as it is in force where FF has accounts: a figure that slips shows here.
+    expect(own).toEqual({
+      currency: 'TND',
+      source: { kind: 'manual' },
+      freeTier: { requests: 0, gbSeconds: 10_000, databaseStorageGbMonths: 0, bucketStorageGbMonths: 0, requestsTier1: 0, requestsTier2: 0, queueRequests: 0 },
+      prices: {
+        requestsPerMillion: '1',
+        gbSecond: [{ upToGbSeconds: null, price: '0.00006' }],
+        provisionedGbSecond: '0.000015',
+        provisionedDurationGbSecond: '0.000035',
+        minimumBilledMs: 0,
+        idleInstanceGbSecond: '0',
+        monthlyPlanFee: '0',
+        databaseStorageGbMonth: '0.4',
+        databaseMonthlyFee: '0',
+        bucketStorageGbMonth: [{ upToGbMonths: null, price: '0.4' }],
+        requestsTier1PerThousand: '0.01',
+        requestsTier2PerThousand: '0.001',
+        queueRequestsPerMillion: [{ upToRequests: null, price: '2' }],
+        cacheGbHour: '0.07',
+        emailRecipientsPerThousand: '1',
+        emailAttachmentsGb: '0.4',
+      },
     });
   });
 

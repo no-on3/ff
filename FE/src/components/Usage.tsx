@@ -254,7 +254,7 @@ const Usage: React.FC = () => {
               </table>
               <p className="text-xs text-gray-500 mt-3">
                 As AWS SQS bills its requests: each 64 KB of the messages a request carries counts as one, and a function's batch as the request that would have
-                received it. The first million each month are free.
+                received it.
               </p>
             </div>
           )}

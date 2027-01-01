@@ -21,7 +21,7 @@ FF's landing page, `https://www.ffunc.cloud`: one static page, no build, no scri
 ### Its facts
 
 Every number and name on the page is FF's, from where FF keeps it; when one of these changes, the page changes with it:
-- **The prices and the free tier:** the price book, FF's own prices, `BE/src/migrations/1793780000000-OwnPrices.ts`; the requests' price and the free tier are the first book's. A new book changes the hero's card, the pricing section's numbers and the docs' [prices](docs/src/billing.md).
+- **The prices and the free running time:** the price book, FF's own prices: running time's and storage's in `BE/src/migrations/1793780000000-OwnPrices.ts`, the requests' and what is free each month in `BE/src/migrations/1793800000000-ServerPrices.ts`. A new book changes the hero's card, the pricing section's heading and numbers, the last section's heading and the docs' [prices](docs/src/billing.md).
 - **Paying:** nothing charged today, and every account told by e-mail 30 days before that changes, as the docs' prices say; credit bought by bank transfer against a pro-forma with 19% VAT, invoices in French: the [getting-started guide](../docs/getting-started.md)'s billing. Payment by a Tunisian bank card is the plan the page announces, not built.
 - **The services and their AWS counterparts, the runtimes (Node.js 24, Python 3.13), PostgreSQL 18, the commands:** the guide and [`cli/README.md`](../cli/README.md).
 - **Installing `ff`:** the downloads site's two install scripts.
@@ -144,7 +144,7 @@ The build fails when mdBook warns, and when a page links to a heading another pa
 The pages say what `ff` does and what the development server is, from where FF keeps each fact. When one of these changes, the pages change with it:
 - **The commands and their flags:** `ff <command> --help`, and [`cli/README.md`](../cli/README.md). The files `ff init` writes are named in the tutorial and in `templates.md`.
 - **The Starter plan's limits,** in `limits.md` and each service's table: the plan's, as the migrations write it (`BE/src/plans/test-fixtures.ts` has them in one place).
-- **The prices, the free tiers and the rate,** in `billing.md`: the price book, as [the landing page's](#its-facts).
+- **The prices and the free running time,** in `billing.md` and each service's table: the price book, as [the landing page's](#its-facts). A test of the backend's, `BE/src/billing/price-page.spec.ts`, reads `billing.md`, the two pages that repeat a figure (`quickstart.md`, `functions.md`) and the landing page, and fails when a figure there isn't the book's.
 - **The addresses:** the development server's, under `dev.ffunc.cloud` ([its README](../deploy/dev-server/README.md#reaching-it)); `theme/ff.js` has the console's.
 - **What the development server doesn't do as production will,** in `limits.md`, with a note on the pages it touches (`email.md`, `databases.md`, `caches.md`): customers' mail handed to Mailpit, databases and caches reached by functions alone, no backup, and billing in shadow mode, the platform's setting at its default. Each of those sentences goes when the server changes.
 - **How an account opens:** `quickstart.md`'s first step, the console's sign-up.

@@ -18,12 +18,8 @@ import { PricingService } from '../billing/pricing.service';
 import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { monthPartitions } from '../usage/usage.service';
+import { OWN_BOOK } from '../billing/test-fixtures';
 import { FIRST_PRICE_BOOK } from '../migrations/1792235773406-PriceBooks';
-import { withStoragePrices } from '../migrations/1792727200566-DatabaseBilling';
-import { withQueuePrices } from '../migrations/1792816013937-QueueBilling';
-import { withCachePrices } from '../migrations/1793333328301-CacheMeasures';
-import { withEmailPrices } from '../migrations/1793345460517-EmailBilling';
-import { withOwnPrices } from '../migrations/1793780000000-OwnPrices';
 import { Orchestrator, TenantLimits } from '../orchestrator/orchestrator.types';
 import { PlansService } from '../plans/plans.service';
 import { DEFAULT_LIMITS } from '../plans/test-fixtures';
@@ -35,8 +31,8 @@ const OPERATOR = { id: 'kc-op-1', email: 'operator@ff.test' };
 /** Next year: whatever day the tests run, its months are in the future. */
 const Y = new Date().getUTCFullYear() + 1;
 const NOW = new Date(`${Y}-02-10T10:15:00Z`);
-/** The migrations' last book, FF's own prices: customers' databases', buckets', queues', caches' and mail's among them. */
-const LATEST = withOwnPrices(withEmailPrices(withCachePrices(withQueuePrices(withStoragePrices(FIRST_PRICE_BOOK))))) as unknown as typeof FIRST_PRICE_BOOK;
+/** The migrations' last book, every price FF's own: customers' databases', buckets', queues', caches' and mail's among them. */
+const LATEST = OWN_BOOK as unknown as typeof FIRST_PRICE_BOOK;
 /** That book, its on-demand duration price doubled: a draft. */
 const DOUBLED = {
   ...LATEST,
@@ -173,7 +169,7 @@ run('price books and plans, for operators (L2, P-73)', () => {
 
   it("previews a draft on last month: each account at the draft, next to the books valid then and what was charged, and the totals", async () => {
     const [big, small] = [await account(), await account()];
-    // 20,000,000 GB-s: well past the free tier's 400,000.
+    // 20,000,000 GB-s: well past the free tier's 10,000.
     await query(
       `INSERT INTO usage_records (request_id, started_at, ended_at, account_id, function_id, function_name, runtime, memory_mb, duration_ms, billed_ms, status)
        VALUES (gen_random_uuid(), '${Y}-01-15T10:00:00Z', '${Y}-01-15T10:00:00Z', $1, gen_random_uuid(), 'big', 'nodejs', 10240, 1, 2000000000, 'success'),
@@ -184,7 +180,7 @@ run('price books and plans, for operators (L2, P-73)', () => {
     await query(`INSERT INTO currencies (code, exponent) VALUES ('EUR', 2) ON CONFLICT DO NOTHING`);
     await query(
       `INSERT INTO usage_charges (account_id, hour, currency, amount_minor, month_to_date_minor, shadow)
-       VALUES ($1, '${Y}-01-15T10:00:00Z', 'TND', 900000, 900000, true), ($1, '${Y}-01-15T11:00:00Z', 'TND', 276000, 1176000, true),
+       VALUES ($1, '${Y}-01-15T10:00:00Z', 'TND', 900000, 900000, true), ($1, '${Y}-01-15T11:00:00Z', 'TND', 299400, 1199400, true),
               ($1, '${Y - 1}-12-31T23:00:00Z', 'TND', 5000, 5000, true), ($1, '${Y}-01-16T00:00:00Z', 'EUR', 5, 5, true)`,
       [big],
     );
@@ -192,15 +188,15 @@ run('price books and plans, for operators (L2, P-73)', () => {
     const books = await db.dataSource.getRepository(PriceBook).count();
     const preview = await prices.preview(DOUBLED, NOW);
 
-    // 19,600,000 billed GB-s at FF's own 0.00006, then at twice that; small was never rated.
+    // 19,990,000 billed GB-s at FF's own 0.00006, then at twice that, and a call, under a millime; small was never rated.
     expect(preview).toEqual({
       month: `${Y}-01`,
       currency: 'TND',
       accounts: [
-        { accountId: big, name: expect.any(String), current: '1176.000', charged: '1176.000', draft: '2352.000' },
+        { accountId: big, name: expect.any(String), current: '1199.400', charged: '1199.400', draft: '2398.800' },
         { accountId: small, name: expect.any(String), current: '0.000', charged: null, draft: '0.000' },
       ],
-      totals: { current: '1176.000', charged: '1176.000', draft: '2352.000' },
+      totals: { current: '1199.400', charged: '1199.400', draft: '2398.800' },
     });
     expect(await db.dataSource.getRepository(PriceBook).count()).toBe(books); // nothing saved
   });

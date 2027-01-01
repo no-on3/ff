@@ -235,11 +235,11 @@ export class UsageEstimateView {
   @ApiProperty({
     example: '-20.655',
     description:
-      "What the free tier takes off: 1 million requests and 400,000 GB-s a month, of calls without minInstances (D8); and, in the books that price them, 1 GB-month of databases, 5 GB-months of buckets with 2,000 PUT and 20,000 GET requests, and 1 million requests to queues",
+      "What the free tier takes off, zero or less: the month's first units of what the price books give free, counted from the month's start. Calls that ran with minInstances above zero have none",
   })
   freeTier: string;
 
-  @ApiProperty({ example: '0.000', description: "What the duration tiers past 6 billion GB-s a month take off, and those of buckets' storage past 50 TB and of queues' requests past 100 billion" })
+  @ApiProperty({ example: '0.000', description: "What a price book's tiers by volume take off, zero or less: nothing in a book with one price for each thing" })
   volumeTiers: string;
 
   @ApiProperty({ example: '0.000', description: 'A monthly fee, if the price book has one (D8)' })

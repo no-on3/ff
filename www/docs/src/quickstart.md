@@ -4,7 +4,7 @@ A first function on FF, from nothing: about five minutes. You need a terminal, a
 
 ## 1. Open an account
 
-Sign up in the console, <https://console.dev.ffunc.cloud>, and confirm your e-mail address. A first function costs nothing: each month's first million requests are free, and no card is asked for. [Prices and credit](billing.md) has the rest.
+Sign up in the console, <https://console.dev.ffunc.cloud>, and confirm your e-mail address. A first function costs very little: a call is a millionth of a dinar, each month's first 10,000 GB-seconds of running time are free, and no card is asked for. [Prices and credit](billing.md) has the rest.
 
 ## 2. Install `ff`
 

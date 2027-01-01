@@ -498,7 +498,7 @@ export interface UsageEstimate {
   usage: string;
   /** What the free tier takes off: zero or less. */
   freeTier: string;
-  /** What the duration tiers past 6 billion GB-s take off: zero or less. */
+  /** What a price book's tiers by volume take off: zero or less. */
   volumeTiers: string;
   monthlyFee: string;
   total: string;

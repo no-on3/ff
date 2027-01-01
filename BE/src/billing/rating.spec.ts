@@ -16,71 +16,26 @@ import { CACHE_USD_PRICES, withCachePrices } from '../migrations/1793333328301-C
 import { EMAIL_USD_PRICES, withEmailPrices } from '../migrations/1793345460517-EmailBilling';
 import { Decimal } from './decimal';
 import { BookPrices, PriceDocument, awsPriceProblems, bookPrices, priceDocumentSchema } from './price-book';
-import { FunctionUsage, ResourceUsage, hoursIn, rateMonth } from './rating';
+import { hoursIn, rateMonth } from './rating';
+import { FIRST_OWN_BOOK, GIB, OWN_BOOK, cached, mailed, mbMs, queued, stored, usage } from './test-fixtures';
 
 const d = (text: string) => Decimal.parse(text);
 const RATE = d('3.0080');
 const book = (prices: Partial<PriceDocument['prices']> = {}, rest: Partial<PriceDocument> = {}): BookPrices =>
   bookPrices({ id: 'book', validFrom: new Date('2026-10-01T00:00:00Z'), prices: { ...FIRST_PRICE_BOOK, ...rest, prices: { ...FIRST_PRICE_BOOK.prices, ...prices } } });
 const FIRST = book();
-/** n calls of `ms` each, at `mb`: their MB-ms. */
-const mbMs = (n: number, ms: number, mb: number) => BigInt(n) * BigInt(ms) * BigInt(mb);
-const usage = (functionId: string, parts: Partial<Omit<FunctionUsage, 'functionId'>>): FunctionUsage => ({
-  functionId,
-  onDemand: { requests: 0n, mbMs: 0n },
-  provisioned: { requests: 0n, mbMs: 0n },
-  provisionedMbMs: 0n,
-  reservedMbMs: 0n,
-  ...parts,
-});
 /** The book with databases' and buckets' SKUs, as its migration makes it from the book before. */
 const WITH_STORAGE = bookPrices({ id: 'with-storage', validFrom: new Date('2026-11-01T00:00:00Z'), prices: withStoragePrices(FIRST_PRICE_BOOK) });
-const GIB = 1_073_741_824n;
-/** A database or bucket of `gb` GB through `hours` hours, sampled each hour. */
-const stored = (resourceId: string, gb: number, hours: number, kind: ResourceUsage['kind'] = 'database', requests: { tier1?: bigint; tier2?: bigint } = {}): ResourceUsage => ({
-  resourceId,
-  kind,
-  byteHours: BigInt(gb) * GIB * BigInt(hours),
-  hours: BigInt(hours),
-  tier1Requests: requests.tier1 ?? 0n,
-  tier2Requests: requests.tier2 ?? 0n,
-  requests: 0n,
-  bytes: 0n,
-});
 const STORAGE_DOCUMENT = priceDocumentSchema.parse(withStoragePrices(FIRST_PRICE_BOOK));
 /** The book with SQS's SKU too, as its migration makes it from the book before. */
 const QUEUE_DOCUMENT = priceDocumentSchema.parse(withQueuePrices(withStoragePrices(FIRST_PRICE_BOOK)));
 const WITH_QUEUES = bookPrices({ id: 'with-queues', validFrom: new Date('2026-11-01T00:00:00Z'), prices: QUEUE_DOCUMENT });
-/** A queue asked `requests` requests, as SQS bills them. */
-const queued = (resourceId: string, requests: bigint): ResourceUsage => ({ resourceId, kind: 'queue', byteHours: 0n, hours: 0n, tier1Requests: 0n, tier2Requests: 0n, requests, bytes: 0n });
 /** The book with ElastiCache's SKU too, as its migration makes it from the book before. */
 const CACHE_DOCUMENT = priceDocumentSchema.parse(withCachePrices(QUEUE_DOCUMENT));
 const WITH_CACHES = bookPrices({ id: 'with-caches', validFrom: new Date('2026-11-01T00:00:00Z'), prices: CACHE_DOCUMENT });
-/** A cache of `mb` MB through `hours` hours, sampled each hour: its memory, the plan's, whatever its keys use. */
-const cached = (resourceId: string, mb: number, hours: number): ResourceUsage => ({
-  resourceId,
-  kind: 'cache',
-  byteHours: BigInt(mb) * 1_048_576n * BigInt(hours),
-  hours: BigInt(hours),
-  tier1Requests: 0n,
-  tier2Requests: 0n,
-  requests: 0n,
-  bytes: 0n,
-});
 /** The book with SES's SKUs too, as its migration makes it from the book before. */
 const EMAIL_DOCUMENT = priceDocumentSchema.parse(withEmailPrices(CACHE_DOCUMENT));
 const WITH_EMAIL = bookPrices({ id: 'with-email', validFrom: new Date('2026-11-01T00:00:00Z'), prices: EMAIL_DOCUMENT });
-/** A domain's mail: its recipients, and its attachments' bytes, each recipient's copy. */
-const mailed = (resourceId: string, recipients: bigint, bytes = 0n): ResourceUsage => ({
-  resourceId,
-  kind: 'email',
-  byteHours: 0n,
-  hours: 0n,
-  tier1Requests: 0n,
-  tier2Requests: 0n,
-  requests: recipients,
-  bytes,
-});
 const OCTOBER = hoursIn('2026-10');
 const NOVEMBER = hoursIn('2026-11');
 
@@ -269,6 +224,86 @@ describe("rating a month of customers' databases and buckets (L1, ADR 0008, ADR 
 
   it('counts the hours of each month by the UTC calendar', () => {
     expect(['2026-10', '2026-11', '2027-02', '2028-02'].map(hoursIn)).toEqual([744, 720, 672, 696]);
+  });
+});
+
+describe("rating a month at FF's own prices (L1)", () => {
+  /** FF's first own prices, as their migration made the book; then every price its own. */
+  const FIRST_OWN = bookPrices({ id: 'first-own', validFrom: new Date('2026-12-26T14:00:00Z'), prices: FIRST_OWN_BOOK });
+  const ALL_OWN = bookPrices({ id: 'all-own', validFrom: new Date('2027-01-05T00:00:00Z'), prices: OWN_BOOK });
+  const JANUARY = hoursIn('2027-01');
+  /** `gbSeconds` of running time alone: no call counted. */
+  const ran = (gbSeconds: number) => usage('api', { onDemand: { requests: 0n, mbMs: BigInt(gbSeconds) * 1_024_000n } });
+
+  it('prices each kind of use at one round price from its first unit, and running time alone past what is free: calls, a bucket, a database, a queue, a cache and mail', () => {
+    const month = rateMonth(
+      [
+        {
+          book: ALL_OWN,
+          // 2 million calls of 120 ms at 256 MB: 60,000 GB-s.
+          functions: [usage('api', { onDemand: { requests: 2_000_000n, mbMs: mbMs(2_000_000, 120, 256) } })],
+          resources: [
+            stored('site', 2, JANUARY, 'bucket', { tier1: 150_000n, tier2: 3_000_000n }),
+            stored('shop', 1, JANUARY),
+            queued('orders', 3_000_000n),
+            cached('sessions', 64, 720),
+            mailed('example.tn', 3_000n, GIB),
+          ],
+        },
+      ],
+      ALL_OWN,
+      JANUARY,
+    );
+
+    // Calls: 2 TND. Running time: 60,000 GB-s at 0.00006, 3.6 TND.
+    expect(month.functions.get('api')?.total.toString()).toBe('5.6');
+    // A bucket: 2 GB-months at 0.4; 3 million reads at 1 TND a million and 150,000 uploads at 10. A database: 1 GB-month at 0.4.
+    expect([month.resources.get('site')?.storage.toString(), month.resources.get('site')?.requests.toString(), month.resources.get('shop')?.total.toString()]).toEqual(['0.8', '4.5', '0.4']);
+    // Queue requests: 2 TND a million, whatever their number.
+    expect(month.resources.get('orders')?.total.toString()).toBe('6');
+    // 64 MB through 720 hours are 45 GB-hours, at 0.07. Mail: a millime a recipient, and 0.4 TND the GB attached.
+    expect([month.resources.get('sessions')?.total.toString(), month.resources.get('example.tn')?.total.toString()]).toEqual(['3.15', '3.4']);
+    // All that is free is the month's first 10,000 GB-s of running time: 0.6 TND.
+    expect([month.usage.toString(), month.freeTier.toString(), month.volumeTiers.toString(), month.total.toString()]).toEqual(['23.85', '-0.6', '0', '23.25']);
+  });
+
+  it('prices the hours before the book starts at the prices they had, and those after at its own', () => {
+    const calls = usage('api', { onDemand: { requests: 3_000_000n, mbMs: 0n } });
+
+    const month = rateMonth([{ book: FIRST_OWN, functions: [calls] }, { book: ALL_OWN, functions: [calls] }], FIRST_OWN);
+
+    // 3 million calls at 0.6016 a million, the first million free; then 3 million more at 1 TND, none of them free.
+    expect([month.usage.toString(), month.freeTier.toString(), month.total.toString()]).toEqual(['4.8048', '-0.6016', '4.2032']);
+  });
+
+  it('gives nothing more free, in the month the free running time gets smaller, to an account already past the new size', () => {
+    // 60,000 GB-s while 400,000 were free, then 10,000 more once 10,000 are: the month's first 10,000 are long used.
+    const month = rateMonth([{ book: FIRST_OWN, functions: [ran(60_000)] }, { book: ALL_OWN, functions: [ran(10_000)] }], FIRST_OWN);
+
+    expect(month.functions.get('api')?.duration.toString()).toBe('4.2');
+    // What the hours before had free stays theirs: what is billed is the 10,000 GB-s that came after.
+    expect(month.total.toString()).toBe(d('10000').times(d('0.00006')).toString());
+  });
+
+  it('gives an account under the new size the rest of it', () => {
+    // 4,000 GB-s before the book, then 40,000: 6,000 of them are the rest of the month's first 10,000.
+    const month = rateMonth([{ book: FIRST_OWN, functions: [ran(4_000)] }, { book: ALL_OWN, functions: [ran(40_000)] }], FIRST_OWN);
+
+    expect(month.total.toString()).toBe(d('34000').times(d('0.00006')).toString());
+  });
+
+  it('bills from its first hour what it no longer gives free, and leaves the hours before what they had free', () => {
+    // Before the book, all within what was free: half a million calls, a GB in a bucket and a GB in a database for a
+    // quarter of the month, 1,000 uploads, 10,000 reads and 400,000 requests to a queue. Then the same again.
+    const calls = usage('api', { onDemand: { requests: 500_000n, mbMs: 0n } });
+    const held = [stored('files', 1, JANUARY / 4, 'bucket', { tier1: 1_000n, tier2: 10_000n }), stored('shop', 1, JANUARY / 4), queued('orders', 400_000n)];
+
+    const month = rateMonth([{ book: FIRST_OWN, functions: [calls], resources: held }, { book: ALL_OWN, functions: [calls], resources: held }], FIRST_OWN, JANUARY);
+
+    // The hours before, free: 0.3008 of calls, 0.1 and 0.1 of storage, 0.01504 of uploads, 0.012032 of reads, 0.48128 of the queue.
+    expect(month.freeTier.toString()).toBe('-1.009152');
+    // The hours after, billed: 0.5 of calls, 0.1 and 0.1 of storage, 0.01 of uploads, 0.01 of reads, 0.8 of the queue.
+    expect(month.total.toString()).toBe('1.52');
   });
 });
 
