@@ -18,7 +18,6 @@ const ORDERS: Queue = Object.assign(new Queue(), {
   name: 'orders',
   kind: QueueKind.CUSTOMER,
   functionId: null,
-  sizeBytes: '2048',
   ...DEFAULT_SETTINGS,
   redrivePolicy: { deadLetterTargetArn: `arn:aws:sqs:tn-tunis-1:${ACCOUNT}:orders-dlq`, maxReceiveCount: 5 },
   createdAt: new Date('2026-10-23T08:00:00Z'),
@@ -28,7 +27,7 @@ const user: Principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIV
 
 describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)", () => {
   let operations: { run: jest.Mock };
-  let queues: { find: jest.Mock; list: jest.Mock; counts: jest.Mock; countsOf: jest.Mock };
+  let queues: { find: jest.Mock; list: jest.Mock; counts: jest.Mock; countsOf: jest.Mock; bytesOf: jest.Mock };
   let credit: { admit: jest.Mock };
   let account: { storageDisabledAt: Date | null; storageDisabledReason: string | null };
   let service: QueuesService;
@@ -40,6 +39,7 @@ describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)
       list: jest.fn(async () => ({ queues: [ORDERS] })),
       counts: jest.fn(async () => ({ visible: 3, notVisible: 1, delayed: 0 })),
       countsOf: jest.fn(async () => new Map([[ORDERS.id, { visible: 3, notVisible: 1, delayed: 0 }]])),
+      bytesOf: jest.fn(async () => new Map([[ORDERS.id, 2048]])),
     };
     credit = { admit: jest.fn(async () => undefined) };
     account = { storageDisabledAt: null, storageDisabledReason: null };

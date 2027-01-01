@@ -41,6 +41,7 @@ import { Queue } from '../queues/queue.entity';
 import { QueueRequestCount } from '../queues/queue-request-count.entity';
 import { QueueRequestCounts } from '../queues/queue-request-counts.service';
 import { QueueStore } from '../queues/queue-store';
+import { noReaders } from '../queues/test-fixtures';
 import { BucketEvents } from './bucket-events';
 import { BucketNotificationsService } from './bucket-notifications.service';
 import { BucketWebsitesService } from './bucket-websites.service';
@@ -134,13 +135,13 @@ run("buckets' notifications, as S3's, through the S3 front door and FF's API (L2
       timeout: 5,
       status: FunctionStatus.ACTIVE,
     });
-    const customerQueues = new CustomerQueues(ds, ds.getRepository(Queue));
+    const customerQueues = new CustomerQueues(ds, ds.getRepository(Queue), noReaders());
     await customerQueues.create(ACCOUNT, 'uploads', {}, { limit: 10, name: DEFAULT_PLAN_NAME }, REGION);
     await customerQueues.create(OTHER, 'uploads', {}, { limit: 10, name: DEFAULT_PLAN_NAME }, REGION);
     const config = new ConfigService({ storage: { base: 'http://s3.localhost:3002', region: REGION }, objectStore });
     const events = new BucketEvents();
     notifications = new BucketNotificationsService(buckets, ds.getRepository(Function), ds.getRepository(Queue), new AuditService(ds.getRepository(AuditEntry)), events, config);
-    delivery = new BucketEventDelivery(events, customerQueues, new QueueStore(ds, { count: () => undefined } as never), onePlan(), ds.getRepository(Function), new QueueRequestCounts(ds.getRepository(QueueRequestCount)));
+    delivery = new BucketEventDelivery(events, customerQueues, new QueueStore(ds, { count: () => undefined } as never, noReaders()), onePlan(), ds.getRepository(Function), new QueueRequestCounts(ds.getRepository(QueueRequestCount)));
     delivery.onModuleInit();
     frontDoor = new S3FrontDoor(
       config,

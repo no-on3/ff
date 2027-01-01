@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
+import { afterCommit } from '../database/after-commit';
+import { QueueEvents } from './queue-events';
 import { Queue, QueueKind } from './queue.entity';
 import { DEFAULT_SETTINGS, QueueCounts, QueueSettings, differentSetting, parseQueueArn } from './sqs-attributes';
 import { SqsError, invalidAttributeValue, overLimit } from './sqs-error';
@@ -46,6 +48,12 @@ interface ReceivedRow {
   size_bytes: number;
 }
 
+/** A message a receive looked at: what it received, or its ID alone when it was spent. */
+type TakenRow = ReceivedRow | { id: string; message_id: null };
+
+/** How many of a queue's first messages are looked at together for those to move to its dead-letter queue, once a receive met one. */
+const SPENT_LOOK = 1000;
+
 /** A page of the account's queues, by name, and where the next begins. */
 export interface QueuePage {
   queues: Queue[];
@@ -66,6 +74,7 @@ export class CustomerQueues {
   constructor(
     private readonly dataSource: DataSource,
     @InjectRepository(Queue) private readonly queues: Repository<Queue>,
+    private readonly events: QueueEvents,
   ) {}
 
   /** The account's queue of that name. */
@@ -151,6 +160,16 @@ export class CustomerQueues {
     await this.dataSource.query('DELETE FROM "queue_messages" WHERE "queue_id" = $1', [queue.id]);
   }
 
+  /** What each queue of the account's messages hold together, in bytes, as the plan counts them, by the queue's ID: a queue that never had one has none. */
+  async bytesOf(accountId: string): Promise<Map<string, number>> {
+    const rows = await this.dataSource.query<Array<{ queue_id: string; bytes: string }>>(
+      `SELECT s."queue_id", sum(s."size_bytes") AS "bytes" FROM "queue_sizes" s JOIN "queues" q ON q."id" = s."queue_id"
+        WHERE q."account_id" = $1 AND q."kind" = 'customer' GROUP BY s."queue_id"`,
+      [accountId],
+    );
+    return new Map(rows.map((row) => [row.queue_id, Number(row.bytes)]));
+  }
+
   /** Each queue of the account's counts, as counts() gives one's, by the queue's ID: a queue with no message has none. */
   async countsOf(accountId: string, now: Date): Promise<Map<string, QueueCounts>> {
     const rows = await this.dataSource.query<Array<{ queue_id: string; visible: string; not_visible: string; delayed: string }>>(
@@ -178,7 +197,11 @@ export class CustomerQueues {
     return { visible: Number(row.visible), notVisible: Number(row.not_visible), delayed: Number(row.delayed) };
   }
 
-  /** Keeps the messages, in one statement, in the transaction given: each visible after its delay, kept for the queue's retention from now. */
+  /**
+   * Keeps the messages, in one statement, in the transaction given: each
+   * visible after its delay, kept for the queue's retention from now. Its
+   * readers are told once that transaction has committed.
+   */
   async send(queue: Queue, messages: Outgoing[], now: Date, manager: EntityManager = this.dataSource.manager): Promise<void> {
     if (messages.length === 0) return;
     const values: unknown[] = [];
@@ -192,30 +215,60 @@ export class CustomerQueues {
        SELECT $1::uuid, v.*, $${values.length + 2}::timestamptz FROM (VALUES ${rows.join(', ')}) AS v`,
       [queue.id, ...values, now],
     );
+    afterCommit(manager, () => this.events.messageCame(queue.id));
   }
 
   /**
-   * Receives up to `max` messages that can be received now, the oldest first,
-   * best effort, each hidden for `visibility` seconds and its receive counted.
-   * A message received as often as the redrive policy allows goes to the
-   * dead-letter queue first, kept there for its retention from when it was sent.
+   * Receives up to `max` messages that can be received now, the one that
+   * became visible first first, best effort, each hidden for `visibility`
+   * seconds and its receive counted. One received as often as the redrive
+   * policy allows is spent: met on the way, it goes to the dead-letter queue,
+   * kept there for that queue's retention from when it was sent, and the
+   * receive goes on behind it.
    */
   async receive(queue: Queue, max: number, visibility: number, now: Date): Promise<Received[]> {
-    if (queue.redrivePolicy) await this.redrive(queue, now);
-    const [rows] = await this.dataSource.query<[ReceivedRow[], number]>(
-      `UPDATE "queue_messages" m
-          SET "receive_count" = m."receive_count" + 1,
-              "first_received_at" = coalesce(m."first_received_at", $2),
-              "visible_at" = $2::timestamptz + make_interval(secs => $4)
-        WHERE m."id" IN (SELECT "id" FROM "queue_messages"
-                          WHERE "queue_id" = $1 AND "visible_at" <= $2 AND "expires_at" > $2
-                          ORDER BY "id" LIMIT $3 FOR UPDATE SKIP LOCKED)
-      RETURNING m."id", m."message_id", m."body", m."attributes", m."sent_at", m."receive_count", m."first_received_at", m."size_bytes"`,
-      [queue.id, now, max, visibility],
+    const received: Received[] = [];
+    let allowed = queue.redrivePolicy?.maxReceiveCount ?? null;
+    for (;;) {
+      const taken = await this.take(queue, max - received.length, visibility, now, allowed);
+      received.push(...taken.received);
+      if (!taken.metSpent) return received;
+      const deadLetterQueue = await this.deadLetterQueueOf(queue);
+      if (deadLetterQueue) await this.moveSpent(queue, deadLetterQueue, now);
+      // Its dead-letter queue is gone: its messages are received as often as they come back.
+      else allowed = null;
+    }
+  }
+
+  /**
+   * The queue's first `max` visible messages, in one statement that reads
+   * those alone, by the index on the queue and when each is visible: received,
+   * but for those received `allowed` times already, which it leaves as they
+   * are and says it met. One another receive holds is skipped.
+   */
+  private async take(queue: Queue, max: number, visibility: number, now: Date, allowed: number | null): Promise<{ received: Received[]; metSpent: boolean }> {
+    const rows = await this.dataSource.query<TakenRow[]>(
+      `WITH "first" AS MATERIALIZED (
+         SELECT "id", "visible_at", "receive_count" FROM "queue_messages"
+          WHERE "queue_id" = $1 AND "visible_at" <= $2 AND "expires_at" > $2
+          ORDER BY "visible_at", "id" LIMIT $3 FOR UPDATE SKIP LOCKED),
+       "received" AS (
+         UPDATE "queue_messages" m
+            SET "receive_count" = m."receive_count" + 1,
+                "first_received_at" = coalesce(m."first_received_at", $2),
+                "visible_at" = $2::timestamptz + make_interval(secs => $4)
+           FROM "first" f
+          WHERE m."id" = f."id" AND ($5::integer IS NULL OR f."receive_count" < $5)
+         RETURNING m."id", m."message_id", m."body", m."attributes", m."sent_at", m."receive_count", m."first_received_at", m."size_bytes")
+       SELECT f."id", r."message_id", r."body", r."attributes", r."sent_at", r."receive_count", r."first_received_at", r."size_bytes"
+         FROM "first" f LEFT JOIN "received" r ON r."id" = f."id"
+        ORDER BY f."visible_at", f."id"`,
+      [queue.id, now, max, visibility, allowed],
     );
-    return rows
-      .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1))
-      .map((row) => ({
+    const received = rows.filter((row): row is ReceivedRow => row.message_id !== null);
+    return {
+      metSpent: received.length < rows.length,
+      received: received.map((row) => ({
         id: row.id,
         messageId: row.message_id,
         body: row.body,
@@ -224,24 +277,35 @@ export class CustomerQueues {
         receiveCount: row.receive_count,
         firstReceivedAt: row.first_received_at,
         sizeBytes: row.size_bytes,
-      }));
+      })),
+    };
   }
 
-  /** The messages received as often as the queue's redrive policy allows, moved to its dead-letter queue, if it is there still. */
-  private async redrive(queue: Queue, now: Date): Promise<void> {
-    const policy = queue.redrivePolicy as NonNullable<Queue['redrivePolicy']>;
-    const target = parseQueueArn(policy.deadLetterTargetArn);
-    const deadLetter = target && target.accountId === queue.accountId ? await this.find(queue.accountId, target.name) : null;
-    if (!deadLetter || deadLetter.id === queue.id) return;
-    await this.dataSource.query(
-      `UPDATE "queue_messages" m
+  /** The queue its redrive policy names, if the account has it still, and it is another. */
+  private async deadLetterQueueOf(queue: Queue): Promise<Queue | null> {
+    const target = queue.redrivePolicy && parseQueueArn(queue.redrivePolicy.deadLetterTargetArn);
+    const deadLetterQueue = target && target.accountId === queue.accountId ? await this.find(queue.accountId, target.name) : null;
+    return deadLetterQueue?.id === queue.id ? null : deadLetterQueue;
+  }
+
+  /** The spent messages among the queue's first ones, moved to its dead-letter queue, where each can be received at once. */
+  private async moveSpent(queue: Queue, deadLetterQueue: Queue, now: Date): Promise<void> {
+    const [, moved] = await this.dataSource.query<[unknown[], number]>(
+      `WITH "first" AS MATERIALIZED (
+         SELECT "id" FROM "queue_messages"
+          WHERE "queue_id" = $1 AND "visible_at" <= $2 AND "expires_at" > $2
+          ORDER BY "visible_at", "id" LIMIT $6),
+       "spent" AS MATERIALIZED (
+         SELECT m."id" FROM "queue_messages" m JOIN "first" f ON f."id" = m."id"
+          WHERE m."queue_id" = $1 AND m."visible_at" <= $2 AND m."receive_count" >= $4
+            FOR UPDATE OF m SKIP LOCKED)
+       UPDATE "queue_messages" m
           SET "queue_id" = $3, "receive_count" = 0, "first_received_at" = NULL, "visible_at" = $2,
               "expires_at" = m."sent_at" + make_interval(secs => $5)
-        WHERE m."id" IN (SELECT "id" FROM "queue_messages"
-                          WHERE "queue_id" = $1 AND "visible_at" <= $2 AND "receive_count" >= $4
-                          FOR UPDATE SKIP LOCKED)`,
-      [queue.id, now, deadLetter.id, policy.maxReceiveCount, deadLetter.messageRetentionSeconds],
+         FROM "spent" s WHERE m."id" = s."id"`,
+      [queue.id, now, deadLetterQueue.id, queue.redrivePolicy?.maxReceiveCount, deadLetterQueue.messageRetentionSeconds, SPENT_LOOK],
     );
+    if (moved > 0) this.events.messageCame(deadLetterQueue.id);
   }
 
   /**

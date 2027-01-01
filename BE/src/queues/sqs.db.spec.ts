@@ -99,10 +99,12 @@ run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
   const newQueue = async (Attributes?: Record<string, string>) => (await sqs.send(new CreateQueueCommand({ QueueName: `queue-${++n}`, Attributes }))).QueueUrl as string;
   const sizes = async () =>
     Object.fromEntries(
-      (await db.dataSource.query<Array<{ name: string; size_bytes: string }>>('SELECT name, size_bytes FROM queues WHERE account_id = $1', [ACCOUNT])).map((row) => [
-        row.name,
-        Number(row.size_bytes),
-      ]),
+      (
+        await db.dataSource.query<Array<{ name: string; bytes: string }>>(
+          'SELECT q.name, coalesce(sum(s.size_bytes), 0) AS bytes FROM queues q LEFT JOIN queue_sizes s ON s.queue_id = q.id WHERE q.account_id = $1 GROUP BY q.name',
+          [ACCOUNT],
+        )
+      ).map((row) => [row.name, Number(row.bytes)]),
     );
   const deleteAll = async () => {
     for (const QueueUrl of (await sqs.send(new ListQueuesCommand({}))).QueueUrls ?? []) await sqs.send(new DeleteQueueCommand({ QueueUrl }));
@@ -135,8 +137,8 @@ run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
     ]);
     events = new QueueEvents(db.dataSource);
     await events.onModuleInit();
-    store = new QueueStore(db.dataSource, { count: () => undefined } as never);
-    const customerQueues = new CustomerQueues(db.dataSource, db.dataSource.getRepository(Queue));
+    store = new QueueStore(db.dataSource, { count: () => undefined } as never, events);
+    const customerQueues = new CustomerQueues(db.dataSource, db.dataSource.getRepository(Queue), events);
     counts = new QueueRequestCounts(db.dataSource.getRepository(QueueRequestCount));
     keyUses = new KeyUses(db.dataSource.getRepository(KeyUse));
     const audit = new AuditService(db.dataSource.getRepository(AuditEntry));

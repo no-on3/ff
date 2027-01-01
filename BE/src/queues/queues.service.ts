@@ -63,14 +63,15 @@ export class QueuesService {
   /** The account's queues, by name, each with its messages counted. */
   async list(accountId: string): Promise<QueueView[]> {
     const { queues } = await this.queues.list(accountId, '', 1000);
-    const counts = await this.queues.countsOf(accountId, new Date());
-    return queues.map((queue) => this.view(queue, counts.get(queue.id)));
+    const [counts, bytes] = await Promise.all([this.queues.countsOf(accountId, new Date()), this.queues.bytesOf(accountId)]);
+    return queues.map((queue) => this.view(queue, bytes.get(queue.id), counts.get(queue.id)));
   }
 
   /** A queue with its messages counted and its tags. */
   async get(accountId: string, name: string): Promise<QueueView> {
     const queue = await this.find(accountId, name);
-    return { ...this.view(queue, await this.queues.counts(queue, new Date())), tags: await this.tags.of(taggedQueue(queue)) };
+    const [counts, bytes] = await Promise.all([this.queues.counts(queue, new Date()), this.queues.bytesOf(accountId)]);
+    return { ...this.view(queue, bytes.get(queue.id), counts), tags: await this.tags.of(taggedQueue(queue)) };
   }
 
   /** As SQS's CreateQueue, but for a name the account has already: 409, whatever its attributes; none made while FF has the account's queues off, as buckets. */
@@ -217,7 +218,7 @@ export class QueuesService {
     return `${this.base}/${queue.accountId}/${queue.name}`;
   }
 
-  private view(queue: Queue, counts: QueueCounts = { visible: 0, notVisible: 0, delayed: 0 }): QueueView {
+  private view(queue: Queue, sizeBytes = 0, counts: QueueCounts = { visible: 0, notVisible: 0, delayed: 0 }): QueueView {
     return {
       name: queue.name,
       url: this.urlOf(queue),
@@ -229,7 +230,7 @@ export class QueuesService {
       receiveMessageWaitTimeSeconds: queue.receiveWaitSeconds,
       redrivePolicy: queue.redrivePolicy ? { deadLetterTargetArn: queue.redrivePolicy.deadLetterTargetArn, maxReceiveCount: queue.redrivePolicy.maxReceiveCount } : null,
       messages: { available: counts.visible, inFlight: counts.notVisible, delayed: counts.delayed },
-      sizeBytes: Number(queue.sizeBytes),
+      sizeBytes,
       createdAt: queue.createdAt,
       updatedAt: queue.updatedAt,
     };

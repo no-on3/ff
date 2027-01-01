@@ -102,8 +102,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
    * committed, no other backend takes them, and each run queued counts as its function's event received.
    */
   private async takeDue(now: Date): Promise<number> {
-    const queued: Function[] = [];
-    const taken = await this.dataSource.transaction(async (manager) => {
+    return this.dataSource.transaction(async (manager) => {
       const rows = await manager
         .getRepository(Schedule)
         .createQueryBuilder('schedule')
@@ -113,18 +112,13 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         .setLock('pessimistic_write')
         .setOnLocked('skip_locked')
         .getMany();
-      for (const schedule of rows) {
-        const fn = await this.take(manager, schedule, now);
-        if (fn) queued.push(fn);
-      }
+      for (const schedule of rows) await this.take(manager, schedule, now);
       return rows.length;
     });
-    for (const fn of queued) this.queues.kept(fn);
-    return taken;
   }
 
-  /** A due schedule: moved to its next run, its run queued in its function's queue, or skipped with the reason on it; the function whose run is queued. */
-  private async take(manager: EntityManager, schedule: Schedule, now: Date): Promise<Function | undefined> {
+  /** A due schedule: moved to its next run, its run queued in its function's queue, or skipped with the reason on it. */
+  private async take(manager: EntityManager, schedule: Schedule, now: Date): Promise<void> {
     const dueAt = schedule.nextRunAt as Date;
     const requestId = randomUUID();
     let next: Date | null;
@@ -134,7 +128,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       this.logger.error(`Schedule ${schedule.id} has an expression it can't run, and is disabled: ${describeError(error)}`);
       await manager.update(Schedule, { id: schedule.id }, { enabled: false, nextRunAt: null, lastOutcome: 'skipped: its expression is not valid' });
-      return undefined;
+      return;
     }
     let admitted: Admitted | string;
     try {
@@ -148,14 +142,13 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
       { id: schedule.id },
       { nextRunAt: next, lastRunAt: dueAt, lastRequestId: requestId, lastOutcome: typeof admitted === 'string' ? admitted : 'running' },
     );
-    if (typeof admitted === 'string') return undefined;
+    if (typeof admitted === 'string') return;
     const expiresAt = new Date(now.getTime() + (LAMBDA_RETRY_POLICY.maximumEventAgeSeconds + EXPIRY_GRACE_SECONDS) * 1000);
     // Each run starts a trace, as EventBridge's does, which its attempts keep.
     await this.queues.sendEvent(admitted.fn, requestId, JSON.stringify(admitted.event), expiresAt, {
       manager,
       attributes: { ...scheduleAttributes(schedule), ...qualifierAttributes(schedule.qualifier), ...traceAttributes(newTraceId(now)) },
     });
-    return admitted.fn;
   }
 
   /** The run, checked as the API's invoke checks a call: its function and event, or why it is skipped. */

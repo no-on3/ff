@@ -28,6 +28,7 @@ import { DEFAULT_LIMITS } from '../plans/test-fixtures';
 import { UsageRecord } from '../usage/usage-record.entity';
 import { UsageService } from '../usage/usage.service';
 import { QueueStore } from '../queues/queue-store';
+import { noReaders } from '../queues/test-fixtures';
 import { RetentionService } from './retention.service';
 import { memoryEnvironments, noFunctionKeys, noPackages } from '../functions/test-fixtures';
 import { DEFAULT_PLAN } from '../plans/plan-limits';
@@ -118,7 +119,7 @@ run('what FF keeps only for a while (L2)', () => {
       orchestrator as unknown as Orchestrator,
       audit,
       config,
-      new QueueStore(db.dataSource, { count: () => undefined } as never),
+      new QueueStore(db.dataSource, { count: () => undefined } as never, noReaders()),
       { deleteAll: async () => 0 } as never,
     );
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);

@@ -1,12 +1,15 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { setTimeout as pause } from 'node:timers/promises';
 import { DataSource, QueryRunner } from 'typeorm';
 import { describeError } from '../common/describe-error';
 
-/** The channel queue_messages' trigger NOTIFYs, with the queue's ID, as each customer's message written or moved there commits. */
+/** The channel that tells every backend, with the queue's ID, that a message came to a customer's queue. */
 export const QUEUE_CHANNEL = 'ff_queue';
-/** The channel it NOTIFYs, with the function's queue's ID, as each asynchronous call kept commits. */
+/** The channel that tells every backend that a function's asynchronous call was kept. */
 export const ASYNC_CHANNEL = 'ff_async';
 const RETRY_MS = 5_000;
+/** Between two tellings: what is written meanwhile is told together, so that a busy queue costs one statement and not one a message. */
+const TELL_EVERY_MS = 5;
 
 interface Notification {
   channel: string;
@@ -22,24 +25,39 @@ interface ListeningClient {
 }
 
 /**
- * Every message written to a queue, or moved to it, as PostgreSQL tells it:
- * the trigger NOTIFYs ff_queue with a customer's queue's ID, and ff_async with
- * a function's, when the write commits, whoever wrote, this backend or
- * another. A long poll waits for its queue's news, and the worker for
- * asynchronous calls, rather than asking the database again and again. A lost
- * connection is opened again; what was missed meanwhile, the waits' own
- * deadlines and the worker's own looks cover.
+ * Every message written to a queue, or moved to it, told to every backend,
+ * this one included, through PostgreSQL: who wrote it says so once the write
+ * has committed, and one connection NOTIFYs the channel, what was written
+ * meanwhile together. Never in the writing transaction: PostgreSQL commits
+ * those that NOTIFY one at a time, for the whole database. A long poll waits
+ * for its queue's news, and the worker for asynchronous calls, rather than
+ * asking the database again and again. A lost connection is opened again; what
+ * was missed meanwhile, or never told by a backend that stopped just after it
+ * wrote, the waits' own deadlines and the worker's own looks cover.
  */
 @Injectable()
 export class QueueEvents implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(QueueEvents.name);
   private readonly subscribers = new Set<(queueId: string) => void>();
   private readonly asyncSubscribers = new Set<() => void>();
+  /** What is to be told: by channel, each queue once however many messages came. */
+  private readonly news = new Map<string, Set<string>>();
+  private telling?: Promise<void>;
   private listening?: { runner: QueryRunner; client: ListeningClient; onNotification: (message: Notification) => void };
   private retry?: NodeJS.Timeout;
   private stopped = false;
 
   constructor(private readonly dataSource: DataSource) {}
+
+  /** A message came to the customer's queue: to be said once its write has committed (afterCommit). */
+  messageCame(queueId: string): void {
+    this.tell(QUEUE_CHANNEL, queueId);
+  }
+
+  /** An asynchronous call was kept: to be said once its write has committed (afterCommit). */
+  callKept(): void {
+    this.tell(ASYNC_CHANNEL, '');
+  }
 
   /** Calls `subscriber` with each customer's queue a message comes to; answers how to stop. */
   subscribe(subscriber: (queueId: string) => void): () => void {
@@ -76,6 +94,7 @@ export class QueueEvents implements OnModuleInit, OnModuleDestroy {
   async onModuleDestroy(): Promise<void> {
     this.stopped = true;
     clearTimeout(this.retry);
+    await this.telling;
     const listening = this.listening;
     this.listening = undefined;
     if (!listening) return;
@@ -83,6 +102,28 @@ export class QueueEvents implements OnModuleInit, OnModuleDestroy {
     await listening.client.query('UNLISTEN *').catch(() => undefined);
     listening.client.removeListener('notification', listening.onNotification);
     await listening.runner.release().catch(() => undefined);
+  }
+
+  private tell(channel: string, payload: string): void {
+    const payloads = this.news.get(channel);
+    if (payloads) payloads.add(payload);
+    else this.news.set(channel, new Set([payload]));
+    this.telling ??= this.tellAll().finally(() => (this.telling = undefined));
+  }
+
+  /** Tells what there is, then, a little later, what came since, until there is nothing left. One that can't be told is said: its readers look by themselves. */
+  private async tellAll(): Promise<void> {
+    while (this.news.size > 0) {
+      const news = [...this.news].flatMap(([channel, payloads]) => [...payloads].map((payload) => ({ channel, payload })));
+      this.news.clear();
+      await this.dataSource
+        .query('SELECT pg_notify(n."channel", n."payload") FROM unnest($1::text[], $2::text[]) AS n("channel", "payload")', [
+          news.map(({ channel }) => channel),
+          news.map(({ payload }) => payload),
+        ])
+        .catch((error: unknown) => this.logger.error(`Could not tell the queues' readers of new messages, which they find at their next look: ${describeError(error)}`));
+      await pause(TELL_EVERY_MS);
+    }
   }
 
   private async listen(): Promise<void> {

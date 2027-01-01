@@ -7,6 +7,7 @@ import { Account, AccountStatus } from '../accounts/entities/account.entity';
 import { InsufficientCreditException } from '../billing/credit-policy';
 import { CreditService } from '../billing/credit.service';
 import { describeError } from '../common/describe-error';
+import { afterCommit } from '../database/after-commit';
 import { unlessGone } from '../common/unless-gone';
 import { withRequestContext } from '../common/request-context';
 import { FunctionRuntimeError, FunctionThrottledError } from '../orchestrator/orchestrator.errors';
@@ -85,11 +86,8 @@ function traced(event: ClaimedEvent): TracedEvent {
 /** A megabyte, as the plans count what messages hold. */
 const MB = 1024 * 1024;
 
-/** What an event that ended hands on: a write of the transaction that deletes it, and what is counted once that committed. */
-interface HandOver {
-  write: (manager: EntityManager) => Promise<void>;
-  committed: () => void;
-}
+/** What an event that ended hands on: a write of the transaction that deletes it. */
+type HandOver = (manager: EntityManager) => Promise<void>;
 
 /**
  * Runs functions' asynchronous calls (ADR 0010). As each call is kept,
@@ -342,11 +340,9 @@ export class AsyncInvokeWorker implements OnModuleInit, OnModuleDestroy {
       deadLetterQueue ? await this.deadLetterFor(event, deadLetterQueue, context) : undefined,
     ].filter((handOver) => handOver !== undefined);
     if (handOvers.length === 0) return this.queues.deleteEvent(event);
-    const kept = await this.queues.deleteEventAnd(event, async (manager) => {
-      for (const handOver of handOvers) await handOver.write(manager);
+    return this.queues.deleteEventAnd(event, async (manager) => {
+      for (const handOver of handOvers) await handOver(manager);
     });
-    if (kept) for (const handOver of handOvers) handOver.committed();
-    return kept;
   }
 
   /**
@@ -392,10 +388,7 @@ export class AsyncInvokeWorker implements OnModuleInit, OnModuleDestroy {
     // The record is a call that doesn't wait of what the destination names, as Lambda's: its version or alias; in the
     // call's trace.
     const attributes = { ...qualifierAttributes(target.qualifier), ...recordAttributes(event.requestId), ...traceAttributes(event.traceId) };
-    return {
-      write: (manager) => this.queues.sendEvent(target.function_, randomUUID(), body, expiresAt, { manager, attributes }),
-      committed: () => this.queues.kept(target.function_),
-    };
+    return (manager) => this.queues.sendEvent(target.function_, randomUUID(), body, expiresAt, { manager, attributes });
   }
 
   /**
@@ -439,9 +432,9 @@ export class AsyncInvokeWorker implements OnModuleInit, OnModuleDestroy {
     if (!queue) return refused(`${queueNamed.said} is no queue of the account any more`);
     if (size > queue.maximumMessageSize) return refused(`its ${message.what} is ${size} bytes, over the queue's maximum message size of ${queue.maximumMessageSize}`);
     const outgoing = { messageId: randomUUID(), body: message.body, meta: message.meta, sizeBytes: size, delaySeconds: queue.delaySeconds };
-    return {
-      write: (manager) => this.customerQueues.send(queue, [outgoing], at, manager),
-      committed: () => this.counts.count({ queueId: queue.id, accountId: queue.accountId, queueName: queue.name, requests: billedRequests(size), sentSizes: [size] }),
+    return async (manager) => {
+      await this.customerQueues.send(queue, [outgoing], at, manager);
+      afterCommit(manager, () => this.counts.count({ queueId: queue.id, accountId: queue.accountId, queueName: queue.name, requests: billedRequests(size), sentSizes: [size] }));
     };
   }
 

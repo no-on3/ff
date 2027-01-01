@@ -129,6 +129,7 @@ const FUNCTION_KEY_RENEWAL = migrationNames.find((name) => name.startsWith('Func
 const LAMBDA_ENDPOINT = migrationNames.find((name) => name.startsWith('LambdaEndpoint')) as string;
 const RESOURCE_TAGS = migrationNames.find((name) => name.startsWith('ResourceTags')) as string;
 const FUNCTION_DESCRIPTIONS = migrationNames.find((name) => name.startsWith('FunctionDescriptions')) as string;
+const SERVER_PRICES = migrationNames.find((name) => name.startsWith('ServerPrices')) as string;
 /** A table's partition for the month `ahead` months from now, by the UTC calendar (P-20, P-21). */
 function monthPartition(table: string, ahead = 0): string {
   const now = new Date();
@@ -306,8 +307,8 @@ run('database schema (L2, real PostgreSQL)', () => {
   it("the capacity-samples migration replaces P-20's partition function, and reverts with samples present (P-21)", async () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
-      // The price book's guard, the ledger's check and its NOTIFY, inline code's hash, and the queues' sizes and NOTIFY too, which reverting their migrations removes.
-      expect(await ffFunctions(dataSource)).toEqual(['ff_check_ledger_transaction', 'ff_ensure_month_partition', 'ff_guard_price_book', 'ff_inline_code_facts', 'ff_notify_ledger', 'ff_own_request', 'ff_queue_notify', 'ff_queue_size', 'ff_refuse_change']);
+      // The price book's guard, the ledger's check and its NOTIFY, inline code's hash, and the queues' sizes too, which reverting their migrations removes.
+      expect(await ffFunctions(dataSource)).toEqual(['ff_check_ledger_transaction', 'ff_ensure_month_partition', 'ff_guard_price_book', 'ff_inline_code_facts', 'ff_notify_ledger', 'ff_own_request', 'ff_queue_move', 'ff_queue_size', 'ff_refuse_change']);
       expect(await partitionsOf(dataSource, 'capacity_samples')).toEqual([
         { relname: monthPartition('capacity_samples', 0) },
         { relname: monthPartition('capacity_samples', 1) },
@@ -326,7 +327,7 @@ run('database schema (L2, real PostgreSQL)', () => {
 
       await dataSource.runMigrations({ transaction: 'each' });
       expect(await schemaDrift(dataSource)).toEqual([]);
-      expect(await ffFunctions(dataSource)).toEqual(['ff_check_ledger_transaction', 'ff_ensure_month_partition', 'ff_guard_price_book', 'ff_inline_code_facts', 'ff_notify_ledger', 'ff_own_request', 'ff_queue_notify', 'ff_queue_size', 'ff_refuse_change']);
+      expect(await ffFunctions(dataSource)).toEqual(['ff_check_ledger_transaction', 'ff_ensure_month_partition', 'ff_guard_price_book', 'ff_inline_code_facts', 'ff_notify_ledger', 'ff_own_request', 'ff_queue_move', 'ff_queue_size', 'ff_refuse_change']);
     });
   });
 
@@ -469,6 +470,7 @@ run('database schema (L2, real PostgreSQL)', () => {
       const [{ id: kept }] = await dataSource.query(message, [orders]);
 
       await dataSource.runMigrations({ transaction: 'each' });
+      await migrateDownTo(dataSource, SERVER_PRICES); // a later migration keeps the sizes, and tells the consumers, another way
 
       expect(
         await dataSource.query(
@@ -513,6 +515,7 @@ run('database schema (L2, real PostgreSQL)', () => {
   it("the async-notify migration tells a function's asynchronous calls on a channel of their own, ff_async, and customers' messages on ff_queue, and reverts", async () => {
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
+      await migrateDownTo(dataSource, SERVER_PRICES); // a later migration leaves the telling to the backend
       await addAccount(dataSource);
       const [{ id: fn }] = await dataSource.query(
         `INSERT INTO functions (name, account_id, runtime, code, memory, timeout, status) VALUES ('f', $1, 'nodejs', 'x', 128, 5, 'ACTIVE') RETURNING id`,
@@ -546,6 +549,48 @@ run('database schema (L2, real PostgreSQL)', () => {
       await migrateDownTo(dataSource, CUSTOMER_QUEUES);
       expect(await heard()).toEqual([`ff_queue ${orders}`, `ff_queue ${own}`]);
 
+      await dataSource.runMigrations({ transaction: 'each' });
+      expect(await schemaDrift(dataSource)).toEqual([]);
+    });
+  });
+
+  it("the queue-sizes migration takes each queue's size as it stands into counters that follow what is written, moved and deleted, leaves the old column to the backend it replaces, and reverts with the sizes as they are then", async () => {
+    await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
+      await dataSource.runMigrations({ transaction: 'each' });
+      await migrateDownTo(dataSource, SERVER_PRICES);
+      await addAccount(dataSource);
+      const made = async (name: string): Promise<string> => (await dataSource.query(`INSERT INTO queues (account_id, name, kind) VALUES ($1, $2, 'customer') RETURNING id`, [ACCOUNT, name]))[0].id;
+      const [orders, dead] = [await made('orders'), await made('orders-dlq')];
+      const write = async (queue: string, size: number): Promise<string> =>
+        (await dataSource.query(`INSERT INTO queue_messages (queue_id, message_id, body, size_bytes, expires_at) VALUES ($1, gen_random_uuid(), 'harissa', $2, now() + interval '1 day') RETURNING id`, [queue, size]))[0].id;
+      const before = await write(orders, 7);
+
+      await dataSource.runMigrations({ transaction: 'each' });
+
+      const sizes = async () => Object.fromEntries((await dataSource.query(`SELECT q.name, sum(s.size_bytes)::int AS size FROM queues q JOIN queue_sizes s ON s.queue_id = q.id GROUP BY q.name`)).map((row: { name: string; size: number }) => [row.name, row.size]));
+      const former = () => dataSource.query(`SELECT name, size_bytes FROM queues ORDER BY name`);
+      expect(await sizes()).toEqual({ orders: 7 });
+      await write(orders, 5);
+      const moved = await write(orders, 3);
+      await dataSource.query(`UPDATE queue_messages SET queue_id = $2 WHERE id = $1`, [moved, dead]);
+      await dataSource.query(`DELETE FROM queue_messages WHERE id = $1`, [before]);
+      expect(await sizes()).toEqual({ orders: 5, 'orders-dlq': 3 });
+      expect(await former()).toEqual([
+        { name: 'orders', size_bytes: '7' },
+        { name: 'orders-dlq', size_bytes: '0' },
+      ]);
+
+      await migrateDownTo(dataSource, SERVER_PRICES);
+
+      expect(await former()).toEqual([
+        { name: 'orders', size_bytes: '5' },
+        { name: 'orders-dlq', size_bytes: '3' },
+      ]);
+      await write(dead, 4);
+      expect(await former()).toEqual([
+        { name: 'orders', size_bytes: '5' },
+        { name: 'orders-dlq', size_bytes: '7' },
+      ]);
       await dataSource.runMigrations({ transaction: 'each' });
       expect(await schemaDrift(dataSource)).toEqual([]);
     });
@@ -2159,6 +2204,7 @@ run('database schema (L2, real PostgreSQL)', () => {
         'queue_messages',
         'queue_request_counts',
         'queue_samples',
+        'queue_sizes',
         'queues',
         'rate_limited_invocations',
         'rating_runs',

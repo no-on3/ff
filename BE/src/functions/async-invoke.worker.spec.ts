@@ -31,7 +31,6 @@ describe('AsyncInvokeWorker: the attempts of asynchronous calls (L1)', () => {
     deleteEvent: jest.Mock;
     deleteEventAnd: jest.Mock;
     sendEvent: jest.Mock;
-    kept: jest.Mock;
     accountBytes: jest.Mock;
   };
   let configs: { settingsFor: jest.Mock; arnOf: (f: { accountId: string; name: string }) => string; destinationFunction: jest.Mock; destinationQueue: jest.Mock };
@@ -99,7 +98,6 @@ describe('AsyncInvokeWorker: the attempts of asynchronous calls (L1)', () => {
         return true;
       }),
       sendEvent: jest.fn(async () => undefined),
-      kept: jest.fn(),
       accountBytes: jest.fn(async () => 0),
     };
     configs = {
@@ -417,8 +415,6 @@ describe('AsyncInvokeWorker: the attempts of asynchronous calls (L1)', () => {
       { origin: 'record', recordOf: 'req-1', trace: TRACE },
       0,
     ]);
-    // Counted as the destination's AsyncEventsReceived once the transaction committed.
-    expect(queues.kept).toHaveBeenCalledWith(records);
     expect((expiresAt as Date).getTime() - NOW.getTime()).toBeGreaterThanOrEqual(7 * 3600 * 1000 - 1000);
     expect(configs.destinationFunction).toHaveBeenCalledWith(ACCOUNT, RECORDS_ARN);
     expect(handed()).toEqual({
@@ -480,7 +476,7 @@ describe('AsyncInvokeWorker: the attempts of asynchronous calls (L1)', () => {
     await tick(event());
     await tick(event({ id: '8', requestId: 'req-2' }));
 
-    expect([queues.deleteEventAnd.mock.calls.length, queues.sendEvent.mock.calls.length, queues.kept.mock.calls.length, queues.deleteEvent.mock.calls.length]).toEqual([0, 0, 0, 2]);
+    expect([queues.deleteEventAnd.mock.calls.length, queues.sendEvent.mock.calls.length, queues.deleteEvent.mock.calls.length]).toEqual([0, 0, 2]);
     expect(warnings).toHaveBeenCalledWith(`The record of asynchronous call req-1 of function fn-1 was not delivered: its destination ${RECORDS_ARN} is no function of the account, or no version or alias of it, any more`);
     expect(warnings).toHaveBeenCalledWith(expect.stringMatching(/^The record of asynchronous call req-2 of function fn-1 was not delivered: its record is \d+ bytes, over an asynchronous call's 1048576$/));
     // As Lambda's DestinationDeliveryFailures: each record its destination didn't take.

@@ -152,6 +152,16 @@ Terraform's provider puts its `default_tags` on each queue it makes, in `CreateQ
 - **The audit log names the key** and its address, from the SQS endpoint, for each `queue.tag` and `queue.untag`, and `queue.create` names the tags it was made with.
 - **Measured** with the AWS CLI (`tag-queue`, `list-queue-tags`), the SDK for JavaScript (`CreateQueue`'s tags, `TagQueue`, `UntagQueue`, a key AWS keeps refused) and boto3 in L4, and in L5 a key of one account that neither reads nor changes another's.
 
+### As built (2027-01-02): a queue under load
+
+Measured on the development server on 2027-01-01 ([ADR 0021](0021-fifo-queues-and-topics.md)'s spike): sixteen senders to one queue wrote 921 messages a second, where the same writes without the table's two triggers made 5,484. And a receive read and sorted every message waiting to hand out one. Three changes, and the sentences on the size's trigger and on the NOTIFY in the parts above say how it was before them:
+
+- **A receive reads what it hands out,** by the index on the queue and when each message is visible. So the message that became visible first is received first, where the one sent first was: one that comes back after its visibility timeout comes behind those that waited already. A message received as often as the redrive policy allows is moved to the dead-letter queue when a receive meets it, with the others among the queue's first thousand, and the receive goes on behind them; each receive looked at every visible message for them before.
+- **A queue's size is the sum of sixteen counters** in `queue_sizes` (the migration `QueueSizes`), each connection to the database adding to its own, once a statement. `queues.size_bytes` stays unwritten until a later migration, for the backend that runs while this one is installed.
+- **The readers are told once the write has committed,** by the backend that wrote, on the same two channels, what came within five milliseconds together: PostgreSQL commits the transactions that NOTIFY one at a time, for the whole database. Who writes a message says it there (`afterCommit`), whoever opened the transaction. A backend that stops between the two leaves a long poll its next look, a second later at most, and the asynchronous worker its own, 5 s.
+
+Measured through the store alone, on the development machine with its database in memory, before and after: 16 senders, one message at a time, 3,091 and 7,444 a second, ten at a time 2,742 and 32,028; a message sent, received and deleted behind 20,000 others, 66 and 713 a second on one connection, 111 and 2,054 on sixteen.
+
 ## Consequences
 
 - One more append-and-delete table in FF's database, its size bounded by the plans' limits on messages (the decision log, 28); the operator's database alerts and backups cover it, its point-in-time recovery possibly redelivering what was handled in the last minutes.

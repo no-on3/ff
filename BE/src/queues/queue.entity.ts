@@ -53,12 +53,12 @@ export class Queue {
   function?: Function;
 
   /**
-   * What its messages hold together, in bytes, as the plan's limit counts
-   * them: a trigger keeps it with each message written and deleted, so that
-   * the account's total is a sum over its queues rather than its messages.
+   * What its messages held together before queue_sizes (QueueSize) kept it:
+   * nothing writes or reads it since. It leaves with a later update, as the
+   * backend that runs while this one is installed still reads it.
    */
-  @Column({ type: 'bigint', default: 0 })
-  sizeBytes: string;
+  @Column({ name: 'size_bytes', type: 'bigint', default: 0, select: false })
+  formerSizeBytes?: string;
 
   /** SQS's VisibilityTimeout, in seconds: how long a message received is hidden from other consumers. */
   @Column({ type: 'integer', default: 30 })

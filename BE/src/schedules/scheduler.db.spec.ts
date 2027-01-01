@@ -20,6 +20,7 @@ import { DEFAULT_PLAN, parsePlanLimits } from '../plans/plan-limits';
 import { plan } from '../plans/test-fixtures';
 import { AsyncEventCounts, AsyncEventUse } from '../queues/async-event-counts.service';
 import { QueueStore } from '../queues/queue-store';
+import { noReaders } from '../queues/test-fixtures';
 import { Schedule } from './schedule.entity';
 import { SchedulerService } from './scheduler.service';
 
@@ -34,7 +35,7 @@ run('the scheduler, in the database (L2)', () => {
   let counted: AsyncEventUse[] = [];
   const counts = { count: (use: AsyncEventUse) => void counted.push(use) } as unknown as AsyncEventCounts;
 
-  const scheduler = (queues: QueueStore = new QueueStore(db.dataSource, counts)) =>
+  const scheduler = (queues: QueueStore = new QueueStore(db.dataSource, counts, noReaders())) =>
     new SchedulerService(
       { getOrThrow: (key: string) => ({ 'schedules.intervalSeconds': 0, 'schedules.region': 'tn-tunis-1' })[key] } as unknown as ConfigService,
       db.dataSource,
@@ -116,7 +117,7 @@ run('the scheduler, in the database (L2)', () => {
 
   it('moves a schedule on only with its run queued: a run that could not be kept leaves its schedule due, and counts no event received', async () => {
     await due('kept-together');
-    const failing = new QueueStore(db.dataSource, counts);
+    const failing = new QueueStore(db.dataSource, counts, noReaders());
     jest.spyOn(failing, 'sendEvent').mockRejectedValueOnce(new Error('the database refused the write'));
     counted = [];
 
@@ -158,7 +159,7 @@ run('the scheduler, in the database (L2)', () => {
       status: FunctionStatus.ACTIVE,
     });
     await db.dataSource.getRepository(Schedule).save({ accountId: ACCOUNT, functionId: other.id, name: 'gone', expression: 'rate(1 hour)' });
-    await new QueueStore(db.dataSource, counts).sendEvent(other, '00000000-0000-4000-8000-000000000041', '{}', new Date(Date.now() + 3600_000), {
+    await new QueueStore(db.dataSource, counts, noReaders()).sendEvent(other, '00000000-0000-4000-8000-000000000041', '{}', new Date(Date.now() + 3600_000), {
       attributes: { origin: 'schedule' },
     });
 

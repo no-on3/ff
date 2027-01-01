@@ -141,7 +141,8 @@ run('asynchronous calls, in the database (L2)', () => {
     await db.dataSource.runMigrations({ transaction: 'each' });
     await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Async', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     asyncCounts = new AsyncEventCounts(db.dataSource.getRepository(AsyncEventCount));
-    queues = new QueueStore(db.dataSource, asyncCounts);
+    events = new QueueEvents(db.dataSource);
+    queues = new QueueStore(db.dataSource, asyncCounts, events);
     usage = new UsageService(db.dataSource.getRepository(UsageRecord), db.dataSource, config);
     await usage.ensurePartitions();
     functions = new FunctionsService(
@@ -159,11 +160,10 @@ run('asynchronous calls, in the database (L2)', () => {
       ...noPackages(),
       noFunctionKeys(),
     );
-    customerQueues = new CustomerQueues(db.dataSource, db.dataSource.getRepository(Queue));
+    customerQueues = new CustomerQueues(db.dataSource, db.dataSource.getRepository(Queue), events);
     configs = new EventInvokeConfigService(db.dataSource.getRepository(FunctionEventInvokeConfig), functions, customerQueues, { record: async () => undefined } as never, {
       getOrThrow: () => 'tn-tunis-1',
     } as unknown as ConfigService);
-    events = new QueueEvents(db.dataSource);
     await events.onModuleInit();
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
@@ -186,8 +186,8 @@ run('asynchronous calls, in the database (L2)', () => {
     await send(fn, uuid(1), '{"order":1}');
     await send(fn, uuid(2), '{"order":22}');
 
-    const rows = await db.dataSource.query(`SELECT account_id, name, kind, function_id, size_bytes FROM queues WHERE function_id = $1`, [fn.id]);
-    expect(rows).toEqual([{ account_id: ACCOUNT, name: fn.id, kind: 'function', function_id: fn.id, size_bytes: '23' }]);
+    const rows = await db.dataSource.query(`SELECT account_id, name, kind, function_id FROM queues WHERE function_id = $1`, [fn.id]);
+    expect(rows).toEqual([{ account_id: ACCOUNT, name: fn.id, kind: 'function', function_id: fn.id }]);
     expect(await db.dataSource.query(`SELECT message_id, body, function_id, receive_count FROM queue_messages ORDER BY id`)).toEqual([
       { message_id: uuid(1), body: '{"order":1}', function_id: fn.id, receive_count: 0 },
       { message_id: uuid(2), body: '{"order":22}', function_id: fn.id, receive_count: 0 },
@@ -489,7 +489,7 @@ run('asynchronous calls, in the database (L2)', () => {
     });
     // The call's trace, as SQS keeps a message's AWSTraceHeader.
     expect(received.meta).toEqual({ senderId: configs.arnOf(orders), systemAttributes: { AWSTraceHeader: { DataType: 'String', StringValue: 'Root=1-5759e988-bd862e3fe1be46a994272793' } } });
-    expect(await db.dataSource.query(`SELECT size_bytes::int AS size FROM queues WHERE id = $1`, [failed.id])).toEqual([{ size: Buffer.byteLength(received.body) }]);
+    expect(await db.dataSource.query(`SELECT sum(size_bytes)::int AS size FROM queue_sizes WHERE queue_id = $1`, [failed.id])).toEqual([{ size: Buffer.byteLength(received.body) }]);
     // Its retention is the queue's, from when the record was sent.
     const [{ kept }] = await db.dataSource.query<Array<{ kept: number }>>(`SELECT extract(epoch FROM expires_at - sent_at)::int AS kept FROM queue_messages WHERE queue_id = $1`, [failed.id]);
     expect(kept).toBe(DEFAULT_SETTINGS.messageRetentionSeconds);

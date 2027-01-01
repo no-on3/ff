@@ -85,8 +85,8 @@ run('functions reading queues, as Lambda\'s event source mappings (L2)', () => {
     db = await createScratchDatabase(databaseConfiguration(), 'ff_test');
     await db.dataSource.runMigrations({ transaction: 'each' });
     await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Readers', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
-    queues = new CustomerQueues(db.dataSource, db.dataSource.getRepository(Queue));
     events = new QueueEvents(db.dataSource);
+    queues = new CustomerQueues(db.dataSource, db.dataSource.getRepository(Queue), events);
     await events.onModuleInit();
     const functions = {
       findOne: async (accountId: string, id: string) => {

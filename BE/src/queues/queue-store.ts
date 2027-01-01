@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
+import { afterCommit } from '../database/after-commit';
 import { AsyncEventCounts } from './async-event-counts.service';
+import { QueueEvents } from './queue-events';
 
 /** An asynchronous call's event, claimed from its function's queue: what its attempt needs. */
 export interface ClaimedEvent {
@@ -41,20 +43,23 @@ const LONGEST_TIMEOUT_SECONDS = 900;
  * lease ends. What a claim does with a message afterwards names the claim, by
  * its receive count: a consumer whose lease ended, and whose message another
  * has claimed since, changes nothing. Each event kept for a function counts
- * as Lambda's AsyncEventsReceived, once its transaction committed.
+ * as Lambda's AsyncEventsReceived, and wakes the worker, once its transaction
+ * has committed, whoever opened it.
  */
 @Injectable()
 export class QueueStore {
   constructor(
     private readonly dataSource: DataSource,
     private readonly counts: AsyncEventCounts,
+    private readonly events: QueueEvents,
   ) {}
 
-  /** What the account's messages hold together, in bytes: the sum of its queues', which a trigger keeps. */
+  /** What the account's messages hold together, in bytes: the sum of its queues' counters, which a trigger keeps (QueueSize). */
   async accountBytes(accountId: string, manager: EntityManager = this.dataSource.manager): Promise<number> {
-    const [{ bytes }] = await manager.query<Array<{ bytes: string }>>(`SELECT coalesce(sum("size_bytes"), 0)::text AS "bytes" FROM "queues" WHERE "account_id" = $1`, [
-      accountId,
-    ]);
+    const [{ bytes }] = await manager.query<Array<{ bytes: string }>>(
+      `SELECT coalesce(sum(s."size_bytes"), 0)::text AS "bytes" FROM "queues" q JOIN "queue_sizes" s ON s."queue_id" = q."id" WHERE q."account_id" = $1`,
+      [accountId],
+    );
     return Number(bytes);
   }
 
@@ -62,8 +67,7 @@ export class QueueStore {
    * Keeps an asynchronous call of the function: its event, under its request
    * ID, in the function's own queue, made at its first call, with what its
    * origin keeps beside it. Due at once; deleted unhandled at `expiresAt`.
-   * In the transaction given, else in one of its own, counted once it is
-   * kept; the caller who gave the transaction says `kept()` once it committed.
+   * In the transaction given, else in one of its own.
    */
   async sendEvent(
     fn: { id: string; accountId: string },
@@ -83,15 +87,12 @@ export class QueueStore {
          SELECT "id", $1, $2, $3, $4, $5, $6 FROM "queues" WHERE "function_id" = $1 AND "kind" = 'function'`,
         [fn.id, requestId, body, options.attributes ?? null, Buffer.byteLength(body), expiresAt],
       );
+      afterCommit(manager, () => {
+        this.counts.count({ functionId: fn.id, accountId: fn.accountId, received: 1 });
+        this.events.callKept();
+      });
     };
-    if (options.manager) return write(options.manager);
-    await this.dataSource.transaction(write);
-    this.kept(fn);
-  }
-
-  /** An event kept for the function, as Lambda's AsyncEventsReceived counts it: once the transaction that kept it committed. */
-  kept(fn: { id: string; accountId: string }): void {
-    this.counts.count({ functionId: fn.id, accountId: fn.accountId, received: 1 });
+    return options.manager ? write(options.manager) : this.dataSource.transaction(write);
   }
 
   /**
@@ -122,15 +123,15 @@ export class QueueStore {
   async claimEvents(limit: number, now: Date, coldStartSeconds: number): Promise<ClaimedEvent[]> {
     if (limit <= 0) return [];
     const [rows] = await this.dataSource.query<[ClaimedRow[], number]>(
-      `UPDATE "queue_messages" m
+      `WITH "due" AS MATERIALIZED (
+         SELECT "id" FROM "queue_messages" WHERE "function_id" IS NOT NULL AND "visible_at" <= $1
+          ORDER BY "visible_at" LIMIT $2 FOR UPDATE SKIP LOCKED)
+       UPDATE "queue_messages" m
           SET "receive_count" = m."receive_count" + 1,
               "first_received_at" = coalesce(m."first_received_at", $1),
               "visible_at" = $1::timestamptz + make_interval(secs => 2 * coalesce(greatest(f."timeout", (SELECT max(v."timeout") FROM "function_versions" v WHERE v."function_id" = f."id")), $4) + $3 + 60)
-         FROM "queues" q LEFT JOIN "functions" f ON f."id" = q."function_id"
-        WHERE m."id" IN (SELECT "id" FROM "queue_messages"
-                          WHERE "function_id" IS NOT NULL AND "visible_at" <= $1
-                          ORDER BY "visible_at" LIMIT $2 FOR UPDATE SKIP LOCKED)
-          AND q."id" = m."queue_id"
+         FROM "due" d, "queues" q LEFT JOIN "functions" f ON f."id" = q."function_id"
+        WHERE m."id" = d."id" AND q."id" = m."queue_id"
       RETURNING m."id", q."function_id", q."account_id", m."message_id", m."body", m."attributes", m."sent_at", m."receive_count"`,
       [now, limit, coldStartSeconds, LONGEST_TIMEOUT_SECONDS],
     );
