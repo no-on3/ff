@@ -123,7 +123,7 @@ describe("an alarm on a customer's database", () => {
       "DatabaseConnections is a database's: the alarm names a databaseId, and no function",
       "A database's metrics have a point an hour: period must be 3600",
       'DatabaseConnections has the statistics Maximum, Average, not Sum',
-      'A databaseId goes with DatabaseConnections and VolumeBytesUsed only',
+      "A databaseId goes with a database's metrics only: DatabaseConnections, VolumeBytesUsed",
     ]);
   });
 
@@ -160,7 +160,7 @@ describe("an alarm on a customer's bucket", () => {
     ]).toEqual([
       "BucketSizeBytes is a bucket's: the alarm names a bucketName, and no function or database",
       "BucketSizeBytes is a bucket's: the alarm names a bucketName, and no function or database",
-      'A databaseId goes with DatabaseConnections and VolumeBytesUsed only',
+      "A databaseId goes with a database's metrics only: DatabaseConnections, VolumeBytesUsed",
       'BucketSizeBytes has the statistic Average, not Maximum',
       'GetRequests has the statistic Sum, not Average',
       "A bucketName goes with a bucket's metrics only: BucketSizeBytes, NumberOfObjects, AllRequests, GetRequests, PutRequests, 4xxErrors, 5xxErrors, BytesDownloaded, BytesUploaded, Requests, 4xxErrorRate, 5xxErrorRate, TotalErrorRate",
@@ -519,7 +519,7 @@ describe("an alarm's e-mail", () => {
   });
 
   it("names a database's alarm by the database, in both languages", () => {
-    const sessions = { ...change, alarm: { ...RULE, metric: 'DatabaseConnections' as const, statistic: 'Maximum' as const, period: 3600, name: 'Sessions' }, functionName: null, databaseName: 'orders' };
+    const sessions = { ...change, alarm: { ...RULE, metric: 'DatabaseConnections' as const, statistic: 'Maximum' as const, period: 3600, name: 'Sessions' }, functionName: null, watched: { kind: 'database' as const, name: 'orders' } };
 
     expect(alarmMail(sessions, 'en').text.split('\n')[0]).toBe('Your alarm "Sessions" on the database "orders" of the account "Tunis Labs" (000000000042) went from OK to ALARM at 2026-10-20 10:07 UTC.');
     expect(alarmMail(sessions, 'fr').text.split('\n')[0]).toBe(
@@ -528,7 +528,7 @@ describe("an alarm's e-mail", () => {
   });
 
   it("names a bucket's alarm by the bucket, in both languages", () => {
-    const held = { ...change, alarm: { ...RULE, metric: 'BucketSizeBytes' as const, statistic: 'Average' as const, period: 3600, name: 'Photos size' }, functionName: null, bucketName: 'photos' };
+    const held = { ...change, alarm: { ...RULE, metric: 'BucketSizeBytes' as const, statistic: 'Average' as const, period: 3600, name: 'Photos size' }, functionName: null, watched: { kind: 'bucket' as const, name: 'photos' } };
 
     expect(alarmMail(held, 'en').text.split('\n')[0]).toBe('Your alarm "Photos size" on the bucket "photos" of the account "Tunis Labs" (000000000042) went from OK to ALARM at 2026-10-20 10:07 UTC.');
     expect(alarmMail(held, 'fr').text.split('\n')[0]).toBe(
@@ -537,7 +537,7 @@ describe("an alarm's e-mail", () => {
   });
 
   it("names a queue's alarm by the queue, in both languages", () => {
-    const waiting = { ...change, alarm: { ...RULE, metric: 'ApproximateNumberOfMessagesVisible' as const, statistic: 'Maximum' as const, name: 'Dead letters' }, functionName: null, queueName: 'orders-dlq' };
+    const waiting = { ...change, alarm: { ...RULE, metric: 'ApproximateNumberOfMessagesVisible' as const, statistic: 'Maximum' as const, name: 'Dead letters' }, functionName: null, watched: { kind: 'queue' as const, name: 'orders-dlq' } };
 
     expect(alarmMail(waiting, 'en').text.split('\n')[0]).toBe('Your alarm "Dead letters" on the queue "orders-dlq" of the account "Tunis Labs" (000000000042) went from OK to ALARM at 2026-10-20 10:07 UTC.');
     expect(alarmMail(waiting, 'fr').text.split('\n')[0]).toBe(
@@ -555,7 +555,7 @@ describe("an alarm's e-mail", () => {
   });
 
   it("names a cache's alarm by the cache, in both languages", () => {
-    const full = { ...change, alarm: { ...RULE, metric: 'BytesUsedForCache' as const, statistic: 'Maximum' as const, period: 3600, name: 'Sessions memory' }, functionName: null, cacheName: 'sessions' };
+    const full = { ...change, alarm: { ...RULE, metric: 'BytesUsedForCache' as const, statistic: 'Maximum' as const, period: 3600, name: 'Sessions memory' }, functionName: null, watched: { kind: 'cache' as const, name: 'sessions' } };
 
     expect(alarmMail(full, 'en').text.split('\n')[0]).toBe('Your alarm "Sessions memory" on the cache "sessions" of the account "Tunis Labs" (000000000042) went from OK to ALARM at 2026-10-20 10:07 UTC.');
     expect(alarmMail(full, 'fr').text.split('\n')[0]).toBe(

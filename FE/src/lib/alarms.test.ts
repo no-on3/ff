@@ -49,10 +49,10 @@ describe('the alarm form', () => {
   });
 
   it("watches a database's sessions or storage, an hour a period, and sends its ID, no function's", () => {
-    const storage = { ...emptyForm('', DB), name: 'Storage', threshold: '900000000' };
+    const storage = { ...emptyForm(`database:${DB}`), name: 'Storage', threshold: '900000000' };
 
     expect(storage).toMatchObject({ functionId: '', databaseId: DB, metric: 'VolumeBytesUsed', statistic: 'Maximum', period: 3600 });
-    expect(metricsFor('', DB)).toEqual(['DatabaseConnections', 'VolumeBytesUsed']);
+    expect(metricsFor(`database:${DB}`)).toEqual(['DatabaseConnections', 'VolumeBytesUsed']);
     expect(toBody(storage)).toMatchObject({ functionId: null, databaseId: DB, metric: 'VolumeBytesUsed', period: 3600, threshold: 900_000_000 });
     expect([formProblem(storage), formProblem({ ...storage, evaluationPeriods: '25', datapointsToAlarm: '1' })]).toEqual([null, 'The periods judged look back more than a day: take fewer']);
     expect(formProblem({ ...storage, databaseId: '' })).toBe('VolumeBytesUsed is a database\'s: choose the database it watches');
@@ -60,10 +60,10 @@ describe('the alarm form', () => {
   });
 
   it("watches a bucket's storage or requests, by its name, in any period, and sends its name, no function's or database's", () => {
-    const errors = { ...emptyForm('', '', 'photos'), name: 'Store errors' };
+    const errors = { ...emptyForm('bucket:photos'), name: 'Store errors' };
 
     expect(errors).toMatchObject({ functionId: '', databaseId: '', bucketName: 'photos', metric: '5xxErrors', statistic: 'Sum', period: 300 });
-    expect(metricsFor('', '', 'photos')).toEqual([
+    expect(metricsFor('bucket:photos')).toEqual([
       'BucketSizeBytes',
       'NumberOfObjects',
       'AllRequests',
@@ -91,10 +91,10 @@ describe('the alarm form', () => {
   });
 
   it("watches a queue's messages, their age and size, or its requests, by its name, and sends its name alone", () => {
-    const deadLetters = { ...emptyForm('', '', '', 'orders-dlq'), name: 'Dead letters' };
+    const deadLetters = { ...emptyForm('queue:orders-dlq'), name: 'Dead letters' };
 
     expect(deadLetters).toMatchObject({ functionId: '', databaseId: '', bucketName: '', queueName: 'orders-dlq', metric: 'ApproximateNumberOfMessagesVisible', statistic: 'Maximum', period: 60 });
-    expect(metricsFor('', '', '', 'orders-dlq')).toEqual([
+    expect(metricsFor('queue:orders-dlq')).toEqual([
       'ApproximateNumberOfMessagesVisible',
       'ApproximateNumberOfMessagesNotVisible',
       'ApproximateNumberOfMessagesDelayed',
@@ -107,8 +107,8 @@ describe('the alarm form', () => {
     ]);
     // A FIFO queue's two more, which a standard queue's alarm can't watch.
     const fifoOnly = ['ApproximateNumberOfGroupsWithInflightMessages', 'NumberOfDeduplicatedSentMessages'];
-    expect(metricsFor('', '', '', 'orders.fifo').slice(-2)).toEqual(fifoOnly);
-    const groups = withMetric({ ...emptyForm('', '', '', 'orders.fifo'), name: 'Stuck groups' }, 'ApproximateNumberOfGroupsWithInflightMessages');
+    expect(metricsFor('queue:orders.fifo').slice(-2)).toEqual(fifoOnly);
+    const groups = withMetric({ ...emptyForm('queue:orders.fifo'), name: 'Stuck groups' }, 'ApproximateNumberOfGroupsWithInflightMessages');
     expect([formProblem(groups), formProblem({ ...groups, queueName: 'orders' })]).toEqual([null, "ApproximateNumberOfGroupsWithInflightMessages is a FIFO queue's: orders is a standard one"]);
     expect(withScope(groups, 'queue:orders')).toMatchObject({ queueName: 'orders', metric: 'ApproximateNumberOfMessagesVisible' });
     expect([metricsFor(''), metricsFor(FN)].some((metrics) => metrics.includes('NumberOfMessagesSent'))).toBe(false);
@@ -123,10 +123,10 @@ describe('the alarm form', () => {
   });
 
   it("watches a cache's memory, connections, hits, misses or evictions, an hour at a time, by its name alone", () => {
-    const memory = { ...emptyForm('', '', '', '', 'sessions'), name: 'Memory', threshold: '60000000' };
+    const memory = { ...emptyForm('cache:sessions'), name: 'Memory', threshold: '60000000' };
 
     expect(memory).toMatchObject({ functionId: '', databaseId: '', bucketName: '', queueName: '', cacheName: 'sessions', metric: 'BytesUsedForCache', statistic: 'Maximum', period: 3600 });
-    expect(metricsFor('', '', '', '', 'sessions')).toEqual(['BytesUsedForCache', 'CurrConnections', 'CacheHits', 'CacheMisses', 'Evictions']);
+    expect(metricsFor('cache:sessions')).toEqual(['BytesUsedForCache', 'CurrConnections', 'CacheHits', 'CacheMisses', 'Evictions']);
     expect([metricsFor(''), metricsFor(FN)].some((metrics) => metrics.includes('Evictions'))).toBe(false);
     expect(toBody(memory)).toMatchObject({ functionId: null, queueName: null, cacheName: 'sessions', metric: 'BytesUsedForCache', period: 3600 });
     expect(withMetric(memory, 'Evictions')).toMatchObject({ cacheName: 'sessions', statistic: 'Sum', period: 3600 });
@@ -148,7 +148,7 @@ describe('the alarm form', () => {
   it("watches the account's mail, an hour at a time, naming nothing: a function's scope doesn't offer it", () => {
     expect(metricsFor('')).toEqual(expect.arrayContaining(['Send', 'Bounce', 'Reputation.BounceRate', 'Reputation.ComplaintRate']));
     expect(metricsFor(FN)).not.toContain('Bounce');
-    const bounces = withMetric({ ...emptyForm('', '', '', '', 'sessions'), name: 'Bounces' }, 'Reputation.BounceRate');
+    const bounces = withMetric({ ...emptyForm('cache:sessions'), name: 'Bounces' }, 'Reputation.BounceRate');
 
     expect(bounces).toMatchObject({ functionId: '', databaseId: '', bucketName: '', queueName: '', cacheName: '', metric: 'Reputation.BounceRate', statistic: 'Average', period: 3600 });
     expect(toBody(bounces)).toMatchObject({ functionId: null, cacheName: null, metric: 'Reputation.BounceRate', period: 3600 });
@@ -182,7 +182,7 @@ describe('the alarm form', () => {
   });
 
   it('changes scope with a metric the scope has: a database to the account, a function to a database', () => {
-    const storage = { ...emptyForm('', DB), name: 'Storage' };
+    const storage = { ...emptyForm(`database:${DB}`), name: 'Storage' };
 
     expect(withScope(storage, '')).toMatchObject({ functionId: '', databaseId: '', metric: 'Errors' });
     expect(withScope({ ...emptyForm(FN), name: 'Errors' }, `database:${DB}`)).toMatchObject({ functionId: '', databaseId: DB, metric: 'VolumeBytesUsed', period: 3600 });

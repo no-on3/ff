@@ -2,7 +2,7 @@ import { frenchDecimal, frenchTime } from '../common/french';
 import type { Language } from '../mail/language';
 import type { Mail } from '../mail/mail.service';
 import { LATEST } from '../functions/qualifier';
-import { AlarmRule, AlarmState, BILLING_METRICS, EMAIL_METRICS, Evaluation, SYMBOL } from './alarm-rules';
+import { AlarmRule, AlarmState, BILLING_METRICS, EMAIL_METRICS, Evaluation, SYMBOL, WatchedKind } from './alarm-rules';
 
 export interface AlarmChange {
   account: { id: string; name: string };
@@ -11,14 +11,8 @@ export interface AlarmChange {
   functionName: string | null;
   /** The version that ran the calls it watches, or $LATEST; null or absent for all of them. */
   executedVersion?: string | null;
-  /** The alarm's database's name, for a database's metric; null otherwise. */
-  databaseName?: string | null;
-  /** The alarm's bucket's name, for a bucket's metric; null otherwise. */
-  bucketName?: string | null;
-  /** The alarm's queue's name, for a queue's metric; null otherwise. */
-  queueName?: string | null;
-  /** The alarm's cache's name, for a cache's metric; null otherwise. */
-  cacheName?: string | null;
+  /** The database, bucket, queue or cache it names; null or absent when it names none. */
+  watched?: { kind: WatchedKind; name: string } | null;
   from: AlarmState;
   to: AlarmState;
   evaluation: Evaluation;
@@ -27,6 +21,8 @@ export interface AlarmChange {
 }
 
 const FRENCH_STATES: Record<AlarmState, string> = { OK: 'OK', ALARM: 'ALARME', INSUFFICIENT_DATA: 'DONNÉES INSUFFISANTES' };
+/** What an alarm names, in French, with its article. */
+const FRENCH_KINDS: Record<WatchedKind, string> = { database: 'la base de données', bucket: 'le bucket', queue: "la file d'attente", cache: 'le cache' };
 const frenchNumber = (value: number | null) => (value === null ? 'aucune' : frenchDecimal(String(value)));
 
 /** The e-mail of an alarm's change, in the owner's language: what changed, when, why, and the alarm's rule. */
@@ -40,17 +36,11 @@ export function alarmMail(change: AlarmChange, language: Language): Omit<Mail, '
     const ran = change.executedVersion ? ` (les appels qu'exécute ${change.executedVersion === LATEST ? LATEST : `sa version ${change.executedVersion}`})` : '';
     const on = change.functionName
       ? `la fonction « ${change.functionName} »${ran} ${account}`
-      : change.databaseName
-        ? `la base de données « ${change.databaseName} » ${account}`
-        : change.bucketName
-          ? `le bucket « ${change.bucketName} » ${account}`
-          : change.queueName
-            ? `la file d'attente « ${change.queueName} » ${account}`
-            : change.cacheName
-              ? `le cache « ${change.cacheName} » ${account}`
-              : EMAIL_METRICS.includes(alarm.metric)
-                ? `le courrier ${account}`
-                : `le compte « ${change.account.name} » (${change.account.id})`;
+      : change.watched
+        ? `${FRENCH_KINDS[change.watched.kind]} « ${change.watched.name} » ${account}`
+        : EMAIL_METRICS.includes(alarm.metric)
+          ? `le courrier ${account}`
+          : `le compte « ${change.account.name} » (${change.account.id})`;
     const reason = allMissing
       ? `Aucune donnée pour ${what} dans les ${e.datapoints.length} dernière(s) période(s) de ${alarm.period} s.`
       : billing
@@ -67,19 +57,14 @@ export function alarmMail(change: AlarmChange, language: Language): Omit<Mail, '
     };
   }
   const ran = change.executedVersion ? ` (the calls ${change.executedVersion === LATEST ? LATEST : `its version ${change.executedVersion}`} runs)` : '';
+  const account = `the account "${change.account.name}" (${change.account.id})`;
   const on = change.functionName
-    ? `the function "${change.functionName}"${ran} of the account "${change.account.name}" (${change.account.id})`
-    : change.databaseName
-      ? `the database "${change.databaseName}" of the account "${change.account.name}" (${change.account.id})`
-      : change.bucketName
-        ? `the bucket "${change.bucketName}" of the account "${change.account.name}" (${change.account.id})`
-        : change.queueName
-          ? `the queue "${change.queueName}" of the account "${change.account.name}" (${change.account.id})`
-          : change.cacheName
-            ? `the cache "${change.cacheName}" of the account "${change.account.name}" (${change.account.id})`
-            : EMAIL_METRICS.includes(alarm.metric)
-              ? `the mail of the account "${change.account.name}" (${change.account.id})`
-              : `the account "${change.account.name}" (${change.account.id})`;
+    ? `the function "${change.functionName}"${ran} of ${account}`
+    : change.watched
+      ? `the ${change.watched.kind} "${change.watched.name}" of ${account}`
+      : EMAIL_METRICS.includes(alarm.metric)
+        ? `the mail of ${account}`
+        : account;
   const breach = `${what} ${SYMBOL[alarm.comparison]} ${alarm.threshold}`;
   const reason = allMissing
     ? `No datapoint for ${what} in the last ${e.datapoints.length} period(s) of ${alarm.period} s.`

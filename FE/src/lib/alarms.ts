@@ -102,6 +102,26 @@ export const CALL_METRICS: readonly Metric[] = ['Invocations', 'Errors', 'Thrott
 /** The account's mail's, an hour at a time, as CloudWatch names SES's: its recipients sent, taken, bounced and complained of, and its reputation, a fraction. */
 export const EMAIL_METRICS: readonly Metric[] = ['Send', 'Delivery', 'Bounce', 'Complaint', 'Reputation.BounceRate', 'Reputation.ComplaintRate'];
 
+/**
+ * What an alarm may watch besides a function and the account: each kind's field in the form, its metrics, which no
+ * other kind has, and the alarm a new one starts as: a database's storage; a bucket's 5xx errors; a queue's messages
+ * waiting, as a dead-letter queue's are watched; a cache's memory used. `hourly`: its metrics have a point an hour.
+ */
+export const WATCHED = [
+  { kind: 'database', field: 'databaseId', metrics: DATABASE_METRICS, hourly: true, starts: { metric: 'VolumeBytesUsed', statistic: 'Maximum', period: 3600 } },
+  { kind: 'bucket', field: 'bucketName', metrics: BUCKET_METRICS, hourly: false, starts: { metric: '5xxErrors', statistic: 'Sum', period: 300 } },
+  { kind: 'queue', field: 'queueName', metrics: QUEUE_METRICS, hourly: false, starts: { metric: 'ApproximateNumberOfMessagesVisible', statistic: 'Maximum', period: 60 } },
+  { kind: 'cache', field: 'cacheName', metrics: CACHE_METRICS, hourly: true, starts: { metric: 'BytesUsedForCache', statistic: 'Maximum', period: 3600 } },
+] as const satisfies ReadonlyArray<{ kind: string; field: keyof AlarmForm; metrics: readonly Metric[]; hourly: boolean; starts: Pick<AlarmForm, 'metric' | 'statistic' | 'period'> }>;
+/** The kind whose metric it is; none for a function's, the account's money and its mail's. */
+const kindOf = (metric: Metric) => WATCHED.find(({ metrics }) => metrics.includes(metric));
+/** Whose metric has a point an hour, as a sentence starts with it, or null: "A database's", "Mail's". */
+export function hourlyOwner(metric: Metric): string | null {
+  const kind = kindOf(metric);
+  if (kind?.hourly) return `A ${kind.kind}'s`;
+  return EMAIL_METRICS.includes(metric) ? "Mail's" : null;
+}
+
 /** Each metric's unit, as the threshold is written. */
 export const UNITS: Record<Metric, string> = {
   Invocations: 'calls',
@@ -209,33 +229,37 @@ export interface AlarmForm {
   webhookUrls: string;
 }
 
+/** What the form watches, as its fields hold it: all empty for the account. */
+type Watches = Pick<AlarmForm, 'functionId' | (typeof WATCHED)[number]['field']>;
+const THE_ACCOUNT: Watches = { functionId: '', databaseId: '', bucketName: '', queueName: '', cacheName: '' };
+
 /**
- * A new alarm: a function's errors, as soon as there is one; a database's storage, an hour at a time; a bucket's 5xx
- * errors; a queue's messages waiting, as a dead-letter queue's are watched; a cache's memory used, an hour at a time;
- * told to the owners.
+ * A scope, as the scope select names it: '' for the account, a function's ID, or a kind and its ID or name
+ * ("database:<id>", "bucket:photos", "queue:orders", "cache:sessions").
  */
-export const emptyForm = (functionId = '', databaseId = '', bucketName = '', queueName = '', cacheName = ''): AlarmForm =>
-  cacheName
-    ? { ...emptyForm(), cacheName, metric: 'BytesUsedForCache', statistic: 'Maximum', period: 3600 }
-    : {
-        name: '',
-        functionId: databaseId || bucketName || queueName ? '' : functionId,
-        databaseId: bucketName || queueName ? '' : databaseId,
-        bucketName: queueName ? '' : bucketName,
-        queueName,
-        cacheName: '',
-        ...EVERY_CALL,
-        metric: queueName ? 'ApproximateNumberOfMessagesVisible' : bucketName ? '5xxErrors' : databaseId ? 'VolumeBytesUsed' : functionId ? 'Errors' : 'Invocations',
-        statistic: queueName || (databaseId && !bucketName) ? 'Maximum' : 'Sum',
-        period: databaseId && !bucketName && !queueName ? 3600 : bucketName && !queueName ? 300 : 60,
-        comparison: 'GreaterThanThreshold',
-        threshold: '0',
-        evaluationPeriods: '1',
-        datapointsToAlarm: '1',
-        treatMissingData: 'missing',
-        email: true,
-        webhookUrls: '',
-      };
+function readScope(scope: string): { watches: Watches; kind: (typeof WATCHED)[number] | undefined } {
+  const kind = WATCHED.find((each) => scope.startsWith(`${each.kind}:`));
+  if (!kind) return { watches: { ...THE_ACCOUNT, functionId: scope }, kind };
+  return { watches: { ...THE_ACCOUNT, [kind.field]: scope.slice(kind.kind.length + 1) }, kind };
+}
+
+/** A new alarm on a scope: a function's errors, as soon as there is one, or what its kind starts with; told to the owners. */
+export function emptyForm(scope = ''): AlarmForm {
+  const { watches, kind } = readScope(scope);
+  return {
+    name: '',
+    ...watches,
+    ...EVERY_CALL,
+    ...(kind?.starts ?? { metric: scope ? 'Errors' : 'Invocations', statistic: 'Sum', period: 60 }),
+    comparison: 'GreaterThanThreshold',
+    threshold: '0',
+    evaluationPeriods: '1',
+    datapointsToAlarm: '1',
+    treatMissingData: 'missing',
+    email: true,
+    webhookUrls: '',
+  };
+}
 
 export const formFromAlarm = (alarm: Alarm): AlarmForm => ({
   name: alarm.name,
@@ -258,25 +282,16 @@ export const formFromAlarm = (alarm: Alarm): AlarmForm => ({
   webhookUrls: alarm.actions.webhookUrls.join('\n'),
 });
 
-/** The metrics a scope offers: a function's calls, durations and instances; the account's too, its money and its mail; a database's, a bucket's, a queue's and a cache's their own, a FIFO queue's two more than a standard one's. */
-export const metricsFor = (functionId: string, databaseId = '', bucketName = '', queueName = '', cacheName = ''): Metric[] =>
-  cacheName
-    ? [...CACHE_METRICS]
-    : queueName
-      ? QUEUE_METRICS.filter((metric) => isFifoName(queueName) || !FIFO_QUEUE_METRICS.includes(metric))
-      : bucketName
-        ? [...BUCKET_METRICS]
-        : databaseId
-          ? [...DATABASE_METRICS]
-          : METRICS.filter(
-              (metric) =>
-                ![DATABASE_METRICS, BUCKET_METRICS, QUEUE_METRICS, CACHE_METRICS].some((others) => others.includes(metric)) &&
-                !(functionId && (BILLING_METRICS.includes(metric) || EMAIL_METRICS.includes(metric))),
-            );
+/** The metrics a scope offers: a function's calls, durations and instances; the account's too, its money and its mail; any other kind's its own, a FIFO queue's two more than a standard one's. */
+export function metricsFor(scope = ''): Metric[] {
+  const { watches, kind } = readScope(scope);
+  if (kind) return kind.metrics.filter((metric) => !FIFO_QUEUE_METRICS.includes(metric) || isFifoName(watches.queueName));
+  return METRICS.filter((metric) => !kindOf(metric) && !(scope && (BILLING_METRICS.includes(metric) || EMAIL_METRICS.includes(metric))));
+}
 
 /** The metrics the form's scope offers, and of a function's, those the calls it picks have. */
 export function metricsOf(form: AlarmForm): Metric[] {
-  const offered = metricsFor(form.functionId, form.databaseId, form.bucketName, form.queueName, form.cacheName);
+  const offered = metricsFor(scopeOf(form));
   if (!form.functionId || (!form.resource && !form.executedVersion)) return offered;
   return offered.filter((metric) => CALL_METRICS.includes(metric) && !(metric === 'Instances' && form.resource));
 }
@@ -291,37 +306,27 @@ export function withCalls(form: AlarmForm, value: string): AlarmForm {
 export function withMetric(form: AlarmForm, metric: Metric): AlarmForm {
   const statistics = STATISTICS[metric] as readonly string[];
   const next = { ...form, metric, statistic: statistics.includes(form.statistic) ? form.statistic : statistics[0] };
-  if (BILLING_METRICS.includes(metric)) return { ...next, functionId: '', databaseId: '', bucketName: '', queueName: '', cacheName: '', evaluationPeriods: '1', datapointsToAlarm: '1' };
-  if (BUCKET_METRICS.includes(metric)) return { ...next, functionId: '', databaseId: '', queueName: '', cacheName: '' };
-  if (QUEUE_METRICS.includes(metric)) return { ...next, functionId: '', databaseId: '', bucketName: '', cacheName: '' };
-  if (CACHE_METRICS.includes(metric)) return { ...next, functionId: '', databaseId: '', bucketName: '', queueName: '', period: 3600 };
-  if (EMAIL_METRICS.includes(metric)) return { ...next, functionId: '', databaseId: '', bucketName: '', queueName: '', cacheName: '', period: 3600 };
-  return DATABASE_METRICS.includes(metric)
-    ? { ...next, functionId: '', bucketName: '', queueName: '', cacheName: '', period: 3600 }
-    : { ...next, bucketName: '', queueName: '', cacheName: '' };
+  if (BILLING_METRICS.includes(metric)) return { ...next, ...THE_ACCOUNT, evaluationPeriods: '1', datapointsToAlarm: '1' };
+  const kind = kindOf(metric);
+  // Of what the form watches, what has this metric stays.
+  const field = kind?.field ?? 'functionId';
+  const watches = EMAIL_METRICS.includes(metric) ? THE_ACCOUNT : { ...THE_ACCOUNT, [field]: form[field] };
+  return { ...next, ...watches, ...(hourlyOwner(metric) && { period: 3600 }) };
 }
 
-/**
- * The form once its scope changes: the account (''), a function (its ID), a database ('database:' and its ID), a bucket
- * ('bucket:' and its name), a queue ('queue:' and its name) or a cache ('cache:' and its name), each with a metric it has.
- */
+/** The form once its scope changes (readScope), with a metric the scope has. */
 export function withScope(form: AlarmForm, scope: string): AlarmForm {
-  const cacheName = scope.startsWith('cache:') ? scope.slice('cache:'.length) : '';
-  const queueName = scope.startsWith('queue:') ? scope.slice('queue:'.length) : '';
-  const bucketName = scope.startsWith('bucket:') ? scope.slice('bucket:'.length) : '';
-  const databaseId = scope.startsWith('database:') ? scope.slice('database:'.length) : '';
-  const functionId = databaseId || bucketName || queueName || cacheName ? '' : scope;
-  const metrics = metricsFor(functionId, databaseId, bucketName, queueName, cacheName);
+  const { watches, kind } = readScope(scope);
   // Another function's calls are its own: the pick starts again from every call.
-  const pick: CallsPick = functionId === form.functionId ? { resource: form.resource, executedVersion: form.executedVersion } : EVERY_CALL;
-  const next = { ...form, functionId, databaseId, bucketName, queueName, cacheName, ...pick };
-  const fallback: Metric = cacheName ? 'BytesUsedForCache' : queueName ? 'ApproximateNumberOfMessagesVisible' : bucketName ? '5xxErrors' : databaseId ? 'VolumeBytesUsed' : 'Errors';
-  return withMetric(next, metrics.includes(form.metric) ? form.metric : fallback);
+  const pick: CallsPick = watches.functionId === form.functionId ? { resource: form.resource, executedVersion: form.executedVersion } : EVERY_CALL;
+  return withMetric({ ...form, ...watches, ...pick }, metricsFor(scope).includes(form.metric) ? form.metric : (kind?.starts.metric ?? 'Errors'));
 }
 
 /** The form's scope, as the scope select names it. */
-export const scopeOf = (form: Pick<AlarmForm, 'functionId' | 'databaseId' | 'bucketName' | 'queueName' | 'cacheName'>): string =>
-  form.cacheName ? `cache:${form.cacheName}` : form.queueName ? `queue:${form.queueName}` : form.bucketName ? `bucket:${form.bucketName}` : form.databaseId ? `database:${form.databaseId}` : form.functionId;
+export function scopeOf(form: Watches): string {
+  const kind = WATCHED.find(({ field }) => form[field]);
+  return kind ? `${kind.kind}:${form[kind.field]}` : form.functionId;
+}
 
 const webhookList = (text: string) => text.split('\n').map((url) => url.trim()).filter(Boolean);
 const wholeNumber = (text: string) => (/^\d+$/.test(text.trim()) ? Number(text) : NaN);
@@ -337,26 +342,14 @@ export function formProblem(form: AlarmForm): string | null {
   if (BILLING_METRICS.includes(form.metric)) {
     if (form.functionId) return `${form.metric} is the account's: it watches no function`;
     if (n !== 1) return `${form.metric} is read as it is: one period`;
-  } else if (DATABASE_METRICS.includes(form.metric)) {
-    if (!form.databaseId) return `${form.metric} is a database's: choose the database it watches`;
-    if (form.period !== 3600) return "A database's metrics have a point an hour: the period is an hour";
-    if (n > 24) return 'The periods judged look back more than a day: take fewer';
-  } else if (CACHE_METRICS.includes(form.metric)) {
-    if (!form.cacheName) return `${form.metric} is a cache's: choose the cache it watches`;
-    if (form.period !== 3600) return "A cache's metrics have a point an hour: the period is an hour";
-    if (n > 24) return 'The periods judged look back more than a day: take fewer';
-  } else if (EMAIL_METRICS.includes(form.metric)) {
-    if (form.functionId || form.databaseId || form.bucketName || form.queueName || form.cacheName) return `${form.metric} is the account's mail's: it watches the account`;
-    if (form.period !== 3600) return "Mail's metrics have a point an hour: the period is an hour";
-    if (n > 24) return 'The periods judged look back more than a day: take fewer';
-  } else if (BUCKET_METRICS.includes(form.metric) && !form.bucketName) {
-    return `${form.metric} is a bucket's: choose the bucket it watches`;
-  } else if (QUEUE_METRICS.includes(form.metric) && !form.queueName) {
-    return `${form.metric} is a queue's: choose the queue it watches`;
-  } else if (FIFO_QUEUE_METRICS.includes(form.metric) && !isFifoName(form.queueName)) {
-    return `${form.metric} is a FIFO queue's: ${form.queueName} is a standard one`;
-  } else if (form.period * n > 86_400) {
-    return 'The periods judged look back more than a day: take fewer, or shorter ones';
+  } else {
+    const kind = kindOf(form.metric);
+    if (kind && !form[kind.field]) return `${form.metric} is a ${kind.kind}'s: choose the ${kind.kind} it watches`;
+    if (FIFO_QUEUE_METRICS.includes(form.metric) && !isFifoName(form.queueName)) return `${form.metric} is a FIFO queue's: ${form.queueName} is a standard one`;
+    if (EMAIL_METRICS.includes(form.metric) && scopeOf(form)) return `${form.metric} is the account's mail's: it watches the account`;
+    const owner = hourlyOwner(form.metric);
+    if (owner && form.period !== 3600) return `${owner} metrics have a point an hour: the period is an hour`;
+    if (form.period * n > 86_400) return `The periods judged look back more than a day: take fewer${owner ? '' : ', or shorter ones'}`;
   }
   if (form.functionId && !metricsOf(form).includes(form.metric)) return `${form.metric} isn't kept for some of a function's calls: watch every call`;
   const urls = webhookList(form.webhookUrls);

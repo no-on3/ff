@@ -8,7 +8,8 @@ import { webhookUrlProblem } from '../notifications/webhook-target';
 import { Queue, QueueKind } from '../queues/queue.entity';
 import { Bucket } from '../storage/bucket.entity';
 import { Alarm } from './alarm.entity';
-import { AlarmRule, FIFO_QUEUE_METRICS, MAX_ALARMS, alarmProblem } from './alarm-rules';
+import { NAMED, namesOf } from './alarm-names';
+import { AlarmRule, FIFO_QUEUE_METRICS, MAX_ALARMS, WatchedKind, alarmProblem } from './alarm-rules';
 import { AlarmDto, AlarmView } from './alarms.dto';
 import { functionNotFound } from '../functions/function-not-found';
 import { qualifierText, routeNamed } from '../functions/qualifier';
@@ -17,10 +18,7 @@ export const alarmView = (alarm: Alarm): AlarmView => ({
   id: alarm.id,
   name: alarm.name,
   functionId: alarm.functionId,
-  databaseId: alarm.databaseId,
-  bucketName: alarm.bucket?.name ?? null,
-  queueName: alarm.queue?.name ?? null,
-  cacheName: alarm.cache?.name ?? null,
+  ...namesOf(alarm),
   resource: alarm.resource,
   executedVersion: alarm.executedVersion,
   metric: alarm.metric,
@@ -39,6 +37,9 @@ export const alarmView = (alarm: Alarm): AlarmView => ({
   createdAt: alarm.createdAt,
   updatedAt: alarm.updatedAt,
 });
+
+/** What a request names by its name, where the alarm keeps an ID. */
+type Names = Pick<AlarmDto, 'bucketName' | 'queueName' | 'cacheName'>;
 
 /** What an alarm is: the rule, its name and its actions; a bucket, a queue or a cache by its ID, once its name is found. */
 type AlarmDefinition = Pick<
@@ -94,7 +95,7 @@ export class AlarmsService {
   ) {}
 
   async list(accountId: string): Promise<AlarmView[]> {
-    const alarms = await this.dataSource.getRepository(Alarm).find({ where: { accountId }, relations: { bucket: true, queue: true, cache: true }, order: { createdAt: 'ASC', id: 'ASC' } });
+    const alarms = await this.dataSource.getRepository(Alarm).find({ where: { accountId }, relations: NAMED, order: { createdAt: 'ASC', id: 'ASC' } });
     return alarms.map(alarmView);
   }
 
@@ -106,7 +107,7 @@ export class AlarmsService {
   async create(accountId: string, dto: AlarmDto): Promise<AlarmView> {
     const alarm = definition(dto);
     return this.dataSource.transaction(async (manager) => {
-      Object.assign(alarm, await this.check(manager, accountId, alarm, dto.bucketName ?? null, dto.queueName ?? null, dto.cacheName ?? null));
+      Object.assign(alarm, await this.check(manager, accountId, alarm, dto));
       // The account's row, locked: two creates at once can't both take the last place.
       await manager.query(`SELECT 1 FROM "accounts" WHERE "id" = $1 FOR UPDATE`, [accountId]);
       if ((await manager.getRepository(Alarm).countBy({ accountId })) >= MAX_ALARMS) throw new BadRequestException(`An account has at most ${MAX_ALARMS} alarms`);
@@ -121,7 +122,7 @@ export class AlarmsService {
     const alarm = definition(dto);
     return this.dataSource.transaction(async (manager) => {
       const before = await this.find(manager, accountId, id, true);
-      Object.assign(alarm, await this.check(manager, accountId, alarm, dto.bucketName ?? null, dto.queueName ?? null, dto.cacheName ?? null, before));
+      Object.assign(alarm, await this.check(manager, accountId, alarm, dto, before));
       await manager.getRepository(Alarm).update({ id, accountId }, { ...alarm, evaluatedAt: null });
       const changes = Object.fromEntries(
         Object.entries(alarm)
@@ -145,7 +146,7 @@ export class AlarmsService {
   private async find(manager: EntityManager, accountId: string, id: string, lock = false): Promise<Alarm> {
     const alarm = await manager
       .getRepository(Alarm)
-      .findOne({ where: { id, accountId }, ...(lock ? { lock: { mode: 'pessimistic_write' as const } } : { relations: { bucket: true, queue: true, cache: true } }) });
+      .findOne({ where: { id, accountId }, ...(lock ? { lock: { mode: 'pessimistic_write' as const } } : { relations: NAMED }) });
     if (!alarm) throw new NotFoundException(`Alarm ${id} not found`);
     return alarm;
   }
@@ -160,11 +161,10 @@ export class AlarmsService {
     manager: EntityManager,
     accountId: string,
     alarm: AlarmRule & { actions: { webhookUrls: string[] } },
-    bucketName: string | null,
-    queueName: string | null,
-    cacheName: string | null,
+    names: Names,
     before?: Pick<Alarm, 'functionId' | 'resource' | 'executedVersion'>,
-  ): Promise<{ bucketId: string | null; queueId: string | null; cacheId: string | null }> {
+  ): Promise<Pick<Alarm, 'bucketId' | 'queueId' | 'cacheId'>> {
+    const { bucketName = null, queueName = null, cacheName = null } = names;
     const problem = alarmProblem({ ...alarm, bucketId: bucketName, queueId: queueName, cacheId: cacheName }) ?? alarm.actions.webhookUrls.map(webhookUrlProblem).find(Boolean);
     if (problem) throw new BadRequestException(problem);
     if (alarm.functionId && !(await manager.getRepository(Function).existsBy({ id: alarm.functionId, accountId }))) {
@@ -184,25 +184,21 @@ export class AlarmsService {
     if (alarm.databaseId && !(await manager.getRepository(Database).existsBy({ id: alarm.databaseId, accountId }))) {
       throw new NotFoundException(`Database ${alarm.databaseId} not found`);
     }
-    let bucketId: string | null = null;
-    if (bucketName) {
-      const bucket = await manager.getRepository(Bucket).findOne({ where: { name: bucketName, accountId }, select: { id: true } });
-      if (!bucket) throw new NotFoundException(`The account has no bucket ${bucketName}`);
-      bucketId = bucket.id;
-    }
-    let queueId: string | null = null;
-    if (queueName) {
-      const queue = await manager.getRepository(Queue).findOne({ where: { name: queueName, accountId, kind: QueueKind.CUSTOMER }, select: { id: true, fifo: true } });
-      if (!queue) throw new NotFoundException(`The account has no queue ${queueName}`);
-      if (!queue.fifo && FIFO_QUEUE_METRICS.includes(alarm.metric)) throw new BadRequestException(`${alarm.metric} is a FIFO queue's: ${queueName} is a standard one`);
-      queueId = queue.id;
-    }
-    let cacheId: string | null = null;
-    if (cacheName) {
-      const cache = await manager.getRepository(Cache).findOne({ where: { name: cacheName, accountId, status: Not(CacheStatus.DELETING) }, select: { id: true } });
-      if (!cache) throw new NotFoundException(`The account has no cache ${cacheName}`);
-      cacheId = cache.id;
-    }
-    return { bucketId, queueId, cacheId };
+    /** The account's one of that name, or null when none is named. */
+    const named = async <T>(kind: WatchedKind, name: string | null, find: (name: string) => Promise<T | null>): Promise<T | null> => {
+      if (!name) return null;
+      const found = await find(name);
+      if (!found) throw new NotFoundException(`The account has no ${kind} ${name}`);
+      return found;
+    };
+    const bucket = await named('bucket', bucketName, (name) => manager.getRepository(Bucket).findOne({ where: { name, accountId }, select: { id: true } }));
+    const queue = await named('queue', queueName, (name) =>
+      manager.getRepository(Queue).findOne({ where: { name, accountId, kind: QueueKind.CUSTOMER }, select: { id: true, fifo: true } }),
+    );
+    if (queue && !queue.fifo && FIFO_QUEUE_METRICS.includes(alarm.metric)) throw new BadRequestException(`${alarm.metric} is a FIFO queue's: ${queueName} is a standard one`);
+    const cache = await named('cache', cacheName, (name) =>
+      manager.getRepository(Cache).findOne({ where: { name, accountId, status: Not(CacheStatus.DELETING) }, select: { id: true } }),
+    );
+    return { bucketId: bucket?.id ?? null, queueId: queue?.id ?? null, cacheId: cache?.id ?? null };
   }
 }

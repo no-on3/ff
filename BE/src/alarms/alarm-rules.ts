@@ -132,6 +132,18 @@ export const CALL_METRICS: readonly Metric[] = ['Invocations', 'Errors', 'Thrott
 /** A cache's: the alarm names it, and judges hours. */
 export const CACHE_METRICS: readonly Metric[] = ['BytesUsedForCache', 'CurrConnections', 'CacheHits', 'CacheMisses', 'Evictions'];
 
+/**
+ * What an alarm may name besides a function: each kind's ID in the rule, its name in the API (a database goes by its
+ * ID), its metrics, which no other kind has, and its one period when its metrics have a point an hour.
+ */
+export const WATCHED = [
+  { kind: 'database', id: 'databaseId', named: 'databaseId', metrics: DATABASE_METRICS, period: DATABASE_PERIOD },
+  { kind: 'bucket', id: 'bucketId', named: 'bucketName', metrics: BUCKET_METRICS, period: null },
+  { kind: 'queue', id: 'queueId', named: 'queueName', metrics: QUEUE_METRICS, period: null },
+  { kind: 'cache', id: 'cacheId', named: 'cacheName', metrics: CACHE_METRICS, period: CACHE_PERIOD },
+] as const;
+export type WatchedKind = (typeof WATCHED)[number]['kind'];
+
 /** The account's mail's: account-wide, the alarm names nothing, and judges hours. */
 export const EMAIL_METRICS: readonly Metric[] = ['Send', 'Delivery', 'Bounce', 'Complaint', 'Reputation.BounceRate', 'Reputation.ComplaintRate'];
 
@@ -175,6 +187,9 @@ export interface AlarmRule {
   treatMissingData: MissingData;
 }
 
+/** "function", "function or database", "function, database or bucket". */
+const anyOf = (words: readonly string[]): string => (words.length < 2 ? words.join() : `${words.slice(0, -1).join(', ')} or ${words[words.length - 1]}`);
+
 /** Why an alarm can't be, or null: a statistic its metric has, its periods, and a billing or database metric's own rules. */
 export function alarmProblem(rule: AlarmRule): string | null {
   const statistics = STATISTICS[rule.metric] as readonly string[];
@@ -182,34 +197,20 @@ export function alarmProblem(rule: AlarmRule): string | null {
   if (rule.datapointsToAlarm > rule.evaluationPeriods) return `datapointsToAlarm (${rule.datapointsToAlarm}) can't be more than evaluationPeriods (${rule.evaluationPeriods})`;
   const calls = callsProblem(rule);
   if (calls) return calls;
-  if (DATABASE_METRICS.includes(rule.metric)) {
-    if (!rule.databaseId || rule.functionId) return `${rule.metric} is a database's: the alarm names a databaseId, and no function`;
-    if (rule.period !== DATABASE_PERIOD) return `A database's metrics have a point an hour: period must be ${DATABASE_PERIOD}`;
-  } else if (rule.databaseId) {
-    return `A databaseId goes with ${DATABASE_METRICS.join(' and ')} only`;
-  }
-  if (BUCKET_METRICS.includes(rule.metric)) {
-    if (!rule.bucketId || rule.functionId || rule.databaseId) return `${rule.metric} is a bucket's: the alarm names a bucketName, and no function or database`;
-  } else if (rule.bucketId) {
-    return `A bucketName goes with a bucket's metrics only: ${BUCKET_METRICS.join(', ')}`;
-  }
-  if (QUEUE_METRICS.includes(rule.metric)) {
-    if (!rule.queueId || rule.functionId || rule.databaseId || rule.bucketId) return `${rule.metric} is a queue's: the alarm names a queueName, and no function, database or bucket`;
-  } else if (rule.queueId) {
-    return `A queueName goes with a queue's metrics only: ${QUEUE_METRICS.join(', ')}`;
-  }
-  if (CACHE_METRICS.includes(rule.metric)) {
-    if (!rule.cacheId || rule.functionId || rule.databaseId || rule.bucketId || rule.queueId) {
-      return `${rule.metric} is a cache's: the alarm names a cacheName, and no function, database, bucket or queue`;
+  const watched = WATCHED.map(({ kind }) => kind);
+  for (const [index, { kind, id, named, metrics, period }] of WATCHED.entries()) {
+    const before = WATCHED.slice(0, index);
+    if (metrics.includes(rule.metric)) {
+      if (!rule[id] || rule.functionId || before.some((other) => rule[other.id])) {
+        return `${rule.metric} is a ${kind}'s: the alarm names a ${named}, and no ${anyOf(['function', ...watched.slice(0, index)])}`;
+      }
+      if (period !== null && rule.period !== period) return `A ${kind}'s metrics have a point an hour: period must be ${period}`;
+    } else if (rule[id]) {
+      return `A ${named} goes with a ${kind}'s metrics only: ${metrics.join(', ')}`;
     }
-    if (rule.period !== CACHE_PERIOD) return `A cache's metrics have a point an hour: period must be ${CACHE_PERIOD}`;
-  } else if (rule.cacheId) {
-    return `A cacheName goes with a cache's metrics only: ${CACHE_METRICS.join(', ')}`;
   }
   if (EMAIL_METRICS.includes(rule.metric)) {
-    if (rule.functionId || rule.databaseId || rule.bucketId || rule.queueId || rule.cacheId) {
-      return `${rule.metric} is the account's mail's: the alarm names no function, database, bucket, queue or cache`;
-    }
+    if (rule.functionId || WATCHED.some(({ id }) => rule[id])) return `${rule.metric} is the account's mail's: the alarm names no ${anyOf(['function', ...watched])}`;
     if (rule.period !== EMAIL_PERIOD) return `Mail's metrics have a point an hour: period must be ${EMAIL_PERIOD}`;
   }
   if (BILLING_METRICS.includes(rule.metric)) {

@@ -9,6 +9,7 @@ import { isFiltered, qualifiedName } from '../functions/qualifier';
 import { NotificationsService } from '../notifications/notifications.service';
 import { Alarm } from './alarm.entity';
 import { alarmMail } from './alarm-mail';
+import { NAMED, namesOf, watchedBy } from './alarm-names';
 import {
   AlarmState,
   BILLING_METRICS,
@@ -112,7 +113,7 @@ export class AlarmEvaluator implements OnModuleInit, OnModuleDestroy {
     if (rows.length === 0) return [];
     return this.dataSource
       .getRepository(Alarm)
-      .find({ where: { id: In(rows.map((row) => row.id)) }, relations: { account: true, function: true, database: true, bucket: true, queue: true, cache: true } });
+      .find({ where: { id: In(rows.map((row) => row.id)) }, relations: { account: true, function: true, database: true, ...NAMED } });
   }
 
   /** The alarm's datapoints, oldest first: its periods' values, a database's, a cache's or the account's mail's hours, a bucket's, its site's or a queue's periods, or the account's money as it is. */
@@ -178,10 +179,7 @@ export class AlarmEvaluator implements OnModuleInit, OnModuleDestroy {
       alarm,
       functionName: alarm.function ? qualifiedName(alarm.function.name, alarm.resource) : null,
       executedVersion: alarm.executedVersion,
-      databaseName: alarm.database?.name ?? null,
-      bucketName: alarm.bucket?.name ?? null,
-      queueName: alarm.queue?.name ?? null,
-      cacheName: alarm.cache?.name ?? null,
+      watched: watchedBy(alarm),
       from,
       to: evaluation.state,
       evaluation,
@@ -197,10 +195,7 @@ export class AlarmEvaluator implements OnModuleInit, OnModuleDestroy {
             id: alarm.id,
             name: alarm.name,
             functionId: alarm.functionId,
-            databaseId: alarm.databaseId,
-            bucketName: alarm.bucket?.name ?? null,
-            queueName: alarm.queue?.name ?? null,
-            cacheName: alarm.cache?.name ?? null,
+            ...namesOf(alarm),
             resource: alarm.resource,
             executedVersion: alarm.executedVersion,
             metric: alarm.metric,
