@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { consoleNav, isOpen, type NavItem } from './navigation';
 
-const labels = (role: Parameters<typeof consoleNav>[0]) => consoleNav(role).map((group) => [group.label, group.items.map((item) => item.label)]);
+const labels = (role: Parameters<typeof consoleNav>[0], topics = false) => consoleNav(role, { topics }).map((group) => [group.label, group.items.map((item) => item.label)]);
 
 describe('consoleNav', () => {
   it("gives an owner the account's members, API keys and access keys, as the API lets owners alone manage them", () => {
@@ -19,10 +19,18 @@ describe('consoleNav', () => {
   });
 });
 
+describe("the account's topics", () => {
+  it('have their page after the queues where the plan has some, and none where it has none', () => {
+    const pages = (topics: boolean) => labels('viewer', topics)[0][1];
+    expect(pages(true)).toEqual(['Functions', 'Databases', 'Caches', 'Buckets', 'Queues', 'Topics', 'E-mail', 'Alarms', 'Usage', 'Billing']);
+    expect(pages(false)).not.toContain('Topics');
+  });
+});
+
 describe('isOpen', () => {
-  const item = (label: string): NavItem => consoleNav('owner').flatMap((group) => group.items).find((each) => each.label === label)!;
+  const item = (label: string): NavItem => consoleNav('owner', { topics: true }).flatMap((group) => group.items).find((each) => each.label === label)!;
   const open = (pathname: string) =>
-    consoleNav('owner')
+    consoleNav('owner', { topics: true })
       .flatMap((group) => group.items)
       .filter((each) => isOpen(each, pathname))
       .map((each) => each.label);
@@ -40,6 +48,7 @@ describe('isOpen', () => {
     expect(open('/caches')).toEqual(['Caches']);
     expect(open('/email')).toEqual(['E-mail']);
     expect(open('/buckets')).toEqual(['Buckets']);
+    expect(open('/topics/ledger.fifo')).toEqual(['Topics']);
   });
 
   it("opens one account page at a time: the settings only on their own path, which the others' start with", () => {

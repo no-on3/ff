@@ -1,5 +1,6 @@
 import type { Queue, QueueAttributes, QueueMessages, QueueMetrics, QueueMove, RedriveAllowPolicy, RedrivePolicy } from '../services/api';
 import { formatSize } from './databases';
+import { jsonText, policyFrom } from './json';
 
 /** A queue's name, as the API takes it: SQS's rule, a FIFO queue's ending with .fifo. contract.test.ts checks it against the API's. */
 export const QUEUE_NAME = /^(?:[A-Za-z0-9_-]{1,80}|[A-Za-z0-9_-]{1,75}\.fifo)$/;
@@ -96,20 +97,6 @@ export function usedByText(queue: Pick<Queue, 'redriveAllowPolicy'>): string {
   return permission === 'denyAll' ? 'No queue' : 'Any queue of the account';
 }
 
-/** A queue's policy as its form shows it, '' for none. */
-export const policyText = (queue: Pick<Queue, 'policy'>): string => (queue.policy ? JSON.stringify(queue.policy, null, 2) : '');
-
-/** The policy a form holds: none when empty, undefined when it isn't a JSON object with a Statement. */
-function policyFrom(text: string): Record<string, unknown> | null | undefined {
-  if (text.trim() === '') return null;
-  try {
-    const policy: unknown = JSON.parse(text);
-    return typeof policy === 'object' && policy !== null && 'Statement' in policy ? (policy as Record<string, unknown>) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** The form for a queue, as it is. */
 export function queueForm(queue: Queue): QueueForm {
   return {
@@ -118,7 +105,7 @@ export function queueForm(queue: Queue): QueueForm {
     maxReceiveCount: String(queue.redrivePolicy?.maxReceiveCount ?? 5),
     usedBy: queue.redriveAllowPolicy?.redrivePermission ?? 'allowAll',
     usedByQueues: usedByQueues(queue),
-    policy: policyText(queue),
+    policy: jsonText(queue.policy),
     contentBasedDeduplication: queue.contentBasedDeduplication ?? false,
     deduplicationScope: queue.deduplicationScope ?? 'queue',
     fifoThroughputLimit: queue.fifoThroughputLimit ?? 'perQueue',
@@ -160,7 +147,7 @@ export function queueAttributesBody(form: QueueForm, queue: Queue): { body: Queu
     if (form.usedBy === 'allowAll') body.redriveAllowPolicy = null;
     else body.redriveAllowPolicy = { redrivePermission: form.usedBy, ...(named.length > 0 ? { sourceQueueArns: named.map((name) => arnBeside(queue, name)) } : {}) };
   }
-  if (form.policy !== policyText(queue)) {
+  if (form.policy !== jsonText(queue.policy)) {
     const policy = policyFrom(form.policy);
     if (policy === undefined) return { problem: "Policy: a JSON object with a Statement, as SQS's; empty for none" };
     body.policy = policy;

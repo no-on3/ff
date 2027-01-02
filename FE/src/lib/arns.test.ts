@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { functionOfArn, nameOfArn } from './arns';
+import { functionArn, functionOfArn, nameOfArn } from './arns';
 
 const FUNCTION = 'arn:aws:lambda:tn-tunis-1:000000000001:function:thumbnails';
 
@@ -12,6 +12,10 @@ describe("AWS's ARNs, as the console reads them", () => {
       { name: 'thumbnails' },
     ]);
     expect(functionOfArn('arn:aws:sqs:tn-tunis-1:000000000001:uploads')).toBeUndefined();
+  });
+
+  it("gives a function of the account its ARN, as the forms send it", () => {
+    expect(functionArn({ id: '000000000001', aws: { region: 'tn-tunis-1' } }, 'thumbnails')).toBe(FUNCTION);
   });
 
   it("names a function as Lambda writes a qualified name, and any other ARN by its last part", () => {

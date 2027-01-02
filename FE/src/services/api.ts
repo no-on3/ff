@@ -1965,9 +1965,108 @@ export const queuesApi = {
   cancelMove: (name: string, id: string) => api.delete<QueueMove>(`/queues/${name}/redrive/${id}`),
 };
 
-/** The account's topics, as the forms that name one offer them. */
+/** A topic's fields, as the API's TopicView names them: contract.test.ts checks them. */
+export const TOPIC_FIELDS = [
+  'name',
+  'arn',
+  'fifoTopic',
+  'contentBasedDeduplication',
+  'fifoThroughputScope',
+  'displayName',
+  'signatureVersion',
+  'maximumMessageSize',
+  'deliveryPolicy',
+  'policy',
+  'subscriptions',
+  'createdAt',
+  'updatedAt',
+] as const satisfies ReadonlyArray<keyof Topic>;
+/** A customer's topic, as Amazon SNS's: each message published to it is sent to everything subscribed to it. */
+export interface Topic {
+  name: string;
+  arn: string;
+  /** Whether it is a FIFO topic: the messages of a group in one order in every queue subscribed, and a repeat sent nowhere. */
+  fifoTopic: boolean;
+  contentBasedDeduplication: boolean;
+  fifoThroughputScope: 'Topic' | 'MessageGroup';
+  displayName: string;
+  /** How its messages are signed: 1 with SHA1, 2 with SHA256. */
+  signatureVersion: '1' | '2';
+  maximumMessageSize: number;
+  /** How a message is sent again to an address that failed it; null for SNS's own way. */
+  deliveryPolicy: Record<string, unknown> | null;
+  /** Kept for the move to AWS, without effect; null for the one SNS gives every topic. */
+  policy: Record<string, unknown> | null;
+  subscriptions: { confirmed: number; pending: number; deleted: number };
+  createdAt: string;
+  updatedAt: string;
+}
+/** What POST and PATCH take of a topic's: what isn't given stays. */
+export type TopicAttributes = Partial<Pick<Topic, 'displayName' | 'signatureVersion' | 'maximumMessageSize' | 'contentBasedDeduplication' | 'fifoThroughputScope' | 'deliveryPolicy' | 'policy'>>;
+
+/** A subscription's fields, as the API's SubscriptionView names them: contract.test.ts checks them. */
+export const SUBSCRIPTION_FIELDS = [
+  'id',
+  'arn',
+  'topic',
+  'protocol',
+  'endpoint',
+  'status',
+  'rawMessageDelivery',
+  'filterPolicy',
+  'filterPolicyScope',
+  'deliveryPolicy',
+  'deadLetterQueueArn',
+  'createdAt',
+] as const satisfies ReadonlyArray<keyof Subscription>;
+/** What gets a topic's messages, and how. */
+export interface Subscription {
+  id: string;
+  arn: string;
+  /** Its topic's name. */
+  topic: string;
+  protocol: 'sqs' | 'lambda' | 'https';
+  /** A queue's or a function's ARN, or an address. */
+  endpoint: string;
+  /** pending while its address hasn't confirmed it, two days at most: it gets no message yet. */
+  status: 'pending' | 'confirmed';
+  /** The message alone, with its attributes, rather than SNS's JSON around it. */
+  rawMessageDelivery: boolean;
+  /** The messages it gets; null for every message. */
+  filterPolicy: Record<string, unknown> | null;
+  filterPolicyScope: 'MessageAttributes' | 'MessageBody';
+  /** An address's alone; null for its topic's. */
+  deliveryPolicy: Record<string, unknown> | null;
+  /** Where a message goes that can't be delivered; null for nowhere. */
+  deadLetterQueueArn: string | null;
+  createdAt: string;
+}
+/** What POST and PATCH take of a subscription's: what isn't given stays. */
+export type SubscriptionAttributes = Partial<Pick<Subscription, 'rawMessageDelivery' | 'filterPolicy' | 'filterPolicyScope' | 'deliveryPolicy' | 'deadLetterQueueArn'>>;
+export type NewSubscription = Pick<Subscription, 'protocol' | 'endpoint'> & SubscriptionAttributes;
+
+/** What POST /topics/:name/publish takes, as SNS's Publish. */
+export interface PublishMessage {
+  message: string;
+  subject?: string;
+  attributes?: Record<string, MessageAttribute>;
+  messageGroupId?: string;
+  deduplicationId?: string;
+}
+
 export const topicsApi = {
-  list: () => api.get<Array<{ name: string; arn: string; fifoTopic: boolean }>>('/topics'),
+  list: () => api.get<Topic[]>('/topics'),
+  get: (name: string) => api.get<Topic>(`/topics/${name}`),
+  create: (name: string, attributes: TopicAttributes = {}) => api.post<Topic>('/topics', { name, ...attributes }),
+  update: (name: string, attributes: TopicAttributes) => api.patch<Topic>(`/topics/${name}`, attributes),
+  /** With its subscriptions. */
+  remove: (name: string) => api.delete(`/topics/${name}`),
+  publish: (name: string, message: PublishMessage) => api.post<{ messageId: string; sequenceNumber?: string }>(`/topics/${name}/publish`, message),
+  metrics: (name: string, params: { period: number; start?: string; end?: string }) => api.get<TopicMetrics>(`/topics/${name}/metrics`, { params }),
+  subscriptions: (name: string) => api.get<Subscription[]>(`/topics/${name}/subscriptions`),
+  subscribe: (name: string, subscription: NewSubscription) => api.post<Subscription>(`/topics/${name}/subscriptions`, subscription),
+  updateSubscription: (id: string, attributes: SubscriptionAttributes) => api.patch<Subscription>(`/subscriptions/${id}`, attributes),
+  unsubscribe: (id: string) => api.delete(`/subscriptions/${id}`),
 };
 
 /** A topic's metrics series, as the API's DTO names them after CloudWatch's SNS metrics: contract.test.ts checks them. */
@@ -1979,6 +2078,17 @@ export const TOPIC_METRIC_NAMES = [
   'NumberOfNotificationsRedrivenToDlq',
   'PublishSize',
 ] as const;
+/** GET /topics/:name/metrics: a point per period of the window, oldest first. */
+export interface TopicMetrics {
+  period: number;
+  start: string;
+  end: string;
+  timestamps: string[];
+  metrics: Record<Exclude<(typeof TOPIC_METRIC_NAMES)[number], 'PublishSize'>, { Sum: number[] }> & {
+    /** Bytes; null for a period without a message published. */
+    PublishSize: { Average: Array<number | null>; Maximum: Array<number | null> };
+  };
+}
 
 /** A queue's metrics series, as the API's DTO names them after CloudWatch's SQS metrics: contract.test.ts checks them. */
 export const QUEUE_METRIC_NAMES = [

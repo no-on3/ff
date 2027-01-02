@@ -121,7 +121,7 @@ const Sidebar: React.FC<{ firing: number; onClose?: () => void }> = ({ firing, o
       {me.accounts.length > 0 && <AccountSwitcher />}
       {account && (
         <nav aria-label="Pages" className="flex flex-col gap-0.5">
-          {consoleNav(account.role).map((group) => (
+          {consoleNav(account.role, { topics: account.plan.limits.topics > 0 }).map((group) => (
             <React.Fragment key={group.label ?? 'pages'}>
               {group.label && <div className="mt-4 mb-1 px-2.5 text-xs font-medium text-gray-500">{group.label}</div>}
               {group.items.map((item) => {

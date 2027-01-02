@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { formatWhen } from '../lib/accounts';
 import { apiErrorMessage } from '../lib/functions';
+import { jsonText } from '../lib/json';
 import {
   QUEUE_ATTRIBUTES,
   QueueForm,
@@ -13,7 +14,6 @@ import {
   endpointOf,
   nameOfQueueArn,
   ofItsType,
-  policyText,
   queueAttributesBody,
   queueForm,
   queueHours,
@@ -295,7 +295,7 @@ const Attributes: React.FC<{ queue: Queue; others: Queue[]; mayChange: boolean; 
           <Attribute label="Policy">
             {queue.policy ? (
               <>
-                <pre className="m-0 max-h-64 overflow-auto font-mono text-xs">{policyText(queue)}</pre>
+                <pre className="m-0 max-h-64 overflow-auto font-mono text-xs">{jsonText(queue.policy)}</pre>
                 <p className="mt-1 text-xs text-gray-500">{POLICY_KEPT}</p>
               </>
             ) : (

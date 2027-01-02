@@ -2,7 +2,7 @@ import type { Role } from '../services/api';
 import { can } from './session';
 
 /** The icons the sidebar draws (components/Icon.tsx). */
-export type NavIcon = 'functions' | 'databases' | 'caches' | 'buckets' | 'queues' | 'email' | 'alarms' | 'usage' | 'billing' | 'settings' | 'notifications' | 'members' | 'keys';
+export type NavIcon = 'functions' | 'databases' | 'caches' | 'buckets' | 'queues' | 'topics' | 'email' | 'alarms' | 'usage' | 'billing' | 'settings' | 'notifications' | 'members' | 'keys';
 
 export interface NavItem {
   to: string;
@@ -20,8 +20,8 @@ export interface NavGroup {
   items: NavItem[];
 }
 
-/** The sidebar's pages for a role: the account's pages for every member; its members, API keys and access keys for those who may manage it (D4). */
-export function consoleNav(role: Role): NavGroup[] {
+/** The sidebar's pages for a role: the account's pages for every member, its topics where its plan has some; its members, API keys and access keys for those who may manage it (D4). */
+export function consoleNav(role: Role, { topics }: { topics: boolean }): NavGroup[] {
   const account: NavItem[] = [
     { to: '/account', label: 'Settings', icon: 'settings', end: true },
     { to: '/account/notifications', label: 'Notifications', icon: 'notifications' },
@@ -42,6 +42,7 @@ export function consoleNav(role: Role): NavGroup[] {
         { to: '/caches', label: 'Caches', icon: 'caches' },
         { to: '/buckets', label: 'Buckets', icon: 'buckets' },
         { to: '/queues', label: 'Queues', icon: 'queues' },
+        ...(topics ? [{ to: '/topics', label: 'Topics', icon: 'topics' } as const] : []),
         { to: '/email', label: 'E-mail', icon: 'email' },
         { to: '/alarms', label: 'Alarms', icon: 'alarms' },
         { to: '/usage', label: 'Usage', icon: 'usage' },

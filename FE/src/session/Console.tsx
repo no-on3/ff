@@ -15,6 +15,8 @@ import BucketDetail from '../components/BucketDetail';
 import Buckets from '../components/Buckets';
 import QueueDetail from '../components/QueueDetail';
 import Queues from '../components/Queues';
+import TopicDetail from '../components/TopicDetail';
+import Topics from '../components/Topics';
 import Databases from '../components/Databases';
 import FunctionDetail from '../components/FunctionDetail';
 import FunctionList from '../components/FunctionList';
@@ -70,6 +72,8 @@ const AccountRoutes: React.FC<{ account: MeAccount | null }> = ({ account }) => 
               <Route path="/buckets/:name" element={<BucketDetail />} />
               <Route path="/queues" element={<Queues />} />
               <Route path="/queues/:name" element={<QueueDetail />} />
+              <Route path="/topics" element={<Topics />} />
+              <Route path="/topics/:name" element={<TopicDetail />} />
               <Route path="/usage" element={<Usage />} />
               <Route path="/billing" element={<Billing />} />
               <Route path="/billing/pro-formas/:id" element={<ProFormaPage />} />
