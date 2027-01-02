@@ -9,7 +9,7 @@ import { FifoStore } from './fifo-store';
 import { QueueEvents } from './queue-events';
 import { MAX_MOVES_PER_SECOND, MoveTaskStatus, QueueMoveTask } from './queue-move-task.entity';
 import { QueueRequestCounts } from './queue-request-counts.service';
-import { billedRequests } from './queue-tally';
+import { billedRequests } from './queue-use';
 import { Queue } from './queue.entity';
 import { parseQueueArn } from './sqs-attributes';
 import { invalidParameter, resourceNotFound, unsupportedOperation } from './sqs-error';

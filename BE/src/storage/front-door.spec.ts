@@ -56,7 +56,7 @@ import { PublicAccessBlock } from './bucket-access';
 import { Bucket, BucketStatus } from './bucket.entity';
 import { BucketsService } from './buckets.service';
 import { S3FrontDoor } from './front-door';
-import { CountedRequest } from './request-tally';
+import { CountedRequest } from './counted-request';
 import { RequestSignature, checkSignature, readSignature, signedForStore } from './s3-signature';
 import { ActiveKey, EXPIRED, StorageDirectory } from './storage-directory.service';
 import { crc32Of, notedUses, useLine } from './test-fixtures';

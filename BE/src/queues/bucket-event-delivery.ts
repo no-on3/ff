@@ -12,7 +12,7 @@ import { BucketEvent, BucketEvents } from '../storage/bucket-events';
 import { CustomerQueues } from './customer-queues';
 import { QueueRequestCounts } from './queue-request-counts.service';
 import { QueueStore } from './queue-store';
-import { billedRequests } from './queue-tally';
+import { billedRequests } from './queue-use';
 import { parseQueueArn } from './sqs-attributes';
 
 /** A megabyte, as the plans count what messages hold. */

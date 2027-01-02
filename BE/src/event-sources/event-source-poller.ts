@@ -18,7 +18,7 @@ import { CustomerQueues } from '../queues/customer-queues';
 import { Queue } from '../queues/queue.entity';
 import { QueueEvents } from '../queues/queue-events';
 import { QueueRequestCounts } from '../queues/queue-request-counts.service';
-import { billedRequests } from '../queues/queue-tally';
+import { billedRequests } from '../queues/queue-use';
 import { queueArn } from '../queues/sqs-attributes';
 import { Receipt } from '../queues/sqs-messages';
 import { EventSourceMapping } from './event-source-mapping.entity';

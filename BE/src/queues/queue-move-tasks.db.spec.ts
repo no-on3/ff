@@ -19,7 +19,7 @@ import { QueueEvents } from './queue-events';
 import { QueueMoveTask } from './queue-move-task.entity';
 import { QueueMoveTasks } from './queue-move-tasks';
 import { QueueRequestCounts } from './queue-request-counts.service';
-import { QueueUse } from './queue-tally';
+import { QueueUse } from './queue-use';
 import { Queue } from './queue.entity';
 import { customerQueuesOf } from './test-fixtures';
 import { queueArn } from './sqs-attributes';

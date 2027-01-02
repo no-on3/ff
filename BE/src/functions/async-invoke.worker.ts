@@ -18,7 +18,7 @@ import { CustomerQueues } from '../queues/customer-queues';
 import { QueueEvents } from '../queues/queue-events';
 import { QueueRequestCounts } from '../queues/queue-request-counts.service';
 import { ClaimedEvent, QueueStore } from '../queues/queue-store';
-import { billedRequests } from '../queues/queue-tally';
+import { billedRequests } from '../queues/queue-use';
 import { messageSize } from '../queues/sqs-messages';
 import {
   AttemptOutcome,

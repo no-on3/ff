@@ -13,7 +13,7 @@ import { MAX_MOVES_PER_SECOND, QueueMoveTask } from './queue-move-task.entity';
 import { QueueMoveTasks, parseTaskHandle, taskHandle } from './queue-move-tasks';
 import { QueueRequestCounts } from './queue-request-counts.service';
 import { QueueStore } from './queue-store';
-import { billedRequests } from './queue-tally';
+import { billedRequests } from './queue-use';
 import { labelOf, permissionOf, withPermission, withoutPermission } from './queue-policy';
 import { Queue } from './queue.entity';
 import { QueueSettings, attributesOf, checkQueueName, parseQueueArn, parseQueueUrl, queueArn, settingsOf } from './sqs-attributes';

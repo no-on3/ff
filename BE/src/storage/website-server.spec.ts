@@ -14,7 +14,7 @@ import { DEFAULT_PLAN, PlanView } from '../plans/plan-limits';
 import { PlansService } from '../plans/plans.service';
 import { DEFAULT_PLAN_NAME, plan } from '../plans/test-fixtures';
 import { Bucket, BucketStatus } from './bucket.entity';
-import { CountedRequest } from './request-tally';
+import { CountedRequest } from './counted-request';
 import { SiteTransfer } from './site-transfer.service';
 import { StorageDirectory } from './storage-directory.service';
 import { StorageRequestCountsService } from './storage-request-counts.service';

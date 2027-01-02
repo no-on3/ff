@@ -1,5 +1,5 @@
 import { Repository } from 'typeorm';
-import { CountedRequest } from './request-tally';
+import { CountedRequest } from './counted-request';
 import { StorageRequestCount } from './storage-request-count.entity';
 import { StorageRequestCountsService } from './storage-request-counts.service';
 

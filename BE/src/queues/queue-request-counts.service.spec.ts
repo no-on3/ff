@@ -1,7 +1,7 @@
 import { Repository } from 'typeorm';
 import { QueueRequestCount } from './queue-request-count.entity';
 import { QueueRequestCounts } from './queue-request-counts.service';
-import { QueueUse, billedRequests } from './queue-tally';
+import { QueueUse, billedRequests } from './queue-use';
 
 const use = (extra: Partial<QueueUse> = {}): QueueUse => ({ queueId: 'q1', accountId: '000000000001', queueName: 'orders', requests: 1, ...extra });
 
