@@ -42,7 +42,10 @@
 # with its attributes and a dead-letter queue by name, a message sent by ff and received by the AWS CLI
 # with a key naming that queue alone, received again by ff until the third receive moves it to the
 # dead-letter queue, where ff receives and deletes it, a purge, attributes changed and seen by the AWS
-# CLI, its metrics, the queue deleted and the other account seeing none, its month in ff usage; the getting-started
+# CLI, its metrics, the queue deleted and the other account seeing none, its month in ff usage; ff topics: a topic with
+# two queues and a function subscribed, each getting what its filter wants, an address that waits to confirm, a FIFO
+# topic, the AWS CLI publishing with a key for that topic alone; and a template's topics deployed, changed, exported to
+# AWS and deployed back by the other account; the getting-started
 # guide's walkthrough of the small app on FF alone, one SAM template deployed as a stack, internet access off: its
 # orders in FF's database, the latest kept in FF's cache, each one put in a queue with the function's own key, read by
 # a function that writes its receipt to a bucket and e-mails it through the SES endpoint from an address proved by its
@@ -295,7 +298,7 @@ site_of() { echo "http://$1.site.localhost:$website_port"; }
 if command -v aws >/dev/null; then aws_cli=("$(command -v aws)"); else
   aws_cli=(docker run --rm --network host --add-host s3.localhost:127.0.0.1 --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$work:$work"
     -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_REGION -e AWS_ENDPOINT_URL_S3 -e AWS_ENDPOINT_URL_SQS
-    -e AWS_ENDPOINT_URL_LAMBDA -e AWS_ENDPOINT_URL_SESV2 -e AWS_CONFIG_FILE -e AWS_SHARED_CREDENTIALS_FILE
+    -e AWS_ENDPOINT_URL_LAMBDA -e AWS_ENDPOINT_URL_SESV2 -e AWS_ENDPOINT_URL_SNS -e AWS_CONFIG_FILE -e AWS_SHARED_CREDENTIALS_FILE
     -e AWS_PROFILE amazon/aws-cli:2.34.32)
 fi
 
@@ -336,6 +339,8 @@ website_port="$(free_port)"
 # Mail's SES endpoint on a fifth, at http://localhost:<port>, which functions reach with their own keys at the
 # cluster's gateway; FF's own mail, the links that prove addresses among it, goes to the backend's log.
 ses_port="$(free_port)"
+# Topics' SNS endpoint on a sixth, at http://localhost:<port>.
+sns_port="$(free_port)"
 be_env=("${e2e_base_env[@]}" PORT="$be_port" FF_AUTH_MODE=dev FF_DEV_ACCOUNT_ID="$account_a"
   FF_FUNCTION_URL_PORT="$url_port" FF_FUNCTION_URL_BASE="http://fn.localhost:$url_port"
   FF_STORAGE_PORT="$storage_port" FF_STORAGE_BASE="http://s3.localhost:$storage_port"
@@ -345,6 +350,8 @@ be_env=("${e2e_base_env[@]}" PORT="$be_port" FF_AUTH_MODE=dev FF_DEV_ACCOUNT_ID=
   FF_WEBSITE_PORT="$website_port" FF_WEBSITE_BASE="http://site.localhost:$website_port"
   FF_SES_PORT="$ses_port" FF_SES_BASE="http://localhost:$ses_port"
   FF_SES_FUNCTION_ENDPOINT="http://$cluster_gateway:$ses_port" FF_SES_FUNCTION_CIDRS="$cluster_gateway/32"
+  FF_SNS_PORT="$sns_port" FF_SNS_BASE="http://localhost:$sns_port"
+  FF_SNS_FUNCTION_ENDPOINT="http://$cluster_gateway:$sns_port" FF_SNS_FUNCTION_CIDRS="$cluster_gateway/32"
   "${e2e_data_db_env[@]}" "${e2e_cache_env[@]}" "${e2e_mail_env[@]}")
 e2e_migrate "${be_env[@]}"
 e2e_start_backend "$work/backend.log" "$api" "${be_env[@]}"
@@ -364,8 +371,8 @@ ff whoami --output json
 check "ff whoami: development mode, acting as account A" "0 $account_a" "$(code) $(out | jq -r '.accounts[0].id')"
 # The sections run one after another, with no wait between them to spread their changes, and A's pass its plan's 60 a
 # minute, after which the rate limit holds the account a minute: A is on a plan of the test's own, with the default plan's limits
-# but that one.
-sql "INSERT INTO plans (id, name, limits) SELECT 'cli-e2e', 'CLI e2e', limits || '{\"writesPerMinute\": 10000, \"fifoQueues\": 5}' FROM plans WHERE id = '$default_plan'"
+# but that one, and with FIFO queues and topics, which a new installation's plans have none of.
+sql "INSERT INTO plans (id, name, limits) SELECT 'cli-e2e', 'CLI e2e', limits || '{\"writesPerMinute\": 10000, \"fifoQueues\": 5, \"topics\": 10}' FROM plans WHERE id = '$default_plan'"
 sql "UPDATE accounts SET plan_id = 'cli-e2e' WHERE id = '$account_a'"
 
 for example in hello.ts hello.py; do
@@ -1943,21 +1950,21 @@ uploaded="$(aws_with_key s3 cp "$work/hello.txt" s3://cli-photos/hello.txt --onl
 check "the AWS CLI uploads with them and reads it back, AWS_ENDPOINT_URL_S3 its only change" "0 Ahlan from the CLI" \
   "$uploaded $(aws_with_key s3 cp s3://cli-photos/hello.txt - 2>/dev/null)"
 ff keys list
-check "ff keys list names each key and what it reaches, never its secret" "0 $key_id cli-photos-key cli-photos - read-write - false" \
-  "$(code) $(out | sed -n 2p | awk '{ print $1, $2, $3, $4, $5, $6 }') $(out | grep "$(sed -n 's/^export AWS_SECRET_ACCESS_KEY=//p' "$work/s3.env")" >/dev/null && echo true || echo false)"
-listed="$(out | sed -n 2p | awk '{ print $1, $2, $3, $4, $5, $6 }')"
+check "ff keys list names each key and what it reaches, never its secret" "0 $key_id cli-photos-key cli-photos - - read-write - false" \
+  "$(code) $(out | sed -n 2p | awk '{ print $1, $2, $3, $4, $5, $6, $7 }') $(out | grep "$(sed -n 's/^export AWS_SECRET_ACCESS_KEY=//p' "$work/s3.env")" >/dev/null && echo true || echo false)"
+listed="$(out | sed -n 2p | awk '{ print $1, $2, $3, $4, $5, $6, $7 }')"
 ff buckets keys list
-check "  ... ff buckets keys, its name before, the same" "0 $listed" "$(code) $(out | sed -n 2p | awk '{ print $1, $2, $3, $4, $5, $6 }')"
-# A key to the account's functions alone, to invoke them: no bucket or queue, so no read-only either.
+check "  ... ff buckets keys, its name before, the same" "0 $listed" "$(code) $(out | sed -n 2p | awk '{ print $1, $2, $3, $4, $5, $6, $7 }')"
+# A key to the account's functions alone, to invoke them: no bucket, queue or topic, so no read-only either.
 ff keys create --name cli-invoker --function '*' --read-only
 check "ff keys create refuses --read-only for a key to functions alone, before calling" "2 true" \
-  "$(code) $(err | grep -- "--read-only is for a key's buckets and queues" >/dev/null && echo true || echo false)"
+  "$(code) $(err | grep -- "--read-only is for a key's buckets, queues and topics" >/dev/null && echo true || echo false)"
 ff keys create --name cli-invoker --function '*'
 check "ff keys create makes a key to every function, to invoke when no level is said" "0 every function of the account, to invoke" \
   "$(code) $(out | head -1 | sed -n 's/^cli-invoker (AKFF[A-Z2-7]\{16\}) made, reaching \(.*\): its secret.*/\1/p')"
 ff keys list
-check "  ... listed with its functions and their level, no bucket or queue" "0 - - - all (invoke)" \
-  "$(code) $(out | awk '$2 == "cli-invoker" { print $3, $4, $5, $6, $7 }')"
+check "  ... listed with its functions and their level, no bucket, queue or topic" "0 - - - - all (invoke)" \
+  "$(code) $(out | awk '$2 == "cli-invoker" { print $3, $4, $5, $6, $7, $8 }')"
 ff keys revoke cli-invoker --yes
 check "ff keys revoke takes a key's name" "0 true" "$(code) $(out | grep -E '^revoked the access key cli-invoker \(AKFF[A-Z2-7]{16}\)$' >/dev/null && echo true || echo false)"
 # The export kit's way out to AWS S3, both halves: the bucket to a folder with the key's variables, then the folder to
@@ -2228,6 +2235,299 @@ ff delete cli-on-upload --yes
 }
 section_def notifications section_notifications buckets budget=15
 
+section_topics() {
+section "topics, with ff topics: one with two queues and a function subscribed, each getting what its filter wants, an address that waits, a FIFO one; the AWS CLI with a key for the topic alone"
+cat >"$work/on-news.ts" <<'TS'
+export const handler = async (event: { Records: Array<{ EventSource: string; Sns: { Message: string; Subject: string | null; MessageAttributes: Record<string, { Value: string }> } }> }) => {
+  const [{ EventSource, Sns }] = event.Records;
+  return { from: EventSource, message: Sns.Message, subject: Sns.Subject, kind: Sns.MessageAttributes.kind?.Value };
+};
+TS
+ff deploy "$work/on-news.ts" --name cli-on-news
+ff queues create cli-news-mail
+ff queues create cli-news-stock
+ff topics create cli-news --display-name News
+check "ff topics create makes it, and says what to do next" "0 cli-news made arn:aws:sns:tn-tunis-1:$account_a:cli-news true" \
+  "$(code) $(out | head -1) $(out | sed -n 's/^arn  *//p') $(out | grep -F 'ff topics subscribe cli-news --queue' >/dev/null && echo true || echo false)"
+ff topics subscribe cli-news --queue cli-news-mail
+check "ff topics subscribe sends its messages to a queue, by the queue's name" "0 subscribed to cli-news queue cli-news-mail every message" \
+  "$(code) $(out | head -1) $(out | sed -n 's/^to  *//p') $(out | sed -n 's/^gets  *//p')"
+ff topics subscribe cli-news --queue cli-news-stock --raw --filter '{"kind": ["stock"], "count": [{"numeric": [">", 10]}]}'
+local stock_subscription
+stock_subscription="$(out | sed -n 's/^id  *//p')"
+ff topics subscribe cli-news --function cli-on-news --filter '{"kind": [{"anything-but": "stock"}]}'
+check "  ... and to a function, each with its filter" "0 function cli-on-news" "$(code) $(out | sed -n 's/^to  *//p')"
+ff topics subscribe cli-news --function cli-on-nothing
+check "  ... and a function the account hasn't is refused by its name" "3 true" \
+  "$(code) $(err | grep -F 'There is no function named "cli-on-nothing" in the account' >/dev/null && echo true || echo false)"
+ff topics subscribe cli-news --queue cli-news-mail --filter '{"kind": "stock"}'
+check "  ... and a filter SNS wouldn't take, in SNS's words" "3 true" \
+  "$(code) $(err | grep -F 'FilterPolicy: "kind" must be an object or an array' >/dev/null && echo true || echo false)"
+ff topics publish cli-news 'shelves are empty' --attribute kind=stock --attribute count:Number=12
+check "ff topics publish publishes a message, with typed attributes" "0 true" \
+  "$(code) $(out | grep -E '^published [0-9a-f-]{36} to cli-news$' >/dev/null && echo true || echo false)"
+ff topics publish cli-news 'only a few left' --attribute kind=stock --attribute count:Number=3
+ff topics publish cli-news 'open on Sunday' --subject Hours --attribute kind=hours
+# What a queue has now, each message deleted once read, for as many as it should have; sorted, as a standard queue's
+# messages have no order.
+received_of() { # <queue> <how many> <jq filter of a body>
+  local got=()
+  for _ in $(seq 1 10); do
+    while IFS= read -r line; do got+=("$line"); done < <("$ff_bin" queues receive "$1" --max 10 --wait 2s --delete --output json | jq -r ".[].body | $3")
+    [ "${#got[@]}" -ge "$2" ] && break
+  done
+  [ "${#got[@]}" = 0 ] || printf '%s\n' "${got[@]}" | LC_ALL=C sort | paste -sd'|'
+}
+check "the first queue gets the three, in SNS's JSON" "only a few left|open on Sunday|shelves are empty" "$(received_of cli-news-mail 3 'fromjson | .Message')"
+check "  ... the second the one its filter wants, as it was published" "shelves are empty" "$(received_of cli-news-stock 1 .)"
+news_calls() { "$ff_bin" history cli-on-news --output json | jq -cS '[.invocations[] | select(.status == "COMPLETED") | .output]'; }
+for _ in $(seq 1 30); do [ "$(news_calls)" != "[]" ] && break; sleep 1; done
+check "  ... and the function the other kind's, in SNS's event" '[{"from":"aws:sns","kind":"hours","message":"open on Sunday","subject":"Hours"}]' "$(news_calls)"
+ff topics set-subscription "$stock_subscription" --no-filter --raw=false
+check "ff topics set-subscription changes one, by its ID: every message now, in SNS's JSON" "0 every message SNS's JSON around the message" \
+  "$(code) $(out | sed -n 's/^gets  *//p') $(out | sed -n 's/^as  *//p')"
+ff topics publish cli-news 'to all'
+check "  ... which the next message shows" "to all to all" \
+  "$(received_of cli-news-stock 1 'fromjson | .Message') $(received_of cli-news-mail 1 'fromjson | .Message')"
+# An address of no one's: .invalid never has one. It waits, and is asked again meanwhile.
+ff topics subscribe cli-news --https https://hooks.invalid/news
+check "ff topics subscribe --https waits for the address to confirm" "0 true" \
+  "$(code) $(out | grep '^status  *pending: FF has asked the address to confirm it' >/dev/null && echo true || echo false)"
+ff topics subscribe cli-news --https http://hooks.invalid/news
+check "  ... and an address without TLS is refused before any call" "2 true" \
+  "$(code) $(err | grep -F 'https takes an address that starts with https://' >/dev/null && echo true || echo false)"
+ff topics subscriptions cli-news --output json
+check "ff topics subscriptions lists the four, and ff topics list counts them" \
+  "0 https pending|lambda confirmed|sqs confirmed|sqs confirmed cli-news standard 3 1" \
+  "$(code) $(out | jq -r '[.[] | "\(.protocol) \(.status)"] | sort | join("|")') $("$ff_bin" topics list | awk '$1 == "cli-news" { print $1, $2, $3, $4 }')"
+ff keys create --topic cli-news
+out | grep '^export AWS_' >"$work/sns.env"
+local news_key
+news_key="$(sed -n 's/^export AWS_ACCESS_KEY_ID=//p' "$work/sns.env")"
+aws_sns() { (set -a; . "$work/sns.env"; set +a; AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null "${aws_cli[@]}" sns "$@"); }
+check "a key for that topic alone gives the SNS endpoint, where the AWS CLI publishes with it" "http://localhost:$sns_port by the AWS CLI" \
+  "$(sed -n 's/^export AWS_ENDPOINT_URL_SNS=//p' "$work/sns.env") $(aws_sns publish --topic-arn "arn:aws:sns:tn-tunis-1:$account_a:cli-news" --message 'by the AWS CLI' >/dev/null 2>&1; received_of cli-news-mail 1 'fromjson | .Message')"
+check "  ... and no other, as it says" "true" \
+  "$( (aws_sns create-topic --name cli-other 2>&1 || true) | grep AuthorizationError >/dev/null && echo true || echo false)"
+ff keys revoke "$news_key" --yes
+# A FIFO topic and its FIFO queue: a message sent twice goes once.
+ff topics create cli-entries --fifo --content-based-deduplication
+check "ff topics create --fifo makes a FIFO topic, its name with the ending" "0 cli-entries.fifo made" "$(code) $(out | head -1)"
+ff queues create cli-entries --fifo
+ff topics subscribe cli-entries.fifo --queue cli-entries.fifo --raw
+ff topics publish cli-entries.fifo opened --group account-1
+local entry
+entry="$(out)"
+ff topics publish cli-entries.fifo opened --group account-1
+check "ff topics publish, the same message again: answered as the first, with its number, and sent to no one twice" "true opened" \
+  "$([ "$(out)" = "$entry" ] && grep -E '^published [0-9a-f-]{36} to cli-entries.fifo, number 1[0-9]{19}$' <<<"$entry" >/dev/null && echo true) $(received_of cli-entries.fifo 1 .)"
+check "  ... and one without its group is refused, in SNS's words" "3 true" \
+  "$(ff topics publish cli-entries.fifo alone; code) $(err | grep -F 'The MessageGroupId parameter is required for FIFO topics' >/dev/null && echo true || echo false)"
+ff topics delete cli-entries.fifo --yes
+ff queues delete cli-entries.fifo --yes
+ff topics list --profile b
+check "the other account has none of them" "0 The account has no topic: \`ff topics create <name>\` makes one" "$(code) $(out)"
+}
+section_def topics section_topics backend budget=25
+
+section_topics_stack() {
+section "a SAM template's topics: what it lists, its AWS::SNS::Subscription and its functions' SNS events, a bucket's events to a topic, changed, exported to AWS, and deployed back on FF by account B, which makes the same"
+local news="$work/cli-topics" trip="$work/topics-to-aws" code=0 tofu
+rm -rf "$news" "$trip" && mkdir -p "$news/src"
+cat >"$news/src/app.mjs" <<'EOF'
+// What a topic's message said, from SNS's event or from a queue the topic sends to.
+export const handler = async (event) =>
+  event.Records.map((record) => record.Sns?.Message ?? JSON.parse(record.body).Message).join(' ');
+EOF
+printf 'version = 0.1\n\n[default.deploy.parameters]\nstack_name = "cli-topics"\n' >"$news/samconfig.toml"
+cat >"$news/template.yaml" <<'EOF'
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Globals:
+  Function:
+    CodeUri: src/
+    Handler: app.handler
+    Runtime: nodejs24.x
+Resources:
+  Orders:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: cli-topics-orders
+      DisplayName: Orders
+      Subscription:
+        - Protocol: sqs
+          Endpoint: !GetAtt Mail.Arn
+  Steps:
+    Type: AWS::SNS::Topic
+    Properties:
+      FifoTopic: true
+      ContentBasedDeduplication: true
+  Mail:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: cli-topics-mail
+  Stock:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: cli-topics-stock
+  Failed:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: cli-topics-failed
+  StepsTaken:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: cli-topics-steps.fifo
+      FifoQueue: true
+  StepsToQueue:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref Steps
+      Protocol: sqs
+      Endpoint: !GetAtt StepsTaken.Arn
+      RawMessageDelivery: true
+  OrdersToStock:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref Orders
+      Protocol: sqs
+      Endpoint: !GetAtt Stock.Arn
+      RawMessageDelivery: true
+      FilterPolicy:
+        kind: [stock]
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt Failed.Arn
+  OrdersToShop:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref Orders
+      Protocol: https
+      Endpoint: https://hooks.invalid/orders
+  Thanks:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cli-topics-thanks
+      Environment:
+        Variables:
+          ORDERS_TOPIC_ARN: !Ref Orders
+      Events:
+        Paid:
+          Type: SNS
+          Properties:
+            Topic: !Ref Orders
+            FilterPolicyScope: MessageBody
+            FilterPolicy:
+              state: [paid]
+  Report:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cli-topics-report
+      Events:
+        Taken:
+          Type: SNS
+          Properties:
+            Topic: !Ref Orders
+            SqsSubscription: true
+  Files:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: cli-topics-files
+      NotificationConfiguration:
+        TopicConfigurations:
+          - Event: s3:ObjectCreated:*
+            Topic: !Ref Orders
+        LambdaConfigurations:
+          - Event: s3:ObjectRemoved:*
+            Function: !GetAtt Thanks.Arn
+Outputs:
+  StepsTopic:
+    Value: !GetAtt Steps.TopicName
+EOF
+# broken.yaml: a filter SNS wouldn't take, a topic's name taken outside the stack, and a subscription of a queue the
+# account hasn't.
+sed -e 's/kind: \[stock\]/kind: stock/' "$news/template.yaml" >"$news/broken.yaml"
+in_folder "$news" deploy broken.yaml
+check "a filter SNS wouldn't take is refused at its line, in SNS's words, before any change" "2 true" \
+  "$(code) $(err | grep -E '^broken.yaml:[0-9]+: OrdersToStock: FilterPolicy: "kind" must be an object or an array' >/dev/null && echo true || echo false)"
+sed -e 's/TopicName: cli-topics-orders/TopicName: cli-topics-taken/' -e 's/Endpoint: !GetAtt Stock.Arn/Endpoint: !Sub arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:cli-topics-none/' \
+  "$news/template.yaml" >"$news/broken.yaml"
+ff topics create cli-topics-taken
+in_folder "$news" deploy broken.yaml
+check "  ... as are a topic's name taken outside the stack, and the queue of a subscription that the account hasn't" "2 true true" \
+  "$(code) $(err | grep -E '^broken.yaml:[0-9]+: Orders: the account has a topic cli-topics-taken outside the stack: ' >/dev/null && echo true || echo false) \
+$(err | grep -E "^broken.yaml:[0-9]+: OrdersToStock: the subscription names its queue cli-topics-none, which the account hasn't" >/dev/null && echo true || echo false)"
+ff topics delete cli-topics-taken --yes
+# deployed <name> [<jq filter>]: each resource of a kind in the deploy's report, in order.
+deployed() { out | jq -r ".$1 | map(\"\\(.action) \\(.logicalId)${2:+ $2}\") | join(\", \")"; }
+in_folder "$news" deploy template.yaml --output json
+local steps_topic
+steps_topic="$(out | jq -r '.outputs[] | select(.name == "StepsTopic") | .value')"
+check "ff deploy makes its topics, the FIFO one's name CloudFormation's way with the ending" "0 created Orders, created Steps true" \
+  "$(code) $(deployed topics) $([[ $steps_topic =~ ^cli-topics-Steps-[A-Z0-9]{12}\.fifo$ ]] && echo true || echo false)"
+check "  ... then what gets their messages: the topic's own list, each AWS::SNS::Subscription, the functions' events, the address waiting" \
+  "created OrdersSubscription1 confirmed, created StepsToQueue confirmed, created OrdersToStock confirmed, created OrdersToShop pending, created ThanksPaid confirmed, created ReportTaken confirmed" \
+  "$(deployed subscriptions '\(.status)')"
+[ "$(code)" = 0 ] || err
+ff topics publish cli-topics-orders '{"state": "paid"}' --attribute kind=stock
+ff topics publish "$steps_topic" first --group one
+# The bucket's test event, which S3 sends when a topic is named to it, comes first.
+check "a message published reaches the queue that the topic lists, after S3's test event, and the one its filter wants it in" \
+  's3:TestEvent|{"state": "paid"} {"state": "paid"}' \
+  "$(received_of cli-topics-mail 2 'fromjson | .Message as $text | ($text | fromjson | .Event) // $text') $(received_of cli-topics-stock 1 .)"
+check "  ... the FIFO topic's its FIFO queue" "first" "$(received_of cli-topics-steps.fifo 1 .)"
+topic_calls() { "$ff_bin" history "$1" --output json | jq -r '[.invocations[] | select(.status == "COMPLETED") | .output | select(contains("paid"))] | join("|")'; }
+for _ in $(seq 1 30); do [ -n "$(topic_calls cli-topics-thanks)" ] && [ -n "$(topic_calls cli-topics-report)" ] && break; sleep 1; done
+check "  ... and the two functions, one with SNS's event, as its filter of the text wants, one from the queue that SAM's SqsSubscription makes" \
+  'true {"state": "paid"}' \
+  "$(topic_calls cli-topics-report | grep -F '{"state": "paid"}' >/dev/null && echo true || echo false) $(topic_calls cli-topics-thanks)"
+in_folder "$news" deploy template.yaml --output json
+check "deployed again, nothing changes" "0 unchanged Orders, unchanged Steps 6 unchanged" \
+  "$(code) $(deployed topics) $(out | jq -r '.subscriptions | "\(length) \(map(.action) | unique | join(","))"')"
+sed -e 's/kind: \[stock\]/kind: [stock, parts]/' -e 's/DisplayName: Orders/DisplayName: Orders of the shop/' \
+  -e '/^  OrdersToShop:$/,/^  Thanks:$/{/^  Thanks:$/!d}' "$news/template.yaml" >"$news/changed.yaml"
+in_folder "$news" deploy changed.yaml --yes --output json
+check "what the template changes is changed, the address it no longer has unsubscribed" \
+  "0 updated Orders displayName, unchanged Steps  updated OrdersToStock filterPolicy OrdersToShop" \
+  "$(code) $(deployed topics '\(.changed | join(","))') $(out | jq -r '.subscriptions[] | select(.action == "updated") | "\(.action) \(.logicalId) \(.changed | join(","))"') $(out | jq -r '.deleted | map(.logicalId) | join(",")')"
+# To AWS: what the two functions reach, which AWS's tools take, each queue's policy letting its topic in. The bucket
+# goes with the function it calls; the FIFO topic, which neither function uses, stays.
+ff export "$trip" --functions cli-topics-thanks,cli-topics-report --with-values --output json
+check "ff export writes for AWS the topic they get messages of, its subscriptions, and the policies that let SNS send to the queues, and S3 publish" \
+  "0 1 3 1 4 1" \
+  "$(code) $(grep -c 'Type: AWS::SNS::Topic$' "$trip/template.yaml") $(grep -c 'Type: AWS::SNS::Subscription$' "$trip/template.yaml") \
+$(grep -c 'Type: SNS$' "$trip/template.yaml") $(grep -c 'Type: AWS::SQS::QueuePolicy$' "$trip/template.yaml") $(grep -c 'Type: AWS::SNS::TopicPolicy$' "$trip/template.yaml")"
+(cd "$trip" && SAM_CLI_TELEMETRY=0 "$FF_REPO_ROOT/hack/bin/sam" validate --lint --region eu-west-3) >"$work/sam.out" 2>&1 || code=$?
+tofu=(env TF_CLI_CONFIG_FILE="$FF_REPO_ROOT/hack/.terraform/cli.tfrc" TF_IN_AUTOMATION=1 "$FF_REPO_ROOT/hack/bin/tofu" -chdir="$trip/terraform")
+"${tofu[@]}" init -input=false -no-color >"$work/tofu.out" 2>&1 || true
+check "  ... which sam validate --lint takes, and tofu validate" "0 Success! The configuration is valid." \
+  "$code $("${tofu[@]}" validate -no-color 2>&1 | head -1)"
+# Back on FF, in account B, on the suite's plan as A is.
+ff --profile b whoami
+sql "UPDATE accounts SET plan_id = 'cli-e2e' WHERE id = '$account_b'"
+in_folder "$trip" --profile b deploy template.yaml --stack-name cli-topics --parameter-overrides CliTopicsFilesBucketName=cli-topics-files-b --yes --output json
+check "account B deploys it, as the stack cli-topics" "0 1 4" "$(code) $(out | jq -r '"\(.topics | length) \(.subscriptions | length)"')"
+[ "$(code)" = 0 ] || err
+# An account's topic as its API gives it, but for the account's own ID and what was unsubscribed before.
+orders_topic_of() { # [--profile b]
+  {
+    "$ff_bin" "$@" topics get cli-topics-orders --output json | jq -cS 'del(.createdAt, .updatedAt, .policy, .subscriptions.deleted)'
+    "$ff_bin" "$@" topics subscriptions cli-topics-orders --output json | jq -cS 'map(del(.id, .arn, .createdAt)) | sort_by(.endpoint)'
+  } | sed "s/$account_a\|$account_b/the account/g"
+}
+check "  ... and its topic is A's: its attributes, and each subscription with its filter, its form and its dead-letter queue" "true 4" \
+  "$([ "$(orders_topic_of)" = "$(orders_topic_of --profile b)" ] && echo true || echo false) $(orders_topic_of | sed -n 2p | jq length)"
+[ "$(orders_topic_of)" = "$(orders_topic_of --profile b)" ] || diff <(orders_topic_of) <(orders_topic_of --profile b) || true
+check "  ... its bucket's events sent to its own topic" "arn:aws:sns:tn-tunis-1:$account_b:cli-topics-orders s3:ObjectCreated:*" \
+  "$("$ff_bin" --profile b buckets notifications cli-topics-files-b --output json | jq -r '.topicConfigurations[] | "\(.topicArn) \(.events | join(","))"')"
+ff --profile b delete-stack cli-topics --yes
+check "ff delete-stack deletes B's, subscriptions, topics and queues with it" "0 0 0" \
+  "$(code) $("$ff_bin" --profile b topics list --output json | jq length) $("$ff_bin" --profile b queues list --output json | jq '[.[] | select(.name | startswith("cli-topics"))] | length')"
+in_folder "$news" delete-stack --yes
+check "  ... and A's" "0 0 0" \
+  "$(code) $("$ff_bin" topics list --output json | jq '[.[] | select(.name | startswith("cli-topics"))] | length') $("$ff_bin" queues list --output json | jq '[.[] | select(.name | startswith("cli-topics"))] | length')"
+}
+section_def topics_stack section_topics_stack topics budget=60
+
 section_databases_used() {
 section "a customer's database: its month in ff usage, minutes after it was made; then deleted"
 # Each minute, the backend measures every database not measured yet in the hour: by now this one; run alone, it is
@@ -2420,6 +2720,38 @@ check "ff usage lists the queue's month after the buckets, deleted since: its re
   "$(code) $(out | grep -E '^cli-orders \(deleted\) +[1-9][0-9]* +[1-9][0-9]* +[1-9][0-9]* +[0-9.]+$' >/dev/null && echo true || echo false)"
 }
 section_def queues_counted section_queues_counted queues budget=5
+
+section_topics_counted() {
+section "topics: the topic's metrics, minutes after; a subscription taken away, the topic deleted, and its month in ff usage"
+for _ in $(seq 150); do "$ff_bin" topics metrics cli-news --output json 2>/dev/null | jq -e '[.metrics.NumberOfMessagesPublished.Sum[]] | add >= 5' >/dev/null && break; sleep 1; done
+ff topics metrics cli-news --period 300
+# Five messages: each queue's and the function's own copies, those their filters left out among them; none to the
+# address, which never confirmed.
+check "ff topics metrics shows a row each five minutes: what was published, and its copies delivered, failed and filtered out" "0 true true" \
+  "$(code) $(out | head -1 | grep -E '^TIME \(UTC\) +PUBLISHED +LARGEST +DELIVERED +FAILED +FILTERED OUT +DEAD LETTERS$' >/dev/null && echo true || echo false) \
+$(out | tail -1 | grep -E '^cli-news for [0-9hm ]+, a point each 5m: published 5; copies delivered 9, failed 0, filtered out 6, sent to a dead-letter queue 0$' >/dev/null && echo true || echo false)"
+[ "$(out | tail -1 | grep -c 'delivered 9, failed 0, filtered out 6')" = 1 ] || out | tail -1
+ff topics subscriptions cli-news --output json
+local function_subscription
+function_subscription="$(out | jq -r '.[] | select(.protocol == "lambda") | .id')"
+ff topics unsubscribe "$function_subscription"
+check "ff topics unsubscribe asks first, and a script must say --yes" "2 true" "$(code) $(err | grep 'say --yes' >/dev/null && echo true || echo false)"
+ff topics unsubscribe "$function_subscription" --yes
+check "  ... and takes it away" "0 deleted the subscription $function_subscription 2" \
+  "$(code) $(out) $("$ff_bin" topics get cli-news --output json | jq .subscriptions.confirmed)"
+ff topics delete cli-news --yes
+check "ff topics delete deletes it, its subscriptions with it" "0 deleted the topic cli-news" "$(code) $(out | head -1)"
+ff topics get cli-news
+check "  ... which then isn't there, in the API's words, exit 3" "3 true" "$(code) $(err | grep 'no topic named "cli-news"' >/dev/null && echo true || echo false)"
+for _ in $(seq 150); do "$ff_bin" usage --output json 2>/dev/null | jq -e '.topics[] | select(.name == "cli-news" and .deleted and .messagesPublished >= 5)' >/dev/null && break; sleep 1; done
+ff usage
+check "ff usage lists the topic's month after the queues, deleted since: its requests, what was published and delivered" "0 true" \
+  "$(code) $(out | grep -E '^cli-news \(deleted\) +[1-9][0-9]* +5 +9 ' >/dev/null && echo true || echo false)"
+ff queues delete cli-news-mail --yes
+ff queues delete cli-news-stock --yes
+ff delete cli-on-news --yes
+}
+section_def topics_counted section_topics_counted topics budget=5
 
 section_small_app_exported() {
 section "the small app exported to AWS, minutes after: ff export's template and terraform/, which the SAM CLI and OpenTofu take, each function's role what its keys used"
