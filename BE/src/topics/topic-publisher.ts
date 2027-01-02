@@ -17,7 +17,9 @@ import { messageSize } from '../queues/sqs-messages';
 import { subscriptionArn, topicArn } from './sns-attributes';
 import { overLimit } from './sns-error';
 import { Notification, Publication } from './sns-messages';
+import { SigningKey, signatureOf } from './sns-signing';
 import { TopicRequestCounts } from './topic-request-counts.service';
+import { TopicSigningKeys } from './topic-signing-keys.service';
 import { TopicSubscription } from './topic-subscription.entity';
 import { Topic } from './topic.entity';
 
@@ -32,10 +34,10 @@ export interface PublishContext {
   manager?: EntityManager;
 }
 
-/** A message published, as its queues get it: whole, in SNS's JSON, or raw, its text with its attributes. */
+/** A message published, as its queues get it: whole, in SNS's JSON, signed, which a topic whose every subscription is raw has no use for; or raw, its text with its attributes. */
 interface Published {
   publication: Publication;
-  notification: Notification;
+  notification: Notification | null;
   raw: { sent: Pick<Outgoing, 'body' | 'sizeBytes'>; isSendable: boolean };
 }
 
@@ -58,6 +60,7 @@ export class TopicPublisher {
     private readonly store: QueueStore,
     private readonly queueCounts: QueueRequestCounts,
     private readonly counts: TopicRequestCounts,
+    private readonly signingKeys: TopicSigningKeys,
     config: ConfigService,
   ) {
     const sns = config.getOrThrow<{ base: string; region: string }>('sns');
@@ -67,16 +70,19 @@ export class TopicPublisher {
 
   async publish(topic: Topic, publications: Publication[], context: PublishContext): Promise<void> {
     if (publications.length === 0) return;
-    const write = (manager: EntityManager) => this.write(topic, publications, context, manager);
+    // Before the transaction, whose connection a first key would wait for another one beside.
+    const key = await this.signingKeys.current();
+    const write = (manager: EntityManager) => this.write(topic, publications, key, context, manager);
     await (context.manager ? write(context.manager) : this.dataSource.transaction(write));
   }
 
-  private async write(topic: Topic, publications: Publication[], { plan, trace }: PublishContext, manager: EntityManager): Promise<void> {
+  private async write(topic: Topic, publications: Publication[], key: SigningKey, { plan, trace }: PublishContext, manager: EntityManager): Promise<void> {
     const now = new Date();
     const arn = topicArn(this.region, topic.accountId, topic.name);
     const subscriptions = await manager.find(TopicSubscription, { where: { topicId: topic.id }, order: { id: 'ASC' } });
+    const whole = subscriptions.some(({ rawDelivery }) => !rawDelivery);
+    const published = await Promise.all(publications.map((publication) => this.published(publication, topic, whole ? key : null, arn, now)));
     const queues = await this.queuesOf(topic.accountId, subscriptions, manager);
-    const published = publications.map((publication) => this.published(publication, arn, now));
     const sends: Array<{ queue: Queue; messages: Outgoing[] }> = [];
     let failed = 0;
     for (const subscription of subscriptions) {
@@ -114,12 +120,19 @@ export class TopicPublisher {
   }
 
   /** A message as its queues get it, what doesn't change from one to the next made once. */
-  private published(publication: Publication, arn: string, now: Date): Published {
+  private async published(publication: Publication, { signatureVersion }: Topic, key: SigningKey | null, arn: string, now: Date): Promise<Published> {
     const { attributes } = publication;
     const text = publication.perProtocol.sqs ?? publication.message;
     return {
       publication,
-      notification: new Notification(arn, publication, text, now, (subscription) => `${this.base}/?Action=Unsubscribe&SubscriptionArn=${subscription}`),
+      notification:
+        key &&
+        (await Notification.of(publication, text, {
+          topicArn: arn,
+          at: now,
+          unsubscribeUrl: (subscription) => `${this.base}/?Action=Unsubscribe&SubscriptionArn=${subscription}`,
+          sign: (fields) => signatureOf(fields, signatureVersion ?? '1', key),
+        })),
       raw: { sent: { body: text, sizeBytes: messageSize(text, attributes) }, isSendable: [text, ...Object.values(attributes).map(({ StringValue }) => StringValue ?? '')].every(isXmlText) },
     };
   }
@@ -130,12 +143,13 @@ export class TopicPublisher {
    * none.
    */
   private messageTo({ id, rawDelivery }: TopicSubscription, queue: Queue, { publication, notification, raw }: Published, arn: string, trace: string | undefined): Outgoing[] {
-    if (!(rawDelivery ? raw : notification).isSendable) return [];
+    const sent = rawDelivery ? raw.isSendable && raw.sent : notification?.isSendable && notification.for(subscriptionArn(arn, id));
+    if (!sent) return [];
     const { attributes, messageGroupId } = publication;
     return [
       {
         messageId: randomUUID(),
-        ...(rawDelivery ? raw.sent : notification.for(subscriptionArn(arn, id))),
+        ...sent,
         ...(messageGroupId === undefined ? {} : { messageGroupId }),
         meta: {
           senderId: arn,

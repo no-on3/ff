@@ -14,6 +14,7 @@ import { AccountStatus } from '../accounts/entities/account.entity';
 import { InsufficientCreditException } from '../billing/credit-policy';
 import { CreditService } from '../billing/credit.service';
 import { MAX_PARAMETERS, QueryInput, QueryStructure } from '../common/query-protocol';
+import { currentRequest } from '../common/request-context';
 import { Sha256 } from '../common/test-fixtures';
 import { onePlan, plan } from '../plans/test-fixtures';
 import { KeyUses } from '../storage/key-uses.service';
@@ -21,6 +22,7 @@ import { ActiveKey, EXPIRED, StorageDirectory } from '../storage/storage-directo
 import { isSnsOperation } from './sns-api';
 import { SnsFrontDoor } from './sns-front-door';
 import { SnsCaller, SnsOperations } from './sns-operations';
+import { TopicSigningKeys } from './topic-signing-keys.service';
 
 interface Recorded {
   at: string;
@@ -73,11 +75,14 @@ describe("topics' SNS endpoint, as AWS's clients call it (L1)", () => {
   const admit = jest.fn<Promise<void>, [string]>();
   const note = jest.fn();
   const run = jest.fn<Promise<QueryStructure | undefined>, [string, QueryInput, SnsCaller]>();
+  const unsubscribeByLink = jest.fn<Promise<void>, [QueryInput]>();
+  const certificate = jest.fn<Promise<string | null>, [string]>();
+  const callers: Array<string | undefined> = [];
 
   beforeAll(async () => {
     const directory = { key: async () => key, account: async () => ({ id: KEY.accountId, status, planId: 'starter', ...off }), touch: (id: string) => void touched.push(id) } as unknown as StorageDirectory;
     const throttler = { increment: async () => ({ isBlocked: throttled, timeToBlockExpire: throttled ? 1 : 0 }) } as unknown as ThrottlerStorage;
-    frontDoor = new SnsFrontDoor(directory, { run } as unknown as SnsOperations, { ...onePlan(), get: async () => view } as never, { admit } as unknown as CreditService, { note } as unknown as KeyUses, throttler);
+    frontDoor = new SnsFrontDoor(directory, { run, unsubscribeByLink } as unknown as SnsOperations, { ...onePlan(), get: async () => view } as never, { admit } as unknown as CreditService, { note } as unknown as KeyUses, { certificate } as unknown as TopicSigningKeys, throttler);
     port = (await frontDoor.listen(0, '127.0.0.1')).port;
   });
 
@@ -88,6 +93,9 @@ describe("topics' SNS endpoint, as AWS's clients call it (L1)", () => {
     admit.mockReset().mockResolvedValue(undefined);
     note.mockReset();
     run.mockReset().mockResolvedValue({});
+    unsubscribeByLink.mockReset().mockResolvedValue(undefined);
+    certificate.mockReset().mockResolvedValue(null);
+    callers.length = 0;
     jest.useFakeTimers({ doNotFake: [...REAL], now: new Date(LIST.at) });
   });
 
@@ -103,6 +111,8 @@ describe("topics' SNS endpoint, as AWS's clients call it (L1)", () => {
       });
       outgoing.on('error', reject).end(Buffer.from(body, 'base64'));
     });
+  const HOST: [string, string] = ['host', 'sns.example.com'];
+  const get = (target: string, headers: Array<[string, string]> = []) => send({ method: 'GET', target, headers: [HOST, ...headers], body: '' });
   const errorOf = (text: string) => [/<Code>(.*)<\/Code>/.exec(text)?.[1], /<Message>(.*)<\/Message>/.exec(text)?.[1]];
 
   it('takes every request they signed, each in its own way, and runs its operation as the key', async () => {
@@ -131,6 +141,32 @@ describe("topics' SNS endpoint, as AWS's clients call it (L1)", () => {
     expect([code, type]).toEqual([200, 'text/xml']);
     expect(text).toContain('<GetTopicAttributesResult><Attributes><entry><key>DisplayName</key><value>Shop &#38; co</value></entry></Attributes></GetTopicAttributesResult>');
     expect(text).toContain(`<ResponseMetadata><RequestId>${id}</RequestId></ResponseMetadata>`);
+  });
+
+  it("gives anyone what a message names: the certificate of the key that signed it, and its link to unsubscribe", async () => {
+    certificate.mockResolvedValueOnce('-----BEGIN CERTIFICATE-----\n');
+    const id = '0123456789abcdef'.repeat(2);
+    expect(await get(`/SimpleNotificationService-${id}.pem`)).toMatchObject({ status: 200, type: 'application/x-pem-file', text: '-----BEGIN CERTIFICATE-----\n' });
+    expect(certificate).toHaveBeenCalledWith(id);
+    certificate.mockResolvedValueOnce(null);
+    expect(errorOf((await get(`/SimpleNotificationService-${id}.pem`)).text)).toEqual(['NotFound', 'Certificate does not exist']);
+
+    const arn = 'arn:aws:sns:tn-tunis-1:000000000001:orders:b6f5e924-dbb3-41c9-aa3b-589dbae0cfff';
+    unsubscribeByLink.mockImplementationOnce(async () => void callers.push(currentRequest()?.actor?.id));
+    const { status: code, id: requestId, text } = await get(`/?Action=Unsubscribe&SubscriptionArn=${arn}`);
+    expect([code, text.includes('<UnsubscribeResponse'), text.includes(`<RequestId>${requestId}</RequestId>`)]).toEqual([200, true, true]);
+    expect(unsubscribeByLink.mock.calls.map(([input]) => input.text('SubscriptionArn'))).toEqual([arn]);
+    expect(callers).toEqual(['unsubscribe_link']);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('asks a key for everything else: another operation in a link, another path, an unsigned POST, and a link that is signed', async () => {
+    const link = '/?Action=Unsubscribe&SubscriptionArn=arn';
+    const asked = [await get('/?Action=ListTopics'), await get('/'), await get('/SimpleNotificationService-1.pem'), await send({ method: 'POST', target: link, headers: [HOST], body: '' })];
+    expect(asked.map(({ status: code, text }) => [code, errorOf(text)[0]])).toEqual(Array(4).fill([403, 'MissingAuthenticationToken']));
+    const signed = [await get(link, [['authorization', 'AWS4-HMAC-SHA256 Credential=']]), await get(`${link}&X-Amz-Algorithm=AWS4-HMAC-SHA256`)];
+    expect(signed.every(({ status: code }) => code === 403 || code === 400)).toBe(true);
+    expect(unsubscribeByLink).not.toHaveBeenCalled();
   });
 
   it('refuses a request it cannot trust: unsigned, changed on its way, too old, or signed with a key that is unknown, past its end or of another service', async () => {

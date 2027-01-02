@@ -4,6 +4,7 @@ import { isXmlText } from '../common/xml';
 import { MessageAttribute, isBase64, messageSize } from '../queues/sqs-messages';
 import { DEFAULT_MESSAGE_BYTES } from './sns-attributes';
 import { SnsError, invalidParameter, parameterValueInvalid } from './sns-error';
+import { Signature } from './sns-signing';
 import { SubscriptionProtocol } from './topic-subscription.entity';
 import { Topic } from './topic.entity';
 
@@ -140,10 +141,29 @@ export function checkBatchSize(publications: readonly Publication[], topic: Pick
   }
 }
 
+/** What SNS's JSON of a message says first, which its signature covers. */
+interface NotificationFields extends Record<string, string | undefined> {
+  Type: 'Notification';
+  MessageId: string;
+  TopicArn: string;
+  Subject: string | undefined;
+  Message: string;
+  Timestamp: string;
+}
+
+/** What a message needs beside itself to become SNS's JSON: its topic, its time, its subscribers' links, and its signature. */
+interface NotificationContext {
+  topicArn: string;
+  at: Date;
+  unsubscribeUrl: (subscriptionArn: string) => string;
+  sign: (fields: NotificationFields) => Promise<Signature>;
+}
+
 /**
  * SNS's JSON of a message, which a queue gets as its message's body and an
  * address as its request's. Of one message its subscribers' differ by the link
- * to unsubscribe alone, near the end: the rest is written once.
+ * to unsubscribe alone, near the end, which the signature leaves out: the rest
+ * is written, and signed, once.
  */
 export class Notification {
   private readonly before: string;
@@ -152,14 +172,16 @@ export class Notification {
   readonly isSendable: boolean;
   private readonly sharedBytes: number;
 
-  constructor(
-    topicArn: string,
-    { messageId, subject, attributes }: Publication,
-    message: string,
-    at: Date,
+  static async of({ messageId, subject, attributes }: Publication, message: string, { topicArn, at, unsubscribeUrl, sign }: NotificationContext): Promise<Notification> {
+    const fields: NotificationFields = { Type: 'Notification', MessageId: messageId, TopicArn: topicArn, Subject: subject, Message: message, Timestamp: at.toISOString() };
+    return new Notification({ ...fields, ...(await sign(fields)) }, attributes, unsubscribeUrl);
+  }
+
+  private constructor(
+    fields: NotificationFields & Signature,
+    attributes: Publication['attributes'],
     private readonly unsubscribeUrl: (subscriptionArn: string) => string,
   ) {
-    const fields = { Type: 'Notification', MessageId: messageId, TopicArn: topicArn, Subject: subject, Message: message, Timestamp: at.toISOString() };
     const shown = Object.fromEntries(Object.entries(attributes).map(([name, { DataType, StringValue, BinaryValue }]) => [name, { Type: DataType, Value: StringValue ?? BinaryValue }]));
     this.before = `${JSON.stringify(fields).slice(0, -1)},"UnsubscribeURL":`;
     this.after = Object.keys(shown).length > 0 ? `,"MessageAttributes":${JSON.stringify(shown)}}` : '}';

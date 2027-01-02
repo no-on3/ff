@@ -9,6 +9,7 @@
  *   docker compose up -d --wait postgres && npm run test:db
  */
 import { ConfigService } from '@nestjs/config';
+import { X509Certificate, randomBytes, verify } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpException } from '@nestjs/common';
@@ -19,6 +20,7 @@ import { CreditService } from '../billing/credit.service';
 import { QueryInput, QueryValue } from '../common/query-protocol';
 import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
+import { EncryptionService } from '../encryption/encryption.service';
 import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { onePlan, plan } from '../plans/test-fixtures';
 import { AsyncEventCounts } from '../queues/async-event-counts.service';
@@ -36,8 +38,11 @@ import { CustomerTopics } from './customer-topics';
 import { SnsOperation } from './sns-api';
 import { SnsError, refusalOf } from './sns-error';
 import { SnsCaller, SnsOperations } from './sns-operations';
+import { certificateOf, stringToSign } from './sns-signing';
 import { TopicPublisher } from './topic-publisher';
 import { TopicRequestCounts, TopicUse } from './topic-request-counts.service';
+import { TopicSigningKey } from './topic-signing-key.entity';
+import { TopicSigningKeys } from './topic-signing-keys.service';
 import { TopicSubscription } from './topic-subscription.entity';
 import { Topic } from './topic.entity';
 import { TopicsService } from './topics.service';
@@ -115,6 +120,9 @@ run("customers' topics, in the database (L2)", () => {
   let queues: CustomerQueues;
   let operations: SnsOperations;
   let api: TopicsService;
+  let signingKeys: TopicSigningKeys;
+  /** Another backend's, with the same keys to seal with. */
+  let otherKeys: () => TopicSigningKeys;
   let byName: Record<'mail' | 'stock', Queue>;
   const audited: AuditEvent[] = [];
   const queueUses: QueueUse[] = [];
@@ -131,6 +139,12 @@ run("customers' topics, in the database (L2)", () => {
     await db.dataSource.query('DELETE FROM queue_messages WHERE queue_id = $1', [queue.id]);
     return received;
   };
+  /** Whether a message's signature is good for what it says, by the certificate its address names, as its readers check it. */
+  const isSigned = async (message: Fields): Promise<boolean> => {
+    const { Type, MessageId, TopicArn, Subject, Message, Timestamp } = message as Record<string, string>;
+    const certificate = await signingKeys.certificate(certificateOf(new URL(message.SigningCertURL as string).pathname) ?? '');
+    return verify(message.SignatureVersion === '2' ? 'sha256' : 'sha1', Buffer.from(stringToSign({ Type, MessageId, TopicArn, Subject, Message, Timestamp })), new X509Certificate(certificate ?? '').publicKey, Buffer.from(message.Signature as string, 'base64'));
+  };
   const held = async () => Number((await db.dataSource.query<Array<{ n: string }>>('SELECT count(*) AS n FROM queue_messages'))[0].n);
 
   beforeAll(async () => {
@@ -144,7 +158,10 @@ run("customers' topics, in the database (L2)", () => {
     const config = new ConfigService({ sns: { base: BASE, region: REGION } });
     const counts = { count: (use: TopicUse) => void topicUses.push(use) } as unknown as TopicRequestCounts;
     const store = new QueueStore(dataSource, {} as AsyncEventCounts, noReaders());
-    const publisher = new TopicPublisher(dataSource, queues, store, { count: (use: QueueUse) => void queueUses.push(use) } as unknown as QueueRequestCounts, counts, config);
+    const encryption = new EncryptionService({ getOrThrow: () => [{ id: 'test', key: randomBytes(32) }] } as unknown as ConfigService);
+    otherKeys = () => new TopicSigningKeys(dataSource, encryption, config);
+    signingKeys = otherKeys();
+    const publisher = new TopicPublisher(dataSource, queues, store, { count: (use: QueueUse) => void queueUses.push(use) } as unknown as QueueRequestCounts, counts, signingKeys, config);
     const topics = new CustomerTopics(dataSource, dataSource.getRepository(Topic), dataSource.getRepository(TopicSubscription), tags);
     operations = new SnsOperations(topics, publisher, tags, audit, counts, config);
     api = new TopicsService(operations, topics, onePlan(roomy), { admit: async () => undefined } as unknown as CreditService, { account: async () => account } as unknown as StorageDirectory, tags);
@@ -181,7 +198,11 @@ run("customers' topics, in the database (L2)", () => {
           else {
             const notification = JSON.parse(message.body) as Fields;
             expect(notification.Timestamp).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
-            expect(notification).toEqual({ ...json, Timestamp: notification.Timestamp });
+            const { Timestamp, Signature, SigningCertURL } = notification;
+            expect(notification).toEqual({ ...json, Timestamp, Signature, SigningCertURL });
+            expect(SigningCertURL).toMatch(new RegExp(`^${BASE}/SimpleNotificationService-[0-9a-f]{32}\\.pem$`));
+            expect(await isSigned(notification)).toBe(true);
+            expect(await isSigned({ ...notification, Message: `${notification.Message as string}.` })).toBe(false);
             expect(Object.keys(notification)).toEqual(Object.keys(json));
           }
         }
@@ -253,6 +274,65 @@ run("customers' topics, in the database (L2)", () => {
       expect(text).toContain('more than the 1 MB together of the Starter plan');
       expect([before, await held()]).toEqual([4, 4]);
     });
+  });
+
+  describe('a message’s signature', () => {
+    const DAY = 86_400_000;
+    const published = async (Message: string) => {
+      await call('Publish', { TopicArn: TOPIC, Message });
+      return JSON.parse((await taken(byName.mail))[0].body) as Fields;
+    };
+
+    it("is made as the topic's SignatureVersion says, with one key for every backend, and none when every subscription is raw", async () => {
+      await call('CreateTopic', { Name: 'orders' });
+      await subscribe('mail');
+      const first = await published('by SHA1');
+      await call('SetTopicAttributes', { TopicArn: TOPIC, AttributeName: 'SignatureVersion', AttributeValue: '2' });
+      const second = await published('by SHA256');
+
+      expect([first.SignatureVersion, second.SignatureVersion, await isSigned(first), await isSigned(second)]).toEqual(['1', '2', true, true]);
+      expect(second.SigningCertURL).toBe(first.SigningCertURL);
+      expect((await otherKeys().current()).certificateUrl).toBe(first.SigningCertURL);
+    });
+
+    it('is a new key’s after a year, the same for the backends that ask at once, and the old certificate stays served', async () => {
+      const now = Date.now();
+      const old = (await signingKeys.current()).certificateUrl;
+      const [row] = await db.dataSource.getRepository(TopicSigningKey).find();
+      expect(JSON.stringify(row.privateKey)).not.toContain('PRIVATE KEY');
+
+      const later = new Date(now + 366 * DAY);
+      const backends = [otherKeys(), otherKeys(), otherKeys()];
+      const renewed = await Promise.all(backends.map((backend) => backend.current(later)));
+      expect([new Set(renewed.map(({ certificateUrl }) => certificateUrl)).size, await db.dataSource.getRepository(TopicSigningKey).count()]).toEqual([1, 2]);
+      expect(renewed[0].certificateUrl).not.toBe(old);
+      // This backend signs with the key it holds while it looks for the newer one, then with that one.
+      expect((await signingKeys.current(later)).certificateUrl).toBe(old);
+      for (let n = 0; n < 200 && (await signingKeys.current(later)).certificateUrl === old; n += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+      expect((await signingKeys.current(later)).certificateUrl).toBe(renewed[0].certificateUrl);
+
+      const certificate = new X509Certificate((await backends[0].certificate(certificateOf(new URL(old).pathname)!))!);
+      expect([certificate.subject, new Date(certificate.validTo) > later, await backends[0].certificate('0'.repeat(32))]).toEqual(['CN=sns.example.com', true, null]);
+    });
+  });
+
+  it('deletes a subscription by the link in its messages, for whoever follows it, once; and nothing by a link that names no subscription', async () => {
+    await call('CreateTopic', { Name: 'orders' });
+    const arn = (await subscribe('mail'))!.SubscriptionArn as string;
+    await call('Publish', { TopicArn: TOPIC, Message: 'hello' });
+    const link = new URL((JSON.parse((await taken(byName.mail))[0].body) as Fields).UnsubscribeURL as string);
+    expect([link.searchParams.get('Action'), link.searchParams.get('SubscriptionArn')]).toEqual(['Unsubscribe', arn]);
+    for (const list of [audited, topicUses]) list.length = 0;
+
+    const follow = (query: string) => operations.unsubscribeByLink(QueryInput.read(query));
+    for (const other of [arn.replace(':orders:', ':invoices:'), arn.replace(ACCOUNT, '000000000002'), `${arn.slice(0, -4)}0000`]) await follow(`Action=Unsubscribe&SubscriptionArn=${other}`);
+    expect([audited, topicUses]).toEqual([[], []]);
+    await follow(link.search.slice(1));
+    await follow(link.search.slice(1));
+
+    expect(audited).toEqual([{ accountId: ACCOUNT, action: 'topic.unsubscribe', resource: 'topic:orders', details: { protocol: 'sqs', endpoint: queueArnOf('mail') } }]);
+    expect(topicUses).toEqual([{ topic: expect.objectContaining({ name: 'orders' }), requests: 1 }]);
+    expect(plain(await call('GetTopicAttributes', { TopicArn: TOPIC }))).toMatchObject({ Attributes: { SubscriptionsConfirmed: '0', SubscriptionsDeleted: '1' } });
   });
 
   describe('what two requests at once ask for', () => {

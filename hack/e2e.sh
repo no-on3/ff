@@ -2461,17 +2461,20 @@ $(named_sns aws_sns publish --topic-arn "$topic_arn" --message 'by its key' >/de
 $(named_sns outcome aws_sns subscribe --topic-arn "$topic_arn" --protocol sqs --notification-endpoint "arn:aws:sqs:tn-tunis-1:$tenant:e2e-news-stock")"
 http DELETE "/storage-keys/$(jq -r .id <<<"$named_key")" >/dev/null
 aws_sns delete-topic --topic-arn "${topic_arn/e2e-news/e2e-private}"
-# AWS's SDK for JavaScript v3, pinned to the version the topics were measured with, fetched once into hack/.cache; boto3
+# AWS's SDK for JavaScript v3, pinned to the version the topics were measured with, and the two libraries of AWS's that
+# check a message's signature, fetched once into hack/.cache; boto3
 # from the buckets' clients.
 as_other POST /topics '{"name": "e2e-news"}' >/dev/null
 other_topic="arn:aws:sns:tn-tunis-1:$other:e2e-news"
 sns_clients="$FF_REPO_ROOT/hack/.cache/sns-clients"
-if [ ! -d "$sns_clients/node_modules/@aws-sdk/client-sns" ]; then
-  npm install --prefix "$sns_clients" --no-audit --no-fund --silent @aws-sdk/client-sns@3.1156.0 @aws-sdk/client-sqs@3.1156.0 >/dev/null
+if [ ! -d "$sns_clients/node_modules/@aws-sdk/lib-sns" ]; then
+  npm install --prefix "$sns_clients" --no-audit --no-fund --silent @aws-sdk/client-sns@3.1156.0 @aws-sdk/client-sqs@3.1156.0 @aws-sdk/lib-sns@3.1176.0 sns-validator@0.3.6 >/dev/null
 fi
 sns_env=(ENDPOINT="http://localhost:$sns_port" SQS_ENDPOINT="http://localhost:$sqs_port" ACCOUNT="$tenant" KEY="$(jq -r .id <<<"$topic_key")" SECRET="$(jq -r .secretAccessKey <<<"$topic_key")")
 env "${sns_env[@]}" MODULES="$sns_clients/node_modules" OTHER_TOPIC="$other_topic" node "$FF_REPO_ROOT/hack/lib/sns-clients/sdk.mjs" >"$work/sns-sdk.jsonl" 2>"$work/sns-sdk.log" || true
 client_checks "$work/sns-sdk.jsonl" 9
+env "${sns_env[@]}" MODULES="$sns_clients/node_modules" node "$FF_REPO_ROOT/hack/lib/sns-clients/validators.mjs" >"$work/sns-validators.jsonl" 2>"$work/sns-validators.log" || true
+client_checks "$work/sns-validators.jsonl" 6
 env "${sns_env[@]}" "$(boto3_python)" "$FF_REPO_ROOT/hack/lib/sns-clients/boto3_checks.py" >"$work/sns-boto3.jsonl" 2>"$work/sns-boto3.log" || true
 client_checks "$work/sns-boto3.jsonl" 6
 aws_sns delete-topic --topic-arn "$topic_arn"

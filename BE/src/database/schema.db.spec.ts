@@ -2281,6 +2281,7 @@ run('database schema (L2, real PostgreSQL)', () => {
         'storage_request_counts',
         'tax_rates',
         'topic_request_counts',
+        'topic_signing_keys',
         'topic_subscriptions',
         'topics',
         'usage_charges',

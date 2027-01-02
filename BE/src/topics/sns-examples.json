@@ -1916,6 +1916,9 @@
                   "Subject": "A subject",
                   "Message": "hello \"you\"\n",
                   "Timestamp": "{time}",
+                  "SignatureVersion": "1",
+                  "Signature": "{signature}",
+                  "SigningCertURL": "{certificate}",
                   "UnsubscribeURL": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={mail}"
                 }
               }
@@ -1970,6 +1973,9 @@
                   "TopicArn": "arn:aws:sns:{region}:{account}:orders",
                   "Message": "again",
                   "Timestamp": "{time}",
+                  "SignatureVersion": "1",
+                  "Signature": "{signature}",
+                  "SigningCertURL": "{certificate}",
                   "UnsubscribeURL": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={mail}",
                   "MessageAttributes": {
                     "colour": {
@@ -2029,6 +2035,9 @@
                   "TopicArn": "arn:aws:sns:{region}:{account}:orders",
                   "Message": "for queues",
                   "Timestamp": "{time}",
+                  "SignatureVersion": "1",
+                  "Signature": "{signature}",
+                  "SigningCertURL": "{certificate}",
                   "UnsubscribeURL": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={mail}"
                 },
                 "group": "customer-42"
@@ -2061,6 +2070,9 @@
                   "TopicArn": "arn:aws:sns:{region}:{account}:orders",
                   "Message": "for all",
                   "Timestamp": "{time}",
+                  "SignatureVersion": "1",
+                  "Signature": "{signature}",
+                  "SigningCertURL": "{certificate}",
                   "UnsubscribeURL": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={mail}"
                 }
               }
@@ -2631,6 +2643,9 @@
                   "TopicArn": "arn:aws:sns:{region}:{account}:orders",
                   "Message": "first",
                   "Timestamp": "{time}",
+                  "SignatureVersion": "1",
+                  "Signature": "{signature}",
+                  "SigningCertURL": "{certificate}",
                   "UnsubscribeURL": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={mail}"
                 }
               },
@@ -2642,6 +2657,9 @@
                   "Subject": "S",
                   "Message": "third",
                   "Timestamp": "{time}",
+                  "SignatureVersion": "1",
+                  "Signature": "{signature}",
+                  "SigningCertURL": "{certificate}",
                   "UnsubscribeURL": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={mail}"
                 }
               }

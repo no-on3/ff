@@ -149,6 +149,18 @@ export class SnsOperations {
     }
   }
 
+  /**
+   * Deletes the subscription that the link in its messages names, for whoever
+   * follows it, as SNS does: its ID, drawn at random, is known to those who
+   * get its messages and to its account alone.
+   */
+  async unsubscribeByLink(input: QueryInput): Promise<void> {
+    const usage: Usage = { publishedBytes: 0 };
+    const topic = parseTopicArn(parseSubscriptionArn(input.required('SubscriptionArn'))?.topicArn ?? '');
+    if (topic) await this.unsubscribe(input, { accountId: topic.accountId }, usage);
+    if (usage.topic) this.counts.count({ topic: usage.topic, requests: 1 });
+  }
+
   private readonly handlers: Record<SnsOperation, (input: QueryInput, caller: SnsCaller, usage: Usage) => Result> = {
     CreateTopic: (input, caller, usage) => this.createTopic(input, caller, usage),
     GetTopicAttributes: async (input, caller, usage) => {
@@ -197,11 +209,8 @@ export class SnsOperations {
       input.required('Token');
       throw invalidParameter('Token');
     },
-    // A subscription that is there no more is deleted, as SNS answers.
     Unsubscribe: async (input, caller, usage) => {
-      const subscription = await this.findSubscription(input, caller, usage);
-      if (!subscription || !(await this.topics.unsubscribe(subscription))) return undefined;
-      await this.record(caller, 'topic.unsubscribe', subscription.topic.name, { protocol: subscription.protocol, endpoint: subscription.endpoint });
+      await this.unsubscribe(input, caller, usage);
       return undefined;
     },
     GetSubscriptionAttributes: async (input, caller, usage) => {
@@ -257,7 +266,7 @@ export class SnsOperations {
   }
 
   /** A change of a topic, in the audit log, whichever way it came. */
-  private record(caller: SnsCaller, action: AuditAction, topic: string, details?: Record<string, unknown>): Promise<void> {
+  private record(caller: Pick<SnsCaller, 'accountId'>, action: AuditAction, topic: string, details?: Record<string, unknown>): Promise<void> {
     return this.audit.record({ accountId: caller.accountId, action, resource: `topic:${topic}`, ...(details ? { details } : {}) });
   }
 
@@ -267,7 +276,7 @@ export class SnsOperations {
   }
 
   /** A topic the caller's key doesn't name, as IAM refuses one: before it is looked for, whether it is there or not. */
-  private checkReach(caller: SnsCaller, name: string): void {
+  private checkReach(caller: Pick<SnsCaller, 'accountId' | 'reach'>, name: string): void {
     if (caller.reach && !reachesTopic(caller.reach, name)) {
       throw authorizationError(`Access to the topic ${topicArn(this.region, caller.accountId, name)} is denied: the access key names what it reaches, and not this one.`);
     }
@@ -302,7 +311,7 @@ export class SnsOperations {
   }
 
   /** The caller's account's subscription a request names, its topic one the key reaches; null when it is there no more. */
-  private async findSubscription(input: QueryInput, caller: SnsCaller, usage: Usage): Promise<ListedSubscription | null> {
+  private async findSubscription(input: QueryInput, caller: Pick<SnsCaller, 'accountId' | 'reach'>, usage: Usage): Promise<ListedSubscription | null> {
     const arn = input.required('SubscriptionArn');
     checkArn(arn, 'SubscriptionArn');
     const named = parseSubscriptionArn(arn);
@@ -313,6 +322,13 @@ export class SnsOperations {
     if (!subscription || subscription.topic.name !== topic.name) return null;
     usage.topic = subscription.topic;
     return subscription;
+  }
+
+  /** Deletes the subscription a request names; one that is there no more is deleted, as SNS answers. */
+  private async unsubscribe(input: QueryInput, caller: Pick<SnsCaller, 'accountId' | 'reach'>, usage: Usage): Promise<void> {
+    const subscription = await this.findSubscription(input, caller, usage);
+    if (!subscription || !(await this.topics.unsubscribe(subscription))) return;
+    await this.record(caller, 'topic.unsubscribe', subscription.topic.name, { protocol: subscription.protocol, endpoint: subscription.endpoint });
   }
 
   private async subscriptionOf(input: QueryInput, caller: SnsCaller, usage: Usage): Promise<ListedSubscription> {

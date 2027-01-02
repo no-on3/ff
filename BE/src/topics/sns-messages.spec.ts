@@ -13,7 +13,9 @@ const AT = new Date('2027-01-02T10:00:00.000Z');
 const ARN = 'arn:aws:sns:tn-tunis-1:000000000001:orders';
 const publication = (input: { [name: string]: QueryValue }, topic: Parameters<typeof publicationOf>[1] = TOPIC) => publicationOf(QueryInput.of(input), topic);
 const attributes = (...entries: Array<[string, string, string]>) => ({ entry: entries.map(([Name, DataType, value]) => ({ Name, Value: { DataType, [DataType.startsWith('Binary') ? 'BinaryValue' : 'StringValue']: value } })) });
-const notification = (input: { Message: string; [name: string]: QueryValue }) => new Notification(ARN, publication(input), input.Message, AT, (subscription) => `https://sns.example.com/?SubscriptionArn=${subscription}`);
+const SIGNATURE = { SignatureVersion: '1' as const, Signature: 'c2lnbmVk', SigningCertURL: 'https://sns.example.com/SimpleNotificationService-0.pem' };
+const notification = (input: { Message: string; [name: string]: QueryValue }, sign = jest.fn(async (_fields: object) => SIGNATURE)) =>
+  Notification.of(publication(input), input.Message, { topicArn: ARN, at: AT, unsubscribeUrl: (subscription) => `https://sns.example.com/?SubscriptionArn=${subscription}`, sign });
 const messageOf = (work: () => unknown): string => {
   try {
     work();
@@ -56,8 +58,9 @@ describe('a message published to a topic (L1)', () => {
 });
 
 describe("SNS's JSON of a message (L1)", () => {
-  it("is each subscriber's own by its link alone, and its bytes are those counted", () => {
-    const made = notification({ Message: 'été "2027"\n', Subject: 'Ventes été', MessageAttributes: attributes(['ville', 'String', 'Béja'], ['picture', 'Binary', 'AAEC']) });
+  it("is each subscriber's own by its link alone, signed once without it, and its bytes are those counted", async () => {
+    const sign = jest.fn(async (_fields: object) => SIGNATURE);
+    const made = await notification({ Message: 'été "2027"\n', Subject: 'Ventes été', MessageAttributes: attributes(['ville', 'String', 'Béja'], ['picture', 'Binary', 'AAEC']) }, sign);
     const [one, two] = [made.for(`${ARN}:1`), made.for(`${ARN}:22`)];
 
     expect(JSON.parse(one.body)).toEqual({
@@ -67,14 +70,18 @@ describe("SNS's JSON of a message (L1)", () => {
       Subject: 'Ventes été',
       Message: 'été "2027"\n',
       Timestamp: '2027-01-02T10:00:00.000Z',
+      ...SIGNATURE,
       UnsubscribeURL: `https://sns.example.com/?SubscriptionArn=${ARN}:1`,
       MessageAttributes: { ville: { Type: 'String', Value: 'Béja' }, picture: { Type: 'Binary', Value: 'AAEC' } },
     });
     expect([one.sizeBytes, two.sizeBytes]).toEqual([one, two].map(({ body }) => Buffer.byteLength(body)));
     expect(JSON.parse(two.body)).toEqual({ ...(JSON.parse(one.body) as object), UnsubscribeURL: `https://sns.example.com/?SubscriptionArn=${ARN}:22` });
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(Object.keys(sign.mock.calls[0][0])).toEqual(['Type', 'MessageId', 'TopicArn', 'Subject', 'Message', 'Timestamp']);
   });
 
-  it('can be sent to a queue whatever control characters the message has, which JSON escapes, but for the two no XML holds', () => {
-    expect([notification({ Message: 'a\u0000b\u001f' }).isSendable, notification({ Message: '\ud800' }).isSendable, notification({ Message: '\ufffe' }).isSendable]).toEqual([true, true, false]);
+  it('can be sent to a queue whatever control characters the message has, which JSON escapes, but for the two no XML holds', async () => {
+    const sendable = await Promise.all(['a\u0000b\u001f', '\ud800', '\ufffe'].map(async (Message) => (await notification({ Message })).isSendable));
+    expect(sendable).toEqual([true, true, false]);
   });
 });

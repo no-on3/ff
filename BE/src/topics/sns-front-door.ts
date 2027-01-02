@@ -7,7 +7,7 @@ import { AwsEndpoint } from '../common/aws-endpoint';
 import { AwsFrontDoor, DoorAnswer, UnderWay } from '../common/aws-front-door';
 import { BodyRefusals, readBody, requestTarget, single } from '../common/http-request';
 import { QueryInput, queryAnswer } from '../common/query-protocol';
-import { withRequestContext } from '../common/request-context';
+import { Actor, RequestContext, withRequestContext } from '../common/request-context';
 import { TRACE_HEADER, traceRoot } from '../functions/trace';
 import { PlanView } from '../plans/plan-limits';
 import { PlansService } from '../plans/plans.service';
@@ -17,9 +17,11 @@ import { KeyUses } from '../storage/key-uses.service';
 import { activeAccount, keyActor, signedKey } from '../storage/signed-key';
 import { StorageDirectory } from '../storage/storage-directory.service';
 import { REFUSED_OPERATIONS, isSnsOperation } from './sns-api';
-import { SNS_NAMESPACE, authorizationError, incompleteRequest, internalFailure, invalidAction, refusalOf, requestTooLarge, throttling } from './sns-error';
+import { SNS_NAMESPACE, authorizationError, incompleteRequest, internalFailure, invalidAction, notFound, refusalOf, requestTooLarge, throttling } from './sns-error';
 import { PUBLISHING_OPERATIONS, SnsCaller, SnsOperations } from './sns-operations';
 import { SNS } from './sns-signature';
+import { certificateOf } from './sns-signing';
+import { TopicSigningKeys } from './topic-signing-keys.service';
 
 /** The most a request's body holds: messages of 1 MiB together, each byte of theirs three in a form when it isn't a plain letter, and what is around them. */
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -28,6 +30,15 @@ const BODY_REFUSALS: BodyRefusals = { tooLarge: requestTooLarge, incomplete: inc
 
 /** The one version of SNS's API there is, which every request names. */
 const API_VERSION = '2010-03-31';
+
+/** Who follows the link to unsubscribe that a message holds, as the audit log names them: nobody FF knows. */
+const LINK: Actor = { id: 'unsubscribe_link', label: "the link to unsubscribe in a topic's message" };
+
+/** A request's caller and address, for what the services record of it. */
+function contextOf(request: IncomingMessage, requestId: string, actor: Actor): RequestContext {
+  const ip = request.socket.remoteAddress;
+  return { requestId, actor, ...(ip ? { ip } : {}) };
+}
 
 const xml = (status: number, body: string): DoorAnswer => ({ status, headers: { 'content-type': 'text/xml' }, body });
 
@@ -39,9 +50,11 @@ const xml = (status: number, body: string): DoorAnswer => ({ status, headers: { 
  * Version 4 for the service sns by one of FF's access keys. Its account must
  * be active, its databases, buckets and queues on, its plan have topics, and
  * its requests keep within the plan's rate; publishing, it must have credit
- * too, as for a message sent to a queue. An operation FF doesn't offer is named in its refusal, once the key is
- * known to be good: an unsigned request learns nothing. Each answer carries
- * its request ID, in x-amzn-RequestId and in the XML.
+ * too, as for a message sent to a queue. An operation FF doesn't offer is
+ * named in its refusal, once the key is known to be good: an unsigned request
+ * learns nothing. What a message names, anyone may GET, as on SNS: the
+ * certificate of the key that signed it, and its link to unsubscribe. Each
+ * answer carries its request ID, in x-amzn-RequestId and in the XML.
  */
 @Injectable()
 export class SnsFrontDoor extends AwsFrontDoor {
@@ -53,12 +66,15 @@ export class SnsFrontDoor extends AwsFrontDoor {
     private readonly plans: PlansService,
     private readonly credit: CreditService,
     private readonly keyUses: KeyUses,
+    private readonly signingKeys: TopicSigningKeys,
     @InjectThrottlerStorage() private readonly throttler: ThrottlerStorage,
   ) {
     super();
   }
 
   protected async answer(request: IncomingMessage, { id }: UnderWay): Promise<DoorAnswer> {
+    const open = request.method === 'GET' ? await this.answerToAnyone(request, id) : null;
+    if (open) return open;
     const body = await readBody(request, MAX_BODY_BYTES, BODY_REFUSALS);
     const key = await signedKey(this.directory, request, body, SNS);
     // SNS takes an operation in a GET's query string too, as in the links its messages hold.
@@ -69,7 +85,6 @@ export class SnsFrontDoor extends AwsFrontDoor {
     if (refused) throw invalidAction(`FF's topics don't offer ${action}: ${refused}.`);
     const version = input.text('Version') ?? API_VERSION;
     if (!isSnsOperation(action) || version !== API_VERSION) throw invalidAction(`Could not find operation ${action.slice(0, 100)} for version ${version.slice(0, 20)}`);
-    const ip = request.socket.remoteAddress;
     if (PUBLISHING_OPERATIONS.has(action)) await this.checkCredit(key.accountId);
     const caller: SnsCaller = {
       accountId: key.accountId,
@@ -80,8 +95,23 @@ export class SnsFrontDoor extends AwsFrontDoor {
       trace: traceRoot(single(request.headers[TRACE_HEADER])),
     };
     // What the services record of a change names the key, its address and the request, as FF's API's do.
-    const result = await withRequestContext({ requestId: id, actor: keyActor(key), ...(ip ? { ip } : {}) }, () => this.operations.run(action, input, caller));
+    const result = await withRequestContext(contextOf(request, id, keyActor(key)), () => this.operations.run(action, input, caller));
     return xml(200, queryAnswer(SNS_NAMESPACE, action, result, id));
+  }
+
+  /** The answer to what a message names, which no key signs: a signing key's certificate, or the link to unsubscribe; null for anything else. */
+  private async answerToAnyone(request: IncomingMessage, id: string): Promise<DoorAnswer | null> {
+    const { rawPath, rawQuery } = requestTarget(request.url);
+    const signingKey = certificateOf(rawPath);
+    if (signingKey) {
+      const certificate = await this.signingKeys.certificate(signingKey);
+      if (!certificate) throw notFound('Certificate does not exist');
+      return { status: 200, headers: { 'content-type': 'application/x-pem-file', 'cache-control': 'public, max-age=86400' }, body: certificate };
+    }
+    const asked = new URLSearchParams(rawQuery);
+    if (request.headers.authorization !== undefined || asked.has('X-Amz-Algorithm') || asked.get('Action') !== 'Unsubscribe') return null;
+    await withRequestContext(contextOf(request, id, LINK), () => this.operations.unsubscribeByLink(QueryInput.read(rawQuery)));
+    return xml(200, queryAnswer(SNS_NAMESPACE, 'Unsubscribe', undefined, id));
   }
 
   protected refusal(error: unknown, id: string): DoorAnswer | null {
