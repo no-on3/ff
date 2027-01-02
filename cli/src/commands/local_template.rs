@@ -1738,6 +1738,49 @@ Resources:
     }
 
     #[test]
+    fn a_templates_fifo_queues_end_with_fifo_wherever_it_names_them_and_keep_their_settings() {
+        let queues = "  Steps:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+      ContentBasedDeduplication: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt Lost.Arn
+        maxReceiveCount: 3
+  Lost:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+";
+        let event = "      AutoPublishAlias: live\n      Events:\n        Step:\n          Type: SQS\n          Properties:\n            Queue: !GetAtt Steps.Arn\n";
+        let template = TEMPLATE
+            .replace("      AutoPublishAlias: live\n", event)
+            .replace("          QUEUE_URL: !Ref Jobs\n", "          QUEUE_URL: !Ref Steps\n")
+            .replace(
+                "  Uploads:\n    Type: AWS::S3::Bucket\n",
+                &format!("{queues}  Uploads:\n    Type: AWS::S3::Bucket\n"),
+            );
+        let (_folder, project) = project(&template);
+
+        let read_here = prepared(&project.join("template.yaml"), &options(), 3700, &key(), &Output::quiet()).unwrap();
+
+        let orders = function(&read_here, "Orders");
+        assert_eq!(orders.environment["QUEUE_URL"], "http://host.docker.internal:3700/000000000000/Steps.fifo");
+        let read: Vec<&str> =
+            read_here.settings["Orders"].mappings.iter().map(|mapping| mapping.queue.as_str()).collect();
+        assert_eq!(read, ["Steps.fifo"]);
+        let steps = read_here.planned.queues.iter().find(|queue| queue.name == "Steps.fifo").unwrap();
+        let settings = QueueSettings::of(&steps.attributes);
+        assert!(settings.content_based_deduplication);
+        let redrive = settings.redrive.unwrap();
+        assert_eq!(
+            (redrive.dead_letter_target_arn.as_str(), redrive.max_receive_count),
+            ("arn:aws:sqs:tn-tunis-1:000000000000:Lost.fifo", 3)
+        );
+        assert!(read_here.notes.is_empty(), "{:?}", read_here.notes);
+    }
+
+    #[test]
     fn a_templates_topics_are_named_and_subscribed_to_as_here_and_what_isnt_the_templates_is_noted() {
         let topics = "  News:
     Type: AWS::SNS::Topic
