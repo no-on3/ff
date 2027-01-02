@@ -55,7 +55,7 @@ start_backend() {
   shift
   e2e_start_backend "$work/backend-$at-$(date -u +%H%M%S).log" "http://127.0.0.1:${api_ports[$at]}" "${be_env[@]}" \
     PORT="${api_ports[$at]}" FF_SQS_PORT="${sqs_ports[$at]}" FF_SNS_PORT="${sns_ports[$at]}" "$@"
-  backend_pids[$at]="${e2e_pids[${#e2e_pids[@]}-1]}"
+  backend_pids[$at]="$e2e_backend_pid"
 }
 
 # stop_backend <0 or 1>: killed, as a pod whose node is gone: it finishes nothing.

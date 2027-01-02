@@ -3472,7 +3472,7 @@ check "a function to stop a change of is created" 201 "$(status)"
 stopped_image="$(code_image_of "$stopped_id")"
 
 # A call lost: the backend is killed while it waits for the answer.
-be_pid="${e2e_pids[${#e2e_pids[@]}-1]}"
+be_pid="$e2e_backend_pid"
 (http POST "/functions/$meter_id/invoke" '{"input":{"sleepMs":2500}}' >/dev/null 2>&1 || true) &
 call_pid=$!
 lost=""
@@ -3496,7 +3496,7 @@ sql "UPDATE functions SET update_status = 'InProgress', update_started_at = now(
 # alarms' section, whose minutes pass meanwhile (usage_lost).
 be_ready_timeout=1
 e2e_start_backend "$work/backend-restarted.log" "$api" "${be_env[@]}" "${alarm_env[@]}" K8S_READY_TIMEOUT_SECONDS="$be_ready_timeout"
-restarted_pid="${e2e_pids[${#e2e_pids[@]}-1]}" # the processes started after it come after it
+restarted_pid="$e2e_backend_pid"
 }
 section_def usage_records section_usage_records backend budget=70
 
@@ -3660,7 +3660,7 @@ check "the AWS CLI's queue, deleted earlier, keeps its month: its requests as SQ
   "$(jq -r --arg id "$cli_queue_id" '.queues[] | select(.queueId == $id) | "\(.deleted) \(.name) \(.requests) \(.messagesSent) \(.messagesReceived) \(.cost)"' <<<"$usage")"
 check "  ... in the CSV, its requests in the requests column" true \
   "$(tr -d '\r' <<<"$csv" | grep -E "^queue,$cli_queue_id,e2e-cli-orders,true,${cli_counted%% *},,,,,,,,,,,,0\.000$" >/dev/null && echo true || echo false)"
-check "a function's batches counted as received: the five, then the two again; the three handled deleted" "7 3" \
+check "a function's batches counted as received: the five, then the two again, then the six its filters read; the three handled deleted, and the six, taken by a filter or not" "13 9" \
   "$(env_q "SELECT sum(received) || ' ' || sum(deleted) FROM queue_request_counts WHERE account_id = '$tenant' AND name = 'e2e-batch'")"
 empty="$(http GET '/usage?month=2001-01')"
 check "a month without calls is empty, and before the first price book, unpriced" "200 0 0 null" \

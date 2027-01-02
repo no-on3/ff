@@ -691,8 +691,8 @@ printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"cli-e2e","version":"1"}}}' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
   "$deploy_hello" "$(mcp_call 4 ff_list_functions '{}')" | ff mcp
-check "the handshake at its version, its 25 tools listed, a deploy refused without --allow-write, the list read" \
-  "0 2025-11-25 25 true ff_deploy changes the account false false" \
+check "the handshake at its version, its 29 tools listed, a deploy refused without --allow-write, the list read" \
+  "0 2025-11-25 29 true ff_deploy changes the account false false" \
   "$(code) $(mcp_answer 1 .result.protocolVersion) $(mcp_answer 2 '.result.tools | length') $(mcp_answer 3 .result.isError) \
 $(mcp_answer 3 .result.structuredContent.error.message | cut -d, -f1) $(mcp_answer 4 .result.isError) \
 $(mcp_answer 4 '.result.structuredContent.functions | any(.name == "cli-mcp")')"

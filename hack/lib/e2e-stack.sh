@@ -373,13 +373,15 @@ e2e_migrate() {
 }
 
 # e2e_start_backend <log> <base URL> <VAR=value...>: starts the built backend and
-# waits until it answers. It is stopped on exit.
+# waits until it answers. It is stopped on exit; before that, $e2e_backend_pid is its
+# process, for a suite that stops it itself, whatever it starts after it.
 e2e_start_backend() {
   local log=$1 url=$2 pid
   shift 2
   (cd "$FF_REPO_ROOT/BE" && exec env "$@" node dist/main.js) >"$log" 2>&1 &
   pid=$!
   e2e_pids+=("$pid")
+  e2e_backend_pid="$pid"
   # A cold start reads thousands of node_modules files. With a cold page cache on
   # a spinning disk that took 23 s just to load the modules, so allow 3 minutes.
   for _ in $(seq 1 "${FF_E2E_BACKEND_START_SECONDS:-180}"); do
