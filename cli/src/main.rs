@@ -10,6 +10,8 @@ mod config;
 mod dates;
 mod downloads;
 mod error;
+#[cfg_attr(not(test), expect(dead_code, reason = "a template's policies are read, and no message yet"))]
+mod filter_policy;
 mod local;
 mod login;
 mod mcp;
