@@ -13,7 +13,7 @@ A price list never changes once it has started. A new one starts at a whole hour
 
 ## What is free each month
 
-Each account's first 10,000 GB-seconds of running time each month are free. Nothing else has a free amount: calls, buckets, sites, queues, databases, caches and e-mail are billed from the first unit.
+Each account's first 10,000 GB-seconds of running time each month are free. Nothing else has a free amount: calls, buckets, sites, queues, topics, databases, caches and e-mail are billed from the first unit.
 
 The free running time starts again on the 1st of each month.
 
@@ -74,6 +74,18 @@ The Usage page shows the same month in three lines: usage before the free tier, 
 
 For example, 3,000,000 requests in a month: 3 × 2 TND = 6.000 TND.
 
+## Topics
+
+| What is counted | Price |
+|---|---|
+| Requests | 2 TND per million |
+
+- **A request** is one call to the topic: a publish, a subscription or any other. Each 64 KB of messages a publish carries counts as one.
+- **A message sent to a web address** is one request more, counted once however many times FF tries.
+- **A message given to a queue or a function** is a request to that queue, or a call of that function, at their prices. It costs the topic nothing.
+
+For example, 1,000,000 messages published, each to two queues that functions read one message at a time: 1,000,000 requests to the topic, and 4,000,000 to the queues, a send and a receive in each. 5 × 2 TND = 10.000 TND, and the functions' calls. Read ten at a time, the receives are 200,000, and the month 6.400 TND.
+
 ## Databases
 
 | What is counted | Price |
@@ -104,7 +116,7 @@ Each recipient of each message counts: a millime each. Attachments count once fo
 
 ## How the month adds up
 
-1. **FF counts as things happen:** each call when it ends, each request to a bucket, a site or a queue, and each message sent. It measures each bucket's, database's and cache's size every hour.
+1. **FF counts as things happen:** each call when it ends, each request to a bucket, a site, a queue or a topic, and each message sent. It measures each bucket's, database's and cache's size every hour.
 2. **Each hour, FF prices the month so far,** about half an hour after the hour ends, once its last calls have finished: each quantity times its price, the free running time taken from the month's first GB-seconds. The total is rounded once, to the millime.
 3. **The hour's charge** is that total less what the month's earlier hours were charged, so rounding never adds up hour after hour. Today it is recorded and not debited.
 4. **Months follow the calendar in UTC:** the free running time starts again on the 1st at 00:00 UTC.

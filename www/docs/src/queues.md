@@ -4,6 +4,7 @@ FF does the work that can wait **as AWS does**:
 
 - a function called without waiting for its answer, as AWS Lambda's asynchronous invoke;
 - queues **as Amazon SQS's**, which the AWS SDKs and CLI use as they are, and which your functions read in batches;
+- a message given to several queues and functions at once, through a [topic](topics.md);
 - a function called when a file arrives in a bucket, as S3's notifications ([Buckets](buckets.md#run-a-function-when-a-file-arrives)).
 
 What waits is kept in FF's database until it is done, whatever stops in between.
@@ -32,7 +33,7 @@ The call is kept and started within a second. A function may see the same call t
 ff async-config send-receipt --retries 1 --on-failure arn:aws:sqs:tn-tunis-1:<account>:failed-receipts
 ```
 
-`ff async-config` sets how many more tries a call gets (0 to 2), how long it is kept (60 s to 6 h), and where a call's record goes when it succeeds or fails for good: a function or a queue of the account.
+`ff async-config` sets how many more tries a call gets (0 to 2), how long it is kept (60 s to 6 h), and where a call's record goes when it succeeds or fails for good: a function, a queue or a topic of the account.
 
 ## A queue
 
@@ -119,7 +120,7 @@ To call the function for some messages only, give the mapping a filter, Lambda's
 ff event-sources add orders send-receipt --filter '{"body": {"status": ["paid"]}}'
 ```
 
-**The messages it doesn't take are deleted** from the queue without a call, as on Lambda. A filter is one of EventBridge's patterns, held against the message's record: `{"body": {…}}` reads the keys of a JSON body, `{"body": ["hello"]}` a plain text. Give `--filter` up to five times: a message needs to satisfy one of them.
+**The messages it doesn't take are deleted** from the queue without a call, as on Lambda. A filter is one of EventBridge's patterns, held against the message's record: `{"body": {…}}` reads the keys of a JSON body, `{"body": ["hello"]}` a plain text. Give `--filter` up to five times: a message needs to satisfy one of them. Two functions reading one queue share its messages: to give each of them every message, or a filter of its own, use a [topic](topics.md).
 
 From a FIFO queue, a batch has 10 messages at most and there is no batching window, as on Lambda. Stop at the first message that fails, and name it with every one after it: FF deletes what you don't name, and a message deleted before its elder is out of order. Powertools for AWS Lambda does it for you, with `SqsFifoPartialProcessor`.
 

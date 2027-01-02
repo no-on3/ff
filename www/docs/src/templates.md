@@ -42,7 +42,7 @@ The same folder runs in all three places, its code unchanged:
 - **New to FF:** `function`, with the [Quickstart](quickstart.md).
 - **An API for a web or mobile app:** `rest-api`, with the [tutorial](tutorial-rest-api.md).
 - **A frontend and its backend together:** `site-with-api`.
-- **Work that can wait** (sending e-mail, resizing, calling a slow service): `queue-worker`.
+- **Work that can wait** (sending e-mail, resizing, calling a slow service): `queue-worker`. Several jobs for one event: `fan-out`.
 - **One event that several parts of an app care about** (an order that makes a receipt, a delivery and a statistic): `fan-out`.
 - **Payments in Tunisia:** `webhook`. `ff local konnect` runs a stand-in for Konnect on your machine, so you can try a payment from start to end with nothing paid and no merchant account.
 - **Already on SAM or Terraform:** `sam` or `terraform`, then [AWS's CLI, SDKs, SAM and Terraform](aws-tools.md).

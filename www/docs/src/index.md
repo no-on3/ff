@@ -1,6 +1,6 @@
 # FF documentation
 
-FF runs your backend as AWS runs it, and bills it in Tunisian dinars. You write a function with AWS Lambda's handler, and FF gives it what an app needs beside it: files in buckets, queues, a PostgreSQL database, a cache, e-mail and a static site. Each one speaks its AWS counterpart's API, so the AWS CLI, the AWS SDKs, SAM templates and Terraform work against FF with one setting changed: the service's address.
+FF runs your backend as AWS runs it, and bills it in Tunisian dinars. You write a function with AWS Lambda's handler, and FF gives it what an app needs beside it: files in buckets, queues, topics, a PostgreSQL database, a cache, e-mail and a static site. Each one speaks its AWS counterpart's API, so the AWS CLI, the AWS SDKs, SAM templates and Terraform work against FF with one setting changed: the service's address.
 
 When you outgrow FF, `ff export` packs your account for AWS. Your code doesn't change.
 
@@ -24,6 +24,7 @@ When you outgrow FF, `ff export` packs your account for AWS. Your code doesn't c
 | PostgreSQL 18 databases | Amazon RDS | [Databases](databases.md) |
 | Files in buckets | Amazon S3 | [Buckets](buckets.md) |
 | Queues, and calls that don't wait | Amazon SQS, Lambda's asynchronous invoke | [Queues and background work](queues.md) |
+| Topics, one message to several readers | Amazon SNS | [Topics](topics.md) |
 | Static sites | S3 website hosting and CloudFront | [Static sites](sites.md) |
 | E-mail from your app | Amazon SES | [E-mail](email.md) |
 | Valkey caches | Amazon ElastiCache | [Caches](caches.md) |

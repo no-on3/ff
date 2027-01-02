@@ -7,6 +7,7 @@ FF's services speak their AWS counterparts' APIs, signed as AWS signs requests. 
 | Lambda | `https://lambda.dev.ffunc.cloud` | `AWS_ENDPOINT_URL_LAMBDA` |
 | S3 | `https://s3.dev.ffunc.cloud` | `AWS_ENDPOINT_URL_S3` |
 | SQS | `https://sqs.dev.ffunc.cloud` | `AWS_ENDPOINT_URL_SQS` |
+| SNS | `https://sns.dev.ffunc.cloud` | `AWS_ENDPOINT_URL_SNS` |
 | SES v2 | `https://email.dev.ffunc.cloud` | `AWS_ENDPOINT_URL_SESV2` |
 
 The region is `tn-tunis-1`. The console's Account page shows the same addresses.
@@ -17,14 +18,14 @@ The region is `tn-tunis-1`. The console's Account page shows the same addresses.
 ff keys create --name laptop
 ```
 
-`ff keys create` makes an access key, as IAM gives a user, and prints it once as `export` lines: the key's ID and secret, `AWS_REGION`, and FF's addresses, the four above among them. A key reaches what it names, and nothing else, as an IAM policy would say:
+`ff keys create` makes an access key, as IAM gives a user, and prints it once as `export` lines: the key's ID and secret, `AWS_REGION`, and FF's addresses, the five above among them. A key reaches what it names, and nothing else, as an IAM policy would say:
 
 | What you name | What the key reaches |
 |---|---|
-| Nothing | Every bucket and queue of the account, and its mail |
-| `--bucket NAME`, `--queue NAME` | Those alone; say each again for more |
+| Nothing | Every bucket, queue and topic of the account, and its mail |
+| `--bucket NAME`, `--queue NAME`, `--topic NAME` | Those alone; say each again for more |
 | `--function NAME`, or `'*'` for all | Those functions through Lambda's API, at a level: `--function-access read`, `invoke` (the default) or `write`, which deploys and deletes |
-| `--read-only` | Its buckets and queues, to read and list alone |
+| `--read-only` | Its buckets, queues and topics, to read and list alone |
 
 A key stays as it was made: another reach is another key. Load one into your shell and AWS's tools need no other option:
 
@@ -92,9 +93,11 @@ ff delete-stack shop                             # the stack and what it made, a
 | `AWS::Serverless::Function` | A function, with its `FunctionUrlConfig`, `AutoPublishAlias` and `EventInvokeConfig` |
 | Its events `Schedule` and `ScheduleV2` | Its schedules |
 | Its event `SQS` | The function reading a queue |
+| Its event `SNS` | The function subscribed to a topic |
 | Its event `S3` | A bucket's notification |
 | Its event `HttpApi` | Routes to the function's address |
 | `AWS::SQS::Queue` | A queue |
+| `AWS::SNS::Topic`, `AWS::SNS::Subscription` | A topic, and who gets its messages |
 | `AWS::S3::Bucket` | A bucket, with its site and its notifications |
 | `Parameters`, `Globals`, `Outputs`, `!Ref`, `!Sub`, `!GetAtt` | Read as CloudFormation reads them |
 
@@ -123,4 +126,4 @@ The same modules apply on AWS with `providers.tf` alone changed.
 
 ## What isn't there
 
-FF has no IAM, no CloudFormation, no API Gateway, no DynamoDB, no SNS and no VPC. [Functions](functions.md#what-differs-from-aws-lambda) lists what differs for Lambda, and each service's page has its own table.
+FF has no IAM, no CloudFormation, no API Gateway, no DynamoDB and no VPC. [Functions](functions.md#what-differs-from-aws-lambda) lists what differs for Lambda, and each service's page has its own table.

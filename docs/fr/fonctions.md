@@ -41,7 +41,7 @@ aws lambda invoke --function-name bonjour --cli-binary-format raw-in-base64-out 
   --log-type Tail --query LogResult --output text reponse.json | base64 -d          # le journal de l'appel ; sa réponse dans reponse.json
 ```
 
-`ff keys create` affiche les variables que lisent la CLI d'AWS v2, le SDK pour JavaScript v3 et boto3 : la clé, `AWS_REGION` et les adresses de Lambda, S3, SQS et SES (`AWS_ENDPOINT_URL_LAMBDA` parmi elles). Une clé atteint les fonctions qu'elle nomme, à un niveau : `read` les liste et les lit, `invoke` les appelle aussi, `write` fait tout. Un profil de `~/.aws/config` garde les adresses de FF au même endroit, dans sa section `services` ; chez AWS, le même profil sans sa ligne `services` :
+`ff keys create` affiche les variables que lisent la CLI d'AWS v2, le SDK pour JavaScript v3 et boto3 : la clé, `AWS_REGION` et les adresses de Lambda, S3, SQS, SNS et SES (`AWS_ENDPOINT_URL_LAMBDA` parmi elles). Une clé atteint les fonctions qu'elle nomme, à un niveau : `read` les liste et les lit, `invoke` les appelle aussi, `write` fait tout. Un profil de `~/.aws/config` garde les adresses de FF au même endroit, dans sa section `services` ; chez AWS, le même profil sans sa ligne `services` :
 
 ```ini
 # ~/.aws/config ; la clé dans ~/.aws/credentials, sous [ff]

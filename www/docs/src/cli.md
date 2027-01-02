@@ -102,6 +102,7 @@ Every command takes `--output json`, which prints one JSON document, and `--quie
 | `ff buckets` | [Buckets](buckets.md): create, list, get, delete, notify |
 | `ff sites` | [Static sites](sites.md): deploy, get, remove, domains, metrics |
 | `ff queues`, `ff event-sources` | [Queues](queues.md), and the functions that read them |
+| `ff topics` | [Topics](topics.md): create, list, publish, subscribe, metrics, delete |
 | `ff email` | [E-mail](email.md): identities, send, messages, suppressions |
 | `ff caches` | [Caches](caches.md): create, list, get, password, delete |
 | `ff keys` | Access keys for AWS's tools: create, list, revoke |

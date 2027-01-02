@@ -69,7 +69,7 @@ ff keys revoke <id or name>    # refused at once
 ff buckets notify photos make-thumbnail --prefix in/ --suffix .jpg
 ```
 
-Each object made under `in/` calls the function with S3's event, without waiting. A function that writes under the prefix that calls it would call itself for each file it writes: write somewhere else, such as `out/`. With `--queue <name>`, the event goes to a queue instead.
+Each object made under `in/` calls the function with S3's event, without waiting. A function that writes under the prefix that calls it would call itself for each file it writes: write somewhere else, such as `out/`. With `--queue <name>`, the event goes to a queue instead, and with `--topic <name>` to everyone subscribed to a [topic](topics.md).
 
 ## Its life
 

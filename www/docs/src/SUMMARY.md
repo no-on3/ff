@@ -15,6 +15,7 @@
 - [Databases](databases.md)
 - [Buckets](buckets.md)
 - [Queues and background work](queues.md)
+- [Topics](topics.md)
 - [Static sites](sites.md)
 - [E-mail](email.md)
 - [Caches](caches.md)

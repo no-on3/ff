@@ -55,4 +55,4 @@ FF has no X-Ray itself: no segments, no service map.
 
 ## Is it me, or FF?
 
-<https://status.dev.ffunc.cloud> shows each part of FF as you meet it (the API, the console, the login, the Lambda, S3, SQS and SES addresses, functions' addresses, sites), checked every minute, with the last 90 days.
+<https://status.dev.ffunc.cloud> shows each part of FF as you meet it (the API, the console, the login, the Lambda, S3, SQS, SNS and SES addresses, functions' addresses, sites), checked every minute, with the last 90 days.

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { Decimal } from './decimal';
 import { bookPrices, priceDocumentSchema } from './price-book';
 import { MonthEstimate, hoursIn, rateMonth } from './rating';
-import { OWN_BOOK, cached, mailed, mbMs, queued, stored, usage } from './test-fixtures';
+import { TOPIC_BOOK, cached, mailed, mbMs, queued, stored, told, usage } from './test-fixtures';
 
 /** A file of the repository, by its path from the root. */
 const read = (path: string) => readFileSync(join(__dirname, '../../..', path), 'utf8');
@@ -29,8 +29,8 @@ const section = (title: string): string => {
 /** A section's lines: a table's row is found whole, so a row with one cell more or less isn't it. */
 const lines = (title: string): string[] => section(title).split('\n');
 
-const { prices, freeTier } = priceDocumentSchema.parse(OWN_BOOK);
-const BOOK = bookPrices({ id: 'own', validFrom: new Date('2027-01-01T00:00:00Z'), prices: OWN_BOOK });
+const { prices, freeTier } = priceDocumentSchema.parse(TOPIC_BOOK);
+const BOOK = bookPrices({ id: 'own', validFrom: new Date('2027-01-01T00:00:00Z'), prices: TOPIC_BOOK });
 /** A month of 30 days, as the page's examples count one. */
 const HOURS = hoursIn('2027-04');
 
@@ -65,6 +65,7 @@ describe("the customers' price page (L1)", () => {
       ['Buckets and sites', `| Uploads, copies and lists (PUT, COPY, POST, LIST) | ${perMillion(prices.requestsTier1PerThousand!)} TND per million |`],
       ['Buckets and sites', `| Reads (GET, HEAD and the others), and each request to a site | ${perMillion(prices.requestsTier2PerThousand!)} TND per million |`],
       ['Queues', `| Requests | ${prices.queueRequestsPerMillion![0].price} TND per million |`],
+      ['Topics', `| Requests | ${prices.topicRequestsPerMillion} TND per million |`],
       ['Databases', `| Storage | ${perGb(prices.databaseStorageGbMonth!)} TND per GB-month |`],
       ['Caches', `| Memory | ${prices.cacheGbHour} TND per GB-hour |`],
       ['E-mail', `| Recipients | ${prices.emailRecipientsPerThousand} TND per 1,000 |`],
@@ -78,14 +79,14 @@ describe("the customers' price page (L1)", () => {
     const free = section('What is free each month');
 
     expect(free).toContain(`Each account's first ${count(freeTier.gbSeconds)} GB-seconds of running time each month are free.`);
-    expect(free).toContain('Nothing else has a free amount: calls, buckets, sites, queues, databases, caches and e-mail are billed from the first unit.');
+    expect(free).toContain('Nothing else has a free amount: calls, buckets, sites, queues, topics, databases, caches and e-mail are billed from the first unit.');
     // The book's free sizes above zero: one more would need its row, and would make that sentence wrong.
     expect(
       Object.entries(freeTier)
         .filter(([, size]) => size !== 0)
         .map(([name]) => name),
     ).toEqual(['gbSeconds']);
-    for (const title of ['Buckets and sites', 'Queues', 'Databases', 'Caches', 'E-mail']) expect(section(title)).not.toMatch(/\bfree\b/i);
+    for (const title of ['Buckets and sites', 'Queues', 'Topics', 'Databases', 'Caches', 'E-mail']) expect(section(title)).not.toMatch(/\bfree\b/i);
   });
 
   it("works the functions' example out as the rating does", () => {
@@ -147,6 +148,21 @@ describe("the customers' price page (L1)", () => {
     expect(section('Databases')).toContain(`a database of 2 GB all month is 2 GB-months, and 2 × ${perGb(prices.databaseStorageGbMonth!)} TND = ${amount(database(2).total)}.`);
     expect(section('Caches')).toContain(`0.0625 GB × ${HOURS} hours = 45 GB-hours, and 45 × ${prices.cacheGbHour} TND = ${amount(cache.total)}.`);
     expect(section('E-mail')).toContain(`5,000 messages to one person each, without attachments: 5 × ${prices.emailRecipientsPerThousand} TND = ${amount(mail.total)}.`);
+  });
+
+  it("works the topics' example out as the rating does: what a topic gives its queues is the queues' to pay", () => {
+    const published = 1_000_000;
+    // Each message in two queues: a send in each, and a receive for each batch.
+    const inQueues = (batch: number) => 2 * published * (1 + 1 / batch);
+    const total = (batch: number) => month([], [told('orders', BigInt(published)), queued('mail', BigInt(inQueues(batch)))]).total;
+    const millions = (published + inQueues(1)) / 1_000_000;
+    const topics = section('Topics');
+
+    expect(topics).toContain(`${count(published)} messages published, each to two queues that functions read one message at a time: ${count(published)} requests to the topic, and ${count(inQueues(1))} to the queues`);
+    expect(topics).toContain(`${millions} × ${prices.topicRequestsPerMillion} TND = ${amount(total(1))}, and the functions' calls.`);
+    expect(topics).toContain(`Read ten at a time, the receives are ${count(inQueues(10) - 2 * published)}, and the month ${amount(total(10))}.`);
+    // One sum for both: a topic's price is a queue's.
+    expect(prices.topicRequestsPerMillion).toBe(prices.queueRequestsPerMillion![0].price);
   });
 });
 

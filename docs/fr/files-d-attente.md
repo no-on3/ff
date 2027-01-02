@@ -7,13 +7,13 @@ FF fait le travail qui peut attendre **comme AWS** : une fonction appelée sans 
 | | FF | AWS |
 |---|---|---|
 | Appeler sans attendre | `X-Amz-Invocation-Type: Event`, ou `ff invoke <nom> --async` : la réponse 202 donne tout de suite l'identifiant de la requête ; après un échec, deux nouvelles tentatives, une minute puis deux plus tard, pendant six heures au plus | L'invocation asynchrone de Lambda, aux mêmes règles |
-| Ses réglages | Comme `EventInvokeConfig` : le nombre de nouvelles tentatives (0 à 2), la durée de conservation (60 s à 6 h), une destination pour les appels réussis et une pour ceux qui ont échoué : une fonction du compte, une version ou un alias d'une fonction par son ARN qualifié (`…:function:commandes-ratees:live`), ou une file du compte | Les mêmes, plus SNS et EventBridge |
+| Ses réglages | Comme `EventInvokeConfig` : le nombre de nouvelles tentatives (0 à 2), la durée de conservation (60 s à 6 h), une destination pour les appels réussis et une pour ceux qui ont échoué : une fonction du compte, une version ou un alias d'une fonction par son ARN qualifié (`…:function:commandes-ratees:live`), une file ou un [sujet](sujets.md) standard du compte | Les mêmes, plus EventBridge |
 | Files d'attente | Les files standard et FIFO de SQS et leur API, signée avec AWS Signature Version 4 ; les SDK et la CLI d'AWS, l'adresse de FF dans `AWS_ENDPOINT_URL_SQS`. Dans une file standard, le groupe d'un message (`MessageGroupId`) est conservé et rendu, sans autre effet | Les mêmes, et les files équitables |
 | Ordre | Dans une file FIFO, l'ordre d'envoi des messages de chaque groupe ; aucun dans une file standard | Le même |
 | Livraison | Au moins une fois : un message reçu est caché pendant son délai de visibilité, et revient s'il n'a pas été supprimé | La même |
 | File de lettres mortes | Un message reçu plus de `maxReceiveCount` fois y passe, comme avec la politique de redirection de SQS | La même, et le renvoi de ses messages vers leur file |
 | Une fonction qui lit une file | Comme les mappages de source d'événements de Lambda : des lots de 1 à 10 000 messages (10 au plus d'une file FIFO), une fenêtre d'attente (sauf pour une file FIFO), les échecs message par message (`ReportBatchItemFailures`), une concurrence maximale | Les mêmes |
-| Un fichier qui lance une fonction | Comme les notifications de S3 : un fichier créé ou supprimé, filtré par préfixe et suffixe, vers une fonction ou une file | Les mêmes, plus SNS et EventBridge |
+| Un fichier qui lance une fonction | Comme les notifications de S3 : un fichier créé ou supprimé, filtré par préfixe et suffixe, vers une fonction, une file ou un [sujet](sujets.md) | Les mêmes, plus EventBridge |
 | Limites | Celles de l'offre : sur la bêta, 100 Mo de messages en attente au total, files et appels sans attente ensemble, et 100 requêtes par seconde ; 1 Mo par message | Pas de limite de stockage ; 1 Mo par message |
 | Facturation | Comme SQS : par million de requêtes, chaque tranche de 64 Ko d'un message comptant pour une requête. Chaque tentative d'un appel est facturée comme un appel ; l'attente ne l'est pas | La même |
 
@@ -64,7 +64,7 @@ Une fonction qui lit une file FIFO s'arrête au premier message qui échoue et l
 ff event-sources add commandes traiter-commande --batching-window 2s --report-batch-item-failures
 ```
 
-FF appelle la fonction avec l'événement de SQS, `Records[]`, et supprime les messages que l'appel a traités. Avec `--report-batch-item-failures`, la réponse de la fonction, `batchItemFailures`, nomme ceux qui ont échoué : eux seuls reviennent après le délai de visibilité de la file, puis passent dans sa file de lettres mortes. Une version ou un alias de la fonction peut lire la file à sa place (`"qualifier": "live"` dans l'API), comme le mappage de Lambda d'une fonction qualifiée ; un alias supprimé depuis laisse les messages attendre. Le délai de visibilité de la file doit être au moins le délai d'exécution de ce qui la lit, le plus long des versions d'un alias, comme Lambda l'exige. Désactivé (`ff event-sources update <uuid> --disable`), le mappage ne lit plus rien, et les messages attendent.
+FF appelle la fonction avec l'événement de SQS, `Records[]`, et supprime les messages que l'appel a traités. Avec `--report-batch-item-failures`, la réponse de la fonction, `batchItemFailures`, nomme ceux qui ont échoué : eux seuls reviennent après le délai de visibilité de la file, puis passent dans sa file de lettres mortes. Une version ou un alias de la fonction peut lire la file à sa place (`"qualifier": "live"` dans l'API), comme le mappage de Lambda d'une fonction qualifiée ; un alias supprimé depuis laisse les messages attendre. Le délai de visibilité de la file doit être au moins le délai d'exécution de ce qui la lit, le plus long des versions d'un alias, comme Lambda l'exige. Avec `--filter '{"body": {"etat": ["payee"]}}'`, comme les `FilterCriteria` de Lambda, la fonction ne reçoit que les messages qu'un filtre accepte, et **les autres sont supprimés** de la file ; pour donner chaque message à plusieurs fonctions, prenez un [sujet](sujets.md). Désactivé (`ff event-sources update <uuid> --disable`), le mappage ne lit plus rien, et les messages attendent.
 
 ## Un fichier qui lance une fonction
 
@@ -72,7 +72,7 @@ FF appelle la fonction avec l'événement de SQS, `Records[]`, et supprime les m
 ff buckets notify photos creer-vignette --prefix entree/
 ```
 
-Chaque fichier créé sous `entree/` lance la fonction sans attendre, avec l'événement de S3 ; avec `--queue`, cet événement va dans une file. Avec la CLI d'AWS, c'est `aws s3api put-bucket-notification-configuration`, dans le XML de S3. Une fonction qui écrit sous le préfixe qui la lance se relancerait pour chaque fichier qu'elle écrit : écrivez ailleurs (`sortie/`). FF envoie chaque événement au plus une fois : un serveur de FF qui s'arrête juste après l'envoi d'un fichier perd son événement, là où S3 promet au moins une fois.
+Chaque fichier créé sous `entree/` lance la fonction sans attendre, avec l'événement de S3 ; avec `--queue`, cet événement va dans une file, et avec `--topic`, à tous les abonnés d'un sujet. Avec la CLI d'AWS, c'est `aws s3api put-bucket-notification-configuration`, dans le XML de S3. Une fonction qui écrit sous le préfixe qui la lance se relancerait pour chaque fichier qu'elle écrit : écrivez ailleurs (`sortie/`). FF envoie chaque événement au plus une fois : un serveur de FF qui s'arrête juste après l'envoi d'un fichier perd son événement, là où S3 promet au moins une fois.
 
 ## Sa vie
 

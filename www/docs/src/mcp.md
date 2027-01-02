@@ -39,8 +39,8 @@ Any other client of the protocol runs the same command, `ff mcp`, and talks to i
 
 | | Tools |
 |---|---|
-| Always | Read: the functions, one function, its logs, its calls, its metrics, a trace, the usage, the balance, the cost on AWS, the queues, buckets, databases and caches, and `ff doctor` |
-| With `--allow-write` | Deploy a function, call one, set environment variables, publish a version, set an alias, send a message to a queue, send a dead-letter queue's messages back, deploy a site |
+| Always | Read: the functions, one function, its logs, its calls, its metrics, a trace, the usage, the balance, the cost on AWS, the queues, topics, buckets, databases and caches, and `ff doctor` |
+| With `--allow-write` | Deploy a function, call one, set environment variables, publish a version, set an alias, send a message to a queue, publish one to a topic, send a dead-letter queue's messages back, deploy a site |
 | Never | Delete anything, make a key, set a secret, log in |
 
 The last row stays a person's work, whatever the agent is asked.

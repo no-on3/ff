@@ -1,9 +1,9 @@
 # Moving to AWS
 
-FF is built so that leaving is a change of settings, not of code. Your functions are Lambda's, your buckets S3's, your queues SQS's, your mail SES's. `ff export` writes what a move needs, from what your account holds.
+FF is built so that leaving is a change of settings, not of code. Your functions are Lambda's, your buckets S3's, your queues SQS's, your topics SNS's, your mail SES's. `ff export` writes what a move needs, from what your account holds.
 
 ```bash
-ff export ./to-aws                                        # every function, queue and bucket
+ff export ./to-aws                                        # every function, queue, topic and bucket
 ff export ./to-aws --functions orders-api,orders-worker   # these, with the queues and buckets they use
 ```
 
@@ -11,12 +11,12 @@ ff export ./to-aws --functions orders-api,orders-worker   # these, with the queu
 
 | File | What it is |
 |---|---|
-| `template.yaml` | An AWS SAM template: each function with its role, its address, its schedules, the queues it reads; the queues; the buckets and their notifications |
+| `template.yaml` | An AWS SAM template: each function with its role, its address, its schedules, the queues it reads; the queues; the topics and who gets their messages; the buckets and their notifications |
 | `template-before-copy.yaml` | The same without the buckets' notifications, for the first deploy, so that copying your files calls nothing |
 | `terraform/` | The same for OpenTofu or Terraform, with the AWS provider: use this or the template, not both |
 | `code/` | Each function's zip, as Lambda runs it |
 | `secrets.template.env` | The values the template takes and the export doesn't write: your secrets, which FF never shows, a line each to fill in |
-| `data/` | How each kind of resource moves, a page each, with your account's names in it: functions, databases, caches, mail, queues, sites, and a script that syncs your buckets' files |
+| `data/` | How each kind of resource moves, a page each, with your account's names in it: functions, databases, caches, mail, queues, topics, sites, and a script that syncs your buckets' files |
 | `MIGRATION.md` | The move's steps, in the order that works |
 
 ## Check your code first
@@ -39,7 +39,7 @@ ff doctor --deployed          # the account: what still points at FF
 `MIGRATION.md` gives the steps for your account. In short:
 
 1. **The data:** the database with `pg_dump` and `pg_restore`, the buckets' files with the sync script.
-2. **The queues:** send to AWS's first, let FF finish what waits, then delete FF's.
+2. **The queues and the topics:** send to AWS's first, let FF finish what waits, then delete FF's. A topic's web addresses confirm again on AWS before anything is published there.
 3. **The functions:** deploy the template on AWS, with its schedules off, then turn FF's schedules off and AWS's on, so that none runs on both sides.
 4. **The callers:** move each address and domain. FF serves each caller until it has moved.
 

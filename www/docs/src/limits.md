@@ -20,7 +20,7 @@ FF runs on **one server**, which is not in Tunisia. Everything in these pages wo
 
 ### Calling the internet from a function
 
-A new account's functions reach FF's own services (your buckets, queues, mail, databases and caches) and nothing else. A call to an outside API fails to connect. `ff account` says whether your account's internet access is on; to have it turned on, write to <hello@ffunc.cloud> with what you'd like to call.
+A new account's functions reach FF's own services (your buckets, queues, topics, mail, databases and caches) and nothing else. A call to an outside API fails to connect. `ff account` says whether your account's internet access is on; to have it turned on, write to <hello@ffunc.cloud> with what you'd like to call.
 
 ## The Starter plan's limits
 
@@ -41,6 +41,7 @@ Every account starts on the Starter plan. `ff account` shows these, and a reques
 | Buckets | 5, holding 5 GB together; 100 requests a second |
 | Sites | 10 GB sent a month, together |
 | Queues | 10, standard or FIFO, with 100 MB waiting in all; 100 requests a second; 1 MB a message |
+| Topics | 10, with 20 subscriptions each; 100 requests a second; 256 KB a message, or up to 1 MB if the topic says so |
 | Caches | 1, of 64 MB |
 | E-mail | 2 domains or addresses; 200 recipients a day, 1 a second |
 | Access keys for AWS's tools | 10 |
@@ -53,10 +54,11 @@ When a function needs a new instance and your instances already fill the plan, t
 FF has the part of AWS a small backend needs, and says no to the rest by name instead of pretending:
 
 - **No IAM.** FF's keys decide who reaches what.
-- **No CloudFormation, API Gateway, DynamoDB, SNS, Step Functions or VPC.** A SAM template that names one is refused at its line: `ff doctor template.yaml` lists them.
+- **No CloudFormation, API Gateway, DynamoDB, Step Functions or VPC.** A SAM template that names one is refused at its line: `ff doctor template.yaml` lists them.
 - **Lambda:** no layers, container images, SnapStart or X-Ray segments. Two runtimes: Node.js 24 and Python 3.13.
 - **S3:** no object versions. One copy of your files, in one place.
 - **SQS:** a standard queue's groups are kept but not shared fairly.
+- **SNS:** no e-mail, SMS or mobile push: a topic's readers are queues, functions and `https://` addresses.
 - **SES:** the API only, no SMTP.
 
 ## Tell us what breaks
