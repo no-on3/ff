@@ -97,6 +97,19 @@ run("FIFO queues' messages, in the database (L2)", () => {
       expect(received.map(({ sequenceNumber }) => sequenceNumber)).toEqual([one.sequenceNumber, two.sequenceNumber]);
     });
 
+    it("takes a message's number once it holds the group, not while it waits for a sender that has more to write", async () => {
+      const queue = await newQueue();
+      const first = await connection();
+      await queues.send(queue, [message('a', 'one')], at(0), first.manager);
+      const waiting = queues.send(queue, [message('a', 'last')], at(0));
+      await soon();
+      await queues.send(queue, [message('a', 'two')], at(0), first.manager);
+      await commit(first);
+      await waiting;
+
+      expect(bodies(await queues.receive(queue, 10, 30, at(1)))).toEqual(['a:one', 'a:two', 'a:last']);
+    });
+
     it('gives a group to one receiver of many at once', async () => {
       const queue = await newQueue();
       const groups = ['a', 'b', 'c', 'd'];
@@ -473,6 +486,17 @@ run("FIFO queues' messages, in the database (L2)", () => {
 
     await store.purgeExpired(at(352), 1);
     expect([await rows('queue_messages', queue), await rows('queue_groups', queue), await rows('queue_deduplications', queue), await rows('queue_receive_attempts', queue)]).toEqual([0, 0, 0, 0]);
+  });
+
+  it('goes on behind a hidden message past its retention, before the job has deleted it', async () => {
+    const queue = await newQueue({ messageRetentionSeconds: 60 });
+    await queues.send(queue, [message('a', '1')], at(0));
+    await queues.send(queue, [message('a', '2')], at(50));
+    const [, second] = receipts(await queues.receive(queue, 10, 600, at(51)));
+
+    await queues.changeVisibility(queue, second, 0, at(61));
+
+    expect(bodies(await queues.receive(queue, 10, 30, at(61)))).toEqual(['a:2']);
   });
 
   it('refuses a message with no group or no deduplication ID, which SQS\'s operations check first', async () => {
