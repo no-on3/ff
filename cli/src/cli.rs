@@ -1276,7 +1276,7 @@ pub enum KeysCommand {
     List,
 
     /// Make an access key: its secret printed this once, as the variables AWS's tools read. Naming nothing, it
-    /// reaches every bucket and queue of the account, and its mail; naming buckets, queues or functions, those alone.
+    /// reaches every bucket, queue and topic of the account, and its mail; naming some of them, or functions, those alone.
     /// A key stays as it was made: another reach is another key
     Create(NewKeyArgs),
 
@@ -1365,7 +1365,11 @@ pub struct NewKeyArgs {
     #[arg(long = "queue", value_name = "NAME")]
     pub queues: Vec<String>,
 
-    /// Its buckets and queues read and listed only: no upload, copy or delete, no message sent, received or deleted
+    /// A topic it reaches, by name; again for each
+    #[arg(long = "topic", value_name = "NAME")]
+    pub topics: Vec<String>,
+
+    /// Its buckets, queues and topics read and listed only: no upload, copy or delete, no message sent, received or deleted
     #[arg(long)]
     pub read_only: bool,
 

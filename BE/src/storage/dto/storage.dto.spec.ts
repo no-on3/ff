@@ -48,6 +48,8 @@ describe("an access key's buckets", () => {
   });
 
   it('refuses no bucket, the same twice, and a name no bucket could have', async () => {
+    expect(await validated(CreateStorageKeyDto, { queues: ['mail'], topics: ['orders', 'news_2027'] })).toEqual({ queues: ['mail'], topics: ['orders', 'news_2027'] });
+    expect(await validated(CreateStorageKeyDto, { topics: ['my orders'] })).toEqual([expect.stringContaining("each of topics must be a topic's name")]);
     expect(await validated(CreateStorageKeyDto, { buckets: [] })).toEqual([expect.stringContaining('buckets should not be empty')]);
     expect(await validated(CreateStorageKeyDto, { buckets: ['photos', 'photos'] })).toEqual([expect.stringContaining("All buckets's elements must be unique")]);
     expect(await validated(CreateStorageKeyDto, { buckets: ['My.Photos'] })).toEqual([expect.stringContaining('is not a bucket name')]);

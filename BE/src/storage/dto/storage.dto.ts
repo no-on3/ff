@@ -18,6 +18,7 @@ import {
 } from 'class-validator';
 import { FUNCTION_NAME } from '../../functions/dto/create-function.dto';
 import { QUEUE_NAME } from '../../queues/sqs-attributes';
+import { TOPIC_NAME } from '../../topics/sns-attributes';
 import { IsTags, TAG_LIMITS } from '../../tags/tag-rules';
 import { BucketStatus } from '../bucket.entity';
 import { ALL_FUNCTIONS, FUNCTION_ACCESS, FunctionAccess } from '../storage-key.entity';
@@ -128,7 +129,7 @@ export class CreateStorageKeyDto {
   @ApiPropertyOptional({
     type: [String],
     example: ['photos'],
-    description: "The buckets it reaches, by name, as an IAM policy names them. Naming neither buckets nor queues, it reaches all the account's; naming some, those alone",
+    description: "The buckets it reaches, by name, as an IAM policy names them. Naming no bucket, queue or topic, it reaches all the account's; naming some, those alone",
   })
   @IsOptional()
   @IsArray()
@@ -147,7 +148,16 @@ export class CreateStorageKeyDto {
   @Matches(QUEUE_NAME, { each: true, message: "each of queues must be a queue's name: 1 to 80 letters, digits, hyphens or underscores, a FIFO queue's ending with .fifo" })
   queues?: string[];
 
-  @ApiPropertyOptional({ default: false, description: 'Its buckets, queues and mail read and listed only: no write, copy or delete' })
+  @ApiPropertyOptional({ type: [String], example: ['orders'], description: 'The topics it reaches, by name, as buckets; to subscribe a queue to one, it reaches the queue too' })
+  @IsOptional()
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayUnique()
+  @ArrayMaxSize(100)
+  @Matches(TOPIC_NAME, { each: true, message: "each of topics must be a topic's name: 1 to 256 letters, digits, hyphens or underscores" })
+  topics?: string[];
+
+  @ApiPropertyOptional({ default: false, description: 'Its buckets, queues, topics and mail read and listed only: no write, copy, publish or delete' })
   @IsOptional()
   @IsBoolean()
   readOnly?: boolean;
@@ -155,7 +165,7 @@ export class CreateStorageKeyDto {
   @ApiPropertyOptional({
     type: [String],
     example: ['orders'],
-    description: `The functions it reaches, by name, or ["${ALL_FUNCTIONS}"] for all the account's, at its functionAccess; none when not given, as a key made before. Naming functions alone, it reaches no bucket, queue or mail`,
+    description: `The functions it reaches, by name, or ["${ALL_FUNCTIONS}"] for all the account's, at its functionAccess; none when not given, as a key made before. Naming functions alone, it reaches no bucket, queue, topic or mail`,
   })
   @ValidateIf(namesFunctions)
   @IsDefined({ message: `functions goes with functionAccess: the functions' names, or ["${ALL_FUNCTIONS}"]` })
@@ -176,7 +186,7 @@ export class CreateStorageKeyDto {
   functionAccess?: FunctionAccess;
 }
 
-/** An access key to the account's buckets, queues, mail and functions, as its owners see it: never its secret. */
+/** An access key to the account's buckets, queues, topics, mail and functions, as its owners see it: never its secret. */
 export class StorageKeyView {
   @ApiProperty({ example: 'AKFF7Q2MLKX4RTZB3W5N', description: 'The access key ID, AWS_ACCESS_KEY_ID: safe to show and to log' })
   id: string;
@@ -184,11 +194,14 @@ export class StorageKeyView {
   @ApiProperty({ example: 'shop-uploads', description: 'Its name, as an IAM user\'s; a key made before keys had names has its ID' })
   name: string;
 
-  @ApiProperty({ type: [String], nullable: true, example: ['photos'], description: "The buckets it names; null for none named. A key that names neither buckets nor queues reaches all the account's" })
+  @ApiProperty({ type: [String], nullable: true, example: ['photos'], description: "The buckets it names; null for none named. A key that names nothing reaches all the account's, its queues, topics and mail too" })
   buckets: string[] | null;
 
   @ApiProperty({ type: [String], nullable: true, example: null, description: 'The queues it names; null for none named' })
   queues: string[] | null;
+
+  @ApiProperty({ type: [String], nullable: true, example: null, description: 'The topics it names; null for none named' })
+  topics: string[] | null;
 
   @ApiProperty()
   readOnly: boolean;

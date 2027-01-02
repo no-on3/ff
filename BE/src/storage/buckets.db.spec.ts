@@ -172,7 +172,7 @@ run("buckets and access keys, in FF's database and the store (L2)", () => {
   it("gives an account as many access keys as its plan allows, each named once, its secret shown once and sealed, opening for the front door alone, and revokes them", async () => {
     const two = { accessKeys: 2 };
     const first = await keys(two).create(ACCOUNT, {});
-    const second = await keys(two).create(ACCOUNT, { name: 'shop@uploads', buckets: ['photos'], queues: ['orders'], readOnly: true, functions: ['thumbnails'], functionAccess: 'invoke' });
+    const second = await keys(two).create(ACCOUNT, { name: 'shop@uploads', buckets: ['photos'], queues: ['orders'], topics: ['news'], readOnly: true, functions: ['thumbnails'], functionAccess: 'invoke' });
 
     await expect(keys(two).create(ACCOUNT, {})).rejects.toThrow(new BadRequestException(`The ${DEFAULT_PLAN_NAME} plan allows 2 access keys, and the account has 2: revoke one first`));
     await expect(keys().create(ACCOUNT, { name: 'shop@uploads' })).rejects.toThrow(new ConflictException('The account has an access key named "shop@uploads" already'));
@@ -187,15 +187,15 @@ run("buckets and access keys, in FF's database and the store (L2)", () => {
     });
     const noFunctions = { functions: null, functionAccess: null };
     expect(await keys().list(ACCOUNT)).toEqual([
-      { id: first.id, name: first.id, buckets: null, queues: null, readOnly: false, ...noFunctions, createdAt: expect.any(Date), lastUsedAt: null },
-      { id: second.id, name: 'shop@uploads', buckets: ['photos'], queues: ['orders'], readOnly: true, functions: ['thumbnails'], functionAccess: 'invoke', createdAt: expect.any(Date), lastUsedAt: null },
+      { id: first.id, name: first.id, buckets: null, queues: null, topics: null, readOnly: false, ...noFunctions, createdAt: expect.any(Date), lastUsedAt: null },
+      { id: second.id, name: 'shop@uploads', buckets: ['photos'], queues: ['orders'], topics: ['news'], readOnly: true, functions: ['thumbnails'], functionAccess: 'invoke', createdAt: expect.any(Date), lastUsedAt: null },
     ]);
     const row = await db.dataSource.getRepository(StorageKey).findOneByOrFail({ id: first.id });
     expect(JSON.stringify(row.secret)).not.toContain(first.secretAccessKey);
-    expect(await directory.key(first.id)).toMatchObject({ accountId: ACCOUNT, secret: first.secretAccessKey, buckets: null, queues: null, functions: null, readOnly: false });
-    expect(await directory.key(second.id)).toMatchObject({ buckets: ['photos'], queues: ['orders'], functions: ['thumbnails'] });
+    expect(await directory.key(first.id)).toMatchObject({ accountId: ACCOUNT, secret: first.secretAccessKey, buckets: null, queues: null, topics: null, functions: null, readOnly: false });
+    expect(await directory.key(second.id)).toMatchObject({ buckets: ['photos'], queues: ['orders'], topics: ['news'], functions: ['thumbnails'] });
     const created = await db.dataSource.getRepository(AuditEntry).findOneByOrFail({ accountId: ACCOUNT, resource: `storage_key:${second.id}` });
-    expect(created.details).toEqual({ name: 'shop@uploads', buckets: ['photos'], queues: ['orders'], functions: ['thumbnails'], functionAccess: 'invoke', readOnly: true });
+    expect(created.details).toEqual({ name: 'shop@uploads', buckets: ['photos'], queues: ['orders'], topics: ['news'], functions: ['thumbnails'], functionAccess: 'invoke', readOnly: true });
 
     await expect(keys().revoke(OTHER, first.id)).rejects.toThrow(NotFoundException);
     await keys().revoke(ACCOUNT, first.id);

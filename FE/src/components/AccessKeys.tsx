@@ -4,7 +4,7 @@ import { formatWhen } from '../lib/accounts';
 import { FUNCTION_ACCESS_INFO, type KeyDraft, NEW_KEY, draftProblem, draftReach, exportLines, keyReach, requestOf, storageChoices, tryCommand, withFunctions } from '../lib/access-keys';
 import { apiErrorMessage } from '../lib/functions';
 import { can } from '../lib/session';
-import { CreatedStorageKey, FUNCTION_ACCESS, StorageKey, bucketsApi, functionsApi, queuesApi, storageKeysApi } from '../services/api';
+import { CreatedStorageKey, FUNCTION_ACCESS, StorageKey, bucketsApi, functionsApi, queuesApi, storageKeysApi, topicsApi } from '../services/api';
 import { useSession } from '../session/session';
 import Copyable from './Copyable';
 import { Page, PageHeader } from './Page';
@@ -35,7 +35,7 @@ const KeyOnce: React.FC<{ made: CreatedStorageKey; command: string | null; onDon
   </Panel>
 );
 
-/** Names to tick, for a new key's buckets, queues or functions; a line saying so when the account has none. */
+/** Names to tick, for a new key's buckets, queues, topics or functions; a line saying so when the account has none. */
 const Picker: React.FC<{ legend: string; names: string[]; picked: string[]; none: string; onChange(picked: string[]): void }> = ({ legend, names, picked, none, onChange }) => (
   <fieldset className="min-w-0">
     <legend className="mb-1.5 text-[13px] font-medium text-gray-700">{legend}</legend>
@@ -55,7 +55,7 @@ const Picker: React.FC<{ legend: string; names: string[]; picked: string[]; none
 );
 
 const STORAGE_LABELS: Record<KeyDraft['storage'], string> = {
-  all: 'Every bucket and queue, and the mail',
+  all: 'Every bucket, queue and topic, and the mail',
   some: 'Those I pick',
   none: 'None',
 };
@@ -83,8 +83,8 @@ function Choice<T extends string>({ legend, name, value, options, labels, onChan
   );
 }
 
-/** The form of a new key: its name, its buckets and queues, its functions at a level, and what it will reach, said as the list says it. */
-const NewKeyForm: React.FC<{ names: { buckets: string[]; queues: string[]; functions: string[] }; busy: boolean; onMake(draft: KeyDraft): void }> = ({ names, busy, onMake }) => {
+/** The form of a new key: its name, its buckets, queues and topics, its functions at a level, and what it will reach, said as the list says it. */
+const NewKeyForm: React.FC<{ names: { buckets: string[]; queues: string[]; topics: string[]; functions: string[] }; busy: boolean; onMake(draft: KeyDraft): void }> = ({ names, busy, onMake }) => {
   const [draft, setDraft] = useState<KeyDraft>(NEW_KEY);
   const change = (fields: Partial<KeyDraft>) => setDraft((current) => ({ ...current, ...fields }));
   const problem = draftProblem(draft);
@@ -102,11 +102,12 @@ const NewKeyForm: React.FC<{ names: { buckets: string[]; queues: string[]; funct
         <p className="mt-1 text-xs text-gray-500">As an IAM user's: letters, digits and +=,.@_-, once among the account's keys.</p>
       </div>
       <div className="space-y-3">
-        <Choice legend="Its buckets and queues" name="key-storage" value={draft.storage} options={storageChoices(draft)} labels={STORAGE_LABELS} onChange={(storage) => change({ storage })} />
+        <Choice legend="Its buckets, queues and topics" name="key-storage" value={draft.storage} options={storageChoices(draft)} labels={STORAGE_LABELS} onChange={(storage) => change({ storage })} />
         {draft.storage === 'some' && (
           <div className="space-y-3 rounded-md border border-line bg-gray-50/60 p-3.5">
             <Picker legend="Buckets" names={names.buckets} picked={draft.buckets} none="The account has no bucket yet." onChange={(buckets) => change({ buckets })} />
             <Picker legend="Queues" names={names.queues} picked={draft.queues} none="The account has no queue yet." onChange={(queues) => change({ queues })} />
+            <Picker legend="Topics" names={names.topics} picked={draft.topics} none="The account has no topic yet." onChange={(topics) => change({ topics })} />
           </div>
         )}
         {draft.storage !== 'none' && (
@@ -137,7 +138,7 @@ const NewKeyForm: React.FC<{ names: { buckets: string[]; queues: string[]; funct
                 ))}
               </div>
             </fieldset>
-            {draft.storage === 'none' && <p className="text-xs text-gray-500">Naming functions, a key reaches the buckets and queues it names too, and no other, nor the mail.</p>}
+            {draft.storage === 'none' && <p className="text-xs text-gray-500">Naming functions, a key reaches the buckets, queues and topics it names too, and no other, nor the mail.</p>}
           </div>
         )}
       </div>
@@ -170,15 +171,15 @@ export const AccessKeysNote: React.FC<{ owner: boolean; what: string }> = ({ own
 
 /**
  * The account's access keys, which AWS's SDKs and CLI use for its buckets,
- * queues and mail (ADR 0009, 0010, 0012), and the functions they name (ADR
- * 0014): its owners see, make and revoke them, as many as the plan allows. A
+ * queues, topics and mail (ADR 0009, 0010, 0021, 0012), and the functions they
+ * name (ADR 0014): its owners see, make and revoke them, as many as the plan allows. A
  * key stays as it was made: another reach is another key.
  */
 const AccessKeys: React.FC = () => {
   const { account } = useSession();
   const owner = account !== null && can(account.role, 'manage the account');
   const [keys, setKeys] = useState<StorageKey[] | null>(null);
-  const [names, setNames] = useState<{ buckets: string[]; queues: string[]; functions: string[] }>({ buckets: [], queues: [], functions: [] });
+  const [names, setNames] = useState<{ buckets: string[]; queues: string[]; topics: string[]; functions: string[] }>({ buckets: [], queues: [], topics: [], functions: [] });
   const [made, setMade] = useState<CreatedStorageKey | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -199,8 +200,8 @@ const AccessKeys: React.FC = () => {
     let current = true;
     // What the form offers to pick: a list that can't be read offers none.
     const namesOf = (read: () => Promise<{ data: Array<{ name: string }> }>) => read().then(({ data }) => data.map((each) => each.name), () => []);
-    void Promise.all([namesOf(bucketsApi.list), namesOf(queuesApi.list), namesOf(functionsApi.getAllFunctions)]).then(([buckets, queues, functions]) => {
-      if (current) setNames({ buckets, queues, functions });
+    void Promise.all([namesOf(bucketsApi.list), namesOf(queuesApi.list), namesOf(topicsApi.list), namesOf(functionsApi.getAllFunctions)]).then(([buckets, queues, topics, functions]) => {
+      if (current) setNames({ buckets, queues, topics, functions });
     });
     return () => {
       current = false;
@@ -228,7 +229,7 @@ const AccessKeys: React.FC = () => {
     <Page>
       <PageHeader
         title="Access keys"
-        description="AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY for AWS's SDKs and CLI, as an IAM user's keys: the account's buckets, queues and mail at FF's endpoints, and the functions a key names. A key stays as it was made; for another reach, make another and revoke the old one."
+        description="AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY for AWS's SDKs and CLI, as an IAM user's keys: the account's buckets, queues, topics and mail at FF's endpoints, and the functions a key names. A key stays as it was made; for another reach, make another and revoke the old one."
       />
       {!owner ? (
         <Callout tone="neutral">Only the account's owners see, make and revoke its access keys, as they do its API keys.</Callout>

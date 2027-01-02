@@ -2450,6 +2450,17 @@ check "a queue deleted fails alone: the other has the message, and the topic its
 check "FF's API publishes to the same topic, and unsubscribes" "201 by the API 204 1 1" \
   "$(http POST /topics/e2e-news/publish '{"message": "by the API"}' >/dev/null; status) $(news_of stock .Body) \
 $(http DELETE "/subscriptions/${news_subscription[mail]##*:}" >/dev/null; status) $(http GET /topics/e2e-news | jq -r '"\(.subscriptions.confirmed) \(.subscriptions.deleted)"')"
+# A key that names a topic reaches it alone: it publishes to it, and subscribes no queue, which it doesn't name.
+aws_sns create-topic --name e2e-private >/dev/null
+named_key="$(http POST /storage-keys '{"topics": ["e2e-news"]}')"
+named_sns() { AWS_KEY="$(jq -r .id <<<"$named_key")" AWS_SECRET="$(jq -r .secretAccessKey <<<"$named_key")" "$@"; }
+check "a key that names a topic lists it alone, publishes to it, and is refused another topic and a queue it doesn't name" \
+  "201 e2e-news $topic_arn by its key refused AuthorizationError refused AuthorizationError" \
+  "$(status) $(jq -r '.topics | join(",")' <<<"$named_key") $(named_sns aws_sns list-topics --query 'Topics[].TopicArn' --output text) \
+$(named_sns aws_sns publish --topic-arn "$topic_arn" --message 'by its key' >/dev/null; news_of stock .Body) $(named_sns outcome aws_sns publish --topic-arn "${topic_arn/e2e-news/e2e-private}" --message no) \
+$(named_sns outcome aws_sns subscribe --topic-arn "$topic_arn" --protocol sqs --notification-endpoint "arn:aws:sqs:tn-tunis-1:$tenant:e2e-news-stock")"
+http DELETE "/storage-keys/$(jq -r .id <<<"$named_key")" >/dev/null
+aws_sns delete-topic --topic-arn "${topic_arn/e2e-news/e2e-private}"
 # AWS's SDK for JavaScript v3, pinned to the version the topics were measured with, fetched once into hack/.cache; boto3
 # from the buckets' clients.
 as_other POST /topics '{"name": "e2e-news"}' >/dev/null

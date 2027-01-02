@@ -57,9 +57,9 @@ export interface FunctionCredentials {
 
 /**
  * Each function's own access key to its account's buckets (ADR 0009), queues
- * (ADR 0010), mail (ADR 0012) and functions (ADR 0014): made the first time the
- * function is deployed, reaching every bucket and queue of the account,
- * read-write, its mail, and its functions to invoke, and checked as any key
+ * (ADR 0010), topics (ADR 0021), mail (ADR 0012) and functions (ADR 0014):
+ * made the first time the function is deployed, reaching every bucket, queue
+ * and topic of the account, read-write, its mail, and its functions to invoke, and checked as any key
  * is; revoked when the function is deleted.
  * It works 12 hours, as a role's credentials do (ADR 0014, 5): past half its
  * life, the next workload made of the function has a new one, the old one

@@ -630,8 +630,8 @@ run('accounts, for operators (L2, P-71)', () => {
 
     expect(accessKeys).toEqual([
       // A key made before keys had names is named by its ID.
-      { id: 'AKFFAAAAAAAAAAAAAAAA', name: 'AKFFAAAAAAAAAAAAAAAA', buckets: ['photos'], queues: null, readOnly: true, functions: null, functionAccess: null, createdAt: new Date('2026-10-20T10:00:00Z'), lastUsedAt: null },
-      { id: 'AKFFBBBBBBBBBBBBBBBB', name: 'ci-invoker', buckets: null, queues: null, readOnly: false, functions: ['*'], functionAccess: 'invoke', createdAt: new Date('2026-10-21T10:00:00Z'), lastUsedAt: new Date('2026-10-22T08:00:00Z') },
+      { id: 'AKFFAAAAAAAAAAAAAAAA', name: 'AKFFAAAAAAAAAAAAAAAA', buckets: ['photos'], queues: null, topics: null, readOnly: true, functions: null, functionAccess: null, createdAt: new Date('2026-10-20T10:00:00Z'), lastUsedAt: null },
+      { id: 'AKFFBBBBBBBBBBBBBBBB', name: 'ci-invoker', buckets: null, queues: null, topics: null, readOnly: false, functions: ['*'], functionAccess: 'invoke', createdAt: new Date('2026-10-21T10:00:00Z'), lastUsedAt: new Date('2026-10-22T08:00:00Z') },
     ]);
   });
 

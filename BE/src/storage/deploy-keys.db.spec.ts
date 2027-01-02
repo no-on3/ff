@@ -63,6 +63,7 @@ run("deploys' own keys to a bucket, in FF's database (L2)", () => {
       functionId: null,
       buckets: ['deploy-site'],
       queues: null,
+      topics: null,
       functions: null,
       functionAccess: null,
       readOnly: false,

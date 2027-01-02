@@ -1566,7 +1566,7 @@ export interface CacheMetrics {
 export const BUCKET_FIELDS = ['name', 'status', 'region', 'endpoint', 'url', 'sizeBytes', 'objects', 'measuredAt', 'siteUrl', 'tags', 'createdAt'] as const satisfies ReadonlyArray<keyof Bucket>;
 
 /** An access key's fields, as the API's StorageKeyView names them; a key just made adds its secret, the endpoint and the region. */
-export const STORAGE_KEY_FIELDS = ['id', 'name', 'buckets', 'queues', 'readOnly', 'functions', 'functionAccess', 'createdAt', 'lastUsedAt'] as const satisfies ReadonlyArray<keyof StorageKey>;
+export const STORAGE_KEY_FIELDS = ['id', 'name', 'buckets', 'queues', 'topics', 'readOnly', 'functions', 'functionAccess', 'createdAt', 'lastUsedAt'] as const satisfies ReadonlyArray<keyof StorageKey>;
 
 /** What a key may do with the functions it names, as IAM groups Lambda's actions. */
 export const FUNCTION_ACCESS = ['read', 'invoke', 'write'] as const;
@@ -1610,17 +1610,19 @@ export interface BucketMetrics {
   metrics: { BucketSizeBytes: { Average: Array<number | null> }; NumberOfObjects: { Average: Array<number | null> } } & Record<BucketRequestMetric, { Sum: number[] }>;
 }
 
-/** An access key to the account's buckets, queues, mail and functions: never its secret. */
+/** An access key to the account's buckets, queues, topics, mail and functions: never its secret. */
 export interface StorageKey {
   /** AWS_ACCESS_KEY_ID: AKFF and 16 characters. */
   id: string;
   /** Its name, as an IAM user's; a key made before keys had names has its ID. */
   name: string;
-  /** The buckets it names; null for none named. Naming nothing, it reaches all the account's buckets, queues and mail. */
+  /** The buckets it names; null for none named. Naming nothing, it reaches all the account's buckets, queues, topics and mail. */
   buckets: string[] | null;
   /** The queues it names; null for none named. */
   queues: string[] | null;
-  /** Its buckets, queues and mail read and listed only. */
+  /** The topics it names; null for none named. */
+  topics: string[] | null;
+  /** Its buckets, queues, topics and mail read and listed only. */
   readOnly: boolean;
   /** The functions it names, or [ALL_FUNCTIONS]; null for none. */
   functions: string[] | null;
@@ -1713,7 +1715,7 @@ export interface NotificationConfigurationBody {
 export const storageKeysApi = {
   list: () => api.get<StorageKey[]>('/storage-keys'),
   /** Naming neither buckets nor queues, it reaches all the account's; naming some, those alone. */
-  create: (body: { name?: string; buckets?: string[]; queues?: string[]; readOnly?: boolean; functions?: string[]; functionAccess?: FunctionAccess }) =>
+  create: (body: { name?: string; buckets?: string[]; queues?: string[]; topics?: string[]; readOnly?: boolean; functions?: string[]; functionAccess?: FunctionAccess }) =>
     api.post<CreatedStorageKey>('/storage-keys', body),
   revoke: (id: string) => api.delete(`/storage-keys/${id}`),
 };
@@ -1927,6 +1929,11 @@ export const queuesApi = {
   moves: (name: string) => api.get<QueueMove[]>(`/queues/${name}/redrive`),
   startMove: (name: string, move: { destinationArn?: string; maxNumberOfMessagesPerSecond?: number }) => api.post<QueueMove>(`/queues/${name}/redrive`, move),
   cancelMove: (name: string, id: string) => api.delete<QueueMove>(`/queues/${name}/redrive/${id}`),
+};
+
+/** The account's topics, as a new key's form names them. */
+export const topicsApi = {
+  list: () => api.get<Array<{ name: string }>>('/topics'),
 };
 
 /** A queue's metrics series, as the API's DTO names them after CloudWatch's SQS metrics: contract.test.ts checks them. */

@@ -9,12 +9,12 @@ export type FunctionAccess = (typeof FUNCTION_ACCESS)[number];
 export const ALL_FUNCTIONS = '*';
 
 /**
- * An access key to an account's buckets (ADR 0009), queues (ADR 0010), mail
- * (ADR 0012) and functions (ADR 0014), as an IAM user's is: its ID, AKFF and
+ * An access key to an account's buckets (ADR 0009), queues (ADR 0010), topics
+ * (ADR 0021), mail (ADR 0012) and functions (ADR 0014), as an IAM user's is: its ID, AKFF and
  * 16 characters, its name, and its secret, which the front doors need to
  * check signatures, so it is sealed rather than hashed, for this key alone.
- * Naming nothing, it reaches all the account's buckets, queues and mail and
- * no function; naming some buckets, queues or functions, those alone,
+ * Naming nothing, it reaches all the account's buckets, queues, topics and
+ * mail and no function; naming some of any, those alone,
  * read-write or read-only, and its functions at their level. A function's own
  * key names its function, which has one current key at most, for 12 hours: a
  * key renewed is replaced, and works on until no pod holds it. A deploy's own

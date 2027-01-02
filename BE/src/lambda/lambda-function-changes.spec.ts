@@ -99,7 +99,7 @@ describe("Lambda's changes of functions (L1)", () => {
   function ask(method: string, target: string, input: Record<string, unknown> = {}, named?: LambdaCaller['named'], key: Partial<LambdaCaller['key']> = {}) {
     const call = lambdaCall(method, target, input);
     const caller = lambdaCaller({
-      key: { buckets: null, queues: null, functions: null, ...key } as LambdaCaller['key'],
+      key: { buckets: null, queues: null, topics: null, functions: null, ...key } as LambdaCaller['key'],
       ...(call.operation.namedIn === 'path' ? { function_: pathFunction } : {}),
       named: named ?? { name: 'orders' },
     });

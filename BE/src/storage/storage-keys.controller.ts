@@ -31,7 +31,7 @@ export class StorageKeysController {
   @RequireRole('owner')
   @RequireActiveAccount()
   @ApiOperation({
-    summary: "Make an access key to the account's buckets, queues, mail or functions",
+    summary: "Make an access key to the account's buckets, queues, topics, mail or functions",
     description:
       "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY for AWS's SDKs and CLI, with the endpoints and the region: the secret is in this answer only. As many as the plan's accessKeys. An API key makes one that reaches functions with the scope functions:read, functions:invoke or functions:write, as its functionAccess.",
   })

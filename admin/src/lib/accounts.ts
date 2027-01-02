@@ -175,9 +175,10 @@ export interface AccountAccessKey {
   id: string;
   /** Its name, as an IAM user's; its ID for a key made before keys had names. */
   name: string;
-  /** The buckets and the queues it names; null for none. Naming nothing at all, it reaches every one, and the mail. */
+  /** The buckets, the queues and the topics it names; null for none. Naming nothing at all, it reaches every one, and the mail. */
   buckets: string[] | null;
   queues: string[] | null;
+  topics: string[] | null;
   readOnly: boolean;
   /** The functions it names, or "*" for all of them, at a level; null for none. */
   functions: string[] | null;
@@ -187,17 +188,17 @@ export interface AccountAccessKey {
 }
 
 /** The fields the API gives for each of them. */
-export const ACCESS_KEY_FIELDS = ['id', 'name', 'buckets', 'queues', 'readOnly', 'functions', 'functionAccess', 'createdAt', 'lastUsedAt'] as const;
+export const ACCESS_KEY_FIELDS = ['id', 'name', 'buckets', 'queues', 'topics', 'readOnly', 'functions', 'functionAccess', 'createdAt', 'lastUsedAt'] as const;
 
 /**
- * What a key reaches, in the console's words: every bucket and queue of the
- * account, and its mail, when it names nothing; else those it names, its
+ * What a key reaches, in the console's words: every bucket, queue and topic
+ * of the account, and its mail, when it names nothing; else those it names, its
  * read-only theirs, and its functions at their level.
  */
-export function keyReach(key: Pick<AccountAccessKey, 'buckets' | 'queues' | 'readOnly' | 'functions' | 'functionAccess'>): string {
-  const storage = [key.buckets && `buckets ${key.buckets.join(', ')}`, key.queues && `queues ${key.queues.join(', ')}`].filter(Boolean).join('; ');
+export function keyReach(key: Pick<AccountAccessKey, 'buckets' | 'queues' | 'topics' | 'readOnly' | 'functions' | 'functionAccess'>): string {
+  const storage = [key.buckets && `buckets ${key.buckets.join(', ')}`, key.queues && `queues ${key.queues.join(', ')}`, key.topics && `topics ${key.topics.join(', ')}`].filter(Boolean).join('; ');
   const functions = key.functions && `${key.functions.includes('*') ? 'every function' : `functions ${key.functions.join(', ')}`}, to ${key.functionAccess}`;
-  if (!storage && !functions) return key.readOnly ? 'Every bucket and queue, and the mail, read-only' : 'Every bucket and queue, and the mail';
+  if (!storage && !functions) return key.readOnly ? 'Every bucket, queue and topic, and the mail, read-only' : 'Every bucket, queue and topic, and the mail';
   const reach = [storage && (key.readOnly ? `${storage}, read-only` : storage), functions].filter(Boolean).join('; ');
   return reach.charAt(0).toUpperCase() + reach.slice(1);
 }

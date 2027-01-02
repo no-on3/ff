@@ -64,6 +64,26 @@ fn create_for_queues_alone_sends_their_names_held_to_sqss_rule_before_any_call()
 }
 
 #[test]
+fn create_for_topics_sends_their_names_held_to_snss_rule_before_any_call() {
+    let mut topics = key(KEY_ID, json!(null), false);
+    topics["queues"] = json!(["mail"]);
+    topics["topics"] = json!(["orders"]);
+    let api = Server::start(vec![Reply::json(201, made(topics))]);
+    let dir = with_key(&api.url);
+
+    ff(&dir)
+        .args(["keys", "create", "--topic", "my orders"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("can't be a topic's name"));
+    ff(&dir).args(["keys", "create", "--queue", "mail", "--topic", "orders"]).assert().success().stdout(
+        predicate::str::starts_with(format!("{KEY_ID} made, reaching the queue mail and the topic orders: its secret")),
+    );
+    assert_eq!(api.requests().len(), 1);
+    assert_eq!(body(&api), json!({ "queues": ["mail"], "topics": ["orders"], "readOnly": false }));
+}
+
+#[test]
 fn create_names_the_key_and_its_functions_at_a_level_invoke_when_none_is_said() {
     let mut writer = key(KEY_ID, json!(["photos"]), false);
     writer["name"] = json!("ci-deploy");
@@ -116,7 +136,7 @@ fn create_refuses_what_the_api_would_before_any_call() {
         &["--function", "*", "--function", "orders"],
         "--function '*' names all the account's functions: it goes alone",
     );
-    refused(&["--function", "orders", "--read-only"], "--read-only is for a key's buckets and queues");
+    refused(&["--function", "orders", "--read-only"], "--read-only is for a key's buckets, queues and topics");
     refused(&["--function-access", "write"], "--function <NAME>");
     refused(&["--function", "orders", "--function-access", "admin"], "invalid value 'admin'");
     assert!(api.requests().is_empty());
@@ -138,11 +158,11 @@ fn list_shows_each_keys_name_and_what_it_reaches_never_a_secret() {
     let shown = ff(&dir).args(["keys", "list"]).output().unwrap();
     assert_eq!(
         String::from_utf8_lossy(&shown.stdout),
-        "ID                    NAME           BUCKETS  QUEUES  ACCESS      FUNCTIONS     LAST USED (UTC)  CREATED (UTC)\n\
-         AKFF7Q2MLKX4RTZB3W5N  -              all      all     read-write  -             never            2026-10-23 06:36:00\n\
-         AKFFBBBBBBBBBBBBBBBB  -              photos   -       read-only   -             never            2026-10-23 06:36:00\n\
-         AKFFCCCCCCCCCCCCCCCC  orders-worker  -        orders  read-write  -             never            2026-10-23 06:36:00\n\
-         AKFFDDDDDDDDDDDDDDDD  -              -        -       -           all (invoke)  never            2026-10-23 06:36:00\n"
+        "ID                    NAME           BUCKETS  QUEUES  TOPICS  ACCESS      FUNCTIONS     LAST USED (UTC)  CREATED (UTC)\n\
+         AKFF7Q2MLKX4RTZB3W5N  -              all      all     all     read-write  -             never            2026-10-23 06:36:00\n\
+         AKFFBBBBBBBBBBBBBBBB  -              photos   -       -       read-only   -             never            2026-10-23 06:36:00\n\
+         AKFFCCCCCCCCCCCCCCCC  orders-worker  -        orders  -       read-write  -             never            2026-10-23 06:36:00\n\
+         AKFFDDDDDDDDDDDDDDDD  -              -        -       -       -           all (invoke)  never            2026-10-23 06:36:00\n"
     );
     // The name it had first, for the scripts written then.
     ff(&dir)

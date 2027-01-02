@@ -1,7 +1,7 @@
 //! `ff keys list|create|revoke`, and `ff buckets keys`, another name for it: the account's access
 //! keys, as an IAM user's, which AWS's SDKs and CLI sign their requests with at FF's endpoints. A
-//! key names what it reaches: naming nothing, every bucket and queue of the account and its mail;
-//! naming buckets, queues or functions, those alone, its functions at one level. Its secret is shown
+//! key names what it reaches: naming nothing, every bucket, queue and topic of the account and its
+//! mail; naming buckets, queues, topics or functions, those alone, its functions at one level. Its secret is shown
 //! once, when it is made, as the variables AWS's tools read; a key stays as it was made: another
 //! reach is another key.
 
@@ -19,7 +19,7 @@ use crate::table::{table, time};
 const ALL_FUNCTIONS: &str = "*";
 
 /// An access key, as `GET /storage-keys` lists it: never its secret. Naming nothing, it reaches all the account's
-/// buckets and queues, and no function; naming buckets, queues or functions, those alone.
+/// buckets, queues and topics, and no function; naming some of any, those alone.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageKey {
@@ -30,6 +30,8 @@ pub struct StorageKey {
     pub buckets: Option<Vec<String>>,
     #[serde(default)]
     pub queues: Option<Vec<String>>,
+    #[serde(default)]
+    pub topics: Option<Vec<String>>,
     pub read_only: bool,
     /// The functions it names, or `*` for all; none for none.
     #[serde(default)]
@@ -42,14 +44,14 @@ pub struct StorageKey {
 }
 
 impl StorageKey {
-    /// Whether it names nothing, and so reaches every bucket and queue of the account.
+    /// Whether it names nothing, and so reaches every bucket, queue and topic of the account.
     fn names_nothing(&self) -> bool {
-        self.buckets.is_none() && self.queues.is_none() && self.functions.is_none()
+        self.buckets.is_none() && self.queues.is_none() && self.topics.is_none() && self.functions.is_none()
     }
 
-    /// Whether it reaches buckets or queues: all of them, or those it names.
+    /// Whether it reaches buckets, queues or topics: all of them, or those it names.
     fn reaches_storage(&self) -> bool {
-        self.names_nothing() || self.buckets.is_some() || self.queues.is_some()
+        self.names_nothing() || self.buckets.is_some() || self.queues.is_some() || self.topics.is_some()
     }
 
     /// Its name, when it has one of its own: a key named by its ID, or listed by an API from before names, has none.
@@ -129,7 +131,7 @@ pub fn is_key_name(name: &str) -> bool {
         && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"+=,.@_-".contains(&byte))
 }
 
-/// The buckets or the queues a key reaches, for a column: all, those it names, or none when it names others alone.
+/// The buckets, the queues or the topics a key reaches, for a column: all, those it names, or none when it names others alone.
 fn column(names: Option<&Vec<String>>, key: &StorageKey) -> String {
     match names {
         Some(names) => names.join(","),
@@ -149,20 +151,34 @@ fn functions_column(key: &StorageKey) -> String {
     }
 }
 
+/// A topic's name, as SNS has it.
+fn is_topic_name(name: &str) -> bool {
+    (1..=256).contains(&name.len()) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+}
+
+/// Things in a row, as a sentence lists them: "a", "a and b", "a, b and c".
+fn listed_in_words(things: &[String]) -> String {
+    match things {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
 /// What a key reaches, in words.
 pub fn reaches(key: &StorageKey) -> String {
     let named = |kind: &str, names: &[String]| {
         format!("the {kind}{} {}", if names.len() == 1 { "" } else { "s" }, names.join(", "))
     };
     if key.names_nothing() {
-        let reach = "every bucket and queue of the account";
+        let reach = "every bucket, queue and topic of the account";
         return if key.read_only { format!("{reach}, read-only") } else { reach.to_owned() };
     }
-    let storage: Vec<String> = [("bucket", &key.buckets), ("queue", &key.queues)]
+    let storage: Vec<String> = [("bucket", &key.buckets), ("queue", &key.queues), ("topic", &key.topics)]
         .into_iter()
         .filter_map(|(kind, names)| names.as_ref().map(|names| named(kind, names)))
         .collect();
-    let mut reach = storage.join(" and ");
+    let mut reach = listed_in_words(&storage);
     if key.read_only && !storage.is_empty() {
         reach.push_str(", read-only");
     }
@@ -202,6 +218,7 @@ fn list(context: &Context) -> Result<(), Error> {
                     key.own_name().unwrap_or("-").to_owned(),
                     column(key.buckets.as_ref(), key),
                     column(key.queues.as_ref(), key),
+                    column(key.topics.as_ref(), key),
                     match (key.reaches_storage(), key.read_only) {
                         (false, _) => "-",
                         (true, true) => "read-only",
@@ -214,7 +231,10 @@ fn list(context: &Context) -> Result<(), Error> {
                 ]
             })
             .collect();
-        table(&["ID", "NAME", "BUCKETS", "QUEUES", "ACCESS", "FUNCTIONS", "LAST USED (UTC)", "CREATED (UTC)"], &rows)
+        table(
+            &["ID", "NAME", "BUCKETS", "QUEUES", "TOPICS", "ACCESS", "FUNCTIONS", "LAST USED (UTC)", "CREATED (UTC)"],
+            &rows,
+        )
     })
 }
 
@@ -231,6 +251,11 @@ fn request(args: &NewKeyArgs) -> Result<Value, Error> {
     for queue in &args.queues {
         super::queues::checked_name(queue)?;
     }
+    if let Some(topic) = args.topics.iter().find(|name| !is_topic_name(name)) {
+        return Err(Error::usage(format!(
+            "\"{topic}\" can't be a topic's name: 1 to 256 letters, digits, hyphens or underscores"
+        )));
+    }
     if let Some(function) = args.functions.iter().find(|name| *name != ALL_FUNCTIONS && !is_function_name(name)) {
         return Err(Error::usage(format!(
             "\"{function}\" can't be a function's name: 1 to 64 letters, digits, hyphens or underscores, or '*' for all the account's"
@@ -239,10 +264,10 @@ fn request(args: &NewKeyArgs) -> Result<Value, Error> {
     if args.functions.len() > 1 && args.functions.iter().any(|name| name == ALL_FUNCTIONS) {
         return Err(Error::usage("--function '*' names all the account's functions: it goes alone"));
     }
-    let names_storage = !args.buckets.is_empty() || !args.queues.is_empty();
+    let names_storage = !args.buckets.is_empty() || !args.queues.is_empty() || !args.topics.is_empty();
     if args.read_only && !args.functions.is_empty() && !names_storage {
         return Err(Error::usage(
-            "--read-only is for a key's buckets and queues, and one that names functions alone reaches none: \
+            "--read-only is for a key's buckets, queues and topics, and one that names functions alone reaches none: \
              --function-access says what it does with its functions",
         ));
     }
@@ -255,6 +280,9 @@ fn request(args: &NewKeyArgs) -> Result<Value, Error> {
     }
     if !args.queues.is_empty() {
         body["queues"] = json!(args.queues);
+    }
+    if !args.topics.is_empty() {
+        body["topics"] = json!(args.topics);
     }
     if !args.functions.is_empty() {
         body["functions"] = json!(args.functions);
@@ -322,6 +350,7 @@ mod tests {
             name: None,
             buckets: names(buckets),
             queues: names(queues),
+            topics: None,
             read_only,
             functions: None,
             function_access: None,
@@ -331,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_reaches_every_bucket_and_queue_or_those_it_names_alone() {
+    fn a_key_reaches_every_bucket_queue_and_topic_or_those_it_names_alone() {
         let all = key(None, None, false);
         let photos = key(Some(&["photos"]), None, true);
         let orders = key(None, Some(&["orders", "orders-dlq"]), false);
@@ -339,7 +368,7 @@ mod tests {
         assert_eq!(
             [reaches(&all), reaches(&photos), reaches(&orders), reaches(&both)],
             [
-                "every bucket and queue of the account",
+                "every bucket, queue and topic of the account",
                 "the bucket photos, read-only",
                 "the queues orders, orders-dlq",
                 "the bucket photos and the queue orders"
@@ -372,7 +401,15 @@ mod tests {
         );
         // An API before queues says nothing of them: such a key reaches what its buckets say.
         let older: StorageKey = serde_json::from_value(json!({ "id": "AKFF7Q2MLKX4RTZB3W5N", "buckets": null, "readOnly": false, "createdAt": "x", "lastUsedAt": null })).unwrap();
-        assert_eq!(reaches(&older), "every bucket and queue of the account");
+        assert_eq!(reaches(&older), "every bucket, queue and topic of the account");
+        // Topics beside the others, and alone.
+        let news = |of: StorageKey| StorageKey { topics: Some(vec!["news".into()]), ..of };
+        assert_eq!(
+            [reaches(&news(key(None, None, true))), reaches(&news(both))],
+            ["the topic news, read-only", "the bucket photos, the queue orders and the topic news"]
+        );
+        assert!(news(key(None, None, false)).reaches_storage());
+        assert!(is_topic_name("news_2027-a") && !is_topic_name("my news") && !is_topic_name(&"a".repeat(257)));
     }
 
     #[test]

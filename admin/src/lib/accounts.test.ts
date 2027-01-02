@@ -87,7 +87,7 @@ describe("an account's databases, buckets and queues, to read", () => {
   });
 
   it('says what each access key reaches, as the console does: everything and the mail when it names nothing, else those it names, functions at their level', () => {
-    const none = { buckets: null, queues: null, readOnly: false, functions: null, functionAccess: null };
+    const none = { buckets: null, queues: null, topics: null, readOnly: false, functions: null, functionAccess: null };
     expect([
       keyReach(none),
       keyReach({ ...none, readOnly: true }),
@@ -95,8 +95,8 @@ describe("an account's databases, buckets and queues, to read", () => {
       keyReach({ ...none, functions: ['*'], functionAccess: 'invoke', readOnly: true }),
       keyReach({ ...none, queues: ['orders'], functions: ['orders', 'thumbnails'], functionAccess: 'write' }),
     ]).toEqual([
-      'Every bucket and queue, and the mail',
-      'Every bucket and queue, and the mail, read-only',
+      'Every bucket, queue and topic, and the mail',
+      'Every bucket, queue and topic, and the mail, read-only',
       'Buckets photos; queues orders, invoices, read-only',
       'Every function, to invoke',
       'Queues orders; functions orders, thumbnails, to write',

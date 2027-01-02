@@ -24,6 +24,7 @@ describe('an access key', () => {
     name: 'AKFF7Q2MLKX4RTZB3W5N',
     buckets: ['photos'],
     queues: null,
+    topics: null,
     readOnly: true,
     functions: null,
     functionAccess: null,
@@ -37,21 +38,23 @@ describe('an access key', () => {
     snsEndpoint: 'https://sns.ffunc.cloud',
     region: 'tn-tunis-1',
   };
-  const none = { buckets: null, queues: null, readOnly: false, functions: null, functionAccess: null };
+  const none = { buckets: null, queues: null, topics: null, readOnly: false, functions: null, functionAccess: null };
 
-  it('says what it reaches: every bucket and queue and the mail when it names nothing, else those it names, and its functions at their level', () => {
+  it('says what it reaches: every bucket, queue and topic and the mail when it names nothing, else those it names, and its functions at their level', () => {
     expect([
       keyReach(key),
       keyReach(none),
       keyReach({ ...none, queues: ['orders'] }),
       keyReach({ ...none, buckets: ['photos'], queues: ['orders', 'invoices'], readOnly: true }),
+      keyReach({ ...none, queues: ['mail'], topics: ['orders'] }),
       keyReach({ ...none, functions: ['*'], functionAccess: 'invoke', readOnly: true }),
       keyReach({ ...none, buckets: ['photos'], functions: ['orders', 'thumbnails'], functionAccess: 'write' }),
     ]).toEqual([
       'Buckets photos, read-only',
-      'Every bucket and queue, and the mail',
+      'Every bucket, queue and topic, and the mail',
       'Queues orders',
       'Buckets photos; queues orders, invoices, read-only',
+      'Queues mail; topics orders',
       'Every function, to invoke',
       'Buckets photos; functions orders, thumbnails, to write',
     ]);
@@ -87,9 +90,10 @@ describe('an access key', () => {
   });
 
   it('is tried with a command for what it reaches, none for a key to functions alone', () => {
-    expect([tryCommand(key), tryCommand({ ...none, queues: ['orders'] }), tryCommand(none, 'exports'), tryCommand(none), tryCommand({ ...none, functions: ['*'] })]).toEqual([
+    expect([tryCommand(key), tryCommand({ ...none, queues: ['orders'] }), tryCommand({ ...none, topics: ['orders'] }), tryCommand(none, 'exports'), tryCommand(none), tryCommand({ ...none, functions: ['*'] })]).toEqual([
       'aws s3 ls s3://photos',
       'aws sqs list-queues',
+      'aws sns list-topics',
       'aws s3 ls s3://exports',
       'aws s3 ls s3://<bucket>',
       null,
@@ -103,20 +107,21 @@ describe('an access key', () => {
 });
 
 describe('a new key, as the form makes it', () => {
-  it('reaches every bucket and queue and the mail by default, sending nothing it would name', () => {
-    expect([draftReach(NEW_KEY), draftProblem(NEW_KEY)]).toEqual(['Every bucket and queue, and the mail', null]);
+  it('reaches every bucket, queue and topic and the mail by default, sending nothing it would name', () => {
+    expect([draftReach(NEW_KEY), draftProblem(NEW_KEY)]).toEqual(['Every bucket, queue and topic, and the mail', null]);
     expect(requestOf(NEW_KEY)).toEqual({ readOnly: false });
   });
 
-  it('names its buckets and queues when some are picked, and needs one', () => {
+  it('names its buckets, queues and topics when some are picked, and needs one', () => {
     const some = { ...NEW_KEY, storage: 'some' as const, readOnly: true };
-    expect(draftProblem(some)).toBe('Pick a bucket or a queue, or choose another reach');
-    const picked = { ...some, name: 'uploads', buckets: ['photos'], queues: ['orders'] };
-    expect([draftReach(picked), draftProblem(picked)]).toEqual(['Buckets photos; queues orders, read-only', null]);
-    expect(requestOf(picked)).toEqual({ name: 'uploads', buckets: ['photos'], queues: ['orders'], readOnly: true });
+    expect(draftProblem(some)).toBe('Pick a bucket, a queue or a topic, or choose another reach');
+    const picked = { ...some, name: 'uploads', buckets: ['photos'], queues: ['orders'], topics: ['news'] };
+    expect([draftReach(picked), draftProblem(picked)]).toEqual(['Buckets photos; queues orders; topics news, read-only', null]);
+    expect(requestOf(picked)).toEqual({ name: 'uploads', buckets: ['photos'], queues: ['orders'], topics: ['news'], readOnly: true });
+    expect(draftProblem({ ...some, topics: ['news'] })).toBeNull();
   });
 
-  it('offers all the buckets and queues with no function, none with some: naming functions, a key names its buckets and queues too', () => {
+  it('offers all the buckets, queues and topics with no function, none with some: naming functions, a key names those too', () => {
     expect([storageChoices(NEW_KEY), storageChoices({ functions: 'all' })]).toEqual([
       ['all', 'some'],
       ['none', 'some'],

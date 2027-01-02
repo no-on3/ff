@@ -20,8 +20,8 @@ const ACCOUNT_KEYS = { functionId: IsNull(), expiresAt: IsNull(), revokedAt: IsN
 
 /**
  * The account's own access keys to its buckets (ADR 0009), queues (ADR 0010),
- * mail (ADR 0012) and functions (ADR 0014): an ID like AWS's, a name, and a
- * secret shown once, which FF keeps sealed since the front doors need it to
+ * topics (ADR 0021), mail (ADR 0012) and functions (ADR 0014): an ID like
+ * AWS's, a name, and a secret shown once, which FF keeps sealed since the front doors need it to
  * check signatures. As many as the plan's accessKeys, counted under a lock on
  * the account, each name once among them. A key stays as it was made: another
  * reach is another key. A revoked key keeps its row, so that its ID is never
@@ -71,14 +71,15 @@ export class StorageKeysService {
           secret: this.directory.sealSecret(id, secretAccessKey),
           buckets: dto.buckets ?? null,
           queues: dto.queues ?? null,
+          topics: dto.topics ?? null,
           functions: dto.functions ?? null,
           functionAccess: dto.functionAccess ?? null,
           readOnly: dto.readOnly ?? false,
         }),
       );
     });
-    const { buckets, queues, functions, functionAccess, readOnly } = row;
-    await this.audit.record({ accountId, action: 'storage_key.create', resource: `storage_key:${id}`, details: { name, buckets, queues, functions, functionAccess, readOnly } });
+    const { buckets, queues, topics, functions, functionAccess, readOnly } = row;
+    await this.audit.record({ accountId, action: 'storage_key.create', resource: `storage_key:${id}`, details: { name, buckets, queues, topics, functions, functionAccess, readOnly } });
     const { region, s3Endpoint, sqsEndpoint, sesEndpoint, lambdaEndpoint, snsEndpoint } = this.aws;
     return { ...this.view(row), secretAccessKey, endpoint: s3Endpoint, sqsEndpoint, sesEndpoint, lambdaEndpoint, snsEndpoint, region };
   }
@@ -96,7 +97,7 @@ export class StorageKeysService {
     const id = newAccessKeyId();
     const secretAccessKey = newSecretAccessKey();
     const expiresAt = new Date(now.getTime() + DEPLOY_KEY_MS);
-    await this.keys.insert({ id, accountId, secret: this.directory.sealSecret(id, secretAccessKey), buckets: [bucket], queues: null, readOnly: false, expiresAt });
+    await this.keys.insert({ id, accountId, secret: this.directory.sealSecret(id, secretAccessKey), buckets: [bucket], queues: null, topics: null, readOnly: false, expiresAt });
     await this.audit.record({ accountId, action: 'bucket.deploy_key', resource: `bucket:${bucket}`, details: { accessKeyId: id, expiresAt: expiresAt.toISOString() } });
     return { bucket, accessKeyId: id, secretAccessKey, expiresAt, endpoint: this.aws.s3Endpoint, region: this.aws.region };
   }
@@ -115,7 +116,7 @@ export class StorageKeysService {
   }
 
   private view(row: StorageKey): StorageKeyView {
-    const { id, buckets, queues, readOnly, functions, functionAccess, createdAt, lastUsedAt } = row;
-    return { id, name: row.name ?? id, buckets, queues, readOnly, functions, functionAccess, createdAt, lastUsedAt };
+    const { id, buckets, queues, topics, readOnly, functions, functionAccess, createdAt, lastUsedAt } = row;
+    return { id, name: row.name ?? id, buckets, queues, topics, readOnly, functions, functionAccess, createdAt, lastUsedAt };
   }
 }

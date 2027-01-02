@@ -235,6 +235,7 @@ mod tests {
             name: None,
             buckets: buckets.map(|names| names.iter().map(|name| name.to_string()).collect()),
             queues: None,
+            topics: None,
             read_only: false,
             functions: None,
             function_access: None,
@@ -297,7 +298,7 @@ mod tests {
         assert!(message("bucket www", "custom-domain").starts_with("shop.tn points at its site on FF"));
         assert_eq!(
             message("storage key AKFF0001", "storage-key"),
-            "reaches every bucket and queue of the account, used last at 2026-10-30 18:04:11 UTC: on AWS, an IAM \
+            "reaches every bucket, queue and topic of the account, used last at 2026-10-30 18:04:11 UTC: on AWS, an IAM \
              user's or role's keys, with AWS's endpoints, for what uses it"
         );
         assert_eq!(
