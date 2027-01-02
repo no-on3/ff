@@ -90,18 +90,27 @@ pub struct SqsError {
     pub status: u16,
     pub kind: &'static str,
     pub message: String,
-    query_code: &'static str,
     sender: bool,
 }
 
 impl SqsError {
     fn new(status: u16, kind: &'static str, message: impl Into<String>) -> Self {
-        SqsError { status, kind, message: message.into(), query_code: kind, sender: true }
+        SqsError { status, kind, message: message.into(), sender: true }
     }
 
-    /// The query protocol's code, when it isn't the type's.
-    fn coded(self, query_code: &'static str) -> Self {
-        SqsError { query_code, ..self }
+    /// The error's name in SQS's older protocol, where it isn't the type's: boto3 and the AWS CLI know it by it still.
+    fn query_code(&self) -> String {
+        match self.kind {
+            "QueueDoesNotExist" => "AWS.SimpleQueueService.NonExistentQueue".into(),
+            "BatchEntryIdsNotDistinct"
+            | "BatchRequestTooLong"
+            | "EmptyBatchRequest"
+            | "InvalidBatchEntryId"
+            | "MessageNotInflight"
+            | "TooManyEntriesInBatchRequest"
+            | "UnsupportedOperation" => format!("AWS.SimpleQueueService.{}", self.kind),
+            kind => kind.into(),
+        }
     }
 
     /// The answer SQS sends.
@@ -112,7 +121,7 @@ impl SqsError {
             status: self.status,
             headers: vec![
                 ("content-type".into(), CONTENT_TYPE.into()),
-                ("x-amzn-query-error".into(), format!("{};{fault}", self.query_code)),
+                ("x-amzn-query-error".into(), format!("{};{fault}", self.query_code())),
             ],
             body: document.to_string().into_bytes(),
         }
@@ -129,11 +138,10 @@ fn missing_parameter(name: &str) -> SqsError {
 
 fn queue_does_not_exist() -> SqsError {
     SqsError::new(400, "QueueDoesNotExist", "The specified queue does not exist.")
-        .coded("AWS.SimpleQueueService.NonExistentQueue")
 }
 
 fn unsupported(message: impl Into<String>) -> SqsError {
-    SqsError::new(400, "UnsupportedOperation", message).coded("AWS.SimpleQueueService.UnsupportedOperation")
+    SqsError::new(400, "UnsupportedOperation", message)
 }
 
 fn invalid_contents(message: impl Into<String>) -> SqsError {
@@ -1368,8 +1376,7 @@ impl Queues {
                 message.visible_at = now + timeout * 1000;
                 Ok(())
             }
-            None => Err(SqsError::new(400, "MessageNotInflight", "The message referred to is not in flight.")
-                .coded("AWS.SimpleQueueService.MessageNotInflight")),
+            None => Err(SqsError::new(400, "MessageNotInflight", "The message referred to is not in flight.")),
         }
     }
 }

@@ -1976,7 +1976,7 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 7, "every case of the table");
+        assert_eq!(checked, 11, "every case of the table");
         let other_key = "A request signed with AKFFZZZZZZZZZZZZZZZZ, not the local key AKFFLOCALKEY0000TEST: .ff/local/credentials holds it";
         assert_eq!(door.said(), [other_key], "the other key said here alone");
         assert_eq!(door.stand.starts.load(Ordering::SeqCst), 0, "SQS starts no function");

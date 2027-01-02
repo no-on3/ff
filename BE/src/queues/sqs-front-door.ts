@@ -15,7 +15,7 @@ import { namesOf } from '../storage/key-reach';
 import { KeyUses } from '../storage/key-uses.service';
 import { activeAccount, keyActor, signedKey } from '../storage/signed-key';
 import { StorageDirectory } from '../storage/storage-directory.service';
-import { SqsError, accessDenied, internalError, invalidParameter, requestThrottled } from './sqs-error';
+import { SqsError, accessDenied, internalError, invalidParameter, requestThrottled, unsupportedOperation } from './sqs-error';
 import { Caller, SENDING_OPERATIONS, SqsOperations } from './sqs-operations';
 import { SQS } from './sqs-signature';
 
@@ -87,7 +87,7 @@ export class SqsFrontDoor extends AwsFrontDoor {
     const target = single(request.headers['x-amz-target']) ?? '';
     const contentType = single(request.headers['content-type']) ?? '';
     if (request.method !== 'POST' || !target.startsWith(TARGET_PREFIX) || !contentType.startsWith(CONTENT_TYPE)) {
-      throw new SqsError(400, 'UnsupportedOperation', "FF's SQS endpoint speaks SQS's JSON protocol: POST / with X-Amz-Target AmazonSQS.<operation>, as AWS's SDKs and CLI send it.", 'AWS.SimpleQueueService.UnsupportedOperation');
+      throw unsupportedOperation("FF's SQS endpoint speaks SQS's JSON protocol: POST / with X-Amz-Target AmazonSQS.<operation>, as AWS's SDKs and CLI send it.");
     }
     const body = await readBody(request, MAX_BODY_BYTES, BODY_REFUSALS);
     const key = await signedKey(this.directory, request, body, SQS);

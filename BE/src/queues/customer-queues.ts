@@ -72,7 +72,7 @@ export class CustomerQueues {
       if (existing) {
         const different = differentSetting(existing, settings);
         if (different) {
-          throw new SqsError(400, 'QueueNameExists', `A queue already exists with the same name and a different value for attribute ${different}`, 'QueueAlreadyExists');
+          throw new SqsError(400, 'QueueNameExists', `A queue already exists with the same name and a different value for attribute ${different}`);
         }
         return { queue: existing, created: false };
       }

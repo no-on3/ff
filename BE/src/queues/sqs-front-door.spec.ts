@@ -3,7 +3,7 @@
  * sqs-examples.json's `frontDoor`, which its tests read too; what only FF has, its keys past their end, its accounts,
  * its plan's rate and its credit, the endpoint functions reach in the cluster, stays here.
  */
-import { GetQueueUrlCommand, ReceiveMessageCommand, SQSClient, SQSServiceException, SendMessageCommand } from '@aws-sdk/client-sqs';
+import { GetQueueUrlCommand, ReceiveMessageCommand, SQSClient, SQSServiceException, SendMessageBatchCommand, SendMessageCommand } from '@aws-sdk/client-sqs';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ThrottlerStorage } from '@nestjs/throttler';
@@ -61,7 +61,7 @@ interface Wire {
 const table = JSON.parse(readFileSync(join(__dirname, 'sqs-examples.json'), 'utf8')) as { frontDoor: Record<string, Wire[]> };
 
 /** The SDK's command for each operation the table's signed requests call. */
-const COMMANDS = { GetQueueUrl: GetQueueUrlCommand, SendMessage: SendMessageCommand, ReceiveMessage: ReceiveMessageCommand };
+const COMMANDS = { GetQueueUrl: GetQueueUrlCommand, SendMessage: SendMessageCommand, SendMessageBatch: SendMessageBatchCommand, ReceiveMessage: ReceiveMessageCommand };
 
 describe("queues' SQS endpoint, as AWS's SDK calls it", () => {
   let frontDoor: SqsFrontDoor;
@@ -186,7 +186,7 @@ describe("queues' SQS endpoint, as AWS's SDK calls it", () => {
         continue;
       }
       const Command = COMMANDS[example.operation as keyof typeof COMMANDS] as unknown as new (input: object) => GetQueueUrlCommand;
-      const { name, code, status, message } = await failure(client(example.key ? KEYS[example.key] : KEY).send(new Command(example.input ?? {})));
+      const { name, code, status, message } = await failure(client(example.key ? KEYS[example.key] : KEY).send(new Command(JSON.parse(JSON.stringify(example.input ?? {}).replaceAll('{queueUrl}', URL_)) as object)));
       const refused = example.refused!;
       expect([example.title, { name, code, status, message }]).toEqual([
         example.title,
@@ -241,6 +241,10 @@ describe("queues' SQS endpoint, as AWS's SDK calls it", () => {
     expect((await failure(client().send(new GetQueueUrlCommand({ QueueName: 'gone' })))).requestId).toMatch(/^[0-9a-f-]{36}$/);
     accounts.set(OTHERS.accountId, { ...accounts.get(KEY.accountId), id: OTHERS.accountId } as AccountRow);
     expect((await failure(client(OTHERS).send(new SendMessageCommand({ QueueUrl: URL_, MessageBody: 'not theirs' })))).name).toBe('QueueDoesNotExist');
+  });
+
+  it("names a batch's refusals by the names SQS's older protocol has for them, as boto3 knows them", async () => {
+    await answersAsTheTableSays('batches');
   });
 
   it("refuses every key of an account that isn't active, or whose queues FF turned off, saying why", async () => {

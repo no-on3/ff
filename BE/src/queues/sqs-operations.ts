@@ -577,7 +577,7 @@ export class SqsOperations {
     if (input.VisibilityTimeout === undefined) throw missingParameter('VisibilityTimeout');
     const timeout = integer(input, 'VisibilityTimeout', 0, 43_200, 0);
     if (!(await this.queues.changeVisibility(queue, receipt, timeout, new Date()))) {
-      throw new SqsError(400, 'MessageNotInflight', 'The message referred to is not in flight.', 'AWS.SimpleQueueService.MessageNotInflight');
+      throw new SqsError(400, 'MessageNotInflight', 'The message referred to is not in flight.');
     }
   }
 

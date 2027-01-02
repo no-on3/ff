@@ -171,7 +171,7 @@ describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)
     expect(await status(service.create(user, { name: 'bad' }))).toEqual([400, 'InvalidParameterValue: Value for parameter RedrivePolicy is invalid.']);
     operations.run.mockRejectedValueOnce(accessDenied('no'));
     expect(await status(service.create(user, { name: 'denied' }))).toEqual([403, 'no']);
-    operations.run.mockRejectedValueOnce(new SqsError(400, 'QueueNameExists', 'A queue already exists', 'QueueAlreadyExists'));
+    operations.run.mockRejectedValueOnce(new SqsError(400, 'QueueNameExists', 'A queue already exists'));
     await expect(service.create(user, { name: 'raced' })).rejects.toBeInstanceOf(ConflictException);
     operations.run.mockRejectedValueOnce(internalError());
     await expect(service.create(user, { name: 'broken' })).rejects.toBeInstanceOf(SqsError);
