@@ -2416,8 +2416,61 @@ check "a new key's answer names the SNS endpoint, where the AWS CLI lists the ac
 check "  ... refused with another secret, and an operation FF doesn't offer by its name, in SNS's words" \
   "refused SignatureDoesNotMatch refused InvalidAction FF's topics don't offer SetSMSAttributes: FF sends no text messages." \
   "$(AWS_SECRET=not-the-secret outcome aws_sns list-topics) $(outcome aws_sns set-sms-attributes --attributes DefaultSMSType=Promotional) $(grep -o "FF's topics.*" "$work/aws.err")"
+# The same key at the SQS endpoint, where a topic's messages are received.
+topic_sqs() { AWS_ACCESS_KEY_ID="$(jq -r .id <<<"$topic_key")" AWS_SECRET_ACCESS_KEY="$(jq -r .secretAccessKey <<<"$topic_key")" AWS_DEFAULT_REGION=tn-tunis-1 \
+  AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_ENDPOINT_URL_SQS="http://localhost:$sqs_port" "${aws_cli[@]}" sqs "$@"; }
+topic_arn="$(aws_sns create-topic --name e2e-news --attributes DisplayName=News --tags Key=team,Value=shop --query TopicArn --output text)"
+check "the CLI makes a topic, which has SNS's own policy, and is the same one when it is made again" \
+  "arn:aws:sns:tn-tunis-1:$tenant:e2e-news News __default_statement_ID arn:aws:sns:tn-tunis-1:$tenant:e2e-news" \
+  "$topic_arn $(aws_sns get-topic-attributes --topic-arn "$topic_arn" --output json | jq -r '.Attributes | "\(.DisplayName) \(.Policy | fromjson | .Statement[0].Sid)"') $(aws_sns create-topic --name e2e-news --query TopicArn --output text)"
+declare -A news_url=() news_subscription=()
+for reader in mail stock; do
+  news_url[$reader]="$(topic_sqs create-queue --queue-name "e2e-news-$reader" --query QueueUrl --output text)"
+  news_subscription[$reader]="$(aws_sns subscribe --topic-arn "$topic_arn" --protocol sqs --notification-endpoint "arn:aws:sqs:tn-tunis-1:$tenant:e2e-news-$reader" --query SubscriptionArn --output text)"
+done
+# news_of <reader> <jq program>: the message that reader's queue has, taken from it, as the program says it.
+news_of() {
+  topic_sqs receive-message --queue-url "${news_url[$1]}" --wait-time-seconds 2 --message-attribute-names All --attribute-names All --output json >"$work/news.json"
+  topic_sqs delete-message --queue-url "${news_url[$1]}" --receipt-handle "$(jq -r '.Messages[0].ReceiptHandle' "$work/news.json")"
+  jq -r ".Messages[0] | $2" "$work/news.json"
 }
-section_def topics section_topics keys budget=10
+news_id="$(aws_sns publish --topic-arn "$topic_arn" --subject 'A subject' --message 'Bonjour é' --message-attributes '{"city": {"DataType": "String", "StringValue": "Béja"}}' --query MessageId --output text)"
+as_json='.Body | fromjson | "\(.Type) \(.MessageId) \(.TopicArn) \(.Subject) \(.Message) \(.MessageAttributes.city.Value)"'
+check "a message published is in both queues subscribed, in SNS's JSON" \
+  "Notification $news_id $topic_arn A subject Bonjour é Béja|Notification $news_id $topic_arn A subject Bonjour é Béja" \
+  "$(news_of mail "$as_json")|$(news_of stock "$as_json")"
+aws_sns set-subscription-attributes --subscription-arn "${news_subscription[stock]}" --attribute-name RawMessageDelivery --attribute-value true
+aws_sns publish --topic-arn "$topic_arn" --message again --message-group-id customer-42 --message-attributes '{"city": {"DataType": "String", "StringValue": "Béja"}}' >/dev/null
+check "  ... and, to the one made raw, as it was published, its attribute and its group the message's own, its sender the topic" "again again Béja customer-42 $topic_arn" \
+  "$(news_of mail '.Body | fromjson | .Message') $(news_of stock '"\(.Body) \(.MessageAttributes.city.StringValue) \(.Attributes.MessageGroupId) \(.Attributes.SenderId)"')"
+topic_sqs delete-queue --queue-url "${news_url[mail]}"
+aws_sns publish --topic-arn "$topic_arn" --message third >/dev/null
+check "a queue deleted fails alone: the other has the message, and the topic its two subscriptions" "third 2" \
+  "$(news_of stock .Body) $(http GET /topics/e2e-news | jq .subscriptions.confirmed)"
+check "FF's API publishes to the same topic, and unsubscribes" "201 by the API 204 1 1" \
+  "$(http POST /topics/e2e-news/publish '{"message": "by the API"}' >/dev/null; status) $(news_of stock .Body) \
+$(http DELETE "/subscriptions/${news_subscription[mail]##*:}" >/dev/null; status) $(http GET /topics/e2e-news | jq -r '"\(.subscriptions.confirmed) \(.subscriptions.deleted)"')"
+# AWS's SDK for JavaScript v3, pinned to the version the topics were measured with, fetched once into hack/.cache; boto3
+# from the buckets' clients.
+as_other POST /topics '{"name": "e2e-news"}' >/dev/null
+other_topic="arn:aws:sns:tn-tunis-1:$other:e2e-news"
+sns_clients="$FF_REPO_ROOT/hack/.cache/sns-clients"
+if [ ! -d "$sns_clients/node_modules/@aws-sdk/client-sns" ]; then
+  npm install --prefix "$sns_clients" --no-audit --no-fund --silent @aws-sdk/client-sns@3.1156.0 @aws-sdk/client-sqs@3.1156.0 >/dev/null
+fi
+sns_env=(ENDPOINT="http://localhost:$sns_port" SQS_ENDPOINT="http://localhost:$sqs_port" ACCOUNT="$tenant" KEY="$(jq -r .id <<<"$topic_key")" SECRET="$(jq -r .secretAccessKey <<<"$topic_key")")
+env "${sns_env[@]}" MODULES="$sns_clients/node_modules" OTHER_TOPIC="$other_topic" node "$FF_REPO_ROOT/hack/lib/sns-clients/sdk.mjs" >"$work/sns-sdk.jsonl" 2>"$work/sns-sdk.log" || true
+client_checks "$work/sns-sdk.jsonl" 9
+env "${sns_env[@]}" "$(boto3_python)" "$FF_REPO_ROOT/hack/lib/sns-clients/boto3_checks.py" >"$work/sns-boto3.jsonl" 2>"$work/sns-boto3.log" || true
+client_checks "$work/sns-boto3.jsonl" 6
+aws_sns delete-topic --topic-arn "$topic_arn"
+check "the CLI deletes the topic, its subscriptions with it, and the audit log names each change, whichever way it came" \
+  "0 topic.create|topic.subscribe|topic.subscribe|topic.update_subscription|topic.unsubscribe|topic.delete" \
+  "$(aws_sns list-subscriptions --query 'length(Subscriptions)' --output text) $(env_q "SELECT string_agg(action, '|' ORDER BY at) FROM audit_log WHERE account_id = '$tenant' AND resource = 'topic:e2e-news'")"
+topic_sqs delete-queue --queue-url "${news_url[stock]}"
+http DELETE "/storage-keys/$(jq -r .id <<<"$topic_key")" >/dev/null
+}
+section_def topics section_topics keys budget=60
 
 section_buckets_room() {
 section "customers' buckets: the full account's room, made in their section, measured a minute on"

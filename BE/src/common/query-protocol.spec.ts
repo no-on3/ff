@@ -110,6 +110,14 @@ describe("the Query protocol's requests (L1)", () => {
     expect(refusal(() => input.textMap('Attributes', 5))).toEqual({ kind: 'invalid', message: 'Attributes names "a" twice.' });
     expect(refusal(() => input.flag('ReturnSubscriptionArn'))).toEqual({ kind: 'invalid', message: 'ReturnSubscriptionArn must be true or false, not "yes".' });
   });
+
+  it('is made from values as well, for a caller without a form: the same input as the form of those values', () => {
+    const input = QueryInput.of({ TopicArn: 'orders', Limit: 5, Raw: true, Absent: undefined, TagKeys: { member: ['a', 'b'] }, Attributes: { entry: [{ key: 'DisplayName', value: 'Orders' }] } });
+    const form = QueryInput.read('TopicArn=orders&Limit=5&Raw=true&TagKeys.member.1=a&TagKeys.member.2=b&Attributes.entry.1.key=DisplayName&Attributes.entry.1.value=Orders');
+
+    expect(input).toEqual(form);
+    expect(refusal(() => input.list('TagKeys', 5)[1].required('Name'))).toEqual({ kind: 'missing', message: 'TagKeys.member.2.Name' });
+  });
 });
 
 describe("the Query protocol's answers (L1)", () => {

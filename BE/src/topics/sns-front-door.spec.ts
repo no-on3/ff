@@ -11,11 +11,14 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 import { AccountStatus } from '../accounts/entities/account.entity';
+import { InsufficientCreditException } from '../billing/credit-policy';
+import { CreditService } from '../billing/credit.service';
 import { MAX_PARAMETERS, QueryInput, QueryStructure } from '../common/query-protocol';
 import { Sha256 } from '../common/test-fixtures';
 import { onePlan, plan } from '../plans/test-fixtures';
+import { KeyUses } from '../storage/key-uses.service';
 import { ActiveKey, EXPIRED, StorageDirectory } from '../storage/storage-directory.service';
-import { SNS_OPERATIONS, isSnsOperation } from './sns-api';
+import { isSnsOperation } from './sns-api';
 import { SnsFrontDoor } from './sns-front-door';
 import { SnsCaller, SnsOperations } from './sns-operations';
 
@@ -48,6 +51,7 @@ const KEY: ActiveKey = {
   functionId: null,
   buckets: null,
   queues: null,
+  topics: null,
   functions: null,
   functionAccess: null,
   readOnly: false,
@@ -64,19 +68,25 @@ describe("topics' SNS endpoint, as AWS's clients call it (L1)", () => {
   let status: AccountStatus;
   let view: ReturnType<typeof plan>;
   let throttled: boolean;
+  let off: { storageDisabledAt?: Date; storageDisabledReason?: string };
   const touched: string[] = [];
+  const admit = jest.fn<Promise<void>, [string]>();
+  const note = jest.fn();
   const run = jest.fn<Promise<QueryStructure | undefined>, [string, QueryInput, SnsCaller]>();
 
   beforeAll(async () => {
-    const directory = { key: async () => key, account: async () => ({ id: KEY.accountId, status, planId: 'starter' }), touch: (id: string) => void touched.push(id) } as unknown as StorageDirectory;
+    const directory = { key: async () => key, account: async () => ({ id: KEY.accountId, status, planId: 'starter', ...off }), touch: (id: string) => void touched.push(id) } as unknown as StorageDirectory;
     const throttler = { increment: async () => ({ isBlocked: throttled, timeToBlockExpire: throttled ? 1 : 0 }) } as unknown as ThrottlerStorage;
-    frontDoor = new SnsFrontDoor(directory, { run }, { ...onePlan(), get: async () => view } as never, throttler);
+    frontDoor = new SnsFrontDoor(directory, { run } as unknown as SnsOperations, { ...onePlan(), get: async () => view } as never, { admit } as unknown as CreditService, { note } as unknown as KeyUses, throttler);
     port = (await frontDoor.listen(0, '127.0.0.1')).port;
   });
 
   beforeEach(() => {
     [key, status, view, throttled] = [KEY, AccountStatus.ACTIVE, plan({ topics: 5 }), false];
     touched.length = 0;
+    off = {};
+    admit.mockReset().mockResolvedValue(undefined);
+    note.mockReset();
     run.mockReset().mockResolvedValue({});
     jest.useFakeTimers({ doNotFake: [...REAL], now: new Date(LIST.at) });
   });
@@ -107,7 +117,10 @@ describe("topics' SNS endpoint, as AWS's clients call it (L1)", () => {
     expect(taken).toEqual(recorded.map(({ tool, operation }) => `${tool} ${operation} ${isSnsOperation(operation) ? 200 : 400}`));
     expect(new Set(recorded.map(({ tool }) => tool.split('/')[0])).size).toBeGreaterThanOrEqual(4);
     expect(run.mock.calls.map(([operation]) => operation)).toEqual(recorded.map(({ operation }) => operation).filter(isSnsOperation));
-    expect(run.mock.calls[0][2]).toEqual({ accountId: KEY.accountId, keyId: KEY.id, readOnly: false, plan: view });
+    const nothingNamed = { buckets: null, queues: null, topics: null, functions: null };
+    expect(run.mock.calls[0][2]).toEqual({ accountId: KEY.accountId, readOnly: false, plan: view, reach: nothingNamed, used: expect.any(Function), trace: undefined });
+    run.mock.calls[0][2].used?.('GetTopicAttributes', 'orders');
+    expect(note).toHaveBeenCalledWith({ key: KEY, service: 'sns', resource: 'orders', operation: 'GetTopicAttributes' });
     expect(new Set(touched)).toEqual(new Set([KEY.id]));
   });
 
@@ -145,6 +158,9 @@ describe("topics' SNS endpoint, as AWS's clients call it (L1)", () => {
     status = AccountStatus.SUSPENDED;
     expect(errorOf((await send(LIST)).text)).toEqual(['AuthorizationError', 'The account is suspended: its topics answer no key.']);
     status = AccountStatus.ACTIVE;
+    off = { storageDisabledAt: new Date(LIST.at), storageDisabledReason: 'a test' };
+    expect(errorOf((await send(LIST)).text)).toEqual(['AuthorizationError', 'FF turned the account&#39;s databases, buckets, queues and topics off: a test']);
+    off = {};
     view = plan({ topics: 0 });
     expect(errorOf((await send(LIST)).text)).toEqual(['AuthorizationError', `The ${view.name} plan has no topics.`]);
     view = plan({ topics: 1 });
@@ -172,6 +188,23 @@ describe("topics' SNS endpoint, as AWS's clients call it (L1)", () => {
       expect(await answer('')).toEqual([400, 'InvalidAction', 'Could not find operation  for version 2010-03-31']);
     });
 
+    it('asks for credit to publish, and for that alone', async () => {
+      admit.mockRejectedValue(
+        new InsufficientCreditException(
+          { currency: 'TND', exponent: 3, balanceMinor: -40_000n, belowBufferSince: new Date('2026-10-17T10:33:00Z') },
+          { bufferMinor: 1000n, graceMs: 24 * 3_600_000, shadow: false },
+          { state: 'stopped', invokesStopAt: new Date('2026-10-18T10:33:00Z') },
+        ),
+      );
+
+      for (const action of ['Publish', 'PublishBatch']) {
+        expect(await answer(`Action=${action}`)).toEqual([403, 'AuthorizationError', 'The account is out of credit: its topics are read and changed, and publishing waits for credit.']);
+      }
+      expect(run).not.toHaveBeenCalled();
+      expect((await answer('Action=Subscribe'))[0]).toBe(200);
+      expect(admit).toHaveBeenCalledTimes(2);
+    });
+
     it("refuses a form it can't read, and an input without what the operation requires", async () => {
       expect(await answer('Action=Publish&Message=100%')).toEqual([400, 'MalformedQueryString', expect.stringContaining('begins no escape')]);
       expect(await answer(`Action=Publish&${'a=&'.repeat(MAX_PARAMETERS)}`)).toEqual([400, 'MalformedQueryString', `The request has more than ${MAX_PARAMETERS} parameters.`]);
@@ -187,12 +220,5 @@ describe("topics' SNS endpoint, as AWS's clients call it (L1)", () => {
       expect(logged).toHaveBeenCalledWith(expect.stringMatching(/^An SNS request failed \(request [0-9a-f-]{36}\): the database went away$/), expect.any(String));
       logged.mockRestore();
     });
-  });
-
-  it('offers, for now, the list of topics alone, and names each other operation as one to come', async () => {
-    const operations = new SnsOperations();
-    const outcomes = await Promise.all(SNS_OPERATIONS.map((operation) => operations.run(operation, QueryInput.read(''), {} as SnsCaller).then(() => operation, () => 'to come')));
-
-    expect(outcomes.filter((outcome) => outcome !== 'to come')).toEqual(['ListTopics']);
   });
 });

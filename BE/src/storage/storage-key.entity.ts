@@ -55,6 +55,10 @@ export class StorageKey {
   @Column({ type: 'text', array: true, nullable: true })
   queues: string[] | null;
 
+  /** The topics it reaches, by name; null for none named. */
+  @Column({ type: 'text', array: true, nullable: true })
+  topics: string[] | null;
+
   /** The functions it reaches, by name, or ALL_FUNCTIONS; null for none, as a key made before it could name them. */
   @Column({ type: 'text', array: true, nullable: true })
   functions: string[] | null;

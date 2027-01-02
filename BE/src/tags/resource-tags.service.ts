@@ -5,11 +5,11 @@ import { AuditEvent, AuditService } from '../audit/audit.service';
 import { ResourceTag } from './resource-tag.entity';
 import { tagsProblem } from './tag-rules';
 
-/** What tags are put on: one of the account's functions, buckets or queues, by its ID, and how the audit log names it. */
+/** What tags are put on: one of the account's functions, buckets, queues or topics, by its ID, and how the audit log names it. */
 export interface Tagged {
-  kind: 'function' | 'bucket' | 'queue';
+  kind: 'function' | 'bucket' | 'queue' | 'topic';
   id: string;
-  /** function:<id>, bucket:<name>, queue:<name>, as the audit log names each of its other changes. */
+  /** function:<id>, bucket:<name>, queue:<name>, topic:<name>, as the audit log names each of its other changes. */
   resource: string;
 }
 
@@ -22,13 +22,15 @@ export const taggedBucket = (bucket: { id: string; name: string }): Tagged => ({
 
 export const taggedQueue = (queue: { id: string; name: string }): Tagged => ({ kind: 'queue', id: queue.id, resource: `queue:${queue.name}` });
 
+export const taggedTopic = (topic: { id: string; name: string }): Tagged => ({ kind: 'topic', id: topic.id, resource: `topic:${topic.name}` });
+
 /** The column that names each kind's resource. */
-const COLUMN = { function: 'functionId', bucket: 'bucketId', queue: 'queueId' } as const;
+const COLUMN = { function: 'functionId', bucket: 'bucketId', queue: 'queueId', topic: 'topicId' } as const;
 
 const rowsOf = (tagged: Tagged) => ({ [COLUMN[tagged.kind]]: tagged.id });
 
 /**
- * The tags on an account's functions, buckets and queues, as AWS's: put, a key
+ * The tags on an account's functions, buckets, queues and topics, as AWS's: put, a key
  * already there taking its new value, or a bucket's replaced whole, as S3
  * replaces them; removed by key; read. Each change is in the audit log, and a
  * resource's tags change one request at a time, so that two can't pass its 50
@@ -83,6 +85,7 @@ export class ResourceTagsService {
 
   /** A new resource's tags, checked first, in the transaction that makes it: its own audit entry names them. */
   async putNew(manager: EntityManager, accountId: string, tagged: Tagged, tags: Record<string, string>): Promise<void> {
+    if (Object.keys(tags).length === 0) return;
     const problem = tagsProblem({}, tags);
     if (problem) throw new BadRequestException(problem);
     await this.put(manager, accountId, tagged, tags);

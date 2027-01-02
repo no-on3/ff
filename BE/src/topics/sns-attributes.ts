@@ -1,0 +1,280 @@
+import { MAX_POLICY_BYTES, PolicyProblem, policyProblem, samePolicy } from '../common/access-policy';
+import { isXmlText } from '../common/xml';
+import { SubscriptionProtocol, TopicSubscription } from './topic-subscription.entity';
+import { Topic } from './topic.entity';
+import { SnsError, invalidParameter } from './sns-error';
+
+/** A topic's settings that SNS's attributes set, as a topic's row keeps them. */
+export type TopicSettings = Pick<Topic, 'displayName' | 'signatureVersion' | 'maximumMessageSize' | 'policy' | 'kept'>;
+
+/** SNS's most for one message, its attributes included, when its topic says nothing: 256 KiB. */
+export const DEFAULT_MESSAGE_BYTES = 262_144;
+export const MIN_MESSAGE_BYTES = 1024;
+export const MAX_MESSAGE_BYTES = 1_048_576;
+
+/** A topic's name, SNS's rule: 1 to 256 letters, digits, hyphens or underscores. */
+const NAME = '[A-Za-z0-9_-]{1,256}';
+export const TOPIC_NAME = new RegExp(`^${NAME}$`);
+const TOPIC_ARN = new RegExp(`^arn:aws:sns:([a-z]{2}(?:-[a-z]+)+-\\d+):(\\d{12}):(${NAME})$`);
+const SUBSCRIPTION_ARN = new RegExp(`^(arn:aws:sns:[^:]+:\\d{12}:${NAME}):([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`);
+
+/** A topic's ARN, as SNS's: in FF's region, under its account. */
+export const topicArn = (region: string, accountId: string, name: string): string => `arn:aws:sns:${region}:${accountId}:${name}`;
+
+/** A subscription's ARN, as SNS's: its topic's, and its ID. */
+export const subscriptionArn = (topic: string, id: string): string => `${topic}:${id}`;
+
+/** What a topic's ARN names; undefined for any other string. */
+export function parseTopicArn(arn: string): { region: string; accountId: string; name: string } | undefined {
+  const match = TOPIC_ARN.exec(arn);
+  return match ? { region: match[1], accountId: match[2], name: match[3] } : undefined;
+}
+
+/** What a subscription's ARN names: its topic's ARN, and its ID; undefined for any other string. */
+export function parseSubscriptionArn(arn: string): { topicArn: string; id: string } | undefined {
+  const match = SUBSCRIPTION_ARN.exec(arn);
+  return match ? { topicArn: match[1], id: match[2] } : undefined;
+}
+
+/** The parts SNS wants of any ARN before it looks at what it names. */
+const ARN_ELEMENTS = 6;
+
+/** A parameter that names a topic or a subscription, refused in SNS's words when it is no ARN at all. */
+export function checkArn(arn: string, parameter: string): void {
+  const elements = arn.split(':').length;
+  if (elements < ARN_ELEMENTS) throw invalidParameter(`${parameter} Reason: An ARN must have at least ${ARN_ELEMENTS} elements, not ${elements}`);
+}
+
+/** SNS's delivery logs, one for each protocol: whose role writes them, of how many of the deliveries that worked, and of those that failed. */
+const LOG_ATTRIBUTES = ['Application', 'Firehose', 'HTTP', 'Lambda', 'SQS'].flatMap((protocol) => [
+  `${protocol}SuccessFeedbackRoleArn`,
+  `${protocol}SuccessFeedbackSampleRate`,
+  `${protocol}FailureFeedbackRoleArn`,
+]);
+
+/** The most characters of an attribute FF keeps without effect: AWS's longest role ARN. */
+const MAX_KEPT = 2048;
+
+const POLICY_PROBLEMS: Record<PolicyProblem, string> = {
+  size: `it holds more than ${MAX_POLICY_BYTES} bytes`,
+  json: 'it is not a JSON object',
+  statement: 'it has no Statement',
+};
+
+/** SNS's attributes for what FF's topics don't do, and why; their empty value, which asks for nothing, is taken. */
+const NOT_OFFERED: Record<string, string> = {
+  KmsMasterKeyId: 'FF keeps no message longer than its delivery, and has no key of KMS',
+  ArchivePolicy: 'FF keeps no archive of the messages published',
+  DataProtectionPolicy: "FF doesn't search messages for personal data",
+};
+
+/** SNS's attributes of a FIFO topic alone, as it refuses each on another. */
+const FIFO_ONLY: Record<string, string> = {
+  ContentBasedDeduplication: 'Content-based deduplication can only be set for FIFO topics',
+  FifoThroughputScope: 'FifoThroughputScope can only be set for FIFO topics',
+};
+
+/** Whether an answer can give the text back on a line of its own: no control character, and nothing XML can't hold. */
+const isLine = (text: string): boolean => isXmlText(text) && !/\p{Cc}/u.test(text);
+
+const refused = (name: string, reason: string): SnsError => invalidParameter(`${name} Reason: ${reason}`);
+
+/** What one of SNS's attributes of a topic, set to this text, changes of its settings; undefined for a name SNS has no such attribute of. */
+function setting(name: string, value: string): Partial<TopicSettings> | undefined {
+  if (name === 'DisplayName') {
+    if (value.length > 100 || !isLine(value)) throw refused(name, 'it holds at most 100 characters, none of them a control character');
+    return { displayName: value };
+  }
+  if (name === 'SignatureVersion') {
+    if (value !== '1' && value !== '2') throw refused(name, 'it is 1 or 2');
+    return { signatureVersion: value };
+  }
+  if (name === 'MaximumMessageSize') {
+    const bytes = /^\d{1,7}$/.test(value) ? Number(value) : 0;
+    if (bytes < MIN_MESSAGE_BYTES || bytes > MAX_MESSAGE_BYTES) throw refused(name, `it is a number of bytes, from ${MIN_MESSAGE_BYTES} to ${MAX_MESSAGE_BYTES}`);
+    return { maximumMessageSize: bytes };
+  }
+  if (name === 'Policy') {
+    const problem = value === '' ? undefined : policyProblem(value);
+    if (problem) throw refused(name, POLICY_PROBLEMS[problem]);
+    if (!isXmlText(value)) throw refused(name, 'it holds characters that no XML answer can give back');
+    return { policy: value === '' ? null : value };
+  }
+  if (name === 'TracingConfig') {
+    if (value !== 'PassThrough') throw refused(name, 'FF traces no message of its own: it is PassThrough, and a message keeps the trace it came with');
+    return { kept: { [name]: value } };
+  }
+  if (LOG_ATTRIBUTES.includes(name)) {
+    if (name.endsWith('SampleRate') && !/^(\d{1,2}|100|)$/.test(value)) throw refused(name, 'it is a percentage, from 0 to 100');
+    if (value.length > MAX_KEPT || !isLine(value)) throw refused(name, `it holds at most ${MAX_KEPT} characters, none of them a control character`);
+    return { kept: { [name]: value } };
+  }
+  if (name === 'FifoTopic') {
+    if (value !== 'false') throw refused(name, "FF's topics are standard ones");
+    return {};
+  }
+  if (Object.hasOwn(FIFO_ONLY, name)) throw invalidParameter(`Invalid parameter: ${FIFO_ONLY[name]}`);
+  if (Object.hasOwn(NOT_OFFERED, name)) {
+    if (value !== '' && value !== '{}') throw refused(name, NOT_OFFERED[name]);
+    return {};
+  }
+  return undefined;
+}
+
+/** The settings CreateTopic's Attributes give a topic. */
+export function topicSettings(attributes: ReadonlyMap<string, string>): Partial<TopicSettings> {
+  let settings: Partial<TopicSettings> = {};
+  for (const [name, value] of attributes) {
+    const set = setting(name, value);
+    if (!set) throw refused('Attributes', `Unknown attribute ${name.slice(0, 100)}`);
+    settings = { ...settings, ...set, ...(set.kept ? { kept: { ...settings.kept, ...set.kept } } : {}) };
+  }
+  return settings;
+}
+
+/** The settings as SetTopicAttributes leaves them, these attributes changed; one kept without effect goes when it is set to nothing. */
+export function changedSettings(topic: TopicSettings, attributes: ReadonlyMap<string, string>): Partial<TopicSettings> {
+  let changed: Partial<TopicSettings> = {};
+  for (const [name, value] of attributes) {
+    const set = name === 'FifoTopic' ? undefined : setting(name, value);
+    if (!set) throw invalidParameter('AttributeName');
+    changed = { ...changed, ...set, ...(set.kept ? { kept: { ...(changed.kept ?? topic.kept), ...set.kept } } : {}) };
+  }
+  return changed.kept ? { ...changed, kept: Object.fromEntries(Object.entries(changed.kept).filter(([, kept]) => kept !== '')) } : changed;
+}
+
+/** Whether a topic has the values given, as SNS compares them when a topic of that name is made again. */
+export function hasSettings(topic: TopicSettings, given: Partial<TopicSettings>): boolean {
+  return (
+    (given.displayName === undefined || given.displayName === topic.displayName) &&
+    (given.signatureVersion === undefined || given.signatureVersion === (topic.signatureVersion ?? '1')) &&
+    (given.maximumMessageSize === undefined || given.maximumMessageSize === (topic.maximumMessageSize ?? DEFAULT_MESSAGE_BYTES)) &&
+    (given.policy === undefined || samePolicy(given.policy, topic.policy)) &&
+    Object.entries(given.kept ?? {}).every(([name, value]) => (topic.kept[name] ?? '') === value)
+  );
+}
+
+/** The policy SNS gives a topic made without one: the account's own users may do all there is to do with it. */
+export const defaultPolicy = (arn: string, accountId: string): string =>
+  JSON.stringify({
+    Version: '2008-10-17',
+    Id: '__default_policy_ID',
+    Statement: [
+      {
+        Sid: '__default_statement_ID',
+        Effect: 'Allow',
+        Principal: { AWS: '*' },
+        Action: ['GetTopicAttributes', 'SetTopicAttributes', 'AddPermission', 'RemovePermission', 'DeleteTopic', 'Subscribe', 'ListSubscriptionsByTopic', 'Publish'].map((action) => `SNS:${action}`),
+        Resource: arn,
+        Condition: { StringEquals: { 'AWS:SourceOwner': accountId } },
+      },
+    ],
+  });
+
+/** How SNS delivers to an address when no one said otherwise: three more tries, twenty seconds apart. */
+const DEFAULT_DELIVERY_POLICY = JSON.stringify({
+  http: {
+    defaultHealthyRetryPolicy: { minDelayTarget: 20, maxDelayTarget: 20, numRetries: 3, numMaxDelayRetries: 0, numNoDelayRetries: 0, numMinDelayRetries: 0, backoffFunction: 'linear' },
+    disableSubscriptionOverrides: false,
+    defaultRequestPolicy: { headerContentType: 'text/plain; charset=UTF-8' },
+  },
+});
+
+/** GetTopicAttributes' answer: what was set, what SNS gives of every topic, and its subscriptions counted. */
+export function topicAttributes(topic: Topic, region: string, subscriptions: { confirmed: number; pending: number }): Map<string, string> {
+  const arn = topicArn(region, topic.accountId, topic.name);
+  return new Map([
+    ['TopicArn', arn],
+    ['Owner', topic.accountId],
+    ['DisplayName', topic.displayName],
+    ['Policy', topic.policy ?? defaultPolicy(arn, topic.accountId)],
+    ['EffectiveDeliveryPolicy', DEFAULT_DELIVERY_POLICY],
+    ['SubscriptionsConfirmed', String(subscriptions.confirmed)],
+    ['SubscriptionsPending', String(subscriptions.pending)],
+    ['SubscriptionsDeleted', String(topic.subscriptionsDeleted)],
+    ...(topic.signatureVersion === null ? [] : [['SignatureVersion', topic.signatureVersion] as const]),
+    ...(topic.maximumMessageSize === null ? [] : [['MaximumMessageSize', String(topic.maximumMessageSize)] as const]),
+    ...Object.entries(topic.kept),
+  ]);
+}
+
+/** A subscription's settings that SNS's attributes set. */
+export type SubscriptionSettings = Pick<TopicSubscription, 'rawDelivery'>;
+
+/** SNS's attributes of a subscription for what FF's don't do, and why. */
+const SUBSCRIPTION_NOT_OFFERED: Record<string, string> = {
+  SubscriptionRoleArn: "it is for Firehose, which FF's topics don't send to",
+  ReplayPolicy: 'FF keeps no archive of the messages published',
+};
+
+/** What one of SNS's attributes of a subscription, set to this text, changes of its settings; undefined for a name SNS has no such attribute of. */
+function subscriptionSetting(name: string, value: string): Partial<SubscriptionSettings> | undefined {
+  if (name === 'RawMessageDelivery') {
+    if (value !== 'true' && value !== 'false') throw refused('Attributes', `RawMessageDelivery: Invalid value [${value.slice(0, 100)}]. Must be true or false.`);
+    return { rawDelivery: value === 'true' };
+  }
+  if (Object.hasOwn(SUBSCRIPTION_NOT_OFFERED, name)) {
+    if (value !== '' && value !== '{}') throw refused(name, SUBSCRIPTION_NOT_OFFERED[name]);
+    return {};
+  }
+  return undefined;
+}
+
+/** The settings Subscribe's Attributes give a subscription. */
+export function subscriptionSettings(attributes: ReadonlyMap<string, string>): Partial<SubscriptionSettings> {
+  return Object.assign(
+    {},
+    ...[...attributes].map(([name, value]) => {
+      const set = subscriptionSetting(name, value);
+      if (!set) throw refused('Attributes', `Unknown attribute ${name.slice(0, 100)}`);
+      return set;
+    }),
+  ) as Partial<SubscriptionSettings>;
+}
+
+/** The settings SetSubscriptionAttributes changes, these attributes set. */
+export function changedSubscription(attributes: ReadonlyMap<string, string>): Partial<SubscriptionSettings> {
+  return Object.assign(
+    {},
+    ...[...attributes].map(([name, value]) => {
+      const set = subscriptionSetting(name, value);
+      if (!set) throw invalidParameter('AttributeName');
+      return set;
+    }),
+  ) as Partial<SubscriptionSettings>;
+}
+
+/** Whether a subscription has the values given, as SNS compares them when it is made again. */
+export const hasSubscriptionSettings = (subscription: SubscriptionSettings, given: Partial<SubscriptionSettings>): boolean =>
+  given.rawDelivery === undefined || given.rawDelivery === subscription.rawDelivery;
+
+/** GetSubscriptionAttributes' answer. A queue of the account's needs no confirmation, and is the account's own. */
+export const subscriptionAttributes = (subscription: TopicSubscription, topic: string): Map<string, string> =>
+  new Map([
+    ['SubscriptionArn', subscriptionArn(topic, subscription.id)],
+    ['TopicArn', topic],
+    ['Protocol', subscription.protocol],
+    ['Endpoint', subscription.endpoint],
+    ['Owner', subscription.accountId],
+    ['SubscriptionPrincipal', `arn:aws:iam::${subscription.accountId}:root`],
+    ['RawMessageDelivery', String(subscription.rawDelivery)],
+    ['PendingConfirmation', 'false'],
+    ['ConfirmationWasAuthenticated', 'true'],
+  ]);
+
+/** SNS's protocols that FF's topics don't send by, and why. */
+const PROTOCOLS_NOT_OFFERED: Record<string, string> = {
+  http: 'FF sends messages to https:// addresses alone, as they cross the internet',
+  email: "FF's topics send no mail: subscribe a function that does",
+  'email-json': "FF's topics send no mail: subscribe a function that does",
+  sms: 'FF sends no text messages',
+  application: "FF sends no notifications to phones' apps",
+  firehose: 'FF has no Firehose',
+};
+
+/** Subscribe's Protocol, one FF's topics send by. */
+export function checkProtocol(protocol: string): SubscriptionProtocol {
+  if (protocol === 'sqs') return protocol;
+  if (Object.hasOwn(PROTOCOLS_NOT_OFFERED, protocol)) throw refused('Protocol', PROTOCOLS_NOT_OFFERED[protocol]);
+  throw invalidParameter(`Amazon SNS does not support this protocol string: ${protocol.slice(0, 100)}`);
+}

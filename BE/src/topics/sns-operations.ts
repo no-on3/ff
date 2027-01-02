@@ -1,23 +1,407 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { AuditAction, AuditService } from '../audit/audit.service';
 import { QueryInput, QueryStructure } from '../common/query-protocol';
 import { PlanView } from '../plans/plan-limits';
+import { billedRequests } from '../queues/queue-use';
+import { isFifoName, parseQueueArn } from '../queues/sqs-attributes';
+import { KeyNames, reachesQueue, reachesTopic, topicsListed } from '../storage/key-reach';
+import { ResourceTagsService, taggedTopic } from '../tags/resource-tags.service';
+import { CustomerTopics, ListedSubscription, Page } from './customer-topics';
 import { SnsOperation } from './sns-api';
-import { invalidAction } from './sns-error';
+import {
+  TOPIC_NAME,
+  TopicSettings,
+  changedSettings,
+  changedSubscription,
+  checkArn,
+  checkProtocol,
+  parseSubscriptionArn,
+  parseTopicArn,
+  subscriptionArn,
+  subscriptionAttributes,
+  subscriptionSettings,
+  topicArn,
+  topicAttributes,
+  topicSettings,
+} from './sns-attributes';
+import { authorizationError, invalidParameter, notFound, refusalOf, resourceNotFound } from './sns-error';
+import { Publication, batchEntries, checkBatchSize, publicationOf } from './sns-messages';
+import { labelOf, permissionOf, policyWith, policyWithout } from './topic-policy';
+import { TopicPublisher } from './topic-publisher';
+import { TopicRequestCounts } from './topic-request-counts.service';
+import { TopicSubscription } from './topic-subscription.entity';
+import { Topic } from './topic.entity';
 
-/** Who calls an operation: the account, its plan, and the key the request is signed with. */
+/** Who calls an operation: the account, its plan, and what the key the request is signed with may reach. */
 export interface SnsCaller {
   accountId: string;
-  keyId: string;
   readOnly: boolean;
   plan: PlanView;
+  /** What the key names; none for FF's own API, whose caller acts for the whole account. */
+  reach?: KeyNames;
+  /** What the key used, by SNS's name for the operation: a topic, or '' for the account's; noted at the SNS endpoint alone. */
+  used?: (operation: SnsOperation, topic: string) => void;
+  /** The trace the request came with, which the messages it publishes keep. */
+  trace?: string;
 }
 
-/** SNS's operations on topics (ADR 0021), the same whichever way a request comes. */
+/** What a request did to the topic it named, as it is counted. */
+interface Usage {
+  topic?: Topic;
+  /** What the messages it published hold together. */
+  publishedBytes: number;
+}
+
+type Result = Promise<QueryStructure | undefined>;
+
+/** The operations a read-only key may call, as IAM's read access level has them. */
+const READ_OPERATIONS: ReadonlySet<SnsOperation> = new Set<SnsOperation>([
+  'GetSubscriptionAttributes',
+  'GetTopicAttributes',
+  'ListSubscriptions',
+  'ListSubscriptionsByTopic',
+  'ListTagsForResource',
+  'ListTopics',
+]);
+
+/** The operations that publish messages: they need the account's credit, as a message sent to a queue does. */
+export const PUBLISHING_OPERATIONS: ReadonlySet<SnsOperation> = new Set<SnsOperation>(['Publish', 'PublishBatch']);
+
+/** How many topics or subscriptions a list gives at once, SNS's. */
+const PAGE = 100;
+
+/** The most attributes a request sets: more than SNS has of a topic's and a subscription's together. */
+const MAX_ATTRIBUTES = 50;
+
+/** AWS's most tags on a resource, and so in a request. */
+const MAX_TAGS = 50;
+
+/** A list's token: where the next page begins, as the last one's last key. */
+const tokenOf = (next: string | undefined): string | undefined => (next === undefined ? undefined : Buffer.from(next, 'utf8').toString('base64url'));
+
+function after(input: QueryInput, form: RegExp): string | undefined {
+  const token = input.text('NextToken');
+  if (!token) return undefined;
+  const key = Buffer.from(token, 'base64url').toString('utf8');
+  if (!form.test(key)) throw invalidParameter('NextToken');
+  return key;
+}
+
+const SUBSCRIPTION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/** The attribute a request sets; one without a value is set to nothing. */
+const attributeOf = (input: QueryInput): Map<string, string> => new Map([[input.required('AttributeName'), input.text('AttributeValue') ?? '']]);
+
+/** The tags a request gives, each key once. */
+function tagsOf(input: QueryInput): Record<string, string> {
+  const tags = input.list('Tags', MAX_TAGS).map((tag) => [tag.required('Key'), tag.required('Value')] as const);
+  if (new Set(tags.map(([key]) => key)).size < tags.length) throw invalidParameter('Tags Reason: a key is given twice');
+  return Object.fromEntries(tags);
+}
+
+/** The tags' refusal, a tag AWS wouldn't take or past 50, as SNS answers it. */
+const asSns = <T>(work: Promise<T>): Promise<T> =>
+  work.catch((error: unknown) => {
+    throw error instanceof BadRequestException ? invalidParameter(`Tags Reason: ${error.message}`) : error;
+  });
+
+/** The settings as the audit log keeps them: the policy's document rather than its text. */
+const auditedSettings = ({ policy, ...settings }: Partial<TopicSettings>): Record<string, unknown> => ({
+  ...settings,
+  ...(policy === undefined ? {} : { policy: policy === null ? null : (JSON.parse(policy) as unknown) }),
+});
+
+/**
+ * Amazon SNS's operations on an account's topics (ADR 0021), the same whether
+ * a request comes to the SNS endpoint or to FF's API: the caller's key reaches
+ * the account's topics, or those it names, a read-only one only reading them;
+ * another account's topic is one that doesn't exist. Each request that names a
+ * topic of the account is counted, each 64 KB of the messages it publishes a
+ * request.
+ */
 @Injectable()
 export class SnsOperations {
+  private readonly region: string;
+
+  constructor(
+    private readonly topics: CustomerTopics,
+    private readonly publisher: TopicPublisher,
+    private readonly tags: ResourceTagsService,
+    private readonly audit: AuditService,
+    private readonly counts: TopicRequestCounts,
+    config: ConfigService,
+  ) {
+    this.region = config.getOrThrow<{ region: string }>('sns').region;
+  }
+
   /** An operation's result; undefined for one that answers nothing. */
-  run(operation: SnsOperation, _input: QueryInput, _caller: SnsCaller): Promise<QueryStructure | undefined> {
-    if (operation === 'ListTopics') return Promise.resolve({ Topics: [] });
-    return Promise.reject(invalidAction(`FF's topics don't offer ${operation} yet.`));
+  async run(operation: SnsOperation, input: QueryInput, caller: SnsCaller): Result {
+    if (caller.readOnly && !READ_OPERATIONS.has(operation)) throw authorizationError(`The access key is read-only: it can't call ${operation}.`);
+    const usage: Usage = { publishedBytes: 0 };
+    try {
+      return await this.handlers[operation](input, caller, usage);
+    } finally {
+      // Each request that named a topic there, answered or refused, whichever way it came; a list of the account's names none.
+      const { topic } = usage;
+      caller.used?.(operation, topic?.name ?? '');
+      if (topic) this.counts.count({ topic, requests: billedRequests(usage.publishedBytes) });
+    }
+  }
+
+  private readonly handlers: Record<SnsOperation, (input: QueryInput, caller: SnsCaller, usage: Usage) => Result> = {
+    CreateTopic: (input, caller, usage) => this.createTopic(input, caller, usage),
+    GetTopicAttributes: async (input, caller, usage) => {
+      const topic = await this.topicOf(input, caller, usage);
+      return { Attributes: topicAttributes(topic, this.region, { confirmed: await this.topics.subscriptionsOf(topic), pending: 0 }) };
+    },
+    SetTopicAttributes: async (input, caller, usage) => {
+      const topic = await this.topicOf(input, caller, usage);
+      await this.setAttributes(topic, attributeOf(input), caller);
+      return undefined;
+    },
+    // A topic that is there no more is deleted, as SNS answers.
+    DeleteTopic: async (input, caller, usage) => {
+      const topic = await this.topicOf(input, caller, usage).catch((error: unknown) => {
+        if (refusalOf(error)?.code === 'NotFound') return null;
+        throw error;
+      });
+      if (!topic) return undefined;
+      await this.topics.delete(topic);
+      await this.record(caller, 'topic.delete', topic.name);
+      return undefined;
+    },
+    ListTopics: async (input, caller) => {
+      const { entries, next } = await this.topics.list(caller.accountId, this.listed(caller), PAGE, after(input, TOPIC_NAME));
+      return { Topics: entries.map((topic) => ({ TopicArn: this.arnOf(topic) })), NextToken: tokenOf(next) };
+    },
+    // Permissions are statements of the topic's policy, which FF keeps without effect.
+    AddPermission: async (input, caller, usage) => {
+      const topic = await this.topicOf(input, caller, usage);
+      const permission = permissionOf(input, this.arnOf(topic));
+      await this.topics.change(topic, ({ policy, accountId }) => ({ policy: policyWith(policy, permission, accountId) }));
+      await this.record(caller, 'topic.add_permission', topic.name, { ...permission });
+      return undefined;
+    },
+    RemovePermission: async (input, caller, usage) => {
+      const topic = await this.topicOf(input, caller, usage);
+      const label = labelOf(input);
+      await this.topics.change(topic, ({ policy }) => ({ policy: policyWithout(policy, label) }));
+      await this.record(caller, 'topic.remove_permission', topic.name, { label });
+      return undefined;
+    },
+    Subscribe: (input, caller, usage) => this.subscribe(input, caller, usage),
+    // A queue of the account's is subscribed at once: no subscription waits for an answer, and no token was given.
+    ConfirmSubscription: async (input, caller, usage) => {
+      await this.topicOf(input, caller, usage);
+      input.required('Token');
+      throw invalidParameter('Token');
+    },
+    // A subscription that is there no more is deleted, as SNS answers.
+    Unsubscribe: async (input, caller, usage) => {
+      const subscription = await this.findSubscription(input, caller, usage);
+      if (!subscription || !(await this.topics.unsubscribe(subscription))) return undefined;
+      await this.record(caller, 'topic.unsubscribe', subscription.topic.name, { protocol: subscription.protocol, endpoint: subscription.endpoint });
+      return undefined;
+    },
+    GetSubscriptionAttributes: async (input, caller, usage) => {
+      const subscription = await this.subscriptionOf(input, caller, usage);
+      return { Attributes: subscriptionAttributes(subscription, this.arnOf(subscription.topic)) };
+    },
+    SetSubscriptionAttributes: async (input, caller, usage) => {
+      const subscription = await this.subscriptionOf(input, caller, usage);
+      await this.setSubscriptionAttributes(subscription, attributeOf(input), caller);
+      return undefined;
+    },
+    ListSubscriptions: async (input, caller) =>
+      this.subscriptionsPage(await this.topics.listSubscriptions({ accountId: caller.accountId, topics: this.listed(caller) }, PAGE, after(input, SUBSCRIPTION_ID))),
+    ListSubscriptionsByTopic: async (input, caller, usage) => {
+      const topic = await this.topicOf(input, caller, usage);
+      return this.subscriptionsPage(await this.topics.listSubscriptions({ topicId: topic.id }, PAGE, after(input, SUBSCRIPTION_ID)));
+    },
+    Publish: (input, caller, usage) => this.publish(input, caller, usage),
+    PublishBatch: (input, caller, usage) => this.publishBatch(input, caller, usage),
+    TagResource: async (input, caller, usage) => {
+      const topic = await this.taggedTopicOf(input, caller, usage);
+      await asSns(this.tags.tag(caller.accountId, taggedTopic(topic), tagsOf(input)));
+      return {};
+    },
+    UntagResource: async (input, caller, usage) => {
+      const topic = await this.taggedTopicOf(input, caller, usage);
+      await this.tags.untag(caller.accountId, taggedTopic(topic), input.texts('TagKeys', MAX_TAGS));
+      return {};
+    },
+    ListTagsForResource: async (input, caller, usage) => {
+      const tags = await this.tags.of(taggedTopic(await this.taggedTopicOf(input, caller, usage)));
+      return { Tags: Object.entries(tags).map(([Key, Value]) => ({ Key, Value })) };
+    },
+  };
+
+  /** Sets attributes of a topic, all of them or, when one is refused, none. */
+  async setAttributes(topic: Topic, attributes: ReadonlyMap<string, string>, caller: SnsCaller): Promise<void> {
+    let settings: Partial<TopicSettings> = {};
+    await this.topics.change(topic, (current) => (settings = changedSettings(current, attributes)));
+    await this.record(caller, 'topic.update', topic.name, { attributes: auditedSettings(settings) });
+  }
+
+  /** Sets attributes of a subscription, all of them or none. */
+  async setSubscriptionAttributes(subscription: ListedSubscription, attributes: ReadonlyMap<string, string>, caller: SnsCaller): Promise<void> {
+    const settings = changedSubscription(attributes);
+    await this.topics.changeSubscription(subscription, settings);
+    await this.record(caller, 'topic.update_subscription', subscription.topic.name, { protocol: subscription.protocol, endpoint: subscription.endpoint, attributes: settings });
+  }
+
+  /** A topic's ARN, as SNS's. */
+  arnOf(topic: Pick<Topic, 'accountId' | 'name'>): string {
+    return topicArn(this.region, topic.accountId, topic.name);
+  }
+
+  /** A change of a topic, in the audit log, whichever way it came. */
+  private record(caller: SnsCaller, action: AuditAction, topic: string, details?: Record<string, unknown>): Promise<void> {
+    return this.audit.record({ accountId: caller.accountId, action, resource: `topic:${topic}`, ...(details ? { details } : {}) });
+  }
+
+  /** The topics a list shows the caller: null for every one. */
+  private listed(caller: SnsCaller): string[] | null {
+    return caller.reach ? topicsListed(caller.reach) : null;
+  }
+
+  /** A topic the caller's key doesn't name, as IAM refuses one: before it is looked for, whether it is there or not. */
+  private checkReach(caller: SnsCaller, name: string): void {
+    if (caller.reach && !reachesTopic(caller.reach, name)) {
+      throw authorizationError(`Access to the topic ${topicArn(this.region, caller.accountId, name)} is denied: the access key names what it reaches, and not this one.`);
+    }
+  }
+
+  /** The caller's account's topic of that ARN; another account's, or another region's, doesn't exist for it. */
+  private async named(arn: string, caller: SnsCaller, usage: Usage): Promise<Topic | null> {
+    const named = parseTopicArn(arn);
+    if (!named || named.accountId !== caller.accountId || named.region !== this.region) return null;
+    this.checkReach(caller, named.name);
+    const topic = await this.topics.find(caller.accountId, named.name);
+    if (topic) usage.topic = topic;
+    return topic;
+  }
+
+  /** The topic a request names, in TopicArn or in the parameter given. */
+  private async topicOf(input: QueryInput, caller: SnsCaller, usage: Usage, parameter = 'TopicArn'): Promise<Topic> {
+    const arn = input.required(parameter);
+    checkArn(arn, parameter);
+    const topic = await this.named(arn, caller, usage);
+    if (!topic) throw notFound('Topic does not exist');
+    return topic;
+  }
+
+  /** The topic the tags' operations name, which SNS has another error for. */
+  private async taggedTopicOf(input: QueryInput, caller: SnsCaller, usage: Usage): Promise<Topic> {
+    const arn = input.required('ResourceArn');
+    checkArn(arn, 'ResourceArn');
+    const topic = await this.named(arn, caller, usage);
+    if (!topic) throw resourceNotFound('Resource does not exist');
+    return topic;
+  }
+
+  /** The caller's account's subscription a request names, its topic one the key reaches; null when it is there no more. */
+  private async findSubscription(input: QueryInput, caller: SnsCaller, usage: Usage): Promise<ListedSubscription | null> {
+    const arn = input.required('SubscriptionArn');
+    checkArn(arn, 'SubscriptionArn');
+    const named = parseSubscriptionArn(arn);
+    const topic = named ? parseTopicArn(named.topicArn) : undefined;
+    if (!named || !topic || topic.accountId !== caller.accountId || topic.region !== this.region) return null;
+    this.checkReach(caller, topic.name);
+    const subscription = await this.topics.findSubscription(caller.accountId, named.id);
+    if (!subscription || subscription.topic.name !== topic.name) return null;
+    usage.topic = subscription.topic;
+    return subscription;
+  }
+
+  private async subscriptionOf(input: QueryInput, caller: SnsCaller, usage: Usage): Promise<ListedSubscription> {
+    const subscription = await this.findSubscription(input, caller, usage);
+    if (!subscription) throw notFound('Subscription does not exist');
+    return subscription;
+  }
+
+  private subscriptionsPage({ entries, next }: Page<ListedSubscription>): QueryStructure {
+    return {
+      Subscriptions: entries.map((subscription) => ({
+        SubscriptionArn: this.subscriptionArnOf(subscription.topic, subscription),
+        Owner: subscription.accountId,
+        Protocol: subscription.protocol,
+        Endpoint: subscription.endpoint,
+        TopicArn: this.arnOf(subscription.topic),
+      })),
+      NextToken: tokenOf(next),
+    };
+  }
+
+  private subscriptionArnOf(topic: Topic, { id }: Pick<TopicSubscription, 'id'>): string {
+    return subscriptionArn(this.arnOf(topic), id);
+  }
+
+  private async createTopic(input: QueryInput, caller: SnsCaller, usage: Usage): Result {
+    const name = input.required('Name');
+    if (!TOPIC_NAME.test(name)) throw invalidParameter('Topic Name');
+    this.checkReach(caller, name);
+    const settings = topicSettings(input.textMap('Attributes', MAX_ATTRIBUTES));
+    const tags = tagsOf(input);
+    const { topic, created } = await asSns(this.topics.create(caller.accountId, name, settings, tags, caller.plan));
+    usage.topic = topic;
+    if (created) await this.record(caller, 'topic.create', name, { attributes: auditedSettings(settings), ...(Object.keys(tags).length > 0 ? { tags } : {}) });
+    return { TopicArn: this.arnOf(topic) };
+  }
+
+  private async subscribe(input: QueryInput, caller: SnsCaller, usage: Usage): Result {
+    const topic = await this.topicOf(input, caller, usage);
+    const protocol = checkProtocol(input.required('Protocol'));
+    const endpoint = input.required('Endpoint');
+    this.checkQueue(endpoint, caller);
+    const settings = subscriptionSettings(input.textMap('Attributes', MAX_ATTRIBUTES));
+    const { subscription, created } = await this.topics.subscribe(topic, protocol, endpoint, settings, caller.plan);
+    if (created) await this.record(caller, 'topic.subscribe', topic.name, { protocol, endpoint, attributes: settings });
+    return { SubscriptionArn: this.subscriptionArnOf(topic, subscription) };
+  }
+
+  /** A queue to subscribe: a standard one of the account's, which the key reaches too, as what is published will be written there. It may be made later, as on AWS. */
+  private checkQueue(arn: string, caller: SnsCaller): void {
+    const queue = parseQueueArn(arn);
+    if (!queue) throw invalidParameter('SQS endpoint ARN');
+    if (queue.accountId !== caller.accountId || queue.region !== this.region) throw invalidParameter(`Endpoint Reason: the queue must be the account's, in ${this.region}`);
+    if (isFifoName(queue.name)) throw invalidParameter('Invalid parameter: Endpoint Reason: FIFO SQS Queues can not be subscribed to standard SNS topics');
+    if (caller.reach && !reachesQueue(caller.reach, queue.name)) throw authorizationError(`Access to the queue ${arn} is denied: the access key names what it reaches, and not this one.`);
+  }
+
+  private async publish(input: QueryInput, caller: SnsCaller, usage: Usage): Result {
+    if (input.text('PhoneNumber') !== undefined) throw invalidParameter('PhoneNumber Reason: FF sends no text messages');
+    const target = input.text('TopicArn') === undefined ? 'TargetArn' : 'TopicArn';
+    if (input.text(target) === undefined) throw invalidParameter('TopicArn or TargetArn Reason: no value for required parameter');
+    const topic = await this.topicOf(input, caller, usage, target);
+    const publication = publicationOf(input, topic);
+    await this.send(topic, [publication], caller, usage);
+    return { MessageId: publication.messageId };
+  }
+
+  /** A batch, each of its messages answered on its own: those SNS refuses, and the others, which are published together. */
+  private async publishBatch(input: QueryInput, caller: SnsCaller, usage: Usage): Result {
+    const topic = await this.topicOf(input, caller, usage);
+    const accepted: Array<{ id: string; publication: Publication }> = [];
+    const failed: QueryStructure[] = [];
+    for (const { id, entry } of batchEntries(input)) {
+      try {
+        accepted.push({ id, publication: publicationOf(entry, topic) });
+      } catch (error) {
+        const refusal = refusalOf(error);
+        if (!refusal) throw error;
+        failed.push({ Id: id, Code: refusal.code, Message: refusal.message, SenderFault: refusal.fault === 'Sender' });
+      }
+    }
+    const publications = accepted.map(({ publication }) => publication);
+    checkBatchSize(publications, topic);
+    await this.send(topic, publications, caller, usage);
+    return { Successful: accepted.map(({ id, publication }) => ({ Id: id, MessageId: publication.messageId })), Failed: failed };
+  }
+
+  private async send(topic: Topic, publications: Publication[], { plan, trace }: SnsCaller, usage: Usage): Promise<void> {
+    await this.publisher.publish(topic, publications, { plan, trace });
+    usage.publishedBytes = publications.reduce((sum, { sizeBytes }) => sum + sizeBytes, 0);
   }
 }

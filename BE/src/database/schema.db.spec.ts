@@ -2211,7 +2211,7 @@ run('database schema (L2, real PostgreSQL)', () => {
     it('names tables and columns in snake_case, defaults UUIDs to gen_random_uuid(), and keeps time zones', async () => {
       const rows = await columns();
       const tables = [...new Set(rows.map((row) => row.table_name))].sort();
-      const monthly = /^(usage_records|capacity_samples|database_samples|bucket_samples|storage_request_counts|queue_request_counts|queue_samples|async_event_counts|cache_samples|email_sends)_\d{4}_\d{2}$/; // their partitions, one per month
+      const monthly = /^(usage_records|capacity_samples|database_samples|bucket_samples|storage_request_counts|queue_request_counts|queue_samples|async_event_counts|topic_request_counts|cache_samples|email_sends)_\d{4}_\d{2}$/; // their partitions, one per month
 
       expect(tables.filter((table) => !monthly.test(table))).toEqual([
         'accounts',
@@ -2280,6 +2280,9 @@ run('database schema (L2, real PostgreSQL)', () => {
         'storage_keys',
         'storage_request_counts',
         'tax_rates',
+        'topic_request_counts',
+        'topic_subscriptions',
+        'topics',
         'usage_charges',
         'usage_hourly',
         'usage_records',
@@ -2305,6 +2308,8 @@ run('database schema (L2, real PostgreSQL)', () => {
         monthPartition('queue_samples', 1),
         monthPartition('storage_request_counts', 0),
         monthPartition('storage_request_counts', 1),
+        monthPartition('topic_request_counts', 0),
+        monthPartition('topic_request_counts', 1),
         usagePartition(0),
         usagePartition(1),
       ]);

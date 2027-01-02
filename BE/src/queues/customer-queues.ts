@@ -216,29 +216,40 @@ export class CustomerQueues {
    * message's ID, in the order given.
    */
   async send(queue: Queue, messages: Outgoing[], now: Date, manager: EntityManager = this.dataSource.manager): Promise<Sent[]> {
-    if (messages.length === 0) return [];
-    if (queue.fifo) return this.fifo.send(queue, messages, now, manager);
-    const values: unknown[] = [];
-    const rows = messages.map((message, n) => {
-      const at = n * 7;
-      values.push(
-        message.messageId,
-        message.body,
-        message.messageGroupId ?? null,
-        message.meta,
-        message.sizeBytes,
-        new Date(now.getTime() + message.delaySeconds * 1000),
-        new Date(now.getTime() + queue.messageRetentionSeconds * 1000),
-      );
-      return `($${at + 2}::uuid, $${at + 3}, $${at + 4}::varchar, $${at + 5}::jsonb, $${at + 6}::integer, $${at + 7}::timestamptz, $${at + 8}::timestamptz)`;
+    if (queue.fifo && messages.length > 0) return this.fifo.send(queue, messages, now, manager);
+    await this.sendToEach([{ queue, messages }], now, manager);
+    return messages.map(({ messageId }) => ({ messageId, repeated: false }));
+  }
+
+  /** Keeps messages in several standard queues at once, as `send` does in one: in one statement, so that a topic's publish costs one whatever its queues. */
+  async sendToEach(sends: ReadonlyArray<{ queue: Queue; messages: Outgoing[] }>, now: Date, manager: EntityManager): Promise<void> {
+    const values: unknown[] = [now];
+    const rows = sends.flatMap(({ queue, messages }) => {
+      const expiresAt = new Date(now.getTime() + queue.messageRetentionSeconds * 1000);
+      return messages.map((message) => {
+        const at = values.length;
+        values.push(
+          queue.id,
+          message.messageId,
+          message.body,
+          message.messageGroupId ?? null,
+          message.meta,
+          message.sizeBytes,
+          new Date(now.getTime() + message.delaySeconds * 1000),
+          expiresAt,
+        );
+        return `($${at + 1}::uuid, $${at + 2}::uuid, $${at + 3}, $${at + 4}::varchar, $${at + 5}::jsonb, $${at + 6}::integer, $${at + 7}::timestamptz, $${at + 8}::timestamptz)`;
+      });
     });
+    if (rows.length === 0) return;
     await manager.query(
       `INSERT INTO "queue_messages" ("queue_id", "message_id", "body", "message_group_id", "attributes", "size_bytes", "visible_at", "expires_at", "sent_at")
-       SELECT $1::uuid, v.*, $${values.length + 2}::timestamptz FROM (VALUES ${rows.join(', ')}) AS v`,
-      [queue.id, ...values, now],
+       SELECT v.*, $1::timestamptz FROM (VALUES ${rows.join(', ')}) AS v`,
+      values,
     );
-    afterCommit(manager, () => this.events.messageCame(queue.id));
-    return messages.map(({ messageId }) => ({ messageId, repeated: false }));
+    afterCommit(manager, () => {
+      for (const { queue } of sends) this.events.messageCame(queue.id);
+    });
   }
 
   /**

@@ -16,6 +16,8 @@ export const SCOPE_INFO: Record<Scope, string> = {
   'storage:write': "Create and delete buckets, and make and revoke the account's access keys to them",
   'queues:read': 'List and read queues, with their attributes and messages counted',
   'queues:write': 'Create, change, purge and delete queues, and send and receive their messages',
+  'topics:read': 'List and read topics, with their attributes and subscriptions',
+  'topics:write': 'Create, change and delete topics and their subscriptions, and publish messages',
   'caches:read': 'List and read caches, with their memory used and connections',
   'caches:write': 'Create and delete caches, and give them new passwords',
   'email:read': "List and read the domains and addresses mail goes from, the account's quotas and its suppression list",

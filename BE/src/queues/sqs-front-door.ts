@@ -10,6 +10,7 @@ import { BodyRefusals, readBody, single } from '../common/http-request';
 import { TRACE_HEADER } from '../functions/trace';
 import { PlansService } from '../plans/plans.service';
 import { countQueueRequest } from '../plans/rate-limits';
+import { namesOf } from '../storage/key-reach';
 import { KeyUses } from '../storage/key-uses.service';
 import { activeAccount, keyActor, signedKey } from '../storage/signed-key';
 import { StorageDirectory } from '../storage/storage-directory.service';
@@ -101,7 +102,7 @@ export class SqsFrontDoor extends AwsFrontDoor {
     return this.operations.run(operation, input, {
       ...caller,
       endpoint: this.endpointOf(request),
-      reach: { buckets: key.buckets, queues: key.queues, functions: key.functions },
+      reach: namesOf(key),
       // Changes are the key's in the audit log, which a request here doesn't name otherwise.
       actor: keyActor(key),
       ip: request.socket.remoteAddress,

@@ -112,6 +112,18 @@ export type AuditAction =
   // A queue's tags, as SQS's: put and removed by key, through the SQS endpoint.
   | 'queue.tag'
   | 'queue.untag'
+  // A customer's topic (ADR 0021), made, changed and deleted; its policy's statements, kept without effect; its tags; and
+  // its subscriptions.
+  | 'topic.create'
+  | 'topic.update'
+  | 'topic.add_permission'
+  | 'topic.remove_permission'
+  | 'topic.delete'
+  | 'topic.tag'
+  | 'topic.untag'
+  | 'topic.subscribe'
+  | 'topic.update_subscription'
+  | 'topic.unsubscribe'
   // A stack (ADR 0016), put as a deploy left it, or forgotten: what it made stays.
   | 'stack.put'
   | 'stack.delete'

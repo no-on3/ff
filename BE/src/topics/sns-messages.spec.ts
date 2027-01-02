@@ -1,0 +1,80 @@
+/**
+ * L1: a message published to a topic (ADR 0021): how it is sized, what each
+ * protocol gets of it, and the JSON its subscribers get. The refusals, in
+ * SNS's words, are in the table that the database's tests play
+ * (sns-examples.json).
+ */
+import { QueryInput, QueryValue } from '../common/query-protocol';
+import { SnsError } from './sns-error';
+import { Notification, checkBatchSize, publicationOf } from './sns-messages';
+
+const TOPIC = { maximumMessageSize: null };
+const AT = new Date('2027-01-02T10:00:00.000Z');
+const ARN = 'arn:aws:sns:tn-tunis-1:000000000001:orders';
+const publication = (input: { [name: string]: QueryValue }, topic: Parameters<typeof publicationOf>[1] = TOPIC) => publicationOf(QueryInput.of(input), topic);
+const attributes = (...entries: Array<[string, string, string]>) => ({ entry: entries.map(([Name, DataType, value]) => ({ Name, Value: { DataType, [DataType.startsWith('Binary') ? 'BinaryValue' : 'StringValue']: value } })) });
+const notification = (input: { Message: string; [name: string]: QueryValue }) => new Notification(ARN, publication(input), input.Message, AT, (subscription) => `https://sns.example.com/?SubscriptionArn=${subscription}`);
+const messageOf = (work: () => unknown): string => {
+  try {
+    work();
+  } catch (error) {
+    if (error instanceof SnsError) return error.message;
+    throw error;
+  }
+  return 'accepted';
+};
+
+describe('a message published to a topic (L1)', () => {
+  it("is sized in bytes, its attributes' names, types and values with it, within its topic's largest", () => {
+    expect(publication({ Message: 'café' }).sizeBytes).toBe(5);
+    // Each attribute's name, type and value; a binary one's bytes, not its base64.
+    expect(publication({ Message: 'a', MessageAttributes: attributes(['colour', 'String', 'blue'], ['picture', 'Binary', 'AAEC']) }).sizeBytes).toBe(1 + (6 + 6 + 4) + (7 + 6 + 3));
+
+    const sizes = [262_144, 262_145].map((length) => messageOf(() => publication({ Message: 'a'.repeat(length) })));
+    expect(sizes).toEqual(['accepted', 'Invalid parameter: Message too long']);
+    const smaller = { maximumMessageSize: 1024 };
+    expect(messageOf(() => publication({ Message: 'a'.repeat(1024) }, smaller))).toBe('accepted');
+    expect(messageOf(() => publication({ Message: 'a'.repeat(1020), MessageAttributes: attributes(['a', 'String', 'b']) }, smaller))).toBe('Invalid parameter: Message too long');
+    const half = publication({ Message: 'a'.repeat(512) });
+    expect([messageOf(() => checkBatchSize([half, half], smaller)), messageOf(() => checkBatchSize([half, half, publication({ Message: 'a' })], smaller))]).toEqual([
+      'accepted',
+      'The length of all the batch messages put together is more than the limit.',
+    ]);
+  });
+
+  it('has a message for each protocol its JSON names with a text, and its default for the others', () => {
+    const structured = (message: object) => publication({ Message: JSON.stringify(message), MessageStructure: 'json' });
+    expect(structured({ default: 'all', sqs: 'queues', lambda: 5, https: '' })).toMatchObject({ message: 'all', perProtocol: { sqs: 'queues' } });
+    expect(Object.keys(structured({ default: 'all', lambda: null, https: '' }).perProtocol)).toEqual([]);
+    for (const nothing of [{ default: '' }, { default: 5 }, {}]) {
+      expect(messageOf(() => structured(nothing))).toBe('Invalid parameter: Message Structure - No default entry in JSON message body');
+    }
+    for (const Message of ['[]', 'null', '"text"', '{']) {
+      expect(messageOf(() => publication({ Message, MessageStructure: 'json' }))).toBe('Invalid parameter: Message Structure - JSON message body failed to parse');
+    }
+  });
+});
+
+describe("SNS's JSON of a message (L1)", () => {
+  it("is each subscriber's own by its link alone, and its bytes are those counted", () => {
+    const made = notification({ Message: 'été "2027"\n', Subject: 'Ventes été', MessageAttributes: attributes(['ville', 'String', 'Béja'], ['picture', 'Binary', 'AAEC']) });
+    const [one, two] = [made.for(`${ARN}:1`), made.for(`${ARN}:22`)];
+
+    expect(JSON.parse(one.body)).toEqual({
+      Type: 'Notification',
+      MessageId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      TopicArn: ARN,
+      Subject: 'Ventes été',
+      Message: 'été "2027"\n',
+      Timestamp: '2027-01-02T10:00:00.000Z',
+      UnsubscribeURL: `https://sns.example.com/?SubscriptionArn=${ARN}:1`,
+      MessageAttributes: { ville: { Type: 'String', Value: 'Béja' }, picture: { Type: 'Binary', Value: 'AAEC' } },
+    });
+    expect([one.sizeBytes, two.sizeBytes]).toEqual([one, two].map(({ body }) => Buffer.byteLength(body)));
+    expect(JSON.parse(two.body)).toEqual({ ...(JSON.parse(one.body) as object), UnsubscribeURL: `https://sns.example.com/?SubscriptionArn=${ARN}:22` });
+  });
+
+  it('can be sent to a queue whatever control characters the message has, which JSON escapes, but for the two no XML holds', () => {
+    expect([notification({ Message: 'a\u0000b\u001f' }).isSendable, notification({ Message: '\ud800' }).isSendable, notification({ Message: '\ufffe' }).isSendable]).toEqual([true, true, false]);
+  });
+});

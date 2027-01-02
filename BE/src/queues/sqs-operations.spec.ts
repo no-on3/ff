@@ -554,7 +554,7 @@ describe("SQS's operations on an account's queues", () => {
   });
 
   describe("a key's reach", () => {
-    const naming = (queues: string[] | null, buckets: string[] | null = null, functions: string[] | null = null) => caller({ reach: { buckets, queues, functions } });
+    const naming = (queues: string[] | null, buckets: string[] | null = null, functions: string[] | null = null) => caller({ reach: { buckets, queues, topics: null, functions } });
 
     it('lets a key that names queues reach those alone, refusing another before it is looked for, as IAM refuses one', async () => {
       const { operations, queues } = setup();
@@ -587,7 +587,7 @@ describe("SQS's operations on an account's queues", () => {
       await operations.run('ReceiveMessage', { QueueUrl: URL_ }, noting({ readOnly: true }));
       await operations.run('ListQueues', {}, noting());
       await refusal(operations.run('SendMessage', { QueueUrl: URL_, MessageBody: 'x' }, noting({ readOnly: true })));
-      await refusal(operations.run('SendMessage', { QueueUrl: URL_, MessageBody: 'x' }, noting({ reach: { buckets: null, queues: ['invoices'], functions: null } })));
+      await refusal(operations.run('SendMessage', { QueueUrl: URL_, MessageBody: 'x' }, noting({ reach: { buckets: null, queues: ['invoices'], topics: null, functions: null } })));
       await refusal(operations.run('GetQueueUrl', { QueueName: 'gone' }, noting()));
 
       expect(used).toEqual(['SendMessage orders', 'ReceiveMessage orders', 'ListQueues (the account)']);
@@ -624,7 +624,7 @@ describe("SQS's operations on an account's queues", () => {
     const both = { queueUrls: [URL_.replace(/orders$/, 'jobs'), URL_.replace(/orders$/, 'mail')], NextToken: 'bWFpbA' };
     expect(await operations.run('ListDeadLetterSourceQueues', { QueueUrl: URL_, MaxResults: 2, NextToken: 'YQ' }, caller())).toEqual(both);
     expect(queues.sourcesOf).toHaveBeenLastCalledWith(ACCOUNT, 'arn:aws:sqs:tn-tunis-1:000000000001:orders', 2, 'YQ');
-    const reach = { buckets: null, queues: ['orders', 'mail'], functions: null };
+    const reach = { buckets: null, queues: ['orders', 'mail'], topics: null, functions: null };
     expect(await operations.run('ListDeadLetterSourceQueues', { QueueUrl: URL_ }, caller({ reach }))).toEqual({ ...both, queueUrls: [both.queueUrls[1]] });
   });
 
@@ -644,7 +644,7 @@ describe("SQS's operations on an account's queues", () => {
 
       const jobs = `arn:aws:sqs:${REGION}:${ACCOUNT}:jobs`;
       stage.queues.find.mockImplementation(async (_account: string, name: string) => Object.assign(new Queue(), ORDERS, { id: `queue-${name}`, name }));
-      await stage.operations.run('StartMessageMoveTask', { SourceArn: DEAD, DestinationArn: jobs, MaxNumberOfMessagesPerSecond: 500 }, caller({ reach: { buckets: null, queues: ['orders', 'jobs'], functions: null } }));
+      await stage.operations.run('StartMessageMoveTask', { SourceArn: DEAD, DestinationArn: jobs, MaxNumberOfMessagesPerSecond: 500 }, caller({ reach: { buckets: null, queues: ['orders', 'jobs'], topics: null, functions: null } }));
       expect(stage.moves.start).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'orders' }), { destinationArn: jobs, reach: ['orders', 'jobs'], maxPerSecond: 500 }, expect.any(Date));
       expect(await refusal(stage.operations.run('StartMessageMoveTask', { SourceArn: DEAD, DestinationArn: DEAD }, caller()))).toMatchObject({ type: 'InvalidParameterValue' });
     });
@@ -659,7 +659,7 @@ describe("SQS's operations on an account's queues", () => {
         expect(await start({ SourceArn: arn })).toEqual(notThere('SourceArn'));
         expect(await start({ SourceArn: DEAD, DestinationArn: arn })).toEqual(notThere('DestinationArn'));
       }
-      const named = caller({ reach: { buckets: null, queues: ['orders'], functions: null } });
+      const named = caller({ reach: { buckets: null, queues: ['orders'], topics: null, functions: null } });
       expect(await start({ SourceArn: DEAD, DestinationArn: DEAD.replace('orders', 'jobs') }, named)).toMatchObject({ type: 'AccessDenied' });
       expect(stage.moves.start).not.toHaveBeenCalled();
     });

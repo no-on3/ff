@@ -22,6 +22,8 @@ export interface ActiveKey {
   buckets: string[] | null;
   /** The queues it names; null for none named. */
   queues: string[] | null;
+  /** The topics it names; null for none named. */
+  topics: string[] | null;
   /** The functions it names; null for none. */
   functions: string[] | null;
   /** What it may do with them; null while it names none (key-reach.ts's functionAccessOf). */
@@ -70,6 +72,7 @@ export class StorageDirectory {
       functionId: key.functionId,
       buckets: key.buckets,
       queues: key.queues,
+      topics: key.topics,
       functions: key.functions,
       functionAccess: key.functionAccess,
       readOnly: key.readOnly,

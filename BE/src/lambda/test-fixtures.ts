@@ -39,6 +39,7 @@ export const accessKey = (id: string, more: Partial<ActiveKey> = {}): ActiveKey 
   functionId: null,
   buckets: null,
   queues: null,
+  topics: null,
   functions: null,
   functionAccess: null,
   readOnly: false,

@@ -48,8 +48,8 @@ const amounts = (row: UsageRow): UsageAmountsView => ({
 
 /**
  * The tables partitioned by month, written once and never changed: usage records, capacity samples, customers'
- * databases', buckets', queues' and caches' samples, buckets' and queues' request counts, functions' asynchronous
- * calls', and mail's billing records.
+ * databases', buckets', queues' and caches' samples, buckets', queues' and topics' request counts, functions'
+ * asynchronous calls', and mail's billing records.
  */
 const MONTHLY_TABLES = [
   'usage_records',
@@ -59,6 +59,7 @@ const MONTHLY_TABLES = [
   'storage_request_counts',
   'queue_request_counts',
   'queue_samples',
+  'topic_request_counts',
   'async_event_counts',
   'cache_samples',
   'email_sends',

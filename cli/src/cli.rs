@@ -1325,7 +1325,7 @@ pub enum ApiKeysCommand {
 }
 
 /// What an API key may do, as the API names it.
-pub const API_KEY_SCOPES: [&str; 20] = [
+pub const API_KEY_SCOPES: [&str; 22] = [
     "functions:read",
     "functions:write",
     "functions:invoke",
@@ -1340,6 +1340,8 @@ pub const API_KEY_SCOPES: [&str; 20] = [
     "storage:write",
     "queues:read",
     "queues:write",
+    "topics:read",
+    "topics:write",
     "caches:read",
     "caches:write",
     "email:read",

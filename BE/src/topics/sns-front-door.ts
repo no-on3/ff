@@ -1,18 +1,24 @@
 import { Injectable } from '@nestjs/common';
 import { InjectThrottlerStorage, ThrottlerStorage } from '@nestjs/throttler';
 import { IncomingMessage } from 'node:http';
+import { InsufficientCreditException } from '../billing/credit-policy';
+import { CreditService } from '../billing/credit.service';
+import { AwsEndpoint } from '../common/aws-endpoint';
 import { AwsFrontDoor, DoorAnswer, UnderWay } from '../common/aws-front-door';
-import { BodyRefusals, readBody, requestTarget } from '../common/http-request';
-import { QueryInput, QueryInputError, queryAnswer } from '../common/query-protocol';
+import { BodyRefusals, readBody, requestTarget, single } from '../common/http-request';
+import { QueryInput, queryAnswer } from '../common/query-protocol';
 import { withRequestContext } from '../common/request-context';
+import { TRACE_HEADER, traceRoot } from '../functions/trace';
 import { PlanView } from '../plans/plan-limits';
 import { PlansService } from '../plans/plans.service';
 import { countTopicRequest } from '../plans/rate-limits';
+import { namesOf } from '../storage/key-reach';
+import { KeyUses } from '../storage/key-uses.service';
 import { activeAccount, keyActor, signedKey } from '../storage/signed-key';
 import { StorageDirectory } from '../storage/storage-directory.service';
 import { REFUSED_OPERATIONS, isSnsOperation } from './sns-api';
-import { SNS_NAMESPACE, SnsError, authorizationError, incompleteRequest, internalFailure, invalidAction, invalidParameter, malformedQuery, requestTooLarge, throttling } from './sns-error';
-import { SnsOperations } from './sns-operations';
+import { SNS_NAMESPACE, authorizationError, incompleteRequest, internalFailure, invalidAction, refusalOf, requestTooLarge, throttling } from './sns-error';
+import { PUBLISHING_OPERATIONS, SnsCaller, SnsOperations } from './sns-operations';
 import { SNS } from './sns-signature';
 
 /** The most a request's body holds: messages of 1 MiB together, each byte of theirs three in a form when it isn't a plain letter, and what is around them. */
@@ -31,8 +37,9 @@ const xml = (status: number, body: string): DoorAnswer => ({ status, headers: { 
  * Query protocol, with only the endpoint changed (AWS_ENDPOINT_URL_SNS):
  * POST /, the operation and its input in a form, signed with Signature
  * Version 4 for the service sns by one of FF's access keys. Its account must
- * be active, its plan have topics, and its requests keep within the plan's
- * rate. An operation FF doesn't offer is named in its refusal, once the key is
+ * be active, its databases, buckets and queues on, its plan have topics, and
+ * its requests keep within the plan's rate; publishing, it must have credit
+ * too, as for a message sent to a queue. An operation FF doesn't offer is named in its refusal, once the key is
  * known to be good: an unsigned request learns nothing. Each answer carries
  * its request ID, in x-amzn-RequestId and in the XML.
  */
@@ -44,6 +51,8 @@ export class SnsFrontDoor extends AwsFrontDoor {
     private readonly directory: StorageDirectory,
     private readonly operations: SnsOperations,
     private readonly plans: PlansService,
+    private readonly credit: CreditService,
+    private readonly keyUses: KeyUses,
     @InjectThrottlerStorage() private readonly throttler: ThrottlerStorage,
   ) {
     super();
@@ -61,25 +70,33 @@ export class SnsFrontDoor extends AwsFrontDoor {
     const version = input.text('Version') ?? API_VERSION;
     if (!isSnsOperation(action) || version !== API_VERSION) throw invalidAction(`Could not find operation ${action.slice(0, 100)} for version ${version.slice(0, 20)}`);
     const ip = request.socket.remoteAddress;
+    if (PUBLISHING_OPERATIONS.has(action)) await this.checkCredit(key.accountId);
+    const caller: SnsCaller = {
+      accountId: key.accountId,
+      readOnly: key.readOnly,
+      plan,
+      reach: namesOf(key),
+      used: (operation, resource) => this.keyUses.note({ key, service: AwsEndpoint.SNS, resource, operation }),
+      trace: traceRoot(single(request.headers[TRACE_HEADER])),
+    };
     // What the services record of a change names the key, its address and the request, as FF's API's do.
-    const result = await withRequestContext({ requestId: id, actor: keyActor(key), ...(ip ? { ip } : {}) }, () =>
-      this.operations.run(action, input, { accountId: key.accountId, keyId: key.id, readOnly: key.readOnly, plan }),
-    );
+    const result = await withRequestContext({ requestId: id, actor: keyActor(key), ...(ip ? { ip } : {}) }, () => this.operations.run(action, input, caller));
     return xml(200, queryAnswer(SNS_NAMESPACE, action, result, id));
   }
 
   protected refusal(error: unknown, id: string): DoorAnswer | null {
-    const known = error instanceof QueryInputError ? inputRefusal(error) : error;
-    return known instanceof SnsError ? xml(known.status, known.document(id)) : null;
+    const refusal = refusalOf(error);
+    return refusal ? xml(refusal.status, refusal.document(id)) : null;
   }
 
   protected failure(id: string): DoorAnswer {
     return xml(500, internalFailure().document(id));
   }
 
-  /** The account's plan, its account active, the plan with topics, and the request within its rate. */
+  /** The account's plan, its account active and its databases, buckets and queues on, the plan with topics, and the request within its rate. */
   private async admit(accountId: string): Promise<PlanView> {
     const account = await activeAccount(this.directory, accountId, (state) => authorizationError(`The account is ${state}: its topics answer no key.`));
+    if (account.storageDisabledAt) throw authorizationError(`FF turned the account's databases, buckets, queues and topics off: ${account.storageDisabledReason}`);
     const plan = await this.plans.get(account.planId);
     const { topics, topicRequestsPerSecond } = plan.limits;
     if (topics === 0) throw authorizationError(`The ${plan.name} plan has no topics.`);
@@ -88,10 +105,13 @@ export class SnsFrontDoor extends AwsFrontDoor {
     }
     return plan;
   }
-}
 
-/** What is wrong with a request's form, in SNS's words. */
-function inputRefusal({ kind, message }: QueryInputError): SnsError {
-  if (kind === 'malformed') return malformedQuery(message);
-  return invalidParameter(kind === 'missing' ? `${message} Reason: no value for required parameter` : message);
+  private async checkCredit(accountId: string): Promise<void> {
+    try {
+      await this.credit.admit(accountId);
+    } catch (error) {
+      if (error instanceof InsufficientCreditException) throw authorizationError('The account is out of credit: its topics are read and changed, and publishing waits for credit.');
+      throw error;
+    }
+  }
 }

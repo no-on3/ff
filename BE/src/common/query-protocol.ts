@@ -24,6 +24,9 @@ export class QueryInputError extends Error {
   }
 }
 
+/** An input written here rather than read from a form, its lists and maps as a form has them: `{ member: [...] }` and `{ entry: [...] }`. */
+export type QueryValue = string | number | boolean | undefined | readonly QueryValue[] | { readonly [name: string]: QueryValue };
+
 /**
  * A request's input, or a part of it: a value, and what is under it by name.
  * The names and the numbers are the client's, so they are keys of a map: no
@@ -56,6 +59,21 @@ export class QueryInput {
       part.value = decoded(at < 0 ? '' : pair.slice(at + 1));
     }
     return input;
+  }
+
+  /** An input as a form of these values would give it, for a caller that has no form, such as FF's API. */
+  static of(values: { readonly [name: string]: QueryValue }): QueryInput {
+    return new QueryInput().filled(values);
+  }
+
+  private filled(value: QueryValue): this {
+    if (typeof value !== 'object') {
+      this.value = String(value);
+      return this;
+    }
+    const parts = Array.isArray(value) ? (value as readonly QueryValue[]).map((entry, place): [string, QueryValue] => [String(place + 1), entry]) : Object.entries(value);
+    for (const [name, part] of parts) if (part !== undefined) this.parts.set(name, new QueryInput(this.named(name)).filled(part));
+    return this;
   }
 
   /** A parameter's text; undefined when it isn't there. */

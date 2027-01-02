@@ -1,0 +1,2795 @@
+{
+  "about": "SNS's operations as FF answers them, for the backend's tests (topics.db.spec.ts) and, once it has topics, ff local's, so that both answer alike. Each scenario begins with no topic and with the standard queues `mail` and `stock`, and runs its steps in order: `operation`, SNS's name, and `input`, its parameters, a list's under `member` and a map's under `entry`, as SNS's form numbers them. Then the answer, `answer`, none for an operation that answers nothing, or the refusal, `refused` (status, code, message). A name in braces stands for an ID or an ARN that FF makes: the first answer that holds it says what it is, and what comes after in the scenario means the same one. `{region}`, `{account}` and `{endpoint}` are the account's and the SNS endpoint's, `{262145 letters}` that many letters. `received` holds what each queue has after the step, each message taken from it: its `body`, or its body's JSON, `json`, with its fields in that order and `{time}` for its Timestamp; its `attributes` and its `group`, when it has some. A policy is written as the JSON it holds. `source` says where AWS's answers were recorded; where there is none, or for a refusal of what FF doesn't do, they are FF's own.",
+  "scenarios": [
+    {
+      "title": "a topic made with a name alone has SNS's policy and its way of delivering, and is the same one when it is made again",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns.py: test_create_topic_with_attributes, test_create_topic_different_attrs, test_create_duplicate_topic_with_more_tags",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders"
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "GetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "answer": {
+            "Attributes": {
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Owner": "{account}",
+              "DisplayName": "",
+              "Policy": {
+                "Version": "2008-10-17",
+                "Id": "__default_policy_ID",
+                "Statement": [
+                  {
+                    "Sid": "__default_statement_ID",
+                    "Effect": "Allow",
+                    "Principal": {
+                      "AWS": "*"
+                    },
+                    "Action": [
+                      "SNS:GetTopicAttributes",
+                      "SNS:SetTopicAttributes",
+                      "SNS:AddPermission",
+                      "SNS:RemovePermission",
+                      "SNS:DeleteTopic",
+                      "SNS:Subscribe",
+                      "SNS:ListSubscriptionsByTopic",
+                      "SNS:Publish"
+                    ],
+                    "Resource": "arn:aws:sns:{region}:{account}:orders",
+                    "Condition": {
+                      "StringEquals": {
+                        "AWS:SourceOwner": "{account}"
+                      }
+                    }
+                  }
+                ]
+              },
+              "EffectiveDeliveryPolicy": {
+                "http": {
+                  "defaultHealthyRetryPolicy": {
+                    "minDelayTarget": 20,
+                    "maxDelayTarget": 20,
+                    "numRetries": 3,
+                    "numMaxDelayRetries": 0,
+                    "numNoDelayRetries": 0,
+                    "numMinDelayRetries": 0,
+                    "backoffFunction": "linear"
+                  },
+                  "disableSubscriptionOverrides": false,
+                  "defaultRequestPolicy": {
+                    "headerContentType": "text/plain; charset=UTF-8"
+                  }
+                }
+              },
+              "SubscriptionsConfirmed": "0",
+              "SubscriptionsPending": "0",
+              "SubscriptionsDeleted": "0"
+            }
+          }
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders"
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "ListTopics",
+          "input": {},
+          "answer": {
+            "Topics": [
+              {
+                "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "DisplayName",
+                  "value": "Orders"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Attributes Reason: Topic already exists with different attributes"
+          ]
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders",
+            "Tags": {
+              "member": [
+                {
+                  "Key": "team",
+                  "Value": "shop"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Tags Reason: Topic already exists with different tags"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "a topic keeps the attributes it is made with, and is made again with them, or with some of them",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "DisplayName",
+                  "value": "Orders & co"
+                },
+                {
+                  "key": "SignatureVersion",
+                  "value": "2"
+                },
+                {
+                  "key": "MaximumMessageSize",
+                  "value": "1024"
+                },
+                {
+                  "key": "SQSSuccessFeedbackSampleRate",
+                  "value": "0"
+                },
+                {
+                  "key": "TracingConfig",
+                  "value": "PassThrough"
+                },
+                {
+                  "key": "FifoTopic",
+                  "value": "false"
+                }
+              ]
+            },
+            "Tags": {
+              "member": [
+                {
+                  "Key": "team",
+                  "Value": "shop"
+                },
+                {
+                  "Key": "stage",
+                  "Value": "dev"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "GetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "answer": {
+            "Attributes": {
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Owner": "{account}",
+              "DisplayName": "Orders & co",
+              "Policy": {
+                "Version": "2008-10-17",
+                "Id": "__default_policy_ID",
+                "Statement": [
+                  {
+                    "Sid": "__default_statement_ID",
+                    "Effect": "Allow",
+                    "Principal": {
+                      "AWS": "*"
+                    },
+                    "Action": [
+                      "SNS:GetTopicAttributes",
+                      "SNS:SetTopicAttributes",
+                      "SNS:AddPermission",
+                      "SNS:RemovePermission",
+                      "SNS:DeleteTopic",
+                      "SNS:Subscribe",
+                      "SNS:ListSubscriptionsByTopic",
+                      "SNS:Publish"
+                    ],
+                    "Resource": "arn:aws:sns:{region}:{account}:orders",
+                    "Condition": {
+                      "StringEquals": {
+                        "AWS:SourceOwner": "{account}"
+                      }
+                    }
+                  }
+                ]
+              },
+              "EffectiveDeliveryPolicy": {
+                "http": {
+                  "defaultHealthyRetryPolicy": {
+                    "minDelayTarget": 20,
+                    "maxDelayTarget": 20,
+                    "numRetries": 3,
+                    "numMaxDelayRetries": 0,
+                    "numNoDelayRetries": 0,
+                    "numMinDelayRetries": 0,
+                    "backoffFunction": "linear"
+                  },
+                  "disableSubscriptionOverrides": false,
+                  "defaultRequestPolicy": {
+                    "headerContentType": "text/plain; charset=UTF-8"
+                  }
+                }
+              },
+              "SubscriptionsConfirmed": "0",
+              "SubscriptionsPending": "0",
+              "SubscriptionsDeleted": "0",
+              "SignatureVersion": "2",
+              "MaximumMessageSize": "1024",
+              "SQSSuccessFeedbackSampleRate": "0",
+              "TracingConfig": "PassThrough"
+            }
+          }
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "SignatureVersion",
+                  "value": "2"
+                }
+              ]
+            },
+            "Tags": {
+              "member": [
+                {
+                  "Key": "team",
+                  "Value": "shop"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders"
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        }
+      ]
+    },
+    {
+      "title": "an attribute set changes that one, and one set to nothing is as if it had never been set",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders"
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "DisplayName",
+            "AttributeValue": "Orders"
+          }
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "HTTPSuccessFeedbackSampleRate",
+            "AttributeValue": "5"
+          }
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "HTTPFailureFeedbackRoleArn",
+            "AttributeValue": "arn:aws:iam::{account}:role/logs"
+          }
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "Policy",
+            "AttributeValue": "{\"Version\": \"2012-10-17\", \"Statement\": []}"
+          }
+        },
+        {
+          "operation": "GetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "answer": {
+            "Attributes": {
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Owner": "{account}",
+              "DisplayName": "Orders",
+              "Policy": {
+                "Version": "2012-10-17",
+                "Statement": []
+              },
+              "EffectiveDeliveryPolicy": {
+                "http": {
+                  "defaultHealthyRetryPolicy": {
+                    "minDelayTarget": 20,
+                    "maxDelayTarget": 20,
+                    "numRetries": 3,
+                    "numMaxDelayRetries": 0,
+                    "numNoDelayRetries": 0,
+                    "numMinDelayRetries": 0,
+                    "backoffFunction": "linear"
+                  },
+                  "disableSubscriptionOverrides": false,
+                  "defaultRequestPolicy": {
+                    "headerContentType": "text/plain; charset=UTF-8"
+                  }
+                }
+              },
+              "SubscriptionsConfirmed": "0",
+              "SubscriptionsPending": "0",
+              "SubscriptionsDeleted": "0",
+              "HTTPSuccessFeedbackSampleRate": "5",
+              "HTTPFailureFeedbackRoleArn": "arn:aws:iam::{account}:role/logs"
+            }
+          }
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "HTTPFailureFeedbackRoleArn"
+          }
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "Policy",
+            "AttributeValue": ""
+          }
+        },
+        {
+          "operation": "GetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "answer": {
+            "Attributes": {
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Owner": "{account}",
+              "DisplayName": "Orders",
+              "Policy": {
+                "Version": "2008-10-17",
+                "Id": "__default_policy_ID",
+                "Statement": [
+                  {
+                    "Sid": "__default_statement_ID",
+                    "Effect": "Allow",
+                    "Principal": {
+                      "AWS": "*"
+                    },
+                    "Action": [
+                      "SNS:GetTopicAttributes",
+                      "SNS:SetTopicAttributes",
+                      "SNS:AddPermission",
+                      "SNS:RemovePermission",
+                      "SNS:DeleteTopic",
+                      "SNS:Subscribe",
+                      "SNS:ListSubscriptionsByTopic",
+                      "SNS:Publish"
+                    ],
+                    "Resource": "arn:aws:sns:{region}:{account}:orders",
+                    "Condition": {
+                      "StringEquals": {
+                        "AWS:SourceOwner": "{account}"
+                      }
+                    }
+                  }
+                ]
+              },
+              "EffectiveDeliveryPolicy": {
+                "http": {
+                  "defaultHealthyRetryPolicy": {
+                    "minDelayTarget": 20,
+                    "maxDelayTarget": 20,
+                    "numRetries": 3,
+                    "numMaxDelayRetries": 0,
+                    "numNoDelayRetries": 0,
+                    "numMinDelayRetries": 0,
+                    "backoffFunction": "linear"
+                  },
+                  "disableSubscriptionOverrides": false,
+                  "defaultRequestPolicy": {
+                    "headerContentType": "text/plain; charset=UTF-8"
+                  }
+                }
+              },
+              "SubscriptionsConfirmed": "0",
+              "SubscriptionsPending": "0",
+              "SubscriptionsDeleted": "0",
+              "HTTPSuccessFeedbackSampleRate": "5"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "title": "an attribute SNS doesn't have, one that is only read, a value out of its range, and what FF doesn't do are each refused, saying why",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders"
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "Colour",
+            "AttributeValue": "blue"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: AttributeName"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "constructor",
+            "AttributeValue": "blue"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: AttributeName"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "Owner",
+            "AttributeValue": "{account}"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: AttributeName"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "FifoTopic",
+            "AttributeValue": "false"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: AttributeName"
+          ]
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "invoices",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "Colour",
+                  "value": "blue"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Attributes Reason: Unknown attribute Colour"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "DisplayName",
+            "AttributeValue": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: DisplayName Reason: it holds at most 100 characters, none of them a control character"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "DisplayName",
+            "AttributeValue": "two\nlines"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: DisplayName Reason: it holds at most 100 characters, none of them a control character"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "SignatureVersion",
+            "AttributeValue": "3"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: SignatureVersion Reason: it is 1 or 2"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "MaximumMessageSize",
+            "AttributeValue": "1023"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: MaximumMessageSize Reason: it is a number of bytes, from 1024 to 1048576"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "MaximumMessageSize",
+            "AttributeValue": "1048577"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: MaximumMessageSize Reason: it is a number of bytes, from 1024 to 1048576"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "Policy",
+            "AttributeValue": "{"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Policy Reason: it is not a JSON object"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "Policy",
+            "AttributeValue": "{}"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Policy Reason: it has no Statement"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "SQSSuccessFeedbackSampleRate",
+            "AttributeValue": "101"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: SQSSuccessFeedbackSampleRate Reason: it is a percentage, from 0 to 100"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "TracingConfig",
+            "AttributeValue": "Active"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: TracingConfig Reason: FF traces no message of its own: it is PassThrough, and a message keeps the trace it came with"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "KmsMasterKeyId",
+            "AttributeValue": "alias/aws/sns"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: KmsMasterKeyId Reason: FF keeps no message longer than its delivery, and has no key of KMS"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "ArchivePolicy",
+            "AttributeValue": "{\"MessageRetentionPeriod\": 7}"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: ArchivePolicy Reason: FF keeps no archive of the messages published"
+          ]
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "invoices",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "FifoTopic",
+                  "value": "true"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: FifoTopic Reason: FF's topics are standard ones"
+          ]
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "invoices",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "ContentBasedDeduplication",
+                  "value": "true"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Invalid parameter: Content-based deduplication can only be set for FIFO topics"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "KmsMasterKeyId",
+            "AttributeValue": ""
+          }
+        },
+        {
+          "operation": "ListTopics",
+          "input": {},
+          "answer": {
+            "Topics": [
+              {
+                "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "title": "a topic's name is SNS's: 1 to 256 letters, digits, hyphens and underscores",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Topic Name"
+          ]
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "my orders"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Topic Name"
+          ]
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": ""
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Topic Name"
+          ]
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders.fifo"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Topic Name"
+          ]
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {},
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Name Reason: no value for required parameter"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "what isn't there is not found, and is deleted all the same; what is no ARN is refused",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns.py: test_create_topic_with_attributes, test_unsubscribe_from_non_existing_topic, test_unsubscribe_idempotency",
+      "steps": [
+        {
+          "operation": "GetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "refused": [
+            404,
+            "NotFound",
+            "Topic does not exist"
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello"
+          },
+          "refused": [
+            404,
+            "NotFound",
+            "Topic does not exist"
+          ]
+        },
+        {
+          "operation": "GetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:999999999999:orders"
+          },
+          "refused": [
+            404,
+            "NotFound",
+            "Topic does not exist"
+          ]
+        },
+        {
+          "operation": "GetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:us-east-1:{account}:orders"
+          },
+          "refused": [
+            404,
+            "NotFound",
+            "Topic does not exist"
+          ]
+        },
+        {
+          "operation": "GetTopicAttributes",
+          "input": {
+            "TopicArn": "orders"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: TopicArn Reason: An ARN must have at least 6 elements, not 1"
+          ]
+        },
+        {
+          "operation": "DeleteTopic",
+          "input": {
+            "TopicArn": "orders"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: TopicArn Reason: An ARN must have at least 6 elements, not 1"
+          ]
+        },
+        {
+          "operation": "DeleteTopic",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "GetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "arn:aws:sns:{region}:{account}:orders:11111111-1111-4111-8111-111111111111"
+          },
+          "refused": [
+            404,
+            "NotFound",
+            "Subscription does not exist"
+          ]
+        },
+        {
+          "operation": "Unsubscribe",
+          "input": {
+            "SubscriptionArn": "arn:aws:sns:{region}:{account}:orders:11111111-1111-4111-8111-111111111111"
+          }
+        },
+        {
+          "operation": "Unsubscribe",
+          "input": {
+            "SubscriptionArn": "PendingConfirmation"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: SubscriptionArn Reason: An ARN must have at least 6 elements, not 1"
+          ]
+        },
+        {
+          "operation": "ListTagsForResource",
+          "input": {
+            "ResourceArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "refused": [
+            404,
+            "ResourceNotFound",
+            "Resource does not exist"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "a topic's tags are put, a key there taking its new value, removed by key, and listed",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders"
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "ListTagsForResource",
+          "input": {
+            "ResourceArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "answer": {
+            "Tags": []
+          }
+        },
+        {
+          "operation": "TagResource",
+          "input": {
+            "ResourceArn": "arn:aws:sns:{region}:{account}:orders",
+            "Tags": {
+              "member": [
+                {
+                  "Key": "team",
+                  "Value": "shop"
+                },
+                {
+                  "Key": "stage",
+                  "Value": "dev"
+                }
+              ]
+            }
+          },
+          "answer": {}
+        },
+        {
+          "operation": "TagResource",
+          "input": {
+            "ResourceArn": "arn:aws:sns:{region}:{account}:orders",
+            "Tags": {
+              "member": [
+                {
+                  "Key": "stage",
+                  "Value": "prod"
+                }
+              ]
+            }
+          },
+          "answer": {}
+        },
+        {
+          "operation": "ListTagsForResource",
+          "input": {
+            "ResourceArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "answer": {
+            "Tags": [
+              {
+                "Key": "stage",
+                "Value": "prod"
+              },
+              {
+                "Key": "team",
+                "Value": "shop"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "UntagResource",
+          "input": {
+            "ResourceArn": "arn:aws:sns:{region}:{account}:orders",
+            "TagKeys": {
+              "member": [
+                "team",
+                "colour"
+              ]
+            }
+          },
+          "answer": {}
+        },
+        {
+          "operation": "ListTagsForResource",
+          "input": {
+            "ResourceArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "answer": {
+            "Tags": [
+              {
+                "Key": "stage",
+                "Value": "prod"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "TagResource",
+          "input": {
+            "ResourceArn": "arn:aws:sns:{region}:{account}:orders",
+            "Tags": {
+              "member": [
+                {
+                  "Key": "a",
+                  "Value": "1"
+                },
+                {
+                  "Key": "a",
+                  "Value": "2"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Tags Reason: a key is given twice"
+          ]
+        },
+        {
+          "operation": "TagResource",
+          "input": {
+            "ResourceArn": "arn:aws:sns:{region}:{account}:orders",
+            "Tags": {
+              "member": [
+                {
+                  "Key": "aws:team",
+                  "Value": "shop"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Tags Reason: The key aws:team starts with aws:, which AWS keeps for its own tags."
+          ]
+        }
+      ]
+    },
+    {
+      "title": "a permission is a statement of the topic's policy, after SNS's own, and goes by its label",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns.py: test_topic_add_permission",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders"
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "AddPermission",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Label": "shop",
+            "AWSAccountId": {
+              "member": [
+                "210987654321"
+              ]
+            },
+            "ActionName": {
+              "member": [
+                "Publish",
+                "GetTopicAttributes"
+              ]
+            }
+          }
+        },
+        {
+          "operation": "GetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "answer": {
+            "Attributes": {
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Owner": "{account}",
+              "DisplayName": "",
+              "Policy": {
+                "Version": "2008-10-17",
+                "Id": "__default_policy_ID",
+                "Statement": [
+                  {
+                    "Sid": "__default_statement_ID",
+                    "Effect": "Allow",
+                    "Principal": {
+                      "AWS": "*"
+                    },
+                    "Action": [
+                      "SNS:GetTopicAttributes",
+                      "SNS:SetTopicAttributes",
+                      "SNS:AddPermission",
+                      "SNS:RemovePermission",
+                      "SNS:DeleteTopic",
+                      "SNS:Subscribe",
+                      "SNS:ListSubscriptionsByTopic",
+                      "SNS:Publish"
+                    ],
+                    "Resource": "arn:aws:sns:{region}:{account}:orders",
+                    "Condition": {
+                      "StringEquals": {
+                        "AWS:SourceOwner": "{account}"
+                      }
+                    }
+                  },
+                  {
+                    "Sid": "shop",
+                    "Effect": "Allow",
+                    "Principal": {
+                      "AWS": "arn:aws:iam::210987654321:root"
+                    },
+                    "Action": [
+                      "SNS:Publish",
+                      "SNS:GetTopicAttributes"
+                    ],
+                    "Resource": "arn:aws:sns:{region}:{account}:orders"
+                  }
+                ]
+              },
+              "EffectiveDeliveryPolicy": {
+                "http": {
+                  "defaultHealthyRetryPolicy": {
+                    "minDelayTarget": 20,
+                    "maxDelayTarget": 20,
+                    "numRetries": 3,
+                    "numMaxDelayRetries": 0,
+                    "numNoDelayRetries": 0,
+                    "numMinDelayRetries": 0,
+                    "backoffFunction": "linear"
+                  },
+                  "disableSubscriptionOverrides": false,
+                  "defaultRequestPolicy": {
+                    "headerContentType": "text/plain; charset=UTF-8"
+                  }
+                }
+              },
+              "SubscriptionsConfirmed": "0",
+              "SubscriptionsPending": "0",
+              "SubscriptionsDeleted": "0"
+            }
+          }
+        },
+        {
+          "operation": "AddPermission",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Label": "shop",
+            "AWSAccountId": {
+              "member": [
+                "210987654321"
+              ]
+            },
+            "ActionName": {
+              "member": [
+                "Publish"
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Statement already exists"
+          ]
+        },
+        {
+          "operation": "AddPermission",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Label": "other",
+            "AWSAccountId": {
+              "member": [
+                "210987654321"
+              ]
+            },
+            "ActionName": {
+              "member": [
+                "CreateTopic"
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Policy statement action out of service scope!"
+          ]
+        },
+        {
+          "operation": "AddPermission",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Label": "other",
+            "AWSAccountId": {
+              "member": [
+                "shop"
+              ]
+            },
+            "ActionName": {
+              "member": [
+                "Publish"
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: AWSAccountId Reason: shop is no account's ID"
+          ]
+        },
+        {
+          "operation": "AddPermission",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Label": "other",
+            "ActionName": {
+              "member": [
+                "Publish"
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: AWSAccountId Reason: no value for required parameter"
+          ]
+        },
+        {
+          "operation": "RemovePermission",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Label": "shop"
+          }
+        },
+        {
+          "operation": "RemovePermission",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Label": "shop"
+          }
+        },
+        {
+          "operation": "GetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "answer": {
+            "Attributes": {
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Owner": "{account}",
+              "DisplayName": "",
+              "Policy": {
+                "Version": "2008-10-17",
+                "Id": "__default_policy_ID",
+                "Statement": [
+                  {
+                    "Sid": "__default_statement_ID",
+                    "Effect": "Allow",
+                    "Principal": {
+                      "AWS": "*"
+                    },
+                    "Action": [
+                      "SNS:GetTopicAttributes",
+                      "SNS:SetTopicAttributes",
+                      "SNS:AddPermission",
+                      "SNS:RemovePermission",
+                      "SNS:DeleteTopic",
+                      "SNS:Subscribe",
+                      "SNS:ListSubscriptionsByTopic",
+                      "SNS:Publish"
+                    ],
+                    "Resource": "arn:aws:sns:{region}:{account}:orders",
+                    "Condition": {
+                      "StringEquals": {
+                        "AWS:SourceOwner": "{account}"
+                      }
+                    }
+                  }
+                ]
+              },
+              "EffectiveDeliveryPolicy": {
+                "http": {
+                  "defaultHealthyRetryPolicy": {
+                    "minDelayTarget": 20,
+                    "maxDelayTarget": 20,
+                    "numRetries": 3,
+                    "numMaxDelayRetries": 0,
+                    "numNoDelayRetries": 0,
+                    "numMinDelayRetries": 0,
+                    "backoffFunction": "linear"
+                  },
+                  "disableSubscriptionOverrides": false,
+                  "defaultRequestPolicy": {
+                    "headerContentType": "text/plain; charset=UTF-8"
+                  }
+                }
+              },
+              "SubscriptionsConfirmed": "0",
+              "SubscriptionsPending": "0",
+              "SubscriptionsDeleted": "0"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "title": "a queue of the account is subscribed at once, once, and may be made later; what else SNS sends to is refused, saying why",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns.py: test_subscribe_idempotency, test_subscription_after_failure_to_deliver, test_validate_set_sub_attributes, test_subscribe_to_sqs_with_queue_url",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders"
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:mail"
+          },
+          "answer": {
+            "SubscriptionArn": "{mail}"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:mail"
+          },
+          "answer": {
+            "SubscriptionArn": "{mail}"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:mail",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "RawMessageDelivery",
+                  "value": "false"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "SubscriptionArn": "{mail}"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:mail",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "RawMessageDelivery",
+                  "value": "true"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Attributes Reason: Subscription already exists with different attributes"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:later",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "RawMessageDelivery",
+                  "value": "true"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "SubscriptionArn": "{later}"
+          }
+        },
+        {
+          "operation": "GetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{mail}"
+          },
+          "answer": {
+            "Attributes": {
+              "SubscriptionArn": "{mail}",
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Protocol": "sqs",
+              "Endpoint": "arn:aws:sqs:{region}:{account}:mail",
+              "Owner": "{account}",
+              "SubscriptionPrincipal": "arn:aws:iam::{account}:root",
+              "RawMessageDelivery": "false",
+              "PendingConfirmation": "false",
+              "ConfirmationWasAuthenticated": "true"
+            }
+          }
+        },
+        {
+          "operation": "GetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{later}"
+          },
+          "answer": {
+            "Attributes": {
+              "SubscriptionArn": "{later}",
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Protocol": "sqs",
+              "Endpoint": "arn:aws:sqs:{region}:{account}:later",
+              "Owner": "{account}",
+              "SubscriptionPrincipal": "arn:aws:iam::{account}:root",
+              "RawMessageDelivery": "true",
+              "PendingConfirmation": "false",
+              "ConfirmationWasAuthenticated": "true"
+            }
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{mail}",
+            "AttributeName": "RawMessageDelivery",
+            "AttributeValue": "true"
+          }
+        },
+        {
+          "operation": "GetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{mail}"
+          },
+          "answer": {
+            "Attributes": {
+              "SubscriptionArn": "{mail}",
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Protocol": "sqs",
+              "Endpoint": "arn:aws:sqs:{region}:{account}:mail",
+              "Owner": "{account}",
+              "SubscriptionPrincipal": "arn:aws:iam::{account}:root",
+              "RawMessageDelivery": "true",
+              "PendingConfirmation": "false",
+              "ConfirmationWasAuthenticated": "true"
+            }
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{mail}",
+            "AttributeName": "RawMessageDelivery",
+            "AttributeValue": "yes"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Attributes Reason: RawMessageDelivery: Invalid value [yes]. Must be true or false."
+          ]
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{mail}",
+            "AttributeName": "Colour",
+            "AttributeValue": "blue"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: AttributeName"
+          ]
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{mail}",
+            "AttributeName": "ReplayPolicy",
+            "AttributeValue": "{\"PointType\":\"Timestamp\"}"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: ReplayPolicy Reason: FF keeps no archive of the messages published"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "mail"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: SQS endpoint ARN"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:999999999999:mail"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Endpoint Reason: the queue must be the account's, in {region}"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:mail.fifo"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Invalid parameter: Endpoint Reason: FIFO SQS Queues can not be subscribed to standard SNS topics"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "email",
+            "Endpoint": "someone@example.com"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Protocol Reason: FF's topics send no mail: subscribe a function that does"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sms",
+            "Endpoint": "+21600000000"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Protocol Reason: FF sends no text messages"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "http",
+            "Endpoint": "http://example.com"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Protocol Reason: FF sends messages to https:// addresses alone, as they cross the internet"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "pigeon",
+            "Endpoint": "roof"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Amazon SNS does not support this protocol string: pigeon"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "constructor",
+            "Endpoint": "roof"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Amazon SNS does not support this protocol string: constructor"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Endpoint": "roof"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Protocol Reason: no value for required parameter"
+          ]
+        },
+        {
+          "operation": "ConfirmSubscription",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Token": "a-token"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Token"
+          ]
+        },
+        {
+          "operation": "GetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "answer": {
+            "Attributes": {
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Owner": "{account}",
+              "DisplayName": "",
+              "Policy": {
+                "Version": "2008-10-17",
+                "Id": "__default_policy_ID",
+                "Statement": [
+                  {
+                    "Sid": "__default_statement_ID",
+                    "Effect": "Allow",
+                    "Principal": {
+                      "AWS": "*"
+                    },
+                    "Action": [
+                      "SNS:GetTopicAttributes",
+                      "SNS:SetTopicAttributes",
+                      "SNS:AddPermission",
+                      "SNS:RemovePermission",
+                      "SNS:DeleteTopic",
+                      "SNS:Subscribe",
+                      "SNS:ListSubscriptionsByTopic",
+                      "SNS:Publish"
+                    ],
+                    "Resource": "arn:aws:sns:{region}:{account}:orders",
+                    "Condition": {
+                      "StringEquals": {
+                        "AWS:SourceOwner": "{account}"
+                      }
+                    }
+                  }
+                ]
+              },
+              "EffectiveDeliveryPolicy": {
+                "http": {
+                  "defaultHealthyRetryPolicy": {
+                    "minDelayTarget": 20,
+                    "maxDelayTarget": 20,
+                    "numRetries": 3,
+                    "numMaxDelayRetries": 0,
+                    "numNoDelayRetries": 0,
+                    "numMinDelayRetries": 0,
+                    "backoffFunction": "linear"
+                  },
+                  "disableSubscriptionOverrides": false,
+                  "defaultRequestPolicy": {
+                    "headerContentType": "text/plain; charset=UTF-8"
+                  }
+                }
+              },
+              "SubscriptionsConfirmed": "2",
+              "SubscriptionsPending": "0",
+              "SubscriptionsDeleted": "0"
+            }
+          }
+        },
+        {
+          "operation": "Unsubscribe",
+          "input": {
+            "SubscriptionArn": "{later}"
+          }
+        },
+        {
+          "operation": "Unsubscribe",
+          "input": {
+            "SubscriptionArn": "{later}"
+          }
+        },
+        {
+          "operation": "GetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "answer": {
+            "Attributes": {
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Owner": "{account}",
+              "DisplayName": "",
+              "Policy": {
+                "Version": "2008-10-17",
+                "Id": "__default_policy_ID",
+                "Statement": [
+                  {
+                    "Sid": "__default_statement_ID",
+                    "Effect": "Allow",
+                    "Principal": {
+                      "AWS": "*"
+                    },
+                    "Action": [
+                      "SNS:GetTopicAttributes",
+                      "SNS:SetTopicAttributes",
+                      "SNS:AddPermission",
+                      "SNS:RemovePermission",
+                      "SNS:DeleteTopic",
+                      "SNS:Subscribe",
+                      "SNS:ListSubscriptionsByTopic",
+                      "SNS:Publish"
+                    ],
+                    "Resource": "arn:aws:sns:{region}:{account}:orders",
+                    "Condition": {
+                      "StringEquals": {
+                        "AWS:SourceOwner": "{account}"
+                      }
+                    }
+                  }
+                ]
+              },
+              "EffectiveDeliveryPolicy": {
+                "http": {
+                  "defaultHealthyRetryPolicy": {
+                    "minDelayTarget": 20,
+                    "maxDelayTarget": 20,
+                    "numRetries": 3,
+                    "numMaxDelayRetries": 0,
+                    "numNoDelayRetries": 0,
+                    "numMinDelayRetries": 0,
+                    "backoffFunction": "linear"
+                  },
+                  "disableSubscriptionOverrides": false,
+                  "defaultRequestPolicy": {
+                    "headerContentType": "text/plain; charset=UTF-8"
+                  }
+                }
+              },
+              "SubscriptionsConfirmed": "1",
+              "SubscriptionsPending": "0",
+              "SubscriptionsDeleted": "1"
+            }
+          }
+        },
+        {
+          "operation": "ListSubscriptions",
+          "input": {},
+          "answer": {
+            "Subscriptions": [
+              {
+                "SubscriptionArn": "{mail}",
+                "Owner": "{account}",
+                "Protocol": "sqs",
+                "Endpoint": "arn:aws:sqs:{region}:{account}:mail",
+                "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "ListSubscriptionsByTopic",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "answer": {
+            "Subscriptions": [
+              {
+                "SubscriptionArn": "{mail}",
+                "Owner": "{account}",
+                "Protocol": "sqs",
+                "Endpoint": "arn:aws:sqs:{region}:{account}:mail",
+                "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "DeleteTopic",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "ListSubscriptions",
+          "input": {},
+          "answer": {
+            "Subscriptions": []
+          }
+        },
+        {
+          "operation": "GetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{mail}"
+          },
+          "refused": [
+            404,
+            "NotFound",
+            "Subscription does not exist"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "a message published reaches every queue, in SNS's JSON, or raw with its attributes",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns.py: test_publish_sqs_from_sns, test_subscribe_sqs_queue, test_message_attributes_in_raw",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders"
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:mail"
+          },
+          "answer": {
+            "SubscriptionArn": "{mail}"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:stock",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "RawMessageDelivery",
+                  "value": "true"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "SubscriptionArn": "{stock}"
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello \"you\"\n",
+            "Subject": "A subject"
+          },
+          "answer": {
+            "MessageId": "{first}"
+          },
+          "received": {
+            "mail": [
+              {
+                "json": {
+                  "Type": "Notification",
+                  "MessageId": "{first}",
+                  "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+                  "Subject": "A subject",
+                  "Message": "hello \"you\"\n",
+                  "Timestamp": "{time}",
+                  "UnsubscribeURL": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={mail}"
+                }
+              }
+            ],
+            "stock": [
+              {
+                "body": "hello \"you\"\n"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "again",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": "colour",
+                  "Value": {
+                    "DataType": "String",
+                    "StringValue": "blue"
+                  }
+                },
+                {
+                  "Name": "price",
+                  "Value": {
+                    "DataType": "Number",
+                    "StringValue": "12.5"
+                  }
+                },
+                {
+                  "Name": "picture",
+                  "Value": {
+                    "DataType": "Binary.png",
+                    "BinaryValue": "AAEC"
+                  }
+                }
+              ]
+            }
+          },
+          "answer": {
+            "MessageId": "{second}"
+          },
+          "received": {
+            "mail": [
+              {
+                "json": {
+                  "Type": "Notification",
+                  "MessageId": "{second}",
+                  "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+                  "Message": "again",
+                  "Timestamp": "{time}",
+                  "UnsubscribeURL": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={mail}",
+                  "MessageAttributes": {
+                    "colour": {
+                      "Type": "String",
+                      "Value": "blue"
+                    },
+                    "price": {
+                      "Type": "Number",
+                      "Value": "12.5"
+                    },
+                    "picture": {
+                      "Type": "Binary.png",
+                      "Value": "AAEC"
+                    }
+                  }
+                }
+              }
+            ],
+            "stock": [
+              {
+                "body": "again",
+                "attributes": {
+                  "colour": {
+                    "DataType": "String",
+                    "StringValue": "blue"
+                  },
+                  "price": {
+                    "DataType": "Number",
+                    "StringValue": "12.5"
+                  },
+                  "picture": {
+                    "DataType": "Binary.png",
+                    "BinaryValue": "AAEC"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "{\"default\": \"for all\", \"sqs\": \"for queues\", \"email\": 5}",
+            "MessageStructure": "json",
+            "MessageGroupId": "customer-42"
+          },
+          "answer": {
+            "MessageId": "{third}"
+          },
+          "received": {
+            "mail": [
+              {
+                "json": {
+                  "Type": "Notification",
+                  "MessageId": "{third}",
+                  "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+                  "Message": "for queues",
+                  "Timestamp": "{time}",
+                  "UnsubscribeURL": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={mail}"
+                },
+                "group": "customer-42"
+              }
+            ],
+            "stock": [
+              {
+                "body": "for queues",
+                "group": "customer-42"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TargetArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "{\"default\": \"for all\"}",
+            "MessageStructure": "json"
+          },
+          "answer": {
+            "MessageId": "{fourth}"
+          },
+          "received": {
+            "mail": [
+              {
+                "json": {
+                  "Type": "Notification",
+                  "MessageId": "{fourth}",
+                  "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+                  "Message": "for all",
+                  "Timestamp": "{time}",
+                  "UnsubscribeURL": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={mail}"
+                }
+              }
+            ],
+            "stock": [
+              {
+                "body": "for all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "title": "a message SNS doesn't take is refused in its words, and reaches no queue",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns.py: test_publish_message_by_target_arn, test_publish_too_long_message, test_invalid_message_attributes, test_message_structure_json_exc, test_publish_wrong_arn_format",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders"
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:mail"
+          },
+          "answer": {
+            "SubscriptionArn": "{mail}"
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": ""
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Empty message"
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Empty message"
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "{262145 letters}"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Message too long"
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "Subject": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Subject"
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "Subject": "two\nlines"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Subject"
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "Subject": ""
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Subject"
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "MessageStructure": "xml"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: MessageStructure"
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "MessageStructure": "json"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Message Structure - JSON message body failed to parse"
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "{\"sqs\": \"hello\"}",
+            "MessageStructure": "json"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Message Structure - No default entry in JSON message body"
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "MessageDeduplicationId": "one"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: MessageDeduplicationId Reason: The request includes MessageDeduplicationId parameter that is not valid for this topic type"
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "MessageGroupId": "a b"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: MessageGroupId Reason: it is 1 to 128 letters, digits and punctuation marks"
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": "",
+                  "Value": {
+                    "DataType": "String",
+                    "StringValue": "blue"
+                  }
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "ParameterValueInvalid",
+            "Message attribute name can not be empty."
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": "my colour",
+                  "Value": {
+                    "DataType": "String",
+                    "StringValue": "blue"
+                  }
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "ParameterValueInvalid",
+            "Invalid non-alphanumeric character '#x20' was found in the message attribute name. Can only include alphanumeric characters, hyphens, underscores, or dots."
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": ".colour",
+                  "Value": {
+                    "DataType": "String",
+                    "StringValue": "blue"
+                  }
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "ParameterValueInvalid",
+            "Invalid message attribute name starting with character '.' was found."
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": "colour.",
+                  "Value": {
+                    "DataType": "String",
+                    "StringValue": "blue"
+                  }
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "ParameterValueInvalid",
+            "Invalid message attribute name ending with character '.' was found."
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": "my..colour",
+                  "Value": {
+                    "DataType": "String",
+                    "StringValue": "blue"
+                  }
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "ParameterValueInvalid",
+            "Message attribute name can not have successive '.' character."
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": "colour",
+                  "Value": {
+                    "DataType": "Colour",
+                    "StringValue": "blue"
+                  }
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "ParameterValueInvalid",
+            "The message attribute 'colour' has an invalid message attribute type, the set of supported type prefixes is Binary, Number, and String."
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": "colour",
+                  "Value": {
+                    "DataType": "String"
+                  }
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "ParameterValueInvalid",
+            "The message attribute 'colour' must contain non-empty message attribute value for message attribute type 'String'."
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": "colour",
+                  "Value": {
+                    "DataType": "String",
+                    "StringValue": ""
+                  }
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "ParameterValueInvalid",
+            "The message attribute 'colour' must contain non-empty message attribute value for message attribute type 'String'."
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": "colour",
+                  "Value": {
+                    "DataType": "Binary",
+                    "StringValue": "blue"
+                  }
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "ParameterValueInvalid",
+            "The message attribute 'colour' with type 'Binary' must use field 'Binary'."
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": "price",
+                  "Value": {
+                    "DataType": "Number",
+                    "StringValue": "twelve"
+                  }
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "ParameterValueInvalid",
+            "The message attribute 'price' of type 'Number' is not a number."
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "Message": "hello"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: TopicArn or TargetArn Reason: no value for required parameter"
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "Message": "hello",
+            "PhoneNumber": "+21600000000"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: PhoneNumber Reason: FF sends no text messages"
+          ]
+        },
+        {
+          "operation": "GetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "answer": {
+            "Attributes": {
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Owner": "{account}",
+              "DisplayName": "",
+              "Policy": {
+                "Version": "2008-10-17",
+                "Id": "__default_policy_ID",
+                "Statement": [
+                  {
+                    "Sid": "__default_statement_ID",
+                    "Effect": "Allow",
+                    "Principal": {
+                      "AWS": "*"
+                    },
+                    "Action": [
+                      "SNS:GetTopicAttributes",
+                      "SNS:SetTopicAttributes",
+                      "SNS:AddPermission",
+                      "SNS:RemovePermission",
+                      "SNS:DeleteTopic",
+                      "SNS:Subscribe",
+                      "SNS:ListSubscriptionsByTopic",
+                      "SNS:Publish"
+                    ],
+                    "Resource": "arn:aws:sns:{region}:{account}:orders",
+                    "Condition": {
+                      "StringEquals": {
+                        "AWS:SourceOwner": "{account}"
+                      }
+                    }
+                  }
+                ]
+              },
+              "EffectiveDeliveryPolicy": {
+                "http": {
+                  "defaultHealthyRetryPolicy": {
+                    "minDelayTarget": 20,
+                    "maxDelayTarget": 20,
+                    "numRetries": 3,
+                    "numMaxDelayRetries": 0,
+                    "numNoDelayRetries": 0,
+                    "numMinDelayRetries": 0,
+                    "backoffFunction": "linear"
+                  },
+                  "disableSubscriptionOverrides": false,
+                  "defaultRequestPolicy": {
+                    "headerContentType": "text/plain; charset=UTF-8"
+                  }
+                }
+              },
+              "SubscriptionsConfirmed": "1",
+              "SubscriptionsPending": "0",
+              "SubscriptionsDeleted": "0"
+            }
+          },
+          "received": {
+            "mail": []
+          }
+        }
+      ]
+    },
+    {
+      "title": "a batch is published together, each message answered on its own, one SNS refuses among them; a batch that isn't one is refused whole",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns.py: test_publish_batch_exceptions, test_publish_batch_messages_from_sns_to_sqs",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders"
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:mail"
+          },
+          "answer": {
+            "SubscriptionArn": "{mail}"
+          }
+        },
+        {
+          "operation": "PublishBatch",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "PublishBatchRequestEntries": {
+              "member": [
+                {
+                  "Id": "one",
+                  "Message": "first"
+                },
+                {
+                  "Id": "two",
+                  "Message": ""
+                },
+                {
+                  "Id": "three",
+                  "Message": "third",
+                  "Subject": "S"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "Successful": [
+              {
+                "Id": "one",
+                "MessageId": "{one}"
+              },
+              {
+                "Id": "three",
+                "MessageId": "{three}"
+              }
+            ],
+            "Failed": [
+              {
+                "Id": "two",
+                "Code": "InvalidParameter",
+                "Message": "Invalid parameter: Empty message",
+                "SenderFault": true
+              }
+            ]
+          },
+          "received": {
+            "mail": [
+              {
+                "json": {
+                  "Type": "Notification",
+                  "MessageId": "{one}",
+                  "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+                  "Message": "first",
+                  "Timestamp": "{time}",
+                  "UnsubscribeURL": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={mail}"
+                }
+              },
+              {
+                "json": {
+                  "Type": "Notification",
+                  "MessageId": "{three}",
+                  "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+                  "Subject": "S",
+                  "Message": "third",
+                  "Timestamp": "{time}",
+                  "UnsubscribeURL": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={mail}"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "operation": "PublishBatch",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "PublishBatchRequestEntries": {
+              "member": []
+            }
+          },
+          "refused": [
+            400,
+            "EmptyBatchRequest",
+            "The batch request doesn't contain any entries."
+          ]
+        },
+        {
+          "operation": "PublishBatch",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "PublishBatchRequestEntries": {
+              "member": [
+                {
+                  "Id": "0",
+                  "Message": "m"
+                },
+                {
+                  "Id": "1",
+                  "Message": "m"
+                },
+                {
+                  "Id": "2",
+                  "Message": "m"
+                },
+                {
+                  "Id": "3",
+                  "Message": "m"
+                },
+                {
+                  "Id": "4",
+                  "Message": "m"
+                },
+                {
+                  "Id": "5",
+                  "Message": "m"
+                },
+                {
+                  "Id": "6",
+                  "Message": "m"
+                },
+                {
+                  "Id": "7",
+                  "Message": "m"
+                },
+                {
+                  "Id": "8",
+                  "Message": "m"
+                },
+                {
+                  "Id": "9",
+                  "Message": "m"
+                },
+                {
+                  "Id": "10",
+                  "Message": "m"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "TooManyEntriesInBatchRequest",
+            "The batch request contains more entries than permissible."
+          ]
+        },
+        {
+          "operation": "PublishBatch",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "PublishBatchRequestEntries": {
+              "member": [
+                {
+                  "Id": "one",
+                  "Message": "m"
+                },
+                {
+                  "Id": "one",
+                  "Message": "m"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "BatchEntryIdsNotDistinct",
+            "Two or more batch entries in the request have the same Id."
+          ]
+        },
+        {
+          "operation": "PublishBatch",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "PublishBatchRequestEntries": {
+              "member": [
+                {
+                  "Id": "one!",
+                  "Message": "m"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidBatchEntryId",
+            "The Id of a batch entry in a batch request doesn't abide by the specification."
+          ]
+        },
+        {
+          "operation": "PublishBatch",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "PublishBatchRequestEntries": {
+              "member": [
+                {
+                  "Id": "one",
+                  "Message": "{200000 letters}"
+                },
+                {
+                  "Id": "two",
+                  "Message": "{200000 letters}"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "BatchRequestTooLong",
+            "The length of all the batch messages put together is more than the limit."
+          ],
+          "received": {
+            "mail": []
+          }
+        }
+      ]
+    }
+  ]
+}

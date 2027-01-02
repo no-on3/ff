@@ -2,17 +2,19 @@ import { Check, Column, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedCo
 import { Function } from '../functions/entities/function.entity';
 import { Queue } from '../queues/queue.entity';
 import { Bucket } from '../storage/bucket.entity';
+import { Topic } from '../topics/topic.entity';
 
 /**
  * A tag on one of an account's resources, as AWS's: a key, the resource's
  * once, and its value. Each row is one resource's, by that resource's column:
- * a function's, a bucket's or a queue's, which go with it.
+ * a function's, a bucket's, a queue's or a topic's, which go with it.
  */
 @Entity('resource_tags')
 @Index(['functionId', 'key'], { unique: true })
 @Index(['bucketId', 'key'], { unique: true })
 @Index(['queueId', 'key'], { unique: true })
-@Check(`num_nonnulls("function_id", "bucket_id", "queue_id") = 1`)
+@Index(['topicId', 'key'], { unique: true })
+@Check(`num_nonnulls("function_id", "bucket_id", "queue_id", "topic_id") = 1`)
 export class ResourceTag {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -40,6 +42,13 @@ export class ResourceTag {
   @ManyToOne(() => Queue, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'queue_id' })
   queue?: Queue;
+
+  @Column({ type: 'uuid', nullable: true })
+  topicId: string | null;
+
+  @ManyToOne(() => Topic, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'topic_id' })
+  topic?: Topic;
 
   /** Up to 128 characters, as AWS's. */
   @Column({ type: 'varchar', length: 128 })

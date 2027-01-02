@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isXmlText } from '../common/xml';
 import { SqsError, invalidParameter, invalidValue, missingParameter } from './sqs-error';
 
 /** A message attribute as SQS takes one: its type, and a string, or binary in base64, as JSON carries it. */
@@ -11,20 +12,6 @@ export interface MessageAttribute {
 /** SQS's most attributes on one message. */
 export const MAX_MESSAGE_ATTRIBUTES = 100;
 
-/**
- * Whether text holds only the characters SQS allows in a message, as XML 1.0
- * does: tab, line feed, carriage return, and from space up, but for lone
- * surrogates, U+FFFE and U+FFFF.
- */
-function allowed(text: string): boolean {
-  for (const character of text) {
-    const code = character.codePointAt(0) ?? 0;
-    if (code === 0x09 || code === 0x0a || code === 0x0d) continue;
-    if (code < 0x20 || (code >= 0xd800 && code <= 0xdfff) || code === 0xfffe || code === 0xffff) return false;
-  }
-  return true;
-}
-
 export const md5Hex = (data: string | Buffer): string => createHash('md5').update(data).digest('hex');
 
 /** A message's body, as SQS takes one: text of at least a character, of the characters it allows. */
@@ -32,7 +19,7 @@ export function checkBody(body: unknown): string {
   if (body === undefined || body === null) throw missingParameter('MessageBody');
   if (typeof body !== 'string') throw invalidParameter('The message body must be a string.');
   if (body === '') throw invalidParameter('The request must contain a non-empty message body.');
-  if (!allowed(body)) {
+  if (!isXmlText(body)) {
     throw new SqsError(
       400,
       'InvalidMessageContents',
@@ -42,7 +29,8 @@ export function checkBody(body: unknown): string {
   return body;
 }
 
-const isBase64 = (value: string): boolean => /^[A-Za-z0-9+/]*={0,2}$/.test(value) && value.length % 4 === 0;
+/** Whether text is base64 as AWS's SDKs write it, its padding with it. */
+export const isBase64 = (value: string): boolean => /^[A-Za-z0-9+/]*={0,2}$/.test(value) && value.length % 4 === 0;
 
 /**
  * A message's attributes, as SQS takes them: a hundred at most, each name SQS's
@@ -83,7 +71,7 @@ export function checkMessageAttributes(attributes: unknown, field = 'MessageAttr
       if (type.startsWith('Number') && !Number.isFinite(Number(attribute.StringValue))) {
         throw invalidParameter(`Can't cast the value of message (user) attribute '${name}' to a number.`);
       }
-      if (!allowed(attribute.StringValue)) throw new SqsError(400, 'InvalidMessageContents', `The value of message attribute '${name}' has characters SQS doesn't allow.`);
+      if (!isXmlText(attribute.StringValue)) throw new SqsError(400, 'InvalidMessageContents', `The value of message attribute '${name}' has characters SQS doesn't allow.`);
       checked[name] = { DataType: type, StringValue: attribute.StringValue };
     }
   }

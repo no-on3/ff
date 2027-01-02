@@ -1,17 +1,33 @@
 import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { AuditModule } from '../audit/audit.module';
+import { BillingModule } from '../billing/billing.module';
 import { PlansModule } from '../plans/plans.module';
+import { QueuesModule } from '../queues/queues.module';
 import { StorageModule } from '../storage/storage.module';
+import { TagsModule } from '../tags/tags.module';
+import { CustomerTopics } from './customer-topics';
 import { SnsFrontDoor } from './sns-front-door';
 import { SnsOperations } from './sns-operations';
+import { TopicPublisher } from './topic-publisher';
+import { TopicRequestCount } from './topic-request-count.entity';
+import { TopicRequestCounts } from './topic-request-counts.service';
+import { TopicSubscription } from './topic-subscription.entity';
+import { Topic } from './topic.entity';
+import { SubscriptionsController, TopicsController } from './topics.controller';
+import { TopicsService } from './topics.service';
 
 /**
- * Customers' topics (ADR 0021), as Amazon SNS's: the SNS endpoint that
- * answers AWS's SDKs, CLI and Terraform's provider on a port of its own, with
- * the keys that reach the account's buckets and queues.
+ * Customers' topics (ADR 0021), as Amazon SNS's: the topics and their
+ * subscriptions, the publish that writes each message to every subscriber, and
+ * their two ways in, the SNS endpoint that answers AWS's SDKs, CLI and
+ * Terraform's provider on a port of its own, with the keys that reach the
+ * account's buckets and queues, and FF's API, both running SNS's operations.
  */
 @Module({
-  imports: [StorageModule, PlansModule],
-  providers: [SnsOperations, SnsFrontDoor],
+  imports: [TypeOrmModule.forFeature([Topic, TopicSubscription, TopicRequestCount]), StorageModule, PlansModule, BillingModule, QueuesModule, AuditModule, TagsModule],
+  controllers: [TopicsController, SubscriptionsController],
+  providers: [CustomerTopics, TopicPublisher, TopicRequestCounts, SnsOperations, SnsFrontDoor, TopicsService],
   exports: [SnsFrontDoor],
 })
 export class TopicsModule {}

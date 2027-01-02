@@ -277,6 +277,20 @@ queue_body() {
   esac
 }
 
+# topic_kept <as_…> <topic>: the topic's name, its display name, and its subscriptions' queues, as its own account reads them.
+topic_kept() { printf '%s %s' "$("$1" GET "/topics/$2" | jq -r '"\(.name) \(.displayName)"')" "$("$1" GET "/topics/$2/subscriptions" | jq -r '[.[].endpoint | split(":")[-1]] | join(",")')"; }
+
+# topic_body <route> <account ID>: a body each topic's or subscription's route takes, so that only its owner decides its answer.
+topic_body() {
+  case "$1" in
+    "PATCH /topics/{name}") echo '{"displayName": "not mine"}' ;;
+    "POST /topics/{name}/publish") echo '{"message": "not mine"}' ;;
+    "POST /topics/{name}/subscriptions") echo "{\"protocol\": \"sqs\", \"endpoint\": \"arn:aws:sqs:tn-tunis-1:$2:l5-events\"}" ;;
+    "PATCH /subscriptions/{id}") echo '{"rawMessageDelivery": true}' ;;
+    *) echo '' ;;
+  esac
+}
+
 # alarm_body [function ID]: a valid alarm, on that function's errors, or on the account's calls without one.
 alarm_body() {
   jq -cn --arg fn "${1:-}" '{name: "l5", functionId: (if $fn == "" then null else $fn end), metric: (if $fn == "" then "Invocations" else "Errors" end),
@@ -424,6 +438,8 @@ section_backends() {
 section "backends"
 e2e_build
 e2e_migrate "${e2e_base_env[@]}"
+# The default plan has no topics yet: here it has some, so that every account may have what the loops try to reach.
+sql "UPDATE plans SET limits = limits || '{\"topics\": 5}' WHERE id = '$default_plan'"
 # Both backends share the database, so both hear the ledger's NOTIFY, and either may send a low-balance e-mail (P-33): both have the SMTP server.
 # Both send notifications every second, and may reach the receiver on this machine.
 notify_env=(FF_NOTIFY_INTERVAL_SECONDS=1 FF_WEBHOOK_ALLOW_PRIVATE=true)
@@ -522,6 +538,10 @@ check "  ... which A's function is mapped to, disabled: nothing reads the messag
 as_a POST /queues '{"name": "l5-events-a"}' >/dev/null
 as_a PUT /buckets/l5-photos-a/notifications "{\"queueConfigurations\": [{\"id\": \"l5\", \"queueArn\": \"arn:aws:sqs:tn-tunis-1:$account_a:l5-events-a\", \"events\": [\"s3:ObjectRemoved:*\"]}]}" >/dev/null
 check "  ... and A's bucket sends its deletions' events to a queue of A's" "200 l5" "$(status) $(jq -r '.queueConfigurations[0].id' "$work/body")"
+as_a POST /topics '{"name": "l5-news-a", "displayName": "News"}' >/dev/null
+check "A makes a topic" 201 "$(status)"
+subscription_a="$(as_a POST /topics/l5-news-a/subscriptions "{\"protocol\": \"sqs\", \"endpoint\": \"arn:aws:sqs:tn-tunis-1:$account_a:l5-events-a\"}" | jq -r .id)"
+check "  ... and subscribes a queue of A's to it" 201 "$(status)"
 as_a PUT /buckets/l5-photos-a/website '{"indexDocument": {"suffix": "index.html"}}' >/dev/null
 check "  ... and is a site" "200 index.html" "$(status) $(jq -r '.indexDocument.suffix' "$work/body")"
 as_a POST /buckets/l5-photos-a/website/domains '{"domain": "l5.example.tn"}' >/dev/null
@@ -774,6 +794,25 @@ for route in "${routes[@]}" "DELETE /functions/{id} (last)"; do
       as_b GET /queues/l5-orders-a/metrics >/dev/null
       check "$route: B gets 404 for A's queue's metrics" '404 The account has no queue l5-orders-a' "$(status) $(message)"
       check "  ... which A reads" "true 200" "$(as_a GET /queues/l5-orders-a/metrics | jq '.metrics.NumberOfMessagesSent.Sum | type == "array"') $(status)"
+      ;;
+    "GET /topics")
+      listed="$(as_b GET /topics | jq 'map(select(.name == "l5-news-a")) | length')"
+      check "$route: B's list doesn't show A's topic" "200 0" "$(status) $listed"
+      ;;
+    "POST /topics")
+      as_b POST /topics '{"name": "l5-news-b"}' >/dev/null
+      check "$route: B makes a topic of its own, which A's list doesn't show" "201 0" "$(status) $(as_a GET /topics | jq 'map(select(.name == "l5-news-b")) | length')"
+      ;;
+    "GET /topics/{name}" | "PATCH /topics/{name}" | "DELETE /topics/{name}" | "POST /topics/{name}/publish" | "GET /topics/{name}/subscriptions" | "POST /topics/{name}/subscriptions")
+      as_b "$method" "${template/\{name\}/l5-news-a}" "$(topic_body "$route" "$account_b")" >/dev/null
+      check "$route: B gets 404 for A's topic" '404 The account has no topic named "l5-news-a"' "$(status) $(message)"
+      check "  ... which A still has, as it was, its queue subscribed and no message in it but S3's test event" "l5-news-a News l5-events-a 1" \
+        "$(topic_kept as_a l5-news-a) $(as_a GET /queues/l5-events-a | jq .messages.available)"
+      ;;
+    "GET /subscriptions/{id}" | "PATCH /subscriptions/{id}" | "DELETE /subscriptions/{id}")
+      as_b "$method" "/subscriptions/$subscription_a" "$(topic_body "$route" "$account_b")" >/dev/null
+      check "$route: B gets 404 for A's subscription" '404 The account has no such subscription' "$(status) $(message)"
+      check "  ... which A still has, as it was" "l5-news-a false 200" "$(as_a GET "/subscriptions/$subscription_a" | jq -r '"\(.topic) \(.rawMessageDelivery)"') $(status)"
       ;;
     "GET /event-sources")
       listed="$(as_b GET /event-sources | jq --arg uuid "$mapping_a" 'map(select(.uuid == $uuid)) | length')"
@@ -1142,6 +1181,54 @@ check "each deletes its own queue" "http://127.0.0.1:$sqs_port/$account_a/l5-eve
 }
 section_def sqs_keys section_sqs_keys s3_keys budget=25
 
+section_sns_keys() {
+section "topics through the SNS endpoint: each account's key reaches its own account's topics, and subscribes its own account's queues, alone"
+# sns_with <key ID> <secret> <aws sns arguments…>: the answer's text, or refused with the error's code, as the CLI prints it.
+sns_with() {
+  local id=$1 secret=$2
+  shift 2
+  AWS_ACCESS_KEY_ID="$id" AWS_SECRET_ACCESS_KEY="$secret" AWS_DEFAULT_REGION=tn-tunis-1 AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
+    "${aws_cli[@]}" --endpoint-url "http://127.0.0.1:$sns_port" sns "$@" --output text 2>"$work/sns.err" ||
+    echo "refused $(grep -oE 'An error occurred \([A-Za-z]+\)' "$work/sns.err" | head -1 | sed -E 's/.*\((.*)\)/\1/')"
+}
+topic_a="$(sns_with "$key_a_id" "$key_a_secret" create-topic --name l5-topic --query TopicArn)"
+topic_b="$(sns_with "$key_b_id" "$key_b_secret" create-topic --name l5-topic --query TopicArn)"
+check "each account makes a topic of the same name, its own, under its account" "arn:aws:sns:tn-tunis-1:$account_a:l5-topic arn:aws:sns:tn-tunis-1:$account_b:l5-topic" "$topic_a $topic_b"
+of_a="$(sns_with "$key_a_id" "$key_a_secret" subscribe --topic-arn "$topic_a" --protocol sqs --notification-endpoint "arn:aws:sqs:tn-tunis-1:$account_a:l5-events-a" --query SubscriptionArn)"
+# A permission names B: FF keeps a policy without effect, so that it opens nothing.
+sns_with "$key_a_id" "$key_a_secret" add-permission --topic-arn "$topic_a" --label l5-a --aws-account-id "$account_b" --action-name Publish GetTopicAttributes >/dev/null
+# refused_b <what the CLI says>…: each of B's calls on what is A's, one word each.
+refused_b() { sns_with "$key_b_id" "$key_b_secret" "$@" | sed 's/^refused //'; }
+check "B's key on A's topic, one that doesn't exist, though a permission there names B: nothing published, read, changed, tagged or subscribed" \
+  "NotFound NotFound NotFound NotFound NotFound NotFound NotFound ResourceNotFound ResourceNotFound" \
+  "$(echo $(refused_b publish --topic-arn "$topic_a" --message 'not mine') $(refused_b publish-batch --topic-arn "$topic_a" --publish-batch-request-entries Id=one,Message=x) \
+    $(refused_b get-topic-attributes --topic-arn "$topic_a") $(refused_b set-topic-attributes --topic-arn "$topic_a" --attribute-name DisplayName --attribute-value x) \
+    $(refused_b remove-permission --topic-arn "$topic_a" --label l5-a) $(refused_b list-subscriptions-by-topic --topic-arn "$topic_a") \
+    $(refused_b subscribe --topic-arn "$topic_a" --protocol sqs --notification-endpoint "arn:aws:sqs:tn-tunis-1:$account_b:l5-orders-b") \
+    $(refused_b tag-resource --resource-arn "$topic_a" --tags Key=team,Value=b) $(refused_b list-tags-for-resource --resource-arn "$topic_a"))"
+check "  ... nor A's subscription read or changed" "NotFound NotFound" \
+  "$(echo $(refused_b get-subscription-attributes --subscription-arn "$of_a") $(refused_b set-subscription-attributes --subscription-arn "$of_a" --attribute-name RawMessageDelivery --attribute-value true))"
+check "B's topic doesn't send to A's queue, which B can't subscribe" "InvalidParameter" \
+  "$(refused_b subscribe --topic-arn "$topic_b" --protocol sqs --notification-endpoint "arn:aws:sqs:tn-tunis-1:$account_a:l5-events-a")"
+# What isn't there is deleted, as SNS answers: B's calls answer so, and delete nothing.
+refused_b unsubscribe --subscription-arn "$of_a" >/dev/null
+refused_b delete-topic --topic-arn "$topic_a" >/dev/null
+check "B's deletions of A's subscription and topic delete nothing: A's topic has them, and A's queue nothing of B's, S3's test event alone" "1 l5-a 1" \
+  "$(sns_with "$key_a_id" "$key_a_secret" get-topic-attributes --topic-arn "$topic_a" --query Attributes.SubscriptionsConfirmed) \
+$(sns_with "$key_a_id" "$key_a_secret" get-topic-attributes --topic-arn "$topic_a" --query Attributes.Policy | jq -r '.Statement[1].Sid') $(as_a GET /queues/l5-events-a | jq .messages.available)"
+# Each lists its own: this topic, and the one its account made through FF's API above.
+topics_of() { sns_with "$1" "$2" list-topics --query 'Topics[].TopicArn' | tr '\t' ' '; }
+check "ListTopics and ListSubscriptions list each key's own account's alone" \
+  "arn:aws:sns:tn-tunis-1:$account_a:l5-news-a $topic_a arn:aws:sns:tn-tunis-1:$account_b:l5-news-b $topic_b 2 0" \
+  "$(topics_of "$key_a_id" "$key_a_secret") $(topics_of "$key_b_id" "$key_b_secret") \
+$(sns_with "$key_a_id" "$key_a_secret" list-subscriptions --query 'length(Subscriptions)') $(sns_with "$key_b_id" "$key_b_secret" list-subscriptions --query 'length(Subscriptions)')"
+sns_with "$key_a_id" "$key_a_secret" delete-topic --topic-arn "$topic_a" >/dev/null
+sns_with "$key_b_id" "$key_b_secret" delete-topic --topic-arn "$topic_b" >/dev/null
+check "each deletes its own topic, its subscriptions with it" "1 1 1" \
+  "$(topics_of "$key_a_id" "$key_a_secret" | wc -w | tr -d ' ') $(topics_of "$key_b_id" "$key_b_secret" | wc -w | tr -d ' ') $(sns_with "$key_a_id" "$key_a_secret" list-subscriptions --query 'length(Subscriptions)')"
+}
+section_def sns_keys section_sns_keys s3_keys budget=40
+
 section_ses_keys() {
 section "mail through the SES endpoint: each account's key reaches its own account's identities and sends from them alone"
 # ses_with <key ID> <secret> <aws sesv2 arguments…>: the answer's text, or refused with the error's name, as the CLI prints it.
@@ -1416,6 +1503,10 @@ check "  ... which its function is mapped to, disabled" 201 "$(status)"
 as_user_1 POST /queues '{"name": "l5-events-1"}' >/dev/null
 as_user_1 PUT /buckets/l5-photos-1/notifications "{\"queueConfigurations\": [{\"id\": \"l5-one\", \"queueArn\": \"arn:aws:sqs:tn-tunis-1:$account_1:l5-events-1\", \"events\": [\"s3:ObjectRemoved:*\"]}]}" >/dev/null
 check "  ... and its bucket sends its deletions' events to a queue of its own" "200 l5-one" "$(status) $(jq -r '.queueConfigurations[0].id' "$work/body")"
+as_user_1 POST /topics '{"name": "l5-news-1", "displayName": "News"}' >/dev/null
+check "account 1's owner makes a topic" 201 "$(status)"
+subscription_1="$(as_user_1 POST /topics/l5-news-1/subscriptions "{\"protocol\": \"sqs\", \"endpoint\": \"arn:aws:sqs:tn-tunis-1:$account_1:l5-events-1\"}" | jq -r .id)"
+check "  ... and subscribes a queue of its own to it" 201 "$(status)"
 as_user_1 PUT /buckets/l5-photos-1/website '{"indexDocument": {"suffix": "index.html"}, "singlePageApp": true}' >/dev/null
 check "  ... and is a single-page app's site" "200 true" "$(status) $(jq -r .singlePageApp "$work/body")"
 as_user_1 POST /buckets/l5-photos-1/website/domains '{"domain": "l5-one.example.tn"}' >/dev/null
@@ -1634,6 +1725,25 @@ for route in "${routes[@]}" "DELETE /functions/{id} (last)"; do
       as_user_2 GET /queues/l5-orders-1/metrics >/dev/null
       check "$route: account 2 gets 404 for account 1's queue's metrics" '404 The account has no queue l5-orders-1' "$(status) $(message)"
       check "  ... which account 1 reads" "true 200" "$(as_user_1 GET /queues/l5-orders-1/metrics | jq '.metrics.NumberOfMessagesSent.Sum | type == "array"') $(status)"
+      ;;
+    "GET /topics")
+      listed="$(as_user_2 GET /topics | jq 'map(select(.name == "l5-news-1")) | length')"
+      check "$route: account 2's list doesn't show account 1's topic" "200 0" "$(status) $listed"
+      ;;
+    "POST /topics")
+      as_user_2 POST /topics '{"name": "l5-news-2"}' >/dev/null
+      check "$route: account 2 makes a topic of its own, which account 1's list doesn't show" "201 0" "$(status) $(as_user_1 GET /topics | jq 'map(select(.name == "l5-news-2")) | length')"
+      ;;
+    "GET /topics/{name}" | "PATCH /topics/{name}" | "DELETE /topics/{name}" | "POST /topics/{name}/publish" | "GET /topics/{name}/subscriptions" | "POST /topics/{name}/subscriptions")
+      as_user_2 "$method" "${template/\{name\}/l5-news-1}" "$(topic_body "$route" "$account_2")" >/dev/null
+      check "$route: account 2 gets 404 for account 1's topic" '404 The account has no topic named "l5-news-1"' "$(status) $(message)"
+      check "  ... which account 1 still has, as it was, its queue subscribed and no message in it but S3's test event" "l5-news-1 News l5-events-1 1" \
+        "$(topic_kept as_user_1 l5-news-1) $(as_user_1 GET /queues/l5-events-1 | jq .messages.available)"
+      ;;
+    "GET /subscriptions/{id}" | "PATCH /subscriptions/{id}" | "DELETE /subscriptions/{id}")
+      as_user_2 "$method" "/subscriptions/$subscription_1" "$(topic_body "$route" "$account_2")" >/dev/null
+      check "$route: account 2 gets 404 for account 1's subscription" '404 The account has no such subscription' "$(status) $(message)"
+      check "  ... which account 1 still has, as it was" "l5-news-1 false 200" "$(as_user_1 GET "/subscriptions/$subscription_1" | jq -r '"\(.topic) \(.rawMessageDelivery)"') $(status)"
       ;;
     "GET /event-sources")
       listed="$(as_user_2 GET /event-sources | jq --arg uuid "$mapping_1" 'map(select(.uuid == $uuid)) | length')"
@@ -1912,6 +2022,10 @@ with_token "$key_1" GET /queues >/dev/null
 check "a key without queues:read can't list the account's queues" "403 This API key lacks the scope queues:read" "$(status) $(message)"
 with_token "$key_1" POST /queues/l5-orders-1/messages '{"body": "by key"}' >/dev/null
 check "nor send to one without queues:write" "403 This API key lacks the scope queues:write" "$(status) $(message)"
+with_token "$key_1" GET /topics >/dev/null
+check "a key without topics:read can't list the account's topics" "403 This API key lacks the scope topics:read" "$(status) $(message)"
+with_token "$key_1" POST /topics/l5-news-1/publish '{"message": "by key"}' >/dev/null
+check "nor publish to one without topics:write" "403 This API key lacks the scope topics:write" "$(status) $(message)"
 with_token "$key_1" GET /stacks >/dev/null
 check "a key without stacks:read can't list the account's stacks" "403 This API key lacks the scope stacks:read" "$(status) $(message)"
 with_token "$key_1" DELETE /stacks/l5-shop >/dev/null
@@ -2032,7 +2146,7 @@ section_audit() {
 section "the audit log (P-17)"
 log_1="$(as_user_1 GET '/audit-log?limit=100')"
 check "account 1's log has each change, oldest to newest, FF's approval included (P-71)" \
-  "account.create account.approve function.create api_key.create member.invite billing.pro_forma alarm.create package.upload database.create cache.create email.identity.create email.suppression.put bucket.create queue.create event_source.create queue.create bucket.notifications bucket.website custom_domain.add stack.put storage_key.create api_key.create storage_key.create storage_key.delete function_url.create storage_key.create storage_key.delete api_key.revoke function_url.delete member.invite member.join member.role member.remove" \
+  "account.create account.approve function.create api_key.create member.invite billing.pro_forma alarm.create package.upload database.create cache.create email.identity.create email.suppression.put bucket.create queue.create event_source.create queue.create bucket.notifications topic.create topic.subscribe bucket.website custom_domain.add stack.put storage_key.create api_key.create storage_key.create storage_key.delete function_url.create storage_key.create storage_key.delete api_key.revoke function_url.delete member.invite member.join member.role member.remove" \
   "$(jq -r '[.entries[].action] | reverse | join(" ")' <<<"$log_1")"
 check "each names who did it: user 1, or user 2 who joined" "$user_1 $user_2" \
   "$(jq -r '[(.entries[] | select(.action == "member.role")), (.entries[] | select(.action == "member.join"))] | map(.actorLabel) | join(" ")' <<<"$log_1")"
@@ -2212,6 +2326,8 @@ as_user_1 POST /databases '{"name": "l5-while-off"}' >/dev/null
 check "  ... and no database is made meanwhile" "403 FF turned this account's databases, buckets and queues off: l5: files shared against the terms" "$(status) $(message)"
 check "  ... nor a queue, and no message is sent" "403 403 FF turned this account's databases, buckets and queues off: l5: files shared against the terms" \
   "$(as_user_1 POST /queues '{"name": "l5-while-off"}' >/dev/null; status) $(as_user_1 POST /queues/l5-orders-1/messages '{"body": "while off"}' >/dev/null; status) $(message)"
+check "  ... nor a topic, and no message is published" "403 403 FF turned this account's databases, buckets, queues and topics off: l5: files shared against the terms" \
+  "$(as_user_1 POST /topics '{"name": "l5-while-off"}' >/dev/null; status) $(as_user_1 POST /topics/l5-news-1/publish '{"message": "while off"}' >/dev/null; status) $(message)"
 check "  ... nor a bucket, and its keys answer AccountProblem, saying why" "403 refused AccountProblem true" \
   "$(as_user_1 POST /buckets '{"name": "l5-while-off"}' >/dev/null; status) $(s3_with "$key_1_s3_id" "$key_1_s3_secret" "$storage_port_oidc" s3 ls s3://l5-photos-1) $(grep -q 'files shared against the terms' "$work/s3.err" && echo true || echo false)"
 with_token "$operator_token" PUT "/admin/accounts/$account_1/storage" '{"enabled": true, "reason": "l5: cleared with the owner"}' >/dev/null

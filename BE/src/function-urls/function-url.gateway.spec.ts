@@ -65,6 +65,7 @@ const ACCESS: ActiveKey = {
   functionId: null,
   buckets: null,
   queues: null,
+  topics: null,
   functions: ['*'],
   functionAccess: 'invoke',
   readOnly: false,

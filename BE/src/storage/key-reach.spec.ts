@@ -1,6 +1,6 @@
-import { FunctionReach, KeyNames, functionAccessOf, keyLabel, mayInvoke, mayUse, reachesAnyFunction, reachesBucket, reachesMail, reachesQueue } from './key-reach';
+import { FunctionReach, KeyNames, functionAccessOf, keyLabel, mayInvoke, mayUse, reachesAnyFunction, reachesBucket, reachesMail, reachesQueue, reachesTopic, topicsListed } from './key-reach';
 
-const naming = (names: Partial<KeyNames>): KeyNames => ({ buckets: null, queues: null, functions: null, ...names });
+const naming = (names: Partial<KeyNames>): KeyNames => ({ buckets: null, queues: null, topics: null, functions: null, ...names });
 
 describe("what an access key reaches of its account's buckets, queues and mail", () => {
   it('reaches every bucket and queue, and the mail, when it names nothing, as keys made before they could name any do', () => {
@@ -16,6 +16,13 @@ describe("what an access key reaches of its account's buckets, queues and mail",
   it('reaches the queues it names alone, and no bucket nor the mail, when it names queues alone', () => {
     const key = naming({ queues: ['orders'] });
     expect([reachesQueue(key, 'orders'), reachesQueue(key, 'invoices'), reachesBucket(key, 'photos'), reachesMail(key)]).toEqual([true, false, false, false]);
+  });
+
+  it('reaches the topics it names alone, which are those a list shows it, and no queue, bucket nor the mail; every topic when it names nothing', () => {
+    const orders = naming({ topics: ['orders'] });
+    expect([reachesTopic(orders, 'orders'), reachesTopic(orders, 'invoices'), reachesQueue(orders, 'orders'), reachesBucket(orders, 'orders'), reachesMail(orders)]).toEqual([true, false, false, false, false]);
+    expect([topicsListed(orders), topicsListed(naming({ queues: ['orders'] })), topicsListed(naming({}))]).toEqual([['orders'], [], null]);
+    expect([reachesTopic(naming({}), 'orders'), reachesTopic(naming({ queues: ['orders'] }), 'orders')]).toEqual([true, false]);
   });
 
   it('reaches what it names of each when it names both', () => {

@@ -1050,6 +1050,8 @@ export const SCOPES = [
   'storage:write',
   'queues:read',
   'queues:write',
+  'topics:read',
+  'topics:write',
   'caches:read',
   'caches:write',
   'email:read',
