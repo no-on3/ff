@@ -3,7 +3,8 @@
  * 0010): a thousand moved whole to the two queues they came from, each once,
  * by two backends at once; a move cancelled halfway, one whose backend stops
  * or dies, one that fails on a message that can't go, one that waits for
- * messages received and hidden, and one of an account suspended meanwhile.
+ * messages received and hidden, one of an account suspended meanwhile, and a
+ * FIFO queue's, each group in its order.
  * Each run works in a scratch database, dropped afterwards.
  *   docker compose up -d --wait postgres && npm run test:db
  */
@@ -13,6 +14,7 @@ import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { CustomerQueues } from './customer-queues';
+import { FifoStore } from './fifo-store';
 import { QueueEvents } from './queue-events';
 import { QueueMoveTask } from './queue-move-task.entity';
 import { QueueMoveTasks } from './queue-move-tasks';
@@ -38,10 +40,11 @@ run("dead-letter queues' messages sent back, in the database (L2)", () => {
   let n = 0;
 
   const arnOf = (queue: Queue) => queueArn(REGION, ACCOUNT, queue.name);
-  const newQueue = async (): Promise<Queue> => (await queues.create(ACCOUNT, `move-${++n}`, {}, { limit: 1000, name: 'Move' }, REGION)).queue;
+  const newQueue = async (fifo = false): Promise<Queue> =>
+    (await queues.create(ACCOUNT, `move-${++n}${fifo ? '.fifo' : ''}`, {}, { limit: 1000, fifoLimit: 1000, name: 'Move' }, REGION)).queue;
   /** A backend's worker, which looks for moves when the test says alone. */
   const backend = (): QueueMoveTasks => {
-    const made = new QueueMoveTasks(db.dataSource, queues, events, { count: (use: QueueUse) => void counted.push(use) } as unknown as QueueRequestCounts);
+    const made = new QueueMoveTasks(db.dataSource, queues, new FifoStore(db.dataSource, events), events, { count: (use: QueueUse) => void counted.push(use) } as unknown as QueueRequestCounts);
     backends.push(made);
     return made;
   };
@@ -226,5 +229,91 @@ run("dead-letter queues' messages sent back, in the database (L2)", () => {
     expect(await task(id)).toMatchObject({ status: 'COMPLETED', moved: 0, toMove: 2 });
     await queues.delete(dead);
     expect(await db.dataSource.getRepository(QueueMoveTask).countBy({ id })).toBe(0);
+  });
+
+  describe("a FIFO queue's", () => {
+    /** Messages of a group in a dead-letter queue, in the order given, each under an ID of its own there: a dead letter's is its message's. */
+    const bury = async (queue: Queue, group: string, bodies: string[], from: Queue | null) => {
+      const messages = bodies.map((body) => ({ messageId: randomUUID(), body, messageGroupId: group, deduplicationId: `${group}: ${body}`, meta: {}, sizeBytes: 10, delaySeconds: 0 }));
+      await queues.send(queue, messages, new Date());
+      await db.dataSource.query(`UPDATE queue_messages SET source_queue_arn = $2, earlier_receives = 2 WHERE queue_id = $1 AND message_group_id = $3`, [queue.id, from && arnOf(from), group]);
+    };
+    const all = async (queue: Queue) =>
+      (
+        await db.dataSource.query<Array<{ body: string; group: string }>>(`SELECT body, message_group_id AS "group" FROM queue_messages WHERE queue_id = $1 ORDER BY sequence_number`, [queue.id])
+      ).reduce<Record<string, string[]>>((groups, { body, group }) => ({ ...groups, [group]: [...(groups[group] ?? []), body] }), {});
+    const numbered = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `${from + i}`);
+
+    it('go back group by group, each in its order behind what its group has there, as new messages, two backends looking at once', async () => {
+      const [dead, orders, mail] = [await newQueue(true), await newQueue(true), await newQueue(true)];
+      await queues.send(orders, [{ messageId: randomUUID(), body: '0', messageGroupId: 'a', deduplicationId: '0', meta: {}, sizeBytes: 10, delaySeconds: 0 }], new Date());
+      await bury(dead, 'a', numbered(1, 620), orders);
+      await bury(dead, 'b', numbered(1, 3), orders);
+      await bury(dead, 'c', numbered(1, 2), mail);
+      const before = new Set((await db.dataSource.query<Array<{ id: string }>>('SELECT message_id AS id FROM queue_messages WHERE queue_id = $1', [dead.id])).map(({ id }) => id));
+      const [one, two] = [backend(), backend()];
+
+      const { id } = await one.start(dead, BACK, new Date());
+      await Promise.all([two.look(), one.look()]);
+      await Promise.all([one.settled(), two.settled()]);
+
+      expect(await task(id)).toMatchObject({ status: 'COMPLETED', moved: 625, toMove: 625 });
+      expect([await held(dead), await all(orders), await all(mail)]).toEqual([0, { a: numbered(0, 620), b: numbered(1, 3) }, { c: numbered(1, 2) }]);
+      expect(await db.dataSource.query(`SELECT count(*)::int AS n FROM queue_groups WHERE queue_id = $1`, [dead.id])).toEqual([{ n: 0 }]);
+      const [back] = await queues.receive(mail, 1, 30, new Date());
+      expect(back).toMatchObject({ body: '1', messageGroupId: 'c', receiveCount: 1, deduplicationId: back.messageId });
+      expect(back).not.toHaveProperty('deadLetterOf');
+      expect(before.has(back.messageId)).toBe(false);
+      expect(counted.reduce((sum, use) => sum + use.requests, 0)).toBe(625);
+    });
+
+    it("wait for a group's first message received and hidden, the other groups going on, and stop at one that can't go", async () => {
+      const [dead, orders] = [await newQueue(true), await newQueue(true)];
+      await bury(dead, 'a', ['1', '2'], orders);
+      const [first] = await queues.receive(dead, 1, 60, new Date());
+      expect(first.body).toBe('1');
+      await bury(dead, 'b', ['1', '2'], orders);
+      const one = backend();
+      const { id } = await one.start(dead, BACK, new Date());
+      await until(async () => (await task(id)).moved === 2);
+      expect([await all(orders), await all(dead)]).toEqual([{ b: ['1', '2'] }, { a: ['1', '2'] }]);
+      await queues.deleteMessages(dead, [first], new Date());
+      await until(async () => (await task(id)).moved === 3);
+      await one.settled();
+      // Its first message deleted, the move ends with its queue empty, one message short of what it held.
+      expect([await task(id), await all(orders)]).toEqual([expect.objectContaining({ status: 'COMPLETED', moved: 3, toMove: 4 }), { b: ['1', '2'], a: ['2'] }]);
+
+      await bury(dead, 'a', ['3', '4'], orders);
+      await bury(dead, 'sent', ['by hand'], null);
+      await bury(dead, 'z', ['5'], orders);
+      const failed = await one.start(dead, BACK, new Date());
+      await one.settled();
+      expect([await task(failed.id), await all(dead)]).toEqual([
+        expect.objectContaining({ status: 'FAILED', failureReason: 'CouldNotDetermineMessageSource', moved: 2 }),
+        { sent: ['by hand'], z: ['5'] },
+      ]);
+    });
+
+    it('lose none and double none of a group that is received from, and dead again, while it moves', async () => {
+      const [dead, orders] = [await newQueue(true), await newQueue(true)];
+      await db.dataSource.getRepository(Queue).update({ id: orders.id }, { redrivePolicy: { deadLetterTargetArn: arnOf(dead), maxReceiveCount: 1 } });
+      const source = await db.dataSource.getRepository(Queue).findOneByOrFail({ id: orders.id });
+      await bury(dead, 'a', numbered(1, 300), orders);
+      const one = backend();
+      const { id } = await one.start(dead, { ...BACK, maxPerSecond: 100 }, new Date());
+      // Each message received once and given up goes to the dead-letter queue again at the next receive, while others come back from it.
+      const moving = async () => (await task(id)).status === 'RUNNING';
+      const seen: string[] = [];
+      for (let more = true; more; ) {
+        more = await moving();
+        for (const message of await queues.receive(source, 10, 0, new Date())) seen.push(message.body);
+      }
+      await one.settled();
+      expect([(await task(id)).status, (await task(id)).moved]).toEqual(['COMPLETED', 300]);
+      expect(seen.length).toBeGreaterThan(0);
+      // Nothing is lost, and nothing is there twice.
+      const left = [...Object.values(await all(source)), ...Object.values(await all(dead))].flat();
+      expect([left.length, new Set(left).size]).toEqual([300, 300]);
+    });
   });
 });

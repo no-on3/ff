@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { DataSource, EntityManager } from 'typeorm';
 import { afterCommit } from '../database/after-commit';
 import { Outgoing, RECEIVED_COLUMNS, Received, ReceivedRow, Sent, Taken, receivedOf, sequenceNumberText, takenOf } from './customer-messages';
@@ -19,6 +20,15 @@ interface Group {
   groupId: string;
 }
 
+/** One of a group's first messages, as it stands in its queue. */
+export interface First {
+  id: string;
+  group_id: string;
+  receive_count: number;
+  source_queue_arn: string | null;
+  size_bytes: number;
+}
+
 /** A receive that names its attempt, and what it received already, when it goes on behind messages moved to the dead-letter queue. */
 export interface Attempt {
   id: string;
@@ -27,6 +37,14 @@ export interface Attempt {
 
 const columnsOf = (groups: Group[]): [string[], string[]] => [groups.map(({ queueId }) => queueId), groups.map(({ groupId }) => groupId)];
 const groupsOf = (rows: Array<{ queue_id: string; group_id: string }>): Group[] => rows.map((row) => ({ queueId: row.queue_id, groupId: row.group_id }));
+/** Each group's messages up to the first that doesn't go. */
+function leading(messages: First[], goes: (message: First) => boolean): First[] {
+  const stopped = new Set<string>();
+  return messages.filter((message) => {
+    if (!goes(message)) stopped.add(message.group_id);
+    return !stopped.has(message.group_id);
+  });
+}
 const after = (now: Date, ms: number) => new Date(now.getTime() + ms);
 
 /**
@@ -161,11 +179,11 @@ export class FifoStore {
     });
   }
 
-  /** The groups free by now, the longest free first, held: one that another holds is skipped. */
-  private async freeGroups(manager: EntityManager, queue: Queue, most: number, seen: string[], now: Date): Promise<string[]> {
+  /** The groups free by now, the longest free first, held unless said otherwise: one that another holds is skipped. */
+  private async freeGroups(manager: EntityManager, queue: Queue, most: number, seen: string[], now: Date, held = true): Promise<string[]> {
     const rows = await manager.query<Array<{ group_id: string }>>(
       `SELECT "group_id" FROM "queue_groups" WHERE "queue_id" = $1 AND "free_at" <= $2 AND "group_id" <> ALL($3::text[])
-        ORDER BY "free_at" LIMIT $4 ${this.locked ? 'FOR UPDATE SKIP LOCKED' : ''}`,
+        ORDER BY "free_at" LIMIT $4 ${held && this.locked ? 'FOR UPDATE SKIP LOCKED' : ''}`,
       [queue.id, now, seen, most],
     );
     return rows.map((row) => row.group_id);
@@ -248,12 +266,11 @@ export class FifoStore {
   /**
    * These messages' groups' first ones, those spent, moved to the dead-letter
    * queue as its groups' last ones, whose order is the one they came in; each
-   * group of the queue goes on behind them. A message moved
-   * keeps its ID, its group, where it came from and its receives there; its
-   * deduplication ID is its own ID from now, and its time of arrival this one.
+   * group of the queue goes on behind them. A message moved keeps its ID, its
+   * group, where it came from and its receives there.
    */
   async moveToDeadLetters(queue: Queue, deadLetterQueue: Queue, spent: string[], now: Date): Promise<void> {
-    const allowed = queue.redrivePolicy?.maxReceiveCount;
+    const allowed = queue.redrivePolicy?.maxReceiveCount ?? Infinity;
     const { region } = parseQueueArn(queue.redrivePolicy?.deadLetterTargetArn ?? '') ?? { region: '' };
     await this.dataSource.transaction(async (manager) => {
       const rows = await manager.query<Array<{ group_id: string }>>(
@@ -262,38 +279,82 @@ export class FifoStore {
       );
       if (rows.length === 0) return;
       const names = rows.map((row) => row.group_id);
-      // The groups of both queues, in the one order every transaction that holds several takes.
       const groups = [queue, deadLetterQueue].flatMap(({ id }) => names.map((groupId) => ({ queueId: id, groupId })));
       await this.holdOrMake(manager, groups, now);
-      await manager.query(
-        `WITH "spent" AS MATERIALIZED (
-           SELECT o."id", nextval('queue_message_numbers') AS "sequence_number" FROM (
-             SELECT m."id", bool_and(m."visible_at" <= $2 AND m."receive_count" >= $4) OVER (PARTITION BY g."group_id" ORDER BY m."sequence_number") AS "spent"
-               FROM unnest($3::text[]) AS g("group_id")
-               CROSS JOIN LATERAL (
-                 SELECT "id", "sequence_number", "visible_at", "receive_count" FROM "queue_messages"
-                  WHERE "queue_id" = $1 AND "message_group_id" = g."group_id" AND "sequence_number" IS NOT NULL AND "expires_at" > $2
-                  ORDER BY "sequence_number" LIMIT $5) m
-              ORDER BY m."sequence_number") o
-            WHERE o."spent")
-         UPDATE "queue_messages" m
-            SET "queue_id" = $6, "sequence_number" = s."sequence_number", "deduplication_id" = m."message_id"::text,
-                "receive_count" = 0, "first_received_at" = NULL, "sent_at" = $2, "visible_at" = $2, "expires_at" = $7,
-                "source_queue_arn" = $8, "earlier_receives" = m."earlier_receives" + m."receive_count"
-           FROM "spent" s WHERE m."id" = s."id"`,
-        [
-          queue.id,
-          now,
-          names,
-          allowed,
-          SPENT_LOOK,
-          deadLetterQueue.id,
-          after(now, deadLetterQueue.messageRetentionSeconds * 1000),
-          queueArn(region, queue.accountId, queue.name),
-        ],
-      );
+      const moving = leading(await this.firstsOf(manager, queue, names, SPENT_LOOK, now), (message) => message.receive_count >= allowed);
+      await this.append(manager, moving.map(({ id }) => ({ id, messageId: null, to: deadLetterQueue })), now, queueArn(region, queue.accountId, queue.name));
       await this.settle(manager, groups, now);
     });
+  }
+
+  /**
+   * Sends up to `most` messages of a dead-letter queue back, in the
+   * transaction given, for a move of its messages (QueueMoveTasks): of each
+   * group the first ones, in their order, up to one that is hidden or that
+   * `destinationsOf` names no queue for, as the last ones of that group where
+   * they go. Each is a new message there, under an ID of its own. Answers those
+   * sent, and whether there was none to send.
+   */
+  async sendBack(
+    manager: EntityManager,
+    queue: Queue,
+    most: number,
+    now: Date,
+    destinationsOf: (waiting: First[]) => Promise<{ going: Array<First & { to: Queue }>; failure?: string }>,
+  ): Promise<{ none: boolean; going: Array<First & { to: Queue }>; failure?: string }> {
+    // Read before anything is held: where the messages go says which groups to hold, and each transaction that holds
+    // several takes them in one order.
+    const names = await this.freeGroups(manager, queue, most, [], now, false);
+    if (names.length === 0) return { none: true, going: [] };
+    const each = Math.ceil(most / names.length);
+    const waiting = (await this.firstsOf(manager, queue, names, each, now)).slice(0, most);
+    const { going, failure } = await destinationsOf(waiting);
+    const groups = [...names.map((groupId) => ({ queueId: queue.id, groupId })), ...going.map(({ group_id: groupId, to }) => ({ queueId: to.id, groupId }))];
+    await this.holdOrMake(manager, groups, now);
+    // Some may have been received or deleted before the groups were held: what comes after one received waits for it.
+    const found = new Map(going.map((message) => [message.id, message]));
+    const sent = leading(await this.firstsOf(manager, queue, names, each, now), ({ id }) => found.has(id)).map(({ id }) => found.get(id)!);
+    await this.append(manager, sent.map(({ id, to }) => ({ id, messageId: randomUUID(), to })), now, null);
+    await this.settle(manager, groups, now);
+    return { none: waiting.length === 0, going: sent, failure };
+  }
+
+  /** The groups' first messages as they stand, group after group, each group's in order up to its first hidden one, `each` at most. */
+  private firstsOf(manager: EntityManager, queue: Queue, groups: string[], each: number, now: Date): Promise<First[]> {
+    return manager.query<First[]>(
+      `SELECT "id", "group_id", "receive_count", "source_queue_arn", "size_bytes" FROM (
+         SELECT m.*, g."group_id", g."place", bool_and(m."visible_at" <= $3) OVER (PARTITION BY g."place" ORDER BY m."sequence_number") AS "visible"
+           FROM unnest($2::text[]) WITH ORDINALITY AS g("group_id", "place")
+           CROSS JOIN LATERAL (
+             SELECT "id", "sequence_number", "visible_at", "receive_count", "source_queue_arn", "size_bytes" FROM "queue_messages"
+              WHERE "queue_id" = $1 AND "message_group_id" = g."group_id" AND "sequence_number" IS NOT NULL AND "expires_at" > $3
+              ORDER BY "sequence_number" LIMIT $4) m) o
+        WHERE "visible" ORDER BY "place", "sequence_number"`,
+      [queue.id, groups, now, each],
+    );
+  }
+
+  /**
+   * Moves the messages to other queues, in the order given, as the last ones
+   * of their groups there, which are held. Each can be received at once, its
+   * time of arrival, its retention and its receives starting again, and its
+   * deduplication ID is its own ID from now: a new one when one is given.
+   * `from` is the queue it leaves as a dead letter; null when it is none.
+   */
+  private async append(manager: EntityManager, messages: Array<{ id: string; messageId: string | null; to: Queue }>, now: Date, from: string | null): Promise<void> {
+    if (messages.length === 0) return;
+    await manager.query(
+      `WITH "moving" AS MATERIALIZED (
+         SELECT o.*, nextval('queue_message_numbers') AS "sequence_number"
+           FROM (SELECT * FROM unnest($1::bigint[], $2::uuid[], $3::uuid[], $4::integer[]) WITH ORDINALITY AS d("id", "message_id", "queue_id", "retention", "place") ORDER BY "place") o)
+       UPDATE "queue_messages" m
+          SET "queue_id" = d."queue_id", "sequence_number" = d."sequence_number",
+              "message_id" = coalesce(d."message_id", m."message_id"), "deduplication_id" = coalesce(d."message_id", m."message_id")::text,
+              "receive_count" = 0, "first_received_at" = NULL, "sent_at" = $5, "visible_at" = $5, "expires_at" = $5::timestamptz + make_interval(secs => d."retention"),
+              "source_queue_arn" = $6::text, "earlier_receives" = CASE WHEN $6::text IS NULL THEN 0 ELSE m."earlier_receives" + m."receive_count" END
+         FROM "moving" d WHERE m."id" = d."id"`,
+      [messages.map(({ id }) => id), messages.map(({ messageId }) => messageId), messages.map(({ to }) => to.id), messages.map(({ to }) => to.messageRetentionSeconds), now, from],
+    );
   }
 
   /**

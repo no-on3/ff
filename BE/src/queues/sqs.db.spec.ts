@@ -60,6 +60,7 @@ import { StorageKey } from '../storage/storage-key.entity';
 import { newAccessKeyId, newSecretAccessKey } from '../storage/storage-names';
 import { ResourceTag } from '../tags/resource-tag.entity';
 import { ResourceTagsService } from '../tags/resource-tags.service';
+import { FifoStore } from './fifo-store';
 import { QueueEvents } from './queue-events';
 import { QueueMoveTasks } from './queue-move-tasks';
 import { QueueRequestCount } from './queue-request-count.entity';
@@ -152,7 +153,7 @@ run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
     keyUses = new KeyUses(db.dataSource.getRepository(KeyUse));
     const audit = new AuditService(db.dataSource.getRepository(AuditEntry));
     const tags = new ResourceTagsService(db.dataSource.getRepository(ResourceTag), audit);
-    moves = new QueueMoveTasks(db.dataSource, customerQueues, events, counts);
+    moves = new QueueMoveTasks(db.dataSource, customerQueues, new FifoStore(db.dataSource, events), events, counts);
     const operations = new SqsOperations(customerQueues, store, events, audit, counts, tags, moves, BASE, REGION);
     // Every account on that plan, with credit, and as many requests a second as it sends: the checks of each have their own tests.
     frontDoor = new SqsFrontDoor(
@@ -320,6 +321,37 @@ run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
       expect((await receive(QueueUrl, { ReceiveRequestAttemptId: 'attempt' })).map(({ ReceiptHandle }) => ReceiptHandle)).toEqual([again.ReceiptHandle]);
       await sqs.send(new DeleteMessageCommand({ QueueUrl, ReceiptHandle: again.ReceiptHandle }));
       expect(await receive(QueueUrl)).toEqual([]);
+    });
+
+    it("has a dead-letter queue of its own type alone, as a standard queue has, whose messages keep their group and go back to a FIFO queue alone", async () => {
+      const [dead, standard] = [await newFifo(), await newQueue()];
+      const arnOf = (QueueUrl: string) => `arn:aws:sqs:${REGION}:${ACCOUNT}:${QueueUrl.split('/').pop()}`;
+      const to = (QueueUrl: string) => ({ RedrivePolicy: JSON.stringify({ deadLetterTargetArn: arnOf(QueueUrl), maxReceiveCount: 1 }) });
+      const refused = { name: 'InvalidAttributeValue', message: 'Value for parameter RedrivePolicy is invalid. Reason: Dead-letter queue must be same type of queue as the source.' };
+      expect(await failure(newFifo(to(standard)))).toMatchObject(refused);
+      expect(await failure(sqs.send(new SetQueueAttributesCommand({ QueueUrl: standard, Attributes: to(dead) })))).toMatchObject(refused);
+
+      const QueueUrl = await newFifo({ ...to(dead), VisibilityTimeout: '0' });
+      const first = await sqs.send(new SendMessageCommand({ QueueUrl, MessageBody: 'poison', MessageGroupId: 'a', MessageDeduplicationId: '1' }));
+      await sqs.send(new SendMessageCommand({ QueueUrl, MessageBody: 'next', MessageGroupId: 'a', MessageDeduplicationId: '2' }));
+      expect((await receive(QueueUrl, { MaxNumberOfMessages: 1 })).map(({ Body }) => Body)).toEqual(['poison']);
+      expect((await receive(QueueUrl, { VisibilityTimeout: 30 })).map(({ Body }) => Body)).toEqual(['next']);
+      const [buried] = await receive(dead, { VisibilityTimeout: 0 });
+      expect(buried).toMatchObject({
+        MessageId: first.MessageId,
+        Attributes: { MessageGroupId: 'a', MessageDeduplicationId: first.MessageId, DeadLetterQueueSourceArn: arnOf(QueueUrl), ApproximateReceiveCount: '2' },
+      });
+
+      expect(await failure(sqs.send(new StartMessageMoveTaskCommand({ SourceArn: arnOf(dead), DestinationArn: arnOf(standard) })))).toMatchObject({
+        name: 'InvalidParameterValue',
+        message: 'The destination must be a FIFO queue, as the one its messages leave.',
+      });
+      await sqs.send(new StartMessageMoveTaskCommand({ SourceArn: arnOf(dead) }));
+      await moves.settled();
+      const { Results: [task] = [] } = await sqs.send(new ListMessageMoveTasksCommand({ SourceArn: arnOf(dead) }));
+      expect(task).toMatchObject({ Status: 'COMPLETED', ApproximateNumberOfMessagesMoved: 1 });
+      // Behind its group's message in flight, which it waits for.
+      expect([await receive(QueueUrl), await receive(dead)]).toEqual([[], []]);
     });
 
     it("counts its groups in FF's API, those with a message in flight apart, and is another account's to no one", async () => {

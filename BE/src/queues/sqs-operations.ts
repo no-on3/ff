@@ -343,6 +343,7 @@ export class SqsOperations {
     const destinationArn = text(input, 'DestinationArn') ?? null;
     const destination = destinationArn === null ? null : await this.queueByArn(destinationArn, 'DestinationArn', caller);
     if (destination?.id === queue.id) throw invalidParameter("The destination must be another queue than the one its messages leave.");
+    if (destination && destination.fifo !== queue.fifo) throw invalidParameter(`The destination must be a ${queue.fifo ? 'FIFO' : 'standard'} queue, as the one its messages leave.`);
     const perSecond = input.MaxNumberOfMessagesPerSecond;
     const maxPerSecond = perSecond === undefined || perSecond === null ? null : integer(input, 'MaxNumberOfMessagesPerSecond', 1, MAX_MOVES_PER_SECOND, 1);
     if ((await this.queues.sourcesOf(caller.accountId, sourceArn, 1)).queues.length === 0) throw invalidParameter('Source queue must be configured as a Dead Letter Queue.');

@@ -2251,6 +2251,30 @@ sleep 1.2
 check "  ... and a receipt past its time deletes nothing: the message comes again, and its new receipt deletes it" \
   "refused InvalidParameterValue a2 accepted" "$(outcome fifo_delete) $(fifo_receive 1 60) $(outcome fifo_delete)"
 aws_sqs delete-queue --queue-url "$fifo_url"
+# Its dead-letter queue, a FIFO queue too: the failed message leaves its group to go on, and comes back behind it.
+fifo_url="$sqs_endpoint/$tenant/e2e-cli-jobs.fifo" fifo_dead_url="$sqs_endpoint/$tenant/e2e-cli-dead.fifo"
+fifo_dead_arn="arn:aws:sqs:tn-tunis-1:$tenant:e2e-cli-dead.fifo"
+to_fifo_dead="$(jq -nc --arg arn "$fifo_dead_arn" '{RedrivePolicy: ({deadLetterTargetArn: $arn, maxReceiveCount: 1} | tojson)}')"
+aws_sqs create-queue --queue-name e2e-cli-dead.fifo --attributes FifoQueue=true >/dev/null
+check "a FIFO queue's dead-letter queue is a FIFO queue: a standard queue that names it is refused" "refused InvalidAttributeValue $fifo_url" \
+  "$(outcome aws_sqs create-queue --queue-name e2e-cli-jobs --attributes "$to_fifo_dead") \
+$(aws_sqs create-queue --queue-name e2e-cli-jobs.fifo --attributes "$(jq -c '. + {FifoQueue: "true", ContentBasedDeduplication: "true"}' <<<"$to_fifo_dead")" --query QueueUrl --output text)"
+fifo_send shop poison >/dev/null
+fifo_send shop next >/dev/null
+fifo_got="$(fifo_receive 1 0)"
+check "  ... gets its failed message, which keeps its group and says where it came from, and the group goes on" \
+  "poison next poison shop arn:aws:sqs:tn-tunis-1:$tenant:e2e-cli-jobs.fifo" \
+  "$fifo_got $(fifo_receive 1 60) $(aws_sqs receive-message --queue-url "$fifo_dead_url" --visibility-timeout 0 --attribute-names All |
+    jq -r '.Messages[0] | "\(.Body) \(.Attributes.MessageGroupId) \(.Attributes.DeadLetterQueueSourceArn)"')"
+aws_sqs start-message-move-task --source-arn "$fifo_dead_arn" >/dev/null
+for _ in $(seq 50); do
+  fifo_move="$(aws_sqs list-message-move-tasks --source-arn "$fifo_dead_arn" --query 'Results[0].Status' --output text)"
+  [ "$fifo_move" = COMPLETED ] && break
+  sleep 0.2
+done
+check "  ... and sends it back behind its group's message in flight, which it waits for" "COMPLETED none poison" \
+  "$fifo_move $(aws_sqs receive-message --queue-url "$fifo_url" --query 'length(Messages || `[]`)' --output text | sed 's/^0$/none/') $(fifo_delete; fifo_receive 1 60)"
+for url in "$fifo_url" "$fifo_dead_url"; do aws_sqs delete-queue --queue-url "$url"; done
 # AWS's SDK for JavaScript v3, pinned to the version ADR 0010 measured, fetched once into hack/.cache; boto3 from the
 # buckets' clients.
 sqs_clients="$FF_REPO_ROOT/hack/.cache/sqs-clients"

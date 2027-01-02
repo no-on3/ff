@@ -102,6 +102,7 @@ export class CustomerQueues {
     const target = parseQueueArn(arn);
     if (!target || target.region !== region || target.accountId !== accountId) throw invalidAttributeValue('Value for parameter RedrivePolicy is invalid. Reason: Dead letter target does not exist.');
     if (target.name === name) throw invalidAttributeValue("Value for parameter RedrivePolicy is invalid. Reason: A queue can't be its own dead-letter queue.");
+    if (isFifoName(target.name) !== isFifoName(name)) throw invalidAttributeValue('Value for parameter RedrivePolicy is invalid. Reason: Dead-letter queue must be same type of queue as the source.');
     const deadLetterQueue = await manager.findOneBy(Queue, { accountId, name: target.name, kind: QueueKind.CUSTOMER });
     if (!deadLetterQueue) throw invalidAttributeValue('Value for parameter RedrivePolicy is invalid. Reason: Dead letter target does not exist.');
     if (!allowsSource(deadLetterQueue.redriveAllowPolicy, queueArn(region, accountId, name))) {

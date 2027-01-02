@@ -5,6 +5,7 @@ import { AccountStatus } from '../accounts/entities/account.entity';
 import { describeError } from '../common/describe-error';
 import { afterCommit } from '../database/after-commit';
 import { CustomerQueues } from './customer-queues';
+import { FifoStore } from './fifo-store';
 import { QueueEvents } from './queue-events';
 import { MAX_MOVES_PER_SECOND, MoveTaskStatus, QueueMoveTask } from './queue-move-task.entity';
 import { QueueRequestCounts } from './queue-request-counts.service';
@@ -42,6 +43,9 @@ interface Waiting {
   size_bytes: number;
 }
 
+/** A message of a batch, and the queue it goes to. */
+type Going<Message extends Waiting = Waiting> = Message & { to: Queue };
+
 /** What a batch did: how many messages it moved, and whether its task goes on. */
 interface Batch {
   moved: number;
@@ -76,7 +80,8 @@ export function parseTaskHandle(handle: string): { taskId: string; sourceArn: st
  * so that no message moves twice and a cancel waits for the batch under way at
  * most. A message moved is a new one: its ID, its time of arrival, its
  * retention and its receives start again. Each counts as a request to the
- * queue it goes to. A task ends once it has moved as many messages as its
+ * queue it goes to. A FIFO queue's go back group by group, each group's in its
+ * order (FifoStore). A task ends once it has moved as many messages as its
  * queue held when it started, or none is left: those received and hidden are
  * waited for.
  */
@@ -97,6 +102,7 @@ export class QueueMoveTasks implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly dataSource: DataSource,
     private readonly queues: CustomerQueues,
+    private readonly fifo: FifoStore,
     private readonly events: QueueEvents,
     private readonly counts: QueueRequestCounts,
   ) {}
@@ -227,19 +233,16 @@ export class QueueMoveTasks implements OnModuleInit, OnModuleDestroy {
     return this.dataSource.transaction(async (manager) => {
       const task = await this.stillHeld(manager, id);
       if (!task) return { moved: 0, over: true };
-      const waiting = await manager.query<Waiting[]>(
-        `SELECT "id", "source_queue_arn", "size_bytes" FROM "queue_messages"
-          WHERE "queue_id" = $1 AND "visible_at" <= $2 AND "expires_at" > $2
-          ORDER BY "visible_at", "id" LIMIT $3 FOR UPDATE SKIP LOCKED`,
-        [task.queueId, now, Math.min(most, task.toMove - task.moved)],
-      );
-      const { going, failure } = await this.destinationsOf(task, waiting);
-      await this.send(manager, going, now);
+      const atMost = Math.min(most, task.toMove - task.moved);
+      const { none, going, failure } = task.queue.fifo
+        ? await this.fifo.sendBack(manager, task.queue, atMost, now, (waiting) => this.destinationsOf(task, waiting))
+        : await this.sendBack(manager, task, atMost, now);
+      this.tell(manager, going);
 
       const moved = task.moved + going.length;
       let status: MoveTaskStatus = 'RUNNING';
       if (failure || now.getTime() - task.startedAt.getTime() > LONGEST_MS) status = 'FAILED';
-      else if (moved >= task.toMove || (waiting.length === 0 && (await this.isEmpty(manager, task.queueId, now)))) status = 'COMPLETED';
+      else if (moved >= task.toMove || (none && (await this.isEmpty(manager, task.queueId, now)))) status = 'COMPLETED';
       await manager.update(
         QueueMoveTask,
         { id },
@@ -269,9 +272,9 @@ export class QueueMoveTasks implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Where each message goes, up to the first that can't go, and why it can't. */
-  private async destinationsOf(task: QueueMoveTask & { queue: Queue }, waiting: Waiting[]): Promise<{ going: Array<Waiting & { to: Queue }>; failure?: string }> {
+  private async destinationsOf<Message extends Waiting>(task: QueueMoveTask & { queue: Queue }, waiting: Message[]): Promise<{ going: Array<Going<Message>>; failure?: string }> {
     const known = new Map<string | null, Destination>();
-    const going: Array<Waiting & { to: Queue }> = [];
+    const going: Array<Going<Message>> = [];
     for (const message of waiting) {
       const arn = task.destinationArn ?? message.source_queue_arn;
       let destination = known.get(arn);
@@ -292,9 +295,16 @@ export class QueueMoveTasks implements OnModuleInit, OnModuleDestroy {
     return queue ? { queue } : { failure: 'AWS.SimpleQueueService.NonExistentQueue' };
   }
 
-  /** The messages, new ones in their queues, which each can be received from at once; their readers told, and the requests counted, once the move is kept. */
-  private async send(manager: EntityManager, going: Array<Waiting & { to: Queue }>, now: Date): Promise<void> {
-    if (going.length === 0) return;
+  /** A standard queue's first messages that can be received, `most` at most, new ones in the queues they go to, each of which can be received from at once. */
+  private async sendBack(manager: EntityManager, task: QueueMoveTask & { queue: Queue }, most: number, now: Date): Promise<{ none: boolean; going: Going[]; failure?: string }> {
+    const waiting = await manager.query<Waiting[]>(
+      `SELECT "id", "source_queue_arn", "size_bytes" FROM "queue_messages"
+        WHERE "queue_id" = $1 AND "visible_at" <= $2 AND "expires_at" > $2
+        ORDER BY "visible_at", "id" LIMIT $3 FOR UPDATE SKIP LOCKED`,
+      [task.queueId, now, most],
+    );
+    const { going, failure } = await this.destinationsOf(task, waiting);
+    if (going.length === 0) return { none: waiting.length === 0, going, failure };
     await manager.query(
       `UPDATE "queue_messages" m
           SET "queue_id" = d."queue_id", "message_id" = gen_random_uuid(), "sent_at" = $1, "visible_at" = $1,
@@ -304,6 +314,11 @@ export class QueueMoveTasks implements OnModuleInit, OnModuleDestroy {
         WHERE m."id" = d."id"`,
       [now, going.map(({ id }) => id), going.map(({ to }) => to.id), going.map(({ to }) => to.messageRetentionSeconds)],
     );
+    return { none: false, going, failure };
+  }
+
+  /** The readers of the queues the messages went to told, and a request to each counted, once the move is kept. */
+  private tell(manager: EntityManager, going: Going[]): void {
     const sizes = new Map<Queue, number[]>();
     for (const { to, size_bytes: size } of going) {
       const sent = sizes.get(to);
