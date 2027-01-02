@@ -8,10 +8,11 @@ FF fait le travail qui peut attendre **comme AWS** : une fonction appelée sans 
 |---|---|---|
 | Appeler sans attendre | `X-Amz-Invocation-Type: Event`, ou `ff invoke <nom> --async` : la réponse 202 donne tout de suite l'identifiant de la requête ; après un échec, deux nouvelles tentatives, une minute puis deux plus tard, pendant six heures au plus | L'invocation asynchrone de Lambda, aux mêmes règles |
 | Ses réglages | Comme `EventInvokeConfig` : le nombre de nouvelles tentatives (0 à 2), la durée de conservation (60 s à 6 h), une destination pour les appels réussis et une pour ceux qui ont échoué : une fonction du compte, une version ou un alias d'une fonction par son ARN qualifié (`…:function:commandes-ratees:live`), ou une file du compte | Les mêmes, plus SNS et EventBridge |
-| Files d'attente | Les files standard de SQS et leur API, signée avec AWS Signature Version 4 ; les SDK et la CLI d'AWS, l'adresse de FF dans `AWS_ENDPOINT_URL_SQS`. Le groupe d'un message (`MessageGroupId`) est conservé et rendu, sans autre effet | Les files standard et FIFO, et les files équitables |
+| Files d'attente | Les files standard et FIFO de SQS et leur API, signée avec AWS Signature Version 4 ; les SDK et la CLI d'AWS, l'adresse de FF dans `AWS_ENDPOINT_URL_SQS`. Dans une file standard, le groupe d'un message (`MessageGroupId`) est conservé et rendu, sans autre effet | Les mêmes, et les files équitables |
+| Ordre | Dans une file FIFO, l'ordre d'envoi des messages de chaque groupe ; aucun dans une file standard | Le même |
 | Livraison | Au moins une fois : un message reçu est caché pendant son délai de visibilité, et revient s'il n'a pas été supprimé | La même |
 | File de lettres mortes | Un message reçu plus de `maxReceiveCount` fois y passe, comme avec la politique de redirection de SQS | La même, et le renvoi de ses messages vers leur file |
-| Une fonction qui lit une file | Comme les mappages de source d'événements de Lambda : des lots de 1 à 10 000 messages, une fenêtre d'attente, les échecs message par message (`ReportBatchItemFailures`), une concurrence maximale | Les mêmes |
+| Une fonction qui lit une file | Comme les mappages de source d'événements de Lambda : des lots de 1 à 10 000 messages (10 au plus d'une file FIFO), une fenêtre d'attente (sauf pour une file FIFO), les échecs message par message (`ReportBatchItemFailures`), une concurrence maximale | Les mêmes |
 | Un fichier qui lance une fonction | Comme les notifications de S3 : un fichier créé ou supprimé, filtré par préfixe et suffixe, vers une fonction ou une file | Les mêmes, plus SNS et EventBridge |
 | Limites | Celles de l'offre : sur la bêta, 100 Mo de messages en attente au total, files et appels sans attente ensemble, et 100 requêtes par seconde ; 1 Mo par message | Pas de limite de stockage ; 1 Mo par message |
 | Facturation | Comme SQS : par million de requêtes, chaque tranche de 64 Ko d'un message comptant pour une requête. Chaque tentative d'un appel est facturée comme un appel ; l'attente ne l'est pas | La même |
@@ -36,6 +37,26 @@ aws sqs send-message --queue-url "$(aws sqs get-queue-url --queue-name commandes
 ```
 
 `ff keys create --queue commandes` crée une clé qui n'atteint que cette file, et n'en affiche le secret qu'à ce moment-là, sous la forme des sept variables que lisent les outils d'AWS, `AWS_ENDPOINT_URL_SQS` parmi elles. Depuis une fonction, rien à régler : `new SQSClient({})` en Node.js et `boto3.client("sqs")` en Python marchent tels quels, la fonction ayant sa propre clé, comme sur AWS Lambda avec un rôle. Dans la console, la page « Queues » : les files du compte et leurs messages ; pour chacune, ses attributs, l'envoi et la réception de messages pour la déboguer, ses dernières heures et ses alarmes.
+
+## Quand l'ordre compte
+
+Une file standard ne promet aucun ordre et peut donner un message deux fois. Quand « payée » ne doit jamais passer avant « créée », prenez une file FIFO, comme chez SQS :
+
+```bash
+ff queues create commandes-dlq.fifo --fifo
+ff queues create commandes.fifo --fifo --dead-letter-queue commandes-dlq.fifo --max-receive-count 3
+ff queues send commandes.fifo '{"commande": 42, "etat": "creee"}' --group commande-42 --deduplication-id 42-creee
+ff queues send commandes.fifo '{"commande": 42, "etat": "payee"}' --group commande-42 --deduplication-id 42-payee
+```
+
+- **Son nom finit par `.fifo`,** et une file ne change pas de type. L'offre du compte dit combien il peut en avoir (`fifoQueues`), parmi ses files.
+- **Chaque message a un groupe.** Les messages d'un groupe arrivent dans l'ordre où ils ont été envoyés. Tant que l'un d'eux est reçu et pas encore supprimé, le groupe n'en donne pas d'autre, et les autres groupes continuent. Prenez donc de petits groupes : un par commande ou par client, jamais un seul pour tout.
+- **Un message envoyé deux fois n'est gardé qu'une fois.** Envoyé à nouveau dans les cinq minutes sous le même identifiant de déduplication, il reçoit la réponse du premier envoi et n'est pas ajouté. Avec `--content-based-deduplication`, cet identifiant est le SHA-256 du corps, et vous n'en donnez pas.
+- **Un message qui échoue ne retient que son groupe,** jusqu'à sa suppression ou jusqu'à `maxReceiveCount` réceptions : il passe alors dans la file de lettres mortes, une file FIFO elle aussi, et son groupe continue sans lui.
+- **Supprimez à temps.** Après le délai de visibilité, le reçu d'un message ne supprime plus rien : un autre lecteur l'a peut-être déjà. SQS répond de même.
+- **Ce qui diffère d'AWS :** `FifoThroughputLimit` est conservé sans effet, le nombre de requêtes par seconde étant celui de l'offre pour toutes les files du compte.
+
+Une fonction qui lit une file FIFO s'arrête au premier message qui échoue et le nomme dans sa réponse avec tous ceux qui le suivent : FF supprime ceux qu'elle ne nomme pas. Powertools for AWS Lambda le fait pour vous, avec `SqsFifoPartialProcessor`.
 
 ## Une fonction qui lit une file
 
@@ -64,4 +85,4 @@ Chaque fichier créé sous `entree/` lance la fonction sans attendre, avec l'év
 
 ## Partir vers AWS
 
-La page [`cli/templates/export/data/sqs.md`](../../cli/templates/export/data/sqs.md) (en anglais), que `ff export` met dans son kit de sortie ([Partir vers AWS](partir-vers-aws.md)), dit comment chaque file, mappage, réglage d'appel sans attente et notification de compartiment devient sa ressource AWS (`AWS::SQS::Queue`, `AWS::Lambda::EventSourceMapping`, `AWS::Lambda::EventInvokeConfig`, la `NotificationConfiguration` du compartiment), avec un modèle SAM. Les messages en attente ne sont pas copiés : on envoie d'abord vers AWS, on laisse FF traiter ce qui attend, puis on supprime les files sur FF. Le code ne change pas : seule l'adresse du service disparaît de son environnement.
+La page [`cli/templates/export/data/sqs.md`](../../cli/templates/export/data/sqs.md) (en anglais), que `ff export` met dans son kit de sortie ([Partir vers AWS](partir-vers-aws.md)), dit comment chaque file, mappage, réglage d'appel sans attente et notification de compartiment devient sa ressource AWS (`AWS::SQS::Queue`, `AWS::Lambda::EventSourceMapping`, `AWS::Lambda::EventInvokeConfig`, la `NotificationConfiguration` du compartiment), avec un modèle SAM. Les messages en attente ne sont pas copiés : on envoie d'abord vers AWS, on laisse FF traiter ce qui attend, puis on supprime les files sur FF ; pour une file FIFO, les lecteurs d'AWS ne démarrent qu'une fois celle de FF vide, aucun ordre ne tenant entre les deux. Le code ne change pas : seule l'adresse du service disparaît de son environnement.

@@ -11,11 +11,12 @@ What waits is kept in FF's database until it is done, whatever stops in between.
 | | FF | AWS |
 |---|---|---|
 | A call that doesn't wait | Answers 202 at once. After a failure, two more tries, one minute then two minutes later | Lambda's asynchronous invoke, by the same rules |
-| Queues | SQS's standard queues and their API | Standard and FIFO queues |
+| Queues | SQS's standard and FIFO queues, and their API | The same |
 | Delivery | At least once: a message received is hidden for its visibility timeout, and comes back if it wasn't deleted | The same |
+| Order | In a FIFO queue, the order each group's messages were sent in; none in a standard queue | The same |
 | Dead-letter queue | A message received more than `maxReceiveCount` times moves there | The same |
 | A function reading a queue | As Lambda's event source mappings: batches, a batching window, failures reported message by message | The same |
-| Limits on the Starter plan | 10 queues, 100 MB waiting in all, 100 requests a second, 1 MB a message | No storage limit |
+| Limits on the Starter plan | 10 queues of either type, 100 MB waiting in all, 100 requests a second, 1 MB a message | No storage limit |
 | Billing | Per million requests, in dinars. Each try of a call is billed as a call | The same units, in dollars |
 
 ## Call a function without waiting
@@ -43,7 +44,7 @@ ff queues receive orders --delete        # to look at what waits, while debuggin
 ff queues list
 ```
 
-A message may name its group, `--group customer-42` or SQS's `MessageGroupId`. FF gives it back when the message is received, and does nothing else with it: no order within a group, and no fair share between groups.
+A message may name its group, `--group customer-42` or SQS's `MessageGroupId`. In a standard queue, FF gives it back when the message is received and does nothing else with it: no fair share between groups. In a FIFO queue, it is what keeps the order.
 
 From a function, nothing to set: the function has a key of its own, as with [buckets](buckets.md#use-it-from-a-function).
 
@@ -65,6 +66,27 @@ eval "$(ff keys create --queue orders | grep '^export ')"
 url="$(aws sqs get-queue-url --queue-name orders --query QueueUrl --output text)"
 aws sqs send-message --queue-url "$url" --message-body '{"order": 42}'
 ```
+
+## When the order counts
+
+A standard queue gives its messages in no promised order, and may give one twice. When an order's "paid" must never come before its "created", use a FIFO queue, as on SQS:
+
+```bash
+ff queues create orders-dlq.fifo --fifo
+ff queues create orders.fifo --fifo --dead-letter-queue orders-dlq.fifo --max-receive-count 3
+ff queues send orders.fifo '{"order": 42, "state": "created"}' --group order-42 --deduplication-id 42-created
+ff queues send orders.fifo '{"order": 42, "state": "paid"}' --group order-42 --deduplication-id 42-paid
+```
+
+- **Its name ends with `.fifo`,** and a queue's type never changes.
+- **Every message has a group.** A group's messages come in the order they were sent. While one is received and not yet deleted, the group gives no other; other groups go on. So choose small groups: one per order or per customer, never one for everything.
+- **A message sent twice is kept once.** Sent again within five minutes under the same deduplication ID, it is answered as the first time, and not added. With `--content-based-deduplication`, the ID is the body's SHA-256, and you give none.
+- **A message that keeps failing holds back its own group** until it is deleted, or received `maxReceiveCount` times: then it goes to the dead-letter queue, a FIFO queue too, and its group goes on without it.
+- **Delete in time.** Past its visibility timeout, a message's receipt deletes nothing, because the message may be with another reader by then. SQS answers the same.
+
+From the AWS SDKs, it is SQS's `MessageGroupId` and `MessageDeduplicationId`. Each message is answered with a `SequenceNumber` of twenty digits: keep it as text, as a JavaScript number can't hold it exactly.
+
+Where FF differs: `FifoThroughputLimit` is kept and does nothing, as your plan's requests a second are for all your queues together. And the delay is the queue's, never one message's, which is SQS's rule too.
 
 ## A function that reads a queue
 
@@ -91,6 +113,8 @@ export const handler = async (event) => {
 
 With `--report-batch-item-failures`, only the messages the answer names come back, after the queue's visibility timeout; received too often, they move to its dead-letter queue. The queue's visibility timeout must be at least the function's timeout, as Lambda requires.
 
+From a FIFO queue, a batch has 10 messages at most and there is no batching window, as on Lambda. Stop at the first message that fails, and name it with every one after it: FF deletes what you don't name, and a message deleted before its elder is out of order. Powertools for AWS Lambda does it for you, with `SqsFifoPartialProcessor`.
+
 ## Its life
 
 - **Metrics and alarms:** as CloudWatch's for SQS: messages waiting, in flight and delayed, the oldest one's age. `ff queues metrics orders`. An alarm on a dead-letter queue's waiting messages tells you one failed for good.
@@ -102,4 +126,4 @@ With `--report-batch-item-failures`, only the messages the answer names come bac
 
 ## Moving to AWS
 
-Each queue, mapping and setting becomes its AWS resource in the SAM template `ff export` writes. Waiting messages aren't copied: send to AWS first, let FF finish what waits, then delete the queues here. See [Moving to AWS](moving-to-aws.md).
+Each queue, mapping and setting becomes its AWS resource in the SAM template `ff export` writes. A FIFO queue becomes a FIFO queue, with its settings. Waiting messages aren't copied: send to AWS first, let FF finish what waits, then delete the queues here. For a FIFO queue, let FF finish **before** AWS's readers start, as no order holds between the two. See [Moving to AWS](moving-to-aws.md).

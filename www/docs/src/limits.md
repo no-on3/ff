@@ -40,7 +40,7 @@ Every account starts on the Starter plan. `ff account` shows these, and a reques
 | Databases | 1, of 1,024 MB, 10 sessions at once |
 | Buckets | 5, holding 5 GB together; 100 requests a second |
 | Sites | 10 GB sent a month, together |
-| Queues | 10, with 100 MB waiting in all; 100 requests a second; 1 MB a message |
+| Queues | 10, standard or FIFO, with 100 MB waiting in all; 100 requests a second; 1 MB a message |
 | Caches | 1, of 64 MB |
 | E-mail | 2 domains or addresses; 200 recipients a day, 1 a second |
 | Access keys for AWS's tools | 10 |
@@ -56,7 +56,7 @@ FF has the part of AWS a small backend needs, and says no to the rest by name in
 - **No CloudFormation, API Gateway, DynamoDB, SNS, Step Functions or VPC.** A SAM template that names one is refused at its line: `ff doctor template.yaml` lists them.
 - **Lambda:** no layers, container images, SnapStart or X-Ray segments. Two runtimes: Node.js 24 and Python 3.13.
 - **S3:** no object versions. One copy of your files, in one place.
-- **SQS:** standard queues only, no FIFO.
+- **SQS:** a standard queue's groups are kept but not shared fairly, and FF speaks SQS's JSON protocol alone, not the older Query protocol: AWS's SDKs speak it since November 2023, boto3 from 1.28.82, the SDK for JavaScript v3 from 3.447.0, the AWS CLI from 1.29.82.
 - **SES:** the API only, no SMTP.
 
 ## Tell us what breaks
