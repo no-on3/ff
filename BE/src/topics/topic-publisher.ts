@@ -17,6 +17,7 @@ import { Notification, NotificationEvent, Publication, textFor } from './sns-mes
 import { SigningKey, signatureOf } from './sns-signing';
 import { DeliveryMeta } from './subscription-confirmations';
 import { SubscriptionFilters } from './subscription-filters';
+import { FifoTopics } from './fifo-topics';
 import { SubscribedFunction, addressQueues, functionsNamed, queuesNamed } from './topic-endpoints';
 import { TopicQueues, requestsOf } from './topic-queues';
 import { TopicRequestCounts } from './topic-request-counts.service';
@@ -33,6 +34,12 @@ export interface PublishContext {
   trace?: string;
   /** The transaction it is part of; one of its own without it. */
   manager?: EntityManager;
+}
+
+/** A message published, as its publish answers: in a FIFO topic the first one's ID and number when it repeats it. */
+export interface PublishedMessage {
+  messageId: string;
+  sequenceNumber?: string;
 }
 
 /** How a topic's messages say where they are from, when, and by whom they are signed. */
@@ -112,7 +119,9 @@ class Deliveries {
  * to that queue, as the one SNS makes to SQS; each to a function is a call
  * that doesn't wait, which its worker runs with the function's own retries and
  * destinations, as SNS calls Lambda; each to an address waits in a queue of
- * the subscription's own, which a worker posts (AddressDeliveries).
+ * the subscription's own, which a worker posts (AddressDeliveries). A FIFO
+ * topic's messages are taken in first, in their groups' order, and one that
+ * repeats another goes nowhere (FifoTopics).
  */
 @Injectable()
 export class TopicPublisher {
@@ -125,6 +134,7 @@ export class TopicPublisher {
     private readonly store: QueueStore,
     private readonly counts: TopicRequestCounts,
     private readonly signingKeys: TopicSigningKeys,
+    private readonly fifo: FifoTopics,
     config: ConfigService,
   ) {
     const sns = config.getOrThrow<{ base: string; region: string }>('sns');
@@ -132,21 +142,31 @@ export class TopicPublisher {
     this.region = sns.region;
   }
 
-  async publish(topic: Topic, publications: Publication[], context: PublishContext): Promise<void> {
-    if (publications.length === 0) return;
-    // Before the transaction, whose connection a first key would wait for another one beside.
-    const key = await this.signingKeys.current();
-    const write = (manager: EntityManager) => this.write(topic, publications, key, context, manager);
-    await (context.manager ? write(context.manager) : this.dataSource.transaction(write));
+  /** Answers what each message was published as, in the order given. */
+  async publish(topic: Topic, publications: Publication[], context: PublishContext): Promise<PublishedMessage[]> {
+    if (publications.length === 0) return [];
+    // Before the transaction, whose connection a first key would wait for another one beside. A FIFO topic's messages are not signed, as SNS's.
+    const key = topic.fifo ? null : await this.signingKeys.current();
+    const write = async (manager: EntityManager): Promise<PublishedMessage[]> => {
+      const now = new Date();
+      if (!topic.fifo) {
+        await this.write(topic, publications, key, now, context, manager);
+        return publications;
+      }
+      const taken = await this.fifo.take(topic, publications, now, manager);
+      const firsts = publications.map((publication, place) => ({ ...publication, sequenceNumber: taken[place].sequenceNumber })).filter((_, place) => !taken[place].repeated);
+      if (firsts.length > 0) await this.write(topic, firsts, key, now, context, manager);
+      return taken;
+    };
+    return context.manager ? write(context.manager) : this.dataSource.transaction(write);
   }
 
-  private async write(topic: Topic, publications: Publication[], key: SigningKey, { plan, trace }: PublishContext, manager: EntityManager): Promise<void> {
-    const now = new Date();
+  private async write(topic: Topic, publications: Publication[], key: SigningKey | null, now: Date, { plan, trace }: PublishContext, manager: EntityManager): Promise<void> {
     const context = {
       topicArn: topicArn(this.region, topic.accountId, topic.name),
       at: now,
       unsubscribeUrl: (subscription: string) => `${this.base}/?Action=Unsubscribe&SubscriptionArn=${subscription}`,
-      sign: (fields: Parameters<typeof signatureOf>[0]) => signatureOf(fields, topic.signatureVersion ?? '1', key),
+      sign: async (fields: Parameters<typeof signatureOf>[0]) => (key ? signatureOf(fields, topic.signatureVersion ?? '1', key) : {}),
     };
     const published = publications.map((publication) => new Published(publication, context));
     // Those that wait for their address to confirm them get nothing, and count for nothing.
@@ -193,7 +213,7 @@ export class TopicPublisher {
       return call !== null;
     }
     const queue = protocol === 'sqs' ? queues.get(endpoint) : addresses.get(id);
-    const message = queue ? await this.messageOf(subscription, one, trace) : null;
+    const message = queue ? await this.messageOf(subscription, one, queue, trace) : null;
     if (!queue || !message) return false;
     if (protocol === 'https') {
       // Delivered once its address has answered, which the worker sees and counts.
@@ -210,7 +230,7 @@ export class TopicPublisher {
   private async fail(subscription: TopicSubscription, one: Published, { queues }: Reached, deliveries: Deliveries, trace: string | undefined): Promise<void> {
     deliveries.counts.failed += 1;
     const queue = subscription.deadLetterQueueArn === null ? undefined : queues.get(subscription.deadLetterQueueArn);
-    const message = queue ? await this.messageOf(subscription, one, trace) : null;
+    const message = queue ? await this.messageOf(subscription, one, queue, trace) : null;
     if (!queue || !message) return;
     deliveries.send(queue, { ...message, delaySeconds: queue.delaySeconds });
     deliveries.counts.redriven += 1;
@@ -219,18 +239,20 @@ export class TopicPublisher {
   /**
    * The message as the subscription has it, for a queue: SNS's JSON, or what
    * was published alone. The queue's own largest message doesn't bound it, as
-   * on AWS; one with a character no queue takes goes to none.
+   * on AWS; one with a character no queue takes goes to none. A FIFO topic's
+   * group and deduplication ID go to a FIFO queue alone.
    */
-  private async messageOf({ id, protocol, rawDelivery }: TopicSubscription, one: Published, trace: string | undefined): Promise<Outgoing | null> {
+  private async messageOf({ id, protocol, rawDelivery }: TopicSubscription, one: Published, queue: Queue, trace: string | undefined): Promise<Outgoing | null> {
     const notification = rawDelivery ? null : await one.notification(protocol);
     const raw = one.raw(protocol);
     if (!(notification ?? raw).isSendable) return null;
-    const { attributes, messageGroupId } = one.publication;
+    const { attributes, messageGroupId, deduplicationId } = one.publication;
+    const isGrouped = messageGroupId !== undefined && (queue.fifo || deduplicationId === undefined);
     const arn = one.context.topicArn;
     return {
       messageId: randomUUID(),
       ...(notification ? notification.for(subscriptionArn(arn, id)) : raw.sent),
-      ...(messageGroupId === undefined ? {} : { messageGroupId }),
+      ...(isGrouped ? { messageGroupId, deduplicationId } : {}),
       meta: {
         senderId: arn,
         ...(rawDelivery && Object.keys(attributes).length > 0 ? { messageAttributes: attributes } : {}),

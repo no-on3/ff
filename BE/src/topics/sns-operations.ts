@@ -19,6 +19,7 @@ import {
   changedSubscription,
   checkArn,
   checkProtocol,
+  isFifoTopic,
   isLine,
   parseSubscriptionArn,
   parseTopicArn,
@@ -30,9 +31,9 @@ import {
   topicSettings,
 } from './sns-attributes';
 import { SnsError, authorizationError, invalidParameter, notFound, refusalOf, resourceNotFound } from './sns-error';
+import { PublishedMessage, TopicPublisher } from './topic-publisher';
 import { Publication, batchEntries, checkBatchSize, publicationOf } from './sns-messages';
 import { labelOf, permissionOf, policyWith, policyWithout } from './topic-policy';
-import { TopicPublisher } from './topic-publisher';
 import { TopicRequestCounts } from './topic-request-counts.service';
 import { SubscriptionProtocol, TopicSubscription } from './topic-subscription.entity';
 import { Topic } from './topic.entity';
@@ -113,6 +114,9 @@ const asSns = <T>(work: Promise<T>): Promise<T> =>
   work.catch((error: unknown) => {
     throw error instanceof BadRequestException ? invalidParameter(`Tags Reason: ${error.message}`) : error;
   });
+
+/** What SNS answers of a message published: its ID, and a FIFO topic's number for it. */
+const answerOf = ({ messageId, sequenceNumber }: PublishedMessage): QueryStructure => ({ MessageId: messageId, SequenceNumber: sequenceNumber });
 
 /** The settings as the audit log keeps them: the policy's document rather than its text. */
 const auditedSettings = ({ policy, ...settings }: Partial<TopicSettings>): Record<string, unknown> => ({
@@ -267,7 +271,7 @@ export class SnsOperations {
     let settings: Partial<SubscriptionSettings> = {};
     await this.topics.changeSubscription(subscription, (current) => {
       settings = changedSubscription(current, attributes);
-      this.checkDeadLetterQueue(settings, caller);
+      this.checkDeadLetterQueue(settings, subscription.topic, subscription.endpoint, caller);
       return settings;
     });
     await this.record(caller, 'topic.update_subscription', subscription.topic.name, { protocol: subscription.protocol, endpoint: subscription.endpoint, attributes: settings });
@@ -389,9 +393,10 @@ export class SnsOperations {
 
   private async createTopic(input: QueryInput, caller: SnsCaller, usage: Usage): Result {
     const name = input.required('Name');
-    if (!TOPIC_NAME.test(name)) throw invalidParameter('Topic Name');
+    const attributes = input.textMap('Attributes', MAX_ATTRIBUTES);
+    const fifo = isFifoTopic(name, attributes);
     this.checkReach(caller, name);
-    const settings = topicSettings(input.textMap('Attributes', MAX_ATTRIBUTES));
+    const settings = topicSettings(attributes, fifo);
     const tags = tagsOf(input);
     const { topic, created } = await asSns(this.topics.create(caller.accountId, name, settings, tags, caller.plan));
     usage.topic = topic;
@@ -401,11 +406,11 @@ export class SnsOperations {
 
   private async subscribe(input: QueryInput, caller: SnsCaller, usage: Usage): Result {
     const topic = await this.topicOf(input, caller, usage);
-    const protocol = checkProtocol(input.required('Protocol'));
+    const protocol = checkProtocol(input.required('Protocol'), topic);
     const endpoint = input.required('Endpoint');
-    this.checkEndpoint(protocol, endpoint, caller);
+    this.checkEndpoint(topic, protocol, endpoint, caller);
     const settings = subscriptionSettings(protocol, input.textMap('Attributes', MAX_ATTRIBUTES));
-    this.checkDeadLetterQueue(settings, caller);
+    this.checkDeadLetterQueue(settings, topic, endpoint, caller);
     const { subscription, created } = await this.topics.subscribe(topic, protocol, endpoint, settings, caller.plan);
     if (created) await this.record(caller, 'topic.subscribe', topic.name, { protocol, endpoint, attributes: settings });
     // One that waits has no ARN to show, as on SNS, but to who asks for it.
@@ -415,11 +420,11 @@ export class SnsOperations {
 
   /**
    * An address to subscribe: an https one, which FF posts to once it has
-   * confirmed it. Or a queue or a function: the account's, a queue being a
-   * standard one, which the key reaches too, as what is published will be
+   * confirmed it. Or a queue or a function: the account's, a FIFO queue for a
+   * FIFO topic alone, which the key reaches too, as what is published will be
    * written there, or call it. It may be made later, as on AWS.
    */
-  private checkEndpoint(protocol: SubscriptionProtocol, arn: string, { accountId, reach }: SnsCaller): void {
+  private checkEndpoint(topic: Topic, protocol: SubscriptionProtocol, arn: string, { accountId, reach }: SnsCaller): void {
     if (protocol === 'https') {
       if (!/^https:\/\//i.test(arn)) throw invalidParameter('Endpoint must match the specified protocol');
       const problem = isLine(arn) ? webhookUrlProblem(arn) : 'it holds characters that no address has';
@@ -431,17 +436,23 @@ export class SnsOperations {
     const named = isQueue ? parseQueueArn(arn) : parseFunctionArn(arn);
     if (!named) throw invalidParameter(`${isQueue ? 'SQS' : 'Lambda'} endpoint ARN`);
     if (named.accountId !== accountId || named.region !== this.region) throw invalidParameter(`Endpoint Reason: the ${kind} must be the account's, in ${this.region}`);
-    if (isQueue && isFifoName(named.name)) throw invalidParameter('Invalid parameter: Endpoint Reason: FIFO SQS Queues can not be subscribed to standard SNS topics');
+    if (isQueue && isFifoName(named.name) && !topic.fifo) throw invalidParameter('Invalid parameter: Endpoint Reason: FIFO SQS Queues can not be subscribed to standard SNS topics');
     const mayReach = isQueue ? reachesQueue : maySubscribeFunction;
     if (reach && !mayReach(reach, named.name)) throw authorizationError(`Access to the ${kind} ${arn} is denied: the access key names what it reaches, and not this one.`);
   }
 
-  /** The dead-letter queue that settings name: a standard one of the account's, which the key reaches, as messages will be written there. */
-  private checkDeadLetterQueue({ deadLetterQueueArn: arn }: Partial<SubscriptionSettings>, { accountId, reach }: SnsCaller): void {
+  /**
+   * The dead-letter queue that settings name for a topic's subscription of
+   * that endpoint: one of the account's, which the key reaches, as messages
+   * will be written there. A standard topic's is a standard one; a FIFO
+   * queue's, a FIFO one, as the order is to be found there again.
+   */
+  private checkDeadLetterQueue({ deadLetterQueueArn: arn }: Partial<SubscriptionSettings>, topic: Topic, endpoint: string, { accountId, reach }: SnsCaller): void {
     const named = arn ? parseQueueArn(arn) : undefined;
     if (!arn || !named) return;
     if (named.accountId !== accountId || named.region !== this.region) throw invalidParameter(`RedrivePolicy: the dead-letter queue must be the account's, in ${this.region}`);
-    if (isFifoName(named.name)) throw invalidParameter("RedrivePolicy: a standard topic's dead-letter queue is a standard one");
+    if (!topic.fifo && isFifoName(named.name)) throw invalidParameter("RedrivePolicy: a standard topic's dead-letter queue is a standard one");
+    if (topic.fifo && isFifoName(endpoint) && !isFifoName(named.name)) throw invalidParameter('RedrivePolicy: must use a FIFO queue as DLQ for a FIFO Subscription to a FIFO Topic.');
     if (reach && !reachesQueue(reach, named.name)) throw authorizationError(`Access to the queue ${arn} is denied: the access key names what it reaches, and not this one.`);
   }
 
@@ -451,8 +462,8 @@ export class SnsOperations {
     if (input.text(target) === undefined) throw invalidParameter('TopicArn or TargetArn Reason: no value for required parameter');
     const topic = await this.topicOf(input, caller, usage, target);
     const publication = publicationOf(input, topic);
-    await this.send(topic, [publication], caller, usage);
-    return { MessageId: publication.messageId };
+    const [published] = await this.send(topic, [publication], caller, usage);
+    return answerOf(published);
   }
 
   /** A batch, each of its messages answered on its own: those SNS refuses, and the others, which are published together. */
@@ -471,12 +482,13 @@ export class SnsOperations {
     }
     const publications = accepted.map(({ publication }) => publication);
     checkBatchSize(publications, topic);
-    await this.send(topic, publications, caller, usage);
-    return { Successful: accepted.map(({ id, publication }) => ({ Id: id, MessageId: publication.messageId })), Failed: failed };
+    const published = await this.send(topic, publications, caller, usage);
+    return { Successful: accepted.map(({ id }, place) => ({ Id: id, ...answerOf(published[place]) })), Failed: failed };
   }
 
-  private async send(topic: Topic, publications: Publication[], { plan, trace }: SnsCaller, usage: Usage): Promise<void> {
-    await this.publisher.publish(topic, publications, { plan, trace });
+  private async send(topic: Topic, publications: Publication[], { plan, trace }: SnsCaller, usage: Usage): Promise<PublishedMessage[]> {
+    const published = await this.publisher.publish(topic, publications, { plan, trace });
     usage.publishedBytes = publications.reduce((sum, { sizeBytes }) => sum + sizeBytes, 0);
+    return published;
   }
 }

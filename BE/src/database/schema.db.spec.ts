@@ -2280,6 +2280,7 @@ run('database schema (L2, real PostgreSQL)', () => {
         'storage_keys',
         'storage_request_counts',
         'tax_rates',
+        'topic_deduplications',
         'topic_request_counts',
         'topic_signing_keys',
         'topic_subscriptions',

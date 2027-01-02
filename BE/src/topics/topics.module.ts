@@ -9,9 +9,11 @@ import { StorageModule } from '../storage/storage.module';
 import { TagsModule } from '../tags/tags.module';
 import { AddressDeliveries } from './address-deliveries';
 import { CustomerTopics } from './customer-topics';
+import { FifoTopics } from './fifo-topics';
 import { SnsFrontDoor } from './sns-front-door';
 import { SnsOperations } from './sns-operations';
 import { SubscriptionConfirmations } from './subscription-confirmations';
+import { TopicDeduplication } from './topic-deduplication.entity';
 import { TopicPublisher } from './topic-publisher';
 import { TopicQueues } from './topic-queues';
 import { TopicRequestCount } from './topic-request-count.entity';
@@ -32,9 +34,9 @@ import { TopicsService } from './topics.service';
  * buckets and queues, and FF's API, both running SNS's operations.
  */
 @Module({
-  imports: [TypeOrmModule.forFeature([Topic, TopicSubscription, TopicRequestCount, TopicSigningKey]), EncryptionModule, StorageModule, PlansModule, BillingModule, QueuesModule, AuditModule, TagsModule],
+  imports: [TypeOrmModule.forFeature([Topic, TopicSubscription, TopicDeduplication, TopicRequestCount, TopicSigningKey]), EncryptionModule, StorageModule, PlansModule, BillingModule, QueuesModule, AuditModule, TagsModule],
   controllers: [TopicsController, SubscriptionsController],
-  providers: [CustomerTopics, SubscriptionConfirmations, TopicQueues, TopicPublisher, AddressDeliveries, TopicRequestCounts, TopicSigningKeys, SnsOperations, SnsFrontDoor, TopicsService],
-  exports: [SnsFrontDoor],
+  providers: [CustomerTopics, SubscriptionConfirmations, TopicQueues, FifoTopics, TopicPublisher, AddressDeliveries, TopicRequestCounts, TopicSigningKeys, SnsOperations, SnsFrontDoor, TopicsService],
+  exports: [SnsFrontDoor, FifoTopics],
 })
 export class TopicsModule {}

@@ -1,5 +1,9 @@
 import { Check, Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
 
+/** SNS's two scopes of a deduplication ID in a FIFO topic. */
+export const FIFO_SCOPES = ['Topic', 'MessageGroup'] as const;
+export type FifoThroughputScope = (typeof FIFO_SCOPES)[number];
+
 /**
  * A topic (ADR 0021): a topic of Amazon SNS's, which sends each message
  * published to it to every subscription it has. What is null is as SNS's when
@@ -9,6 +13,8 @@ import { Check, Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn,
 @Index(['accountId', 'name'], { unique: true })
 @Check(`"signature_version" IN ('1', '2')`)
 @Check(`"maximum_message_size" BETWEEN 1024 AND 1048576`)
+@Check(`"fifo" = ("name" LIKE '%.fifo')`)
+@Check(`"fifo_throughput_scope" IN ('Topic', 'MessageGroup')`)
 export class Topic {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -18,6 +24,23 @@ export class Topic {
 
   @Column({ type: 'text' })
   name: string;
+
+  /**
+   * Whether it is a FIFO topic, its name ending with .fifo as on SNS: the
+   * messages of a group are in one order in every queue subscribed, and one
+   * published again within five minutes goes to none (FifoTopics). Set when it
+   * is made.
+   */
+  @Column({ type: 'boolean', default: false })
+  fifo: boolean;
+
+  /** SNS's ContentBasedDeduplication, a FIFO topic's: a message published without a deduplication ID has its SHA-256 for one. */
+  @Column({ type: 'boolean', default: false })
+  contentBasedDeduplication: boolean;
+
+  /** SNS's FifoThroughputScope, a FIFO topic's: whether a deduplication ID is the whole topic's or its group's; null: the topic's. */
+  @Column({ type: 'text', nullable: true })
+  fifoThroughputScope: FifoThroughputScope | null;
 
   /** SNS's DisplayName: the name mail and text messages show; given back. */
   @Column({ type: 'text', default: '' })

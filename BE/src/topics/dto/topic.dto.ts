@@ -5,6 +5,7 @@ import { IsTags, TAG_LIMITS } from '../../tags/tag-rules';
 import { MAX_MESSAGE_BYTES, MIN_MESSAGE_BYTES, TOPIC_NAME } from '../sns-attributes';
 import { FILTER_SCOPES, FilterScope } from '../filter-policy';
 import { SubscriptionProtocol } from '../topic-subscription.entity';
+import { FIFO_SCOPES, FifoThroughputScope } from '../topic.entity';
 
 const TOPIC_ARN = 'arn:aws:sns:tn-tunis-1:000000000001:orders';
 const QUEUE_ARN = 'arn:aws:sqs:tn-tunis-1:000000000001:mail';
@@ -17,6 +18,16 @@ export class UpdateTopicDto {
   @IsString()
   @MaxLength(100)
   displayName?: string;
+
+  @ApiPropertyOptional({ example: true, description: "SNS's ContentBasedDeduplication, a FIFO topic's alone: a message published without a deduplication ID has its text's SHA-256 for one; false by default" })
+  @IsOptional()
+  @IsBoolean()
+  contentBasedDeduplication?: boolean;
+
+  @ApiPropertyOptional({ enum: FIFO_SCOPES, description: "SNS's FifoThroughputScope, a FIFO topic's alone: whether a deduplication ID is the whole topic's, by default, or its group's" })
+  @IsOptional()
+  @IsIn(FIFO_SCOPES)
+  fifoThroughputScope?: FifoThroughputScope;
 
   @ApiPropertyOptional({ enum: ['1', '2'], description: "SNS's SignatureVersion: how its messages are signed, 1, by default, with SHA1, and 2 with SHA256" })
   @IsOptional()
@@ -66,9 +77,9 @@ export class UpdateTopicDto {
 
 /** POST /topics: a topic to make. */
 export class CreateTopicDto extends UpdateTopicDto {
-  @ApiProperty({ example: 'orders', description: "Its name, the account's own: 1 to 256 letters, digits, hyphens and underscores" })
+  @ApiProperty({ example: 'orders', description: "Its name, the account's own: 1 to 256 letters, digits, hyphens and underscores; one that ends with .fifo is a FIFO topic's" })
   @IsString()
-  @Matches(TOPIC_NAME, { message: 'name must be 1 to 256 letters, digits, hyphens and underscores' })
+  @Matches(TOPIC_NAME, { message: "name must be 1 to 256 letters, digits, hyphens and underscores, a FIFO topic's ending with .fifo" })
   name: string;
 }
 
@@ -82,6 +93,9 @@ export class SubscriptionCountsView {
 export class TopicView {
   @ApiProperty({ example: 'orders' }) name: string;
   @ApiProperty({ example: TOPIC_ARN, description: "Its ARN, which AWS's SDKs and CLI name it by" }) arn: string;
+  @ApiProperty({ example: false, description: 'Whether it is a FIFO topic: the messages of a group are in one order in every queue subscribed, and one published again within five minutes goes to none' }) fifoTopic: boolean;
+  @ApiProperty({ example: false }) contentBasedDeduplication: boolean;
+  @ApiProperty({ enum: FIFO_SCOPES }) fifoThroughputScope: FifoThroughputScope;
   @ApiProperty({ example: 'Orders' }) displayName: string;
   @ApiProperty({ enum: ['1', '2'] }) signatureVersion: '1' | '2';
   @ApiProperty({ example: 262_144 }) maximumMessageSize: number;
@@ -131,7 +145,7 @@ export class UpdateSubscriptionDto {
     type: String,
     nullable: true,
     example: DEAD_LETTER_ARN,
-    description: "The queue its RedrivePolicy names, a standard one of the account's: where a message goes that can't be delivered; null for nowhere, and such a message is lost",
+    description: "The queue its RedrivePolicy names, one of the account's, FIFO when the subscription is a FIFO queue's: where a message goes that can't be delivered; null for nowhere, and such a message is lost",
   })
   @IsOptional()
   @IsString()
@@ -143,13 +157,13 @@ export class UpdateSubscriptionDto {
 export class CreateSubscriptionDto extends UpdateSubscriptionDto {
   @ApiProperty({
     enum: ['sqs', 'lambda', 'https'],
-    description: "What gets the messages: sqs, a queue of the account's; lambda, a function of its, called with SNS's event without anyone waiting; https, an address, which FF posts to once it has confirmed the subscription",
+    description: "What gets the messages, of a FIFO topic queues alone: sqs, a queue of the account's; lambda, a function of its, called with SNS's event without anyone waiting; https, an address, which FF posts to once it has confirmed the subscription",
   })
   @IsString()
   @MaxLength(50)
   protocol: string;
 
-  @ApiProperty({ example: QUEUE_ARN, description: "A standard queue of the account's, or a function of its, a version or an alias of it, by its ARN; or an https:// address" })
+  @ApiProperty({ example: QUEUE_ARN, description: "A queue of the account's, a FIFO one for a FIFO topic alone, or a function of its, a version or an alias of it, by its ARN; or an https:// address" })
   @IsString()
   @Length(1, 2048)
   endpoint: string;
@@ -198,13 +212,20 @@ export class PublishMessageDto {
   @IsObject()
   attributes?: Record<string, MessageAttributeDto>;
 
-  @ApiPropertyOptional({ example: 'customer-42', maxLength: 128, description: 'The group it is in, which its queues deal their messages out fairly by' })
+  @ApiPropertyOptional({ example: 'customer-42', maxLength: 128, description: 'The group it is in: a FIFO topic needs it, and keeps its order; the queues of another deal their messages out fairly by it' })
   @IsOptional()
   @IsString()
   @MaxLength(128)
   messageGroupId?: string;
+
+  @ApiPropertyOptional({ example: 'order-1042', maxLength: 128, description: "For a FIFO topic alone: a message published with the same one within five minutes goes to no subscription; by default the text's SHA-256, where the topic has contentBasedDeduplication" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  deduplicationId?: string;
 }
 
 export class PublishedMessageView {
   @ApiProperty({ example: '5b3d1c1e-6a35-4a5e-9d6a-0c5f6f0b6a11', description: "The message's ID, which SNS's JSON gives each subscriber" }) messageId: string;
+  @ApiPropertyOptional({ example: '00000000000000001042', description: "A FIFO topic's number for it, which grows within its group" }) sequenceNumber?: string;
 }

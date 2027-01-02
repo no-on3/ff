@@ -154,7 +154,7 @@ export class CreateStorageKeyDto {
   @ArrayNotEmpty()
   @ArrayUnique()
   @ArrayMaxSize(100)
-  @Matches(TOPIC_NAME, { each: true, message: "each of topics must be a topic's name: 1 to 256 letters, digits, hyphens or underscores" })
+  @Matches(TOPIC_NAME, { each: true, message: "each of topics must be a topic's name: 1 to 256 letters, digits, hyphens or underscores, a FIFO topic's ending with .fifo" })
   topics?: string[];
 
   @ApiPropertyOptional({ default: false, description: 'Its buckets, queues, topics and mail read and listed only: no write, copy, publish or delete' })

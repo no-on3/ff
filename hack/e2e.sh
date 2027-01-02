@@ -2565,6 +2565,36 @@ check "its link to unsubscribe ends it, which it is told, with a link to take it
 curl -s "$(shop_request 7 .body.SubscribeURL)" >/dev/null
 check "  ... which does" "1" "$(http GET /topics/e2e-shop | jq .subscriptions.confirmed)"
 aws_sns delete-topic --topic-arn "$shop_topic"
+# A FIFO topic, with two FIFO queues, which get the messages alone, and a standard one, which gets SNS's JSON.
+ledger_topic="$(aws_sns create-topic --name e2e-ledger.fifo --attributes FifoTopic=true --query TopicArn --output text)"
+declare -A ledger_url=()
+for reader in ledger audit; do
+  ledger_url[$reader]="$(topic_sqs create-queue --queue-name "e2e-$reader.fifo" --attributes FifoQueue=true --query QueueUrl --output text)"
+  aws_sns subscribe --topic-arn "$ledger_topic" --protocol sqs --notification-endpoint "arn:aws:sqs:tn-tunis-1:$tenant:e2e-$reader.fifo" --attributes RawMessageDelivery=true >/dev/null
+done
+aws_sns subscribe --topic-arn "$ledger_topic" --protocol sqs --notification-endpoint "arn:aws:sqs:tn-tunis-1:$tenant:e2e-news-stock" >/dev/null
+# ledger_publish <message> <deduplication ID>: its ID and its number.
+ledger_publish() { aws_sns publish --topic-arn "$ledger_topic" --message "$1" --message-group-id account-1 --message-deduplication-id "$2" --query '[MessageId, SequenceNumber]' --output text | tr '\t' ' '; }
+ledger_first="$(ledger_publish 'opened' 1)"
+aws_sns publish-batch --topic-arn "$ledger_topic" --publish-batch-request-entries "$(jq -cn '[range(2; 6) | {Id: "m\(.)", Message: "entry \(.)", MessageGroupId: "account-1", MessageDeduplicationId: "\(.)"}]')" >/dev/null
+ledger_again="$(ledger_publish 'opened again' 1)"
+ledger_last="$(ledger_publish 'closed' 6)"
+# ledger_of <reader>: what that reader's queue has, in the order it is received.
+ledger_of() { topic_sqs receive-message --queue-url "${ledger_url[$1]}" --max-number-of-messages 10 --wait-time-seconds 2 --attribute-names All --output json | jq -r '[.Messages[] | .Body] | join(",")'; }
+ledger_entries="opened,entry 2,entry 3,entry 4,entry 5,closed"
+check "a FIFO topic's messages are in one order in every FIFO queue, one sent again answered as the first and kept by none" \
+  "$ledger_entries | $ledger_entries true true" \
+  "$(ledger_of ledger) | $(ledger_of audit) $([ "$ledger_again" = "$ledger_first" ] && echo true) $([[ "${ledger_last#* }" > "${ledger_first#* }" ]] && echo true)"
+check "  ... and in a standard one, in SNS's JSON, with the topic's number, no signature and no group" \
+  "opened ${ledger_first#* } null null" \
+  "$(news_of stock '. as $m | .Body | fromjson | "\(.Message) \(.SequenceNumber) \(.Signature) \($m.Attributes.MessageGroupId)"')"
+check "  ... and no function is subscribed to it, nor a FIFO queue to another topic, in SNS's words" \
+  "refused InvalidParameter Invalid parameter: Invalid protocol type: lambda refused InvalidParameter FIFO SQS Queues can not be subscribed to standard SNS topics" \
+  "$(outcome aws_sns subscribe --topic-arn "$ledger_topic" --protocol lambda --notification-endpoint "arn:aws:lambda:tn-tunis-1:$tenant:function:e2e-news-called") $(grep -o 'Invalid parameter: .*' "$work/aws.err") \
+$(outcome aws_sns subscribe --topic-arn "$topic_arn" --protocol sqs --notification-endpoint "arn:aws:sqs:tn-tunis-1:$tenant:e2e-ledger.fifo") $(grep -o 'FIFO SQS .*' "$work/aws.err")"
+aws_sns delete-topic --topic-arn "$ledger_topic"
+for reader in ledger audit; do topic_sqs delete-queue --queue-url "${ledger_url[$reader]}"; done
+topic_sqs purge-queue --queue-url "${news_url[stock]}"
 # A key that names a topic reaches it alone: it publishes to it, and subscribes no queue, which it doesn't name.
 aws_sns create-topic --name e2e-private >/dev/null
 named_key="$(http POST /storage-keys '{"topics": ["e2e-news"]}')"

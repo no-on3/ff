@@ -6,7 +6,8 @@
  * them that is gone, no room left, a filter that asks too much, two requests
  * at once for one place, lists longer than a page, what a key may reach, and
  * what is counted; and what an address gets, what it answers being the test's:
- * the link to confirm, the tries, the dead-letter queue, the rate.
+ * the link to confirm, the tries, the dead-letter queue, the rate; and a FIFO
+ * topic's order and its memory, whoever publishes at once.
  * Each run works in a scratch database, dropped afterwards.
  *   docker compose up -d --wait postgres && npm run test:db
  */
@@ -42,6 +43,7 @@ import { ResourceTag } from '../tags/resource-tag.entity';
 import { ResourceTagsService } from '../tags/resource-tags.service';
 import { AddressDeliveries } from './address-deliveries';
 import { CustomerTopics } from './customer-topics';
+import { FifoTopics } from './fifo-topics';
 import { SnsOperation } from './sns-api';
 import { SnsError, refusalOf } from './sns-error';
 import { SnsCaller, SnsOperations } from './sns-operations';
@@ -79,7 +81,7 @@ interface Step {
   input: { [name: string]: QueryValue };
   answer?: Fields;
   refused?: [number, string, string];
-  received?: Record<string, Array<{ body?: string; json?: Fields; attributes?: Fields; group?: string }>>;
+  received?: Record<string, Array<{ body?: string; json?: Fields; attributes?: Fields; group?: string; deduplication?: string }>>;
   called?: { resize: Array<{ qualifier?: string; event: SnsEvent }> };
 }
 
@@ -143,7 +145,8 @@ run("customers' topics, in the database (L2)", () => {
   let signingKeys: TopicSigningKeys;
   /** Another backend's, with the same keys to seal with. */
   let otherKeys: () => TopicSigningKeys;
-  let byName: Record<'mail' | 'stock', Queue>;
+  let fifoTopics: FifoTopics;
+  let byName: Record<'mail' | 'stock' | 'first.fifo' | 'second.fifo', Queue>;
   let resize: Function;
   const audited: AuditEvent[] = [];
   const queueUses: QueueUse[] = [];
@@ -158,7 +161,7 @@ run("customers' topics, in the database (L2)", () => {
   /** What the queue has to receive, taken from it. */
   const taken = async (queue: Queue): Promise<Received[]> => {
     const received = await queues.receive(queue, 10, 30, new Date());
-    await db.dataSource.query('DELETE FROM queue_messages WHERE queue_id = $1', [queue.id]);
+    await queues.purge(queue);
     return received;
   };
   const subscribeFunction = (name: string, by: Partial<SnsCaller> = {}) => call('Subscribe', { TopicArn: TOPIC, Protocol: 'lambda', Endpoint: functionArnOf(name) }, by);
@@ -191,15 +194,16 @@ run("customers' topics, in the database (L2)", () => {
     otherKeys = () => new TopicSigningKeys(dataSource, encryption, config);
     signingKeys = otherKeys();
     const topicQueues = new TopicQueues(queues, { count: (use: QueueUse) => void queueUses.push(use) } as unknown as QueueRequestCounts);
-    publisher = new TopicPublisher(dataSource, topicQueues, store, counts, signingKeys, config);
+    fifoTopics = new FifoTopics(dataSource);
+    publisher = new TopicPublisher(dataSource, topicQueues, store, counts, signingKeys, fifoTopics, config);
     const confirmations = new SubscriptionConfirmations(queues, signingKeys, config);
     const topics = new CustomerTopics(dataSource, dataSource.getRepository(Topic), dataSource.getRepository(TopicSubscription), tags, confirmations);
     backend = (allowPrivate = true) =>
       new AddressDeliveries(dataSource, store, noReaders(), topics, topicQueues, counts, new ConfigService({ sns: { base: BASE, region: REGION }, notifications: { allowPrivate } }));
     operations = new SnsOperations(topics, publisher, tags, audit, counts, config);
     api = new TopicsService(operations, topics, onePlan(roomy), { admit: async () => undefined } as unknown as CreditService, { account: async () => account } as unknown as StorageDirectory, tags);
-    const made = async (name: string) => (await queues.create(ACCOUNT, name, {}, { limit: 10, fifoLimit: 0, name: 'Topics' }, REGION)).queue;
-    byName = { mail: await made('mail'), stock: await made('stock') };
+    const made = async (name: string) => (await queues.create(ACCOUNT, name, {}, { limit: 10, fifoLimit: 10, name: 'Topics' }, REGION)).queue;
+    byName = { mail: await made('mail'), stock: await made('stock'), 'first.fifo': await made('first.fifo'), 'second.fifo': await made('second.fifo') };
     resize = await dataSource.getRepository(Function).save({ name: 'resize', accountId: ACCOUNT, runtime: Runtime.NODEJS, code: 'x', memory: 128, timeout: 5, status: FunctionStatus.ACTIVE });
     await dataSource.getRepository(FunctionAlias).insert({ functionId: resize.id, accountId: ACCOUNT, name: 'live', version: null });
   });
@@ -207,6 +211,7 @@ run("customers' topics, in the database (L2)", () => {
   afterEach(async () => {
     await db.dataSource.query('DELETE FROM topics');
     await db.dataSource.query('DELETE FROM queue_messages');
+    for (const queue of [byName['first.fifo'], byName['second.fifo']]) await queues.purge(queue);
     for (const list of [audited, queueUses, topicUses, callUses]) list.length = 0;
   });
 
@@ -226,19 +231,23 @@ run("customers' topics, in the database (L2)", () => {
       for (const [queue, messages] of Object.entries(received ?? {})) {
         const came = await taken(byName[queue as keyof typeof byName]);
         expect([step, queue, came.length]).toEqual([step, queue, messages.length]);
-        for (const [n, { body, json, attributes, group }] of names.fill(messages).entries()) {
+        for (const [n, { body, json, attributes, group, deduplication }] of names.fill(messages).entries()) {
           const message = came[n];
-          expect([message.meta.messageAttributes, message.messageGroupId ?? undefined]).toEqual([attributes, group]);
+          expect([message.meta.messageAttributes, message.messageGroupId ?? undefined, message.deduplicationId]).toEqual([attributes, group, deduplication]);
           if (!json) expect(message.body).toBe(body);
           else {
             const notification = JSON.parse(message.body) as Fields;
             expect(notification.Timestamp).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
-            const { Timestamp, Signature, SigningCertURL } = notification;
-            expect(notification).toEqual({ ...json, Timestamp, Signature, SigningCertURL });
-            expect(SigningCertURL).toMatch(new RegExp(`^${BASE}/SimpleNotificationService-[0-9a-f]{32}\\.pem$`));
-            expect(await isSigned(notification)).toBe(true);
-            expect(await isSigned({ ...notification, Message: `${notification.Message as string}.` })).toBe(false);
             expect(Object.keys(notification)).toEqual(Object.keys(json));
+            const { Timestamp, Signature, SigningCertURL } = notification;
+            // A FIFO topic's has no signature, and the table says none.
+            if (!('Signature' in json)) expect(notification).toEqual({ ...json, Timestamp });
+            else {
+              expect(notification).toEqual({ ...json, Timestamp, Signature, SigningCertURL });
+              expect(SigningCertURL).toMatch(new RegExp(`^${BASE}/SimpleNotificationService-[0-9a-f]{32}\\.pem$`));
+              expect(await isSigned(notification)).toBe(true);
+              expect(await isSigned({ ...notification, Message: `${notification.Message as string}.` })).toBe(false);
+            }
           }
         }
       }
@@ -705,6 +714,93 @@ run("customers' topics, in the database (L2)", () => {
       expect(await look()).toEqual([]);
       await db.dataSource.query('UPDATE accounts SET storage_disabled_at = NULL, storage_disabled_reason = NULL');
       expect(await look()).toHaveLength(1);
+    });
+  });
+
+  describe('a FIFO topic', () => {
+    const FIFO = `${TOPIC}.fifo`;
+    const publish = (Message: string, MessageGroupId: string, MessageDeduplicationId = Message, by: Partial<SnsCaller> = {}) => call('Publish', { TopicArn: FIFO, Message, MessageGroupId, MessageDeduplicationId }, by);
+    const subscribed = (queue: string, raw = 'true') => call('Subscribe', { TopicArn: FIFO, Protocol: 'sqs', Endpoint: queueArnOf(queue), Attributes: { entry: [{ key: 'RawMessageDelivery', value: raw }] } });
+    /** What a queue holds, in the order it would be received in. */
+    const heldBy = async (queue: Queue): Promise<string[]> =>
+      (await db.dataSource.query<Array<{ body: string }>>('SELECT body FROM queue_messages WHERE queue_id = $1 ORDER BY sequence_number, id', [queue.id])).map(({ body }) => body);
+
+    beforeEach(async () => {
+      await call('CreateTopic', { Name: 'orders.fifo', Attributes: { entry: [{ key: 'FifoTopic', value: 'true' }] } });
+      for (const list of [audited, queueUses, topicUses]) list.length = 0;
+    });
+
+    it('has one order of a group, its numbers growing, the same in every queue, however many publish at once', async () => {
+      await subscribed('first.fifo', 'false');
+      await subscribed('second.fifo', 'false');
+      const answers = await Promise.all(Array.from({ length: 40 }, (_, n) => publish(`message-${n}`, 'g')));
+
+      const inOrder = [...answers].map((answer) => answer?.SequenceNumber as string).sort();
+      const numbers = async (queue: Queue) => (await heldBy(queue)).map((body) => (JSON.parse(body) as { SequenceNumber: string }).SequenceNumber);
+      expect(new Set(inOrder).size).toBe(40);
+      expect(await numbers(byName['first.fifo'])).toEqual(inOrder);
+      expect(await numbers(byName['second.fifo'])).toEqual(inOrder);
+    });
+
+    it('takes batches whose groups cross without one waiting for the other for ever', async () => {
+      await subscribed('second.fifo');
+      await subscribed('first.fifo');
+      const batch = (round: number, groups: string[]) =>
+        call('PublishBatch', { TopicArn: FIFO, PublishBatchRequestEntries: { member: groups.map((MessageGroupId, n) => ({ Id: String(n), Message: 'm', MessageGroupId, MessageDeduplicationId: `${round}-${groups.join('')}-${n}` })) } });
+      const answers = await Promise.all(Array.from({ length: 20 }, (_, round) => batch(round, round % 2 ? ['a', 'b', 'c'] : ['c', 'b', 'a'])));
+
+      expect(answers.map((answer) => (answer?.Successful as unknown[]).length)).toEqual(Array(20).fill(3));
+      expect([(await heldBy(byName['first.fifo'])).length, (await heldBy(byName['second.fifo'])).length]).toEqual([60, 60]);
+    });
+
+    it('takes one of two messages with one ID published at once, in groups of their own, and answers both the same', async () => {
+      await subscribed('stock');
+      const answers = await Promise.all(['a', 'b', 'c', 'd'].map((group) => publish(`from ${group}`, group, 'same')));
+
+      expect(new Set(answers.map((answer) => `${answer?.MessageId as string} ${answer?.SequenceNumber as string}`)).size).toBe(1);
+      expect(await heldBy(byName.stock)).toHaveLength(1);
+    });
+
+    it("forgets a message whose publish failed, and every one after five minutes", async () => {
+      await subscribed('stock');
+      expect((await refusal(publish('hello', 'g', 'one', { plan: plan({ topics: 1, queueStorageMb: 0 }) }))).slice(0, 2)).toEqual([403, 'OverLimit']);
+      const first = await publish('hello', 'g', 'one');
+      expect(await heldBy(byName.stock)).toEqual(['hello']);
+
+      await fifoTopics.forget();
+      expect(await publish('hello', 'g', 'one')).toEqual(first);
+      await db.dataSource.query(`UPDATE topic_deduplications SET ends_at = now() - interval '1 ms'`);
+      const again = await publish('hello again', 'g', 'one');
+      expect(again?.MessageId).not.toBe(first?.MessageId);
+      expect(await heldBy(byName.stock)).toEqual(expect.arrayContaining(['hello', 'hello again']));
+
+      await db.dataSource.query(`UPDATE topic_deduplications SET ends_at = now() - interval '1 ms'`);
+      await fifoTopics.forget();
+      expect(await db.dataSource.query('SELECT 1 FROM topic_deduplications')).toEqual([]);
+    });
+
+    it('counts a repeat as a request alone; and a message that a queue had already as the queue counts one sent again', async () => {
+      await subscribed('first.fifo');
+      await queues.send(byName['first.fifo'], [{ messageId: '11111111-2222-3333-4444-555555555555', body: 'sent alone', messageGroupId: 'g', deduplicationId: 'one', meta: {}, sizeBytes: 10, delaySeconds: 0 }], new Date());
+      topicUses.length = 0;
+      await publish('hello', 'g', 'one');
+      await publish('hello', 'g', 'one');
+
+      expect(await heldBy(byName['first.fifo'])).toEqual(['sent alone']);
+      expect(queueUses.map(({ queueName, requests, sentSizes, repeated }) => ({ queueName, requests, sentSizes, repeated }))).toEqual([{ queueName: 'first.fifo', requests: 1, sentSizes: [], repeated: 1 }]);
+      expect(topicUses.filter(({ requests }) => requests).map(({ requests }) => requests)).toEqual([1, 1]);
+      expect(topicUses.flatMap(({ publishedSizes = [] }) => publishedSizes)).toEqual([5]);
+    });
+
+    it("is made by its name alone in FF's API, which answers a message's number", async () => {
+      const principal = { accountId: ACCOUNT } as Principal;
+      expect(await api.create(principal, { name: 'events.fifo', contentBasedDeduplication: true })).toMatchObject({ name: 'events.fifo', fifoTopic: true, contentBasedDeduplication: true, fifoThroughputScope: 'Topic' });
+      const published = await api.publish(principal, 'events.fifo', { message: 'hello', messageGroupId: 'g' });
+      expect(published).toEqual({ messageId: expect.any(String), sequenceNumber: expect.stringMatching(/^\d{20}$/) });
+      expect(await api.publish(principal, 'events.fifo', { message: 'hello', messageGroupId: 'g' })).toEqual(published);
+      await expect(api.publish(principal, 'events.fifo', { message: 'hello' })).rejects.toThrow('The MessageGroupId parameter is required for FIFO topics');
+      expect(await api.create(principal, { name: 'events' })).toMatchObject({ fifoTopic: false });
+      await expect(api.update(principal, 'events', { contentBasedDeduplication: true })).rejects.toThrow('Content-based deduplication can only be set for FIFO topics');
     });
   });
 

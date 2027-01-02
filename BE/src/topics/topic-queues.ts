@@ -16,7 +16,8 @@ export const requestsOf = (messages: readonly Pick<Outgoing, 'sizeBytes'>[]): nu
 /**
  * Writes what a topic sends into queues (ADR 0021), in the transaction given:
  * the account's own, a subscription's or its dead-letter queue, where each
- * message is a request to that queue, as the one SNS makes to SQS; and those
+ * message is a request to that queue, as the one SNS makes to SQS, though a
+ * FIFO queue that has it already keeps none; and those
  * where messages wait for an address, which no customer calls and whose
  * messages the topic counts.
  */
@@ -28,11 +29,12 @@ export class TopicQueues {
   ) {}
 
   async send(sends: QueueSends, now: Date, manager: EntityManager): Promise<void> {
-    await this.queues.sendToEach([...sends].map(([queue, messages]) => ({ queue, messages })), now, manager);
+    const sent = await this.queues.sendToEach([...sends].map(([queue, messages]) => ({ queue, messages })), now, manager);
     afterCommit(manager, () => {
-      for (const [queue, messages] of sends) {
+      for (const [place, [queue, messages]] of [...sends].entries()) {
         if (queue.kind !== QueueKind.CUSTOMER) continue;
-        this.counts.count({ queueId: queue.id, accountId: queue.accountId, queueName: queue.name, requests: requestsOf(messages), sentSizes: messages.map(({ sizeBytes }) => sizeBytes) });
+        const sentSizes = messages.filter((_, n) => !sent[place][n].repeated).map(({ sizeBytes }) => sizeBytes);
+        this.counts.count({ queueId: queue.id, accountId: queue.accountId, queueName: queue.name, requests: requestsOf(messages), sentSizes, repeated: messages.length - sentSizes.length });
       }
     });
   }

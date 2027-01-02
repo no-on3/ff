@@ -695,7 +695,7 @@
           "refused": [
             400,
             "InvalidParameter",
-            "Invalid parameter: FifoTopic Reason: FF's topics are standard ones"
+            "Invalid parameter: Topic Name"
           ]
         },
         {
@@ -4713,6 +4713,1000 @@
           ],
           "received": {
             "mail": []
+          }
+        }
+      ]
+    },
+    {
+      "title": "a FIFO topic is made by its name and FifoTopic together, and says what it is; its settings are no other topic's",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns.py: test_create_topic_name_constraints, test_topic_get_attributes_with_fifo_false, test_create_topic_different_attrs; SNS API Reference, CreateTopic and SetTopicAttributes",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders.fifo"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Topic Name"
+          ]
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders.fifo",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "FifoTopic",
+                  "value": "false"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Topic Name"
+          ]
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "FifoTopic",
+                  "value": "true"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Topic Name"
+          ]
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": ".fifo",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "FifoTopic",
+                  "value": "true"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Topic Name"
+          ]
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders.fifo",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "FifoTopic",
+                  "value": "yes"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: FifoTopic Reason: it is true or false"
+          ]
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders.fifo",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "FifoTopic",
+                  "value": "true"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo"
+          }
+        },
+        {
+          "operation": "GetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo"
+          },
+          "answer": {
+            "Attributes": {
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+              "Owner": "{account}",
+              "DisplayName": "",
+              "Policy": {
+                "Version": "2008-10-17",
+                "Id": "__default_policy_ID",
+                "Statement": [
+                  {
+                    "Sid": "__default_statement_ID",
+                    "Effect": "Allow",
+                    "Principal": {
+                      "AWS": "*"
+                    },
+                    "Action": [
+                      "SNS:GetTopicAttributes",
+                      "SNS:SetTopicAttributes",
+                      "SNS:AddPermission",
+                      "SNS:RemovePermission",
+                      "SNS:DeleteTopic",
+                      "SNS:Subscribe",
+                      "SNS:ListSubscriptionsByTopic",
+                      "SNS:Publish"
+                    ],
+                    "Resource": "arn:aws:sns:{region}:{account}:orders.fifo",
+                    "Condition": {
+                      "StringEquals": {
+                        "AWS:SourceOwner": "{account}"
+                      }
+                    }
+                  }
+                ]
+              },
+              "EffectiveDeliveryPolicy": {
+                "http": {
+                  "defaultHealthyRetryPolicy": {
+                    "minDelayTarget": 20,
+                    "maxDelayTarget": 20,
+                    "numRetries": 3,
+                    "numMaxDelayRetries": 0,
+                    "numNoDelayRetries": 0,
+                    "numMinDelayRetries": 0,
+                    "backoffFunction": "linear"
+                  },
+                  "disableSubscriptionOverrides": false,
+                  "defaultRequestPolicy": {
+                    "headerContentType": "text/plain; charset=UTF-8"
+                  }
+                }
+              },
+              "SubscriptionsConfirmed": "0",
+              "SubscriptionsPending": "0",
+              "SubscriptionsDeleted": "0",
+              "FifoTopic": "true",
+              "ContentBasedDeduplication": "false"
+            }
+          }
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders.fifo",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "FifoTopic",
+                  "value": "true"
+                },
+                {
+                  "key": "ContentBasedDeduplication",
+                  "value": "false"
+                },
+                {
+                  "key": "FifoThroughputScope",
+                  "value": "Topic"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo"
+          }
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders.fifo",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "FifoTopic",
+                  "value": "true"
+                },
+                {
+                  "key": "ContentBasedDeduplication",
+                  "value": "true"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Attributes Reason: Topic already exists with different attributes"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "AttributeName": "ContentBasedDeduplication",
+            "AttributeValue": "true"
+          }
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "AttributeName": "FifoThroughputScope",
+            "AttributeValue": "MessageGroup"
+          }
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "AttributeName": "ContentBasedDeduplication",
+            "AttributeValue": ""
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: ContentBasedDeduplication Reason: it is true or false"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "AttributeName": "FifoThroughputScope",
+            "AttributeValue": "Queue"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: FifoThroughputScope Reason: it is Topic or MessageGroup"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "AttributeName": "FifoTopic",
+            "AttributeValue": "false"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: AttributeName"
+          ]
+        },
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders.fifo",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "FifoTopic",
+                  "value": "true"
+                },
+                {
+                  "key": "ContentBasedDeduplication",
+                  "value": "true"
+                },
+                {
+                  "key": "FifoThroughputScope",
+                  "value": "MessageGroup"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo"
+          }
+        },
+        {
+          "operation": "GetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo"
+          },
+          "answer": {
+            "Attributes": {
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+              "Owner": "{account}",
+              "DisplayName": "",
+              "Policy": {
+                "Version": "2008-10-17",
+                "Id": "__default_policy_ID",
+                "Statement": [
+                  {
+                    "Sid": "__default_statement_ID",
+                    "Effect": "Allow",
+                    "Principal": {
+                      "AWS": "*"
+                    },
+                    "Action": [
+                      "SNS:GetTopicAttributes",
+                      "SNS:SetTopicAttributes",
+                      "SNS:AddPermission",
+                      "SNS:RemovePermission",
+                      "SNS:DeleteTopic",
+                      "SNS:Subscribe",
+                      "SNS:ListSubscriptionsByTopic",
+                      "SNS:Publish"
+                    ],
+                    "Resource": "arn:aws:sns:{region}:{account}:orders.fifo",
+                    "Condition": {
+                      "StringEquals": {
+                        "AWS:SourceOwner": "{account}"
+                      }
+                    }
+                  }
+                ]
+              },
+              "EffectiveDeliveryPolicy": {
+                "http": {
+                  "defaultHealthyRetryPolicy": {
+                    "minDelayTarget": 20,
+                    "maxDelayTarget": 20,
+                    "numRetries": 3,
+                    "numMaxDelayRetries": 0,
+                    "numNoDelayRetries": 0,
+                    "numMinDelayRetries": 0,
+                    "backoffFunction": "linear"
+                  },
+                  "disableSubscriptionOverrides": false,
+                  "defaultRequestPolicy": {
+                    "headerContentType": "text/plain; charset=UTF-8"
+                  }
+                }
+              },
+              "SubscriptionsConfirmed": "0",
+              "SubscriptionsPending": "0",
+              "SubscriptionsDeleted": "0",
+              "FifoTopic": "true",
+              "ContentBasedDeduplication": "true",
+              "FifoThroughputScope": "MessageGroup"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "title": "a FIFO topic sends to queues alone, FIFO or standard; a FIFO queue's dead-letter queue is a FIFO one",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns.py: test_validations_for_fifo; SNS Developer Guide, \"Amazon SNS message delivery for FIFO topics\"; the protocol's refusal from reports of its words",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders.fifo",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "FifoTopic",
+                  "value": "true"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Protocol": "lambda",
+            "Endpoint": "arn:aws:lambda:{region}:{account}:function:resize"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Invalid protocol type: lambda"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Protocol": "https",
+            "Endpoint": "https://example.com/hooks"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Invalid protocol type: https"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:stock"
+          },
+          "answer": {
+            "SubscriptionArn": "{stock}"
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{stock}",
+            "AttributeName": "RedrivePolicy",
+            "AttributeValue": "{\"deadLetterTargetArn\": \"arn:aws:sqs:{region}:{account}:mail\"}"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:first.fifo"
+          },
+          "answer": {
+            "SubscriptionArn": "{first}"
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{first}",
+            "AttributeName": "RedrivePolicy",
+            "AttributeValue": "{\"deadLetterTargetArn\": \"arn:aws:sqs:{region}:{account}:mail\"}"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: RedrivePolicy: must use a FIFO queue as DLQ for a FIFO Subscription to a FIFO Topic."
+          ]
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{first}",
+            "AttributeName": "RedrivePolicy",
+            "AttributeValue": "{\"deadLetterTargetArn\": \"arn:aws:sqs:{region}:{account}:second.fifo\"}"
+          }
+        }
+      ]
+    },
+    {
+      "title": "a FIFO topic's message has a group, and an ID that a repeat is known by: in a FIFO queue it has both, and the topic's number in SNS's JSON, which has no signature; a repeat goes nowhere, and is answered as the first was",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns.py: test_validations_for_fifo, test_message_to_fifo_sqs, test_fifo_topic_to_regular_sqs, test_publish_to_fifo_topic_deduplication_on_topic_level, test_publish_batch_messages_from_fifo_topic_to_fifo_queue; what a repeat is answered is FF's own",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders.fifo",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "FifoTopic",
+                  "value": "true"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:first.fifo"
+          },
+          "answer": {
+            "SubscriptionArn": "{first}"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:stock"
+          },
+          "answer": {
+            "SubscriptionArn": "{stock}"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:second.fifo",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "RawMessageDelivery",
+                  "value": "true"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "SubscriptionArn": "{second}"
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Message": "Test"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: The MessageGroupId parameter is required for FIFO topics"
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Message": "Test",
+            "MessageGroupId": "g1"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: The topic should either have ContentBasedDeduplication enabled or MessageDeduplicationId provided explicitly"
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Message": "Test",
+            "MessageGroupId": "g1",
+            "MessageDeduplicationId": "a b"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: MessageDeduplicationId Reason: it is 1 to 128 letters, digits and punctuation marks"
+          ],
+          "received": {
+            "first.fifo": [],
+            "stock": [],
+            "second.fifo": []
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Message": "Test",
+            "Subject": "S",
+            "MessageGroupId": "g1",
+            "MessageDeduplicationId": "one"
+          },
+          "answer": {
+            "MessageId": "{one}",
+            "SequenceNumber": "{oneth}"
+          },
+          "received": {
+            "first.fifo": [
+              {
+                "json": {
+                  "Type": "Notification",
+                  "MessageId": "{one}",
+                  "SequenceNumber": "{oneth}",
+                  "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+                  "Subject": "S",
+                  "Message": "Test",
+                  "Timestamp": "{time}",
+                  "UnsubscribeURL": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={first}"
+                },
+                "group": "g1",
+                "deduplication": "one"
+              }
+            ],
+            "stock": [
+              {
+                "json": {
+                  "Type": "Notification",
+                  "MessageId": "{one}",
+                  "SequenceNumber": "{oneth}",
+                  "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+                  "Subject": "S",
+                  "Message": "Test",
+                  "Timestamp": "{time}",
+                  "UnsubscribeURL": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={stock}"
+                }
+              }
+            ],
+            "second.fifo": [
+              {
+                "body": "Test",
+                "group": "g1",
+                "deduplication": "one"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Message": "another text",
+            "MessageGroupId": "g2",
+            "MessageDeduplicationId": "one"
+          },
+          "answer": {
+            "MessageId": "{one}",
+            "SequenceNumber": "{oneth}"
+          },
+          "received": {
+            "first.fifo": [],
+            "stock": [],
+            "second.fifo": []
+          }
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "AttributeName": "ContentBasedDeduplication",
+            "AttributeValue": "true"
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Message": "Test",
+            "MessageGroupId": "g1"
+          },
+          "answer": {
+            "MessageId": "{two}",
+            "SequenceNumber": "{twoth}"
+          },
+          "received": {
+            "first.fifo": [
+              {
+                "json": {
+                  "Type": "Notification",
+                  "MessageId": "{two}",
+                  "SequenceNumber": "{twoth}",
+                  "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+                  "Message": "Test",
+                  "Timestamp": "{time}",
+                  "UnsubscribeURL": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={first}"
+                },
+                "group": "g1",
+                "deduplication": "532eaabd9574880dbf76b9b8cc00832c20a6ec113d682299550d7a6e0f345e25"
+              }
+            ],
+            "stock": [
+              {
+                "json": {
+                  "Type": "Notification",
+                  "MessageId": "{two}",
+                  "SequenceNumber": "{twoth}",
+                  "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+                  "Message": "Test",
+                  "Timestamp": "{time}",
+                  "UnsubscribeURL": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={stock}"
+                }
+              }
+            ],
+            "second.fifo": [
+              {
+                "body": "Test",
+                "group": "g1",
+                "deduplication": "532eaabd9574880dbf76b9b8cc00832c20a6ec113d682299550d7a6e0f345e25"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "PublishBatch",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "PublishBatchRequestEntries": {
+              "member": [
+                {
+                  "Id": "a",
+                  "Message": "third",
+                  "MessageGroupId": "g1",
+                  "MessageDeduplicationId": "three"
+                },
+                {
+                  "Id": "b",
+                  "Message": "without a group"
+                },
+                {
+                  "Id": "c",
+                  "Message": "fourth",
+                  "MessageGroupId": "g1",
+                  "MessageDeduplicationId": "four"
+                },
+                {
+                  "Id": "d",
+                  "Message": "third again",
+                  "MessageGroupId": "g1",
+                  "MessageDeduplicationId": "three"
+                },
+                {
+                  "Id": "e",
+                  "Message": "Test",
+                  "MessageGroupId": "g2"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "Successful": [
+              {
+                "Id": "a",
+                "MessageId": "{three}",
+                "SequenceNumber": "{threeth}"
+              },
+              {
+                "Id": "c",
+                "MessageId": "{four}",
+                "SequenceNumber": "{fourth}"
+              },
+              {
+                "Id": "d",
+                "MessageId": "{three}",
+                "SequenceNumber": "{threeth}"
+              },
+              {
+                "Id": "e",
+                "MessageId": "{two}",
+                "SequenceNumber": "{twoth}"
+              }
+            ],
+            "Failed": [
+              {
+                "Id": "b",
+                "Code": "InvalidParameter",
+                "Message": "Invalid parameter: The MessageGroupId parameter is required for FIFO topics",
+                "SenderFault": true
+              }
+            ]
+          },
+          "received": {
+            "second.fifo": [
+              {
+                "body": "third",
+                "group": "g1",
+                "deduplication": "three"
+              },
+              {
+                "body": "fourth",
+                "group": "g1",
+                "deduplication": "four"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "title": "a FIFO topic whose FifoThroughputScope is MessageGroup knows a repeat within its group alone; a message that a FIFO queue's filter leaves out is a repeat all the same the next time",
+      "source": "SNS Developer Guide, \"High throughput FIFO topics\" and \"Message deduplication for FIFO topics\"",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders.fifo",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "FifoTopic",
+                  "value": "true"
+                },
+                {
+                  "key": "FifoThroughputScope",
+                  "value": "MessageGroup"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:stock",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "RawMessageDelivery",
+                  "value": "true"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "SubscriptionArn": "{stock}"
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Message": "in g1",
+            "MessageGroupId": "g1",
+            "MessageDeduplicationId": "one"
+          },
+          "answer": {
+            "MessageId": "{one}",
+            "SequenceNumber": "{oneth}"
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Message": "in g2",
+            "MessageGroupId": "g2",
+            "MessageDeduplicationId": "one"
+          },
+          "answer": {
+            "MessageId": "{two}",
+            "SequenceNumber": "{twoth}"
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Message": "in g1 again",
+            "MessageGroupId": "g1",
+            "MessageDeduplicationId": "one"
+          },
+          "answer": {
+            "MessageId": "{one}",
+            "SequenceNumber": "{oneth}"
+          },
+          "received": {
+            "stock": [
+              {
+                "body": "in g1"
+              },
+              {
+                "body": "in g2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{stock}",
+            "AttributeName": "FilterPolicy",
+            "AttributeValue": "{\"kind\": [\"order\"]}"
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Message": "left out",
+            "MessageGroupId": "g1",
+            "MessageDeduplicationId": "two"
+          },
+          "answer": {
+            "MessageId": "{three}",
+            "SequenceNumber": "{threeth}"
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{stock}",
+            "AttributeName": "FilterPolicy",
+            "AttributeValue": "{}"
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Message": "left out",
+            "MessageGroupId": "g1",
+            "MessageDeduplicationId": "two"
+          },
+          "answer": {
+            "MessageId": "{three}",
+            "SequenceNumber": "{threeth}"
+          },
+          "received": {
+            "stock": []
+          }
+        }
+      ]
+    },
+    {
+      "title": "a FIFO topic's message whose queue is gone is in the FIFO dead-letter queue, with its group and its ID",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns.py: test_publish_fifo_messages_to_dlq",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders.fifo",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "FifoTopic",
+                  "value": "true"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:gone.fifo",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "RawMessageDelivery",
+                  "value": "true"
+                },
+                {
+                  "key": "RedrivePolicy",
+                  "value": "{\"deadLetterTargetArn\": \"arn:aws:sqs:{region}:{account}:second.fifo\"}"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "SubscriptionArn": "{gone}"
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders.fifo",
+            "Message": "Test",
+            "MessageGroupId": "g1",
+            "MessageDeduplicationId": "one"
+          },
+          "answer": {
+            "MessageId": "{one}",
+            "SequenceNumber": "{oneth}"
+          },
+          "received": {
+            "second.fifo": [
+              {
+                "body": "Test",
+                "group": "g1",
+                "deduplication": "one"
+              }
+            ]
           }
         }
       ]

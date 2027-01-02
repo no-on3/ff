@@ -15,6 +15,7 @@ import { BucketsService } from '../storage/buckets.service';
 import { parsePlanLimits } from '../plans/plan-limits';
 import { FifoStore } from '../queues/fifo-store';
 import { QueueStore } from '../queues/queue-store';
+import { FifoTopics } from '../topics/fifo-topics';
 
 const DAY_SECONDS = 86_400;
 /** Invocations deleted per statement: each a short transaction, holding few locks. */
@@ -70,6 +71,7 @@ export class RetentionService implements OnModuleInit, OnModuleDestroy {
     private readonly config: ConfigService,
     private readonly queues: QueueStore,
     private readonly fifo: FifoStore,
+    private readonly fifoTopics: FifoTopics,
     private readonly caches: CachesService,
   ) {}
 
@@ -173,9 +175,10 @@ export class RetentionService implements OnModuleInit, OnModuleDestroy {
     return deleted;
   }
 
-  /** Deletes the queues' messages past their expiry by now (or `now`), and what FIFO queues remember for five minutes, past them; returns how many messages. */
+  /** Deletes the queues' messages past their expiry by now (or `now`), and what FIFO queues and topics remember for five minutes, past them; returns how many messages. */
   async purgeMessages(now?: Date): Promise<number> {
     const deleted = (await this.queues.purgeExpired(now, PURGE_BATCH)) + (await this.fifo.purgeExpired(now, PURGE_BATCH));
+    await this.fifoTopics.forget(now, PURGE_BATCH);
     if (deleted) this.logger.log(`Deleted ${deleted} message(s) past their expiry`);
     return deleted;
   }

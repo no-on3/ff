@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, IsNull, MoreThan, Not, Repository } from 'typeorm';
 import { PlanView } from '../plans/plan-limits';
+import { isFifoName } from '../queues/sqs-attributes';
 import { ResourceTagsService, taggedTopic } from '../tags/resource-tags.service';
 import { DEFAULT_MESSAGE_BYTES, SubscriptionSettings, TopicSettings, hasSettings, hasSubscriptionSettings } from './sns-attributes';
 import { invalidParameter, notFound, subscriptionLimitExceeded, topicLimitExceeded } from './sns-error';
@@ -67,7 +68,7 @@ export class CustomerTopics {
       if ((await manager.countBy(Topic, { accountId })) >= limit) {
         throw topicLimitExceeded(limit === 0 ? `The ${plan.name} plan has no topics.` : `The ${plan.name} plan allows ${limit === 1 ? '1 topic' : `${limit} topics`} per account: delete one first.`);
       }
-      const topic = await manager.save(Topic, manager.create(Topic, { accountId, name, ...settings }));
+      const topic = await manager.save(Topic, manager.create(Topic, { accountId, name, fifo: isFifoName(name), ...settings }));
       await this.tags.putNew(manager, accountId, taggedTopic(topic), tags);
       return { topic, created: true };
     });

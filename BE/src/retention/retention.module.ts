@@ -7,11 +7,12 @@ import { OrchestratorModule } from '../orchestrator/orchestrator.module';
 import { PackagesModule } from '../packages/packages.module';
 import { QueuesModule } from '../queues/queues.module';
 import { StorageModule } from '../storage/storage.module';
+import { TopicsModule } from '../topics/topics.module';
 import { RetentionService } from './retention.service';
 
 /** What FF keeps only for a while, and the job that deletes it. */
 @Module({
-  imports: [AuditModule, CachesModule, DatabasesModule, FunctionsModule, OrchestratorModule, PackagesModule, QueuesModule, StorageModule],
+  imports: [AuditModule, CachesModule, DatabasesModule, FunctionsModule, OrchestratorModule, PackagesModule, QueuesModule, StorageModule, TopicsModule],
   providers: [RetentionService],
 })
 export class RetentionModule {}

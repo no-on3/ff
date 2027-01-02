@@ -3,6 +3,7 @@ import { Principal } from '../auth/principal';
 import { CreditService } from '../billing/credit.service';
 import { QueryInput, QueryStructure, QueryValue } from '../common/query-protocol';
 import { PlansService } from '../plans/plans.service';
+import { isFifoName } from '../queues/sqs-attributes';
 import { MessageAttributeDto } from '../queues/dto/queue.dto';
 import { StorageDirectory } from '../storage/storage-directory.service';
 import { ResourceTagsService, taggedTopic } from '../tags/resource-tags.service';
@@ -24,8 +25,10 @@ const textOf = (document: Record<string, unknown> | null): string => (document =
 const documentOf = (text: string | null): Record<string, unknown> | null => (text === null ? null : (JSON.parse(text) as Record<string, unknown>));
 
 /** The SNS attributes that the API's names set on a topic, each as SNS writes it, a string; null is the policy SNS gives every topic. */
-function topicAttributesOf({ displayName, signatureVersion, maximumMessageSize, deliveryPolicy, policy }: UpdateTopicDto): Map<string, string> {
+function topicAttributesOf({ contentBasedDeduplication, fifoThroughputScope, displayName, signatureVersion, maximumMessageSize, deliveryPolicy, policy }: UpdateTopicDto): Map<string, string> {
   const attributes = new Map<string, string>();
+  if (contentBasedDeduplication !== undefined) attributes.set('ContentBasedDeduplication', String(contentBasedDeduplication));
+  if (fifoThroughputScope !== undefined) attributes.set('FifoThroughputScope', fifoThroughputScope);
   if (displayName !== undefined) attributes.set('DisplayName', displayName);
   if (signatureVersion !== undefined) attributes.set('SignatureVersion', signatureVersion);
   if (maximumMessageSize !== undefined) attributes.set('MaximumMessageSize', String(maximumMessageSize));
@@ -113,7 +116,9 @@ export class TopicsService {
     await this.open(principal.accountId);
     if (await this.topics.find(principal.accountId, dto.name)) throw new ConflictException(`The account has a topic named "${dto.name}" already`);
     const tags = Object.entries(dto.tags ?? {}).map(([Key, Value]) => ({ Key, Value }));
-    await this.run('CreateTopic', { Name: dto.name, Attributes: entries(topicAttributesOf(dto)), Tags: { member: tags } }, principal);
+    // A FIFO topic is asked for by its name alone.
+    const attributes = new Map([...(isFifoName(dto.name) ? ([['FifoTopic', 'true']] as const) : []), ...topicAttributesOf(dto)]);
+    await this.run('CreateTopic', { Name: dto.name, Attributes: entries(attributes), Tags: { member: tags } }, principal);
     return this.get(principal.accountId, dto.name);
   }
 
@@ -148,10 +153,12 @@ export class TopicsService {
         MessageStructure: dto.messageStructure,
         MessageAttributes: { entry: attributes },
         MessageGroupId: dto.messageGroupId,
+        MessageDeduplicationId: dto.deduplicationId,
       },
       principal,
     );
-    return { messageId: published?.MessageId as string };
+    const sequenceNumber = published?.SequenceNumber as string | undefined;
+    return { messageId: published?.MessageId as string, ...(sequenceNumber === undefined ? {} : { sequenceNumber }) };
   }
 
   /** The topic's subscriptions. */
@@ -233,6 +240,9 @@ export class TopicsService {
     return {
       name: topic.name,
       arn: this.operations.arnOf(topic),
+      fifoTopic: topic.fifo,
+      contentBasedDeduplication: topic.contentBasedDeduplication,
+      fifoThroughputScope: topic.fifoThroughputScope ?? 'Topic',
       displayName: topic.displayName,
       signatureVersion: topic.signatureVersion ?? '1',
       maximumMessageSize: topic.maximumMessageSize ?? DEFAULT_MESSAGE_BYTES,

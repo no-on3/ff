@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { QueryInput } from '../common/query-protocol';
 import { isXmlText } from '../common/xml';
-import { MessageAttribute, isBase64, messageSize } from '../queues/sqs-messages';
+import { MessageAttribute, contentDeduplicationId, isBase64, messageSize } from '../queues/sqs-messages';
 import { DEFAULT_MESSAGE_BYTES } from './sns-attributes';
 import { SnsError, invalidParameter, parameterValueInvalid } from './sns-error';
 import { Signature } from './sns-signing';
@@ -16,8 +16,12 @@ export interface Publication {
   perProtocol: Partial<Record<SubscriptionProtocol, string>>;
   subject?: string;
   attributes: Record<string, MessageAttribute>;
-  /** A standard topic's goes on to its queues, which deal their messages out fairly by it. */
+  /** A standard topic's goes on to its queues, which deal their messages out fairly by it; a FIFO topic's is the group whose order it keeps. */
   messageGroupId?: string;
+  /** What a repeat of it is known by: a FIFO topic's message always has one, and no other has. */
+  deduplicationId?: string;
+  /** Its number, once a FIFO topic has taken it in: it grows within its group. */
+  sequenceNumber?: string;
   /** What was published, its attributes with it, as SNS sizes a message and as it is billed. */
   sizeBytes: number;
 }
@@ -91,8 +95,35 @@ function subjectOf(input: QueryInput): string | undefined {
   return subject;
 }
 
+/** One of the two names a FIFO topic knows a message by, as SNS takes one. */
+function nameOf(input: QueryInput, parameter: 'MessageGroupId' | 'MessageDeduplicationId'): string | undefined {
+  const name = input.text(parameter);
+  if (name !== undefined && !/^[!-~]{1,128}$/.test(name)) throw invalidParameter(`${parameter} Reason: it is 1 to 128 letters, digits and punctuation marks`);
+  return name;
+}
+
+/** The group a message is in, and, in a FIFO topic, what a repeat of it is known by: the ID given, or its text's SHA-256 where the topic says so. */
+function groupOf(input: QueryInput, text: string, { fifo, contentBasedDeduplication }: PublishedTo): Pick<Publication, 'messageGroupId' | 'deduplicationId'> {
+  const messageGroupId = nameOf(input, 'MessageGroupId');
+  if (!fifo) {
+    if (input.text('MessageDeduplicationId') !== undefined) {
+      throw invalidParameter('MessageDeduplicationId Reason: The request includes MessageDeduplicationId parameter that is not valid for this topic type');
+    }
+    return messageGroupId === undefined ? {} : { messageGroupId };
+  }
+  if (messageGroupId === undefined) throw invalidParameter('The MessageGroupId parameter is required for FIFO topics');
+  const deduplicationId = nameOf(input, 'MessageDeduplicationId') ?? (contentBasedDeduplication ? contentDeduplicationId(text) : undefined);
+  if (deduplicationId === undefined) {
+    throw invalidParameter('The topic should either have ContentBasedDeduplication enabled or MessageDeduplicationId provided explicitly');
+  }
+  return { messageGroupId, deduplicationId };
+}
+
+/** What a topic says of the messages it takes. */
+type PublishedTo = Pick<Topic, 'maximumMessageSize' | 'fifo' | 'contentBasedDeduplication'>;
+
 /** The message a Publish, or an entry of a PublishBatch, asks its topic to send. */
-export function publicationOf(input: QueryInput, topic: Pick<Topic, 'maximumMessageSize'>): Publication {
+export function publicationOf(input: QueryInput, topic: PublishedTo): Publication {
   const sent = input.text('Message');
   if (!sent) throw invalidParameter('Empty message');
   const structure = input.text('MessageStructure');
@@ -103,19 +134,12 @@ export function publicationOf(input: QueryInput, topic: Pick<Topic, 'maximumMess
   );
   const sizeBytes = messageSize(sent, attributes);
   if (sizeBytes > (topic.maximumMessageSize ?? DEFAULT_MESSAGE_BYTES)) throw invalidParameter('Message too long');
-  const messageGroupId = input.text('MessageGroupId');
-  if (messageGroupId !== undefined && !/^[!-~]{1,128}$/.test(messageGroupId)) {
-    throw invalidParameter('MessageGroupId Reason: it is 1 to 128 letters, digits and punctuation marks');
-  }
-  if (input.text('MessageDeduplicationId') !== undefined) {
-    throw invalidParameter('MessageDeduplicationId Reason: The request includes MessageDeduplicationId parameter that is not valid for this topic type');
-  }
   return {
     messageId: randomUUID(),
     ...(structure === 'json' ? structured(sent) : { message: sent, perProtocol: {} }),
     ...(subject === undefined ? {} : { subject }),
     attributes,
-    ...(messageGroupId === undefined ? {} : { messageGroupId }),
+    ...groupOf(input, sent, topic),
     sizeBytes,
   };
 }
@@ -148,24 +172,27 @@ export function checkBatchSize(publications: readonly Publication[], topic: Pick
 interface NotificationFields extends Record<string, string | undefined> {
   Type: 'Notification';
   MessageId: string;
+  /** A FIFO topic's message's alone. */
+  SequenceNumber: string | undefined;
   TopicArn: string;
   Subject: string | undefined;
   Message: string;
   Timestamp: string;
 }
 
-/** What a message needs beside itself to become SNS's JSON: its topic, its time, its subscribers' links, and its signature. */
+/** What a message needs beside itself to become SNS's JSON: its topic, its time, its subscribers' links, and its signature, of which a FIFO topic's has none. */
 interface NotificationContext {
   topicArn: string;
   at: Date;
   unsubscribeUrl: (subscriptionArn: string) => string;
-  sign: (fields: NotificationFields) => Promise<Signature>;
+  sign: (fields: NotificationFields) => Promise<Partial<Signature>>;
 }
 
 /** What a message says first, before its signature. */
-const fieldsOf = ({ messageId, subject }: Publication, message: string, { topicArn, at }: NotificationContext): NotificationFields => ({
+const fieldsOf = ({ messageId, sequenceNumber, subject }: Publication, message: string, { topicArn, at }: NotificationContext): NotificationFields => ({
   Type: 'Notification',
   MessageId: messageId,
+  SequenceNumber: sequenceNumber,
   TopicArn: topicArn,
   Subject: subject,
   Message: message,

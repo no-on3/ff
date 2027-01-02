@@ -96,7 +96,7 @@ describe('/topics and /subscriptions (L1)', () => {
   });
 
   it.each([
-    ['POST', '/topics', { name: 'my orders' }, 'name must be 1 to 256 letters, digits, hyphens and underscores'],
+    ['POST', '/topics', { name: 'my orders' }, "name must be 1 to 256 letters, digits, hyphens and underscores, a FIFO topic's ending with .fifo"],
     ['POST', '/topics', { name: 'orders', signatureVersion: '3' }, 'signatureVersion must be one of the following values: 1, 2'],
     ['POST', '/topics', { name: 'orders', maximumMessageSize: 1023 }, 'maximumMessageSize must not be less than 1024'],
     ['PATCH', '/topics/orders', { name: 'other' }, 'property name should not exist'],

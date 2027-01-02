@@ -8,7 +8,7 @@ import { QueryInput, QueryValue } from '../common/query-protocol';
 import { SnsError } from './sns-error';
 import { Notification, NotificationEvent, checkBatchSize, publicationOf } from './sns-messages';
 
-const TOPIC = { maximumMessageSize: null };
+const TOPIC = { maximumMessageSize: null, fifo: false, contentBasedDeduplication: false };
 const AT = new Date('2027-01-02T10:00:00.000Z');
 const ARN = 'arn:aws:sns:tn-tunis-1:000000000001:orders';
 const publication = (input: { [name: string]: QueryValue }, topic: Parameters<typeof publicationOf>[1] = TOPIC) => publicationOf(QueryInput.of(input), topic);
@@ -35,7 +35,7 @@ describe('a message published to a topic (L1)', () => {
 
     const sizes = [262_144, 262_145].map((length) => messageOf(() => publication({ Message: 'a'.repeat(length) })));
     expect(sizes).toEqual(['accepted', 'Invalid parameter: Message too long']);
-    const smaller = { maximumMessageSize: 1024 };
+    const smaller = { ...TOPIC, maximumMessageSize: 1024 };
     expect(messageOf(() => publication({ Message: 'a'.repeat(1024) }, smaller))).toBe('accepted');
     expect(messageOf(() => publication({ Message: 'a'.repeat(1020), MessageAttributes: attributes(['a', 'String', 'b']) }, smaller))).toBe('Invalid parameter: Message too long');
     const half = publication({ Message: 'a'.repeat(512) });
@@ -78,7 +78,8 @@ describe("SNS's JSON of a message (L1)", () => {
     expect([one.sizeBytes, two.sizeBytes]).toEqual([one, two].map(({ body }) => Buffer.byteLength(body)));
     expect(JSON.parse(two.body)).toEqual({ ...(JSON.parse(one.body) as object), UnsubscribeURL: `https://sns.example.com/?SubscriptionArn=${ARN}:22` });
     expect(sign).toHaveBeenCalledTimes(1);
-    expect(Object.keys(sign.mock.calls[0][0])).toEqual(['Type', 'MessageId', 'TopicArn', 'Subject', 'Message', 'Timestamp']);
+    const [parts] = sign.mock.calls[0] as [Record<string, string | undefined>];
+    expect(Object.keys(parts).filter((name) => parts[name] !== undefined)).toEqual(['Type', 'MessageId', 'TopicArn', 'Subject', 'Message', 'Timestamp']);
   });
 
   it('can be sent to a queue whatever control characters the message has, which JSON escapes, but for the two no XML holds', async () => {

@@ -1,22 +1,22 @@
 import { MAX_POLICY_BYTES, PolicyProblem, policyProblem, samePolicy } from '../common/access-policy';
 import { isXmlText } from '../common/xml';
-import { parseQueueArn } from '../queues/sqs-attributes';
+import { isFifoName, parseQueueArn } from '../queues/sqs-attributes';
 import { DeliveryPolicyError, effectivePolicy, effectiveTopicPolicy, subscriptionDeliveryPolicy, topicDeliveryPolicy } from './delivery-policy';
 import { FILTER_SCOPES, FilterPolicyError, filterOf } from './filter-policy';
 import { SubscriptionProtocol, TopicSubscription } from './topic-subscription.entity';
-import { Topic } from './topic.entity';
+import { FIFO_SCOPES, Topic } from './topic.entity';
 import { SnsError, invalidParameter } from './sns-error';
 
 /** A topic's settings that SNS's attributes set, as a topic's row keeps them. */
-export type TopicSettings = Pick<Topic, 'displayName' | 'signatureVersion' | 'maximumMessageSize' | 'deliveryPolicy' | 'policy' | 'kept'>;
+export type TopicSettings = Pick<Topic, 'contentBasedDeduplication' | 'fifoThroughputScope' | 'displayName' | 'signatureVersion' | 'maximumMessageSize' | 'deliveryPolicy' | 'policy' | 'kept'>;
 
 /** SNS's most for one message, its attributes included, when its topic says nothing: 256 KiB. */
 export const DEFAULT_MESSAGE_BYTES = 262_144;
 export const MIN_MESSAGE_BYTES = 1024;
 export const MAX_MESSAGE_BYTES = 1_048_576;
 
-/** A topic's name, SNS's rule: 1 to 256 letters, digits, hyphens or underscores. */
-const NAME = '[A-Za-z0-9_-]{1,256}';
+/** A topic's name, SNS's rule: 1 to 256 letters, digits, hyphens or underscores, a FIFO topic's ending with .fifo, which is counted. */
+const NAME = '(?:[A-Za-z0-9_-]{1,256}|[A-Za-z0-9_-]{1,251}\\.fifo)';
 export const TOPIC_NAME = new RegExp(`^${NAME}$`);
 const TOPIC_ARN = new RegExp(`^arn:aws:sns:([a-z]{2}(?:-[a-z]+)+-\\d+):(\\d{12}):(${NAME})$`);
 const SUBSCRIPTION_ARN = new RegExp(`^(arn:aws:sns:[^:]+:\\d{12}:${NAME}):([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`);
@@ -82,8 +82,14 @@ export const isLine = (text: string): boolean => isXmlText(text) && !/\p{Cc}/u.t
 
 const refused = (name: string, reason: string): SnsError => invalidParameter(`${name} Reason: ${reason}`);
 
-/** What one of SNS's attributes of a topic, set to this text, changes of its settings; undefined for a name SNS has no such attribute of. */
-function setting(name: string, value: string): Partial<TopicSettings> | undefined {
+/** Whether an attribute that is true or false is true. */
+function isTrue(name: string, value: string): boolean {
+  if (value !== 'true' && value !== 'false') throw refused(name, 'it is true or false');
+  return value === 'true';
+}
+
+/** What one of SNS's attributes of a topic, a FIFO one or not, set to this text, changes of its settings; undefined for a name SNS has no such attribute of. */
+function setting(name: string, value: string, fifo: boolean): Partial<TopicSettings> | undefined {
   if (name === 'DisplayName') {
     if (value.length > 100 || !isLine(value)) throw refused(name, 'it holds at most 100 characters, none of them a control character');
     return { displayName: value };
@@ -119,11 +125,13 @@ function setting(name: string, value: string): Partial<TopicSettings> | undefine
     if (value.length > MAX_KEPT || !isLine(value)) throw refused(name, `it holds at most ${MAX_KEPT} characters, none of them a control character`);
     return { kept: { [name]: value } };
   }
-  if (name === 'FifoTopic') {
-    if (value !== 'false') throw refused(name, "FF's topics are standard ones");
-    return {};
+  if (!fifo && Object.hasOwn(FIFO_ONLY, name)) throw invalidParameter(`Invalid parameter: ${FIFO_ONLY[name]}`);
+  if (name === 'ContentBasedDeduplication') return { contentBasedDeduplication: isTrue(name, value) };
+  if (name === 'FifoThroughputScope') {
+    const scope = FIFO_SCOPES.find((one) => one === value);
+    if (!scope) throw refused(name, `it is ${FIFO_SCOPES.join(' or ')}`);
+    return { fifoThroughputScope: scope };
   }
-  if (Object.hasOwn(FIFO_ONLY, name)) throw invalidParameter(`Invalid parameter: ${FIFO_ONLY[name]}`);
   if (Object.hasOwn(NOT_OFFERED, name)) {
     if (value !== '' && value !== '{}') throw refused(name, NOT_OFFERED[name]);
     return {};
@@ -131,11 +139,19 @@ function setting(name: string, value: string): Partial<TopicSettings> | undefine
   return undefined;
 }
 
-/** The settings CreateTopic's Attributes give a topic. */
-export function topicSettings(attributes: ReadonlyMap<string, string>): Partial<TopicSettings> {
+/** Whether CreateTopic asks for a FIFO topic: its name ends with .fifo and its FifoTopic is true, one never without the other. */
+export function isFifoTopic(topic: string, attributes: ReadonlyMap<string, string>): boolean {
+  const fifo = isTrue('FifoTopic', attributes.get('FifoTopic') ?? 'false');
+  if (!TOPIC_NAME.test(topic) || isFifoName(topic) !== fifo) throw invalidParameter('Topic Name');
+  return fifo;
+}
+
+/** The settings CreateTopic's Attributes give a topic, a FIFO one or not. */
+export function topicSettings(attributes: ReadonlyMap<string, string>, fifo: boolean): Partial<TopicSettings> {
   let settings: Partial<TopicSettings> = {};
   for (const [name, value] of attributes) {
-    const set = setting(name, value);
+    if (name === 'FifoTopic') continue;
+    const set = setting(name, value, fifo);
     if (!set) throw refused('Attributes', `Unknown attribute ${name.slice(0, 100)}`);
     settings = { ...settings, ...set, ...(set.kept ? { kept: { ...settings.kept, ...set.kept } } : {}) };
   }
@@ -143,10 +159,10 @@ export function topicSettings(attributes: ReadonlyMap<string, string>): Partial<
 }
 
 /** The settings as SetTopicAttributes leaves them, these attributes changed; one kept without effect goes when it is set to nothing. */
-export function changedSettings(topic: TopicSettings, attributes: ReadonlyMap<string, string>): Partial<TopicSettings> {
+export function changedSettings(topic: TopicSettings & Pick<Topic, 'fifo'>, attributes: ReadonlyMap<string, string>): Partial<TopicSettings> {
   let changed: Partial<TopicSettings> = {};
   for (const [name, value] of attributes) {
-    const set = name === 'FifoTopic' ? undefined : setting(name, value);
+    const set = setting(name, value, topic.fifo);
     if (!set) throw invalidParameter('AttributeName');
     changed = { ...changed, ...set, ...(set.kept ? { kept: { ...(changed.kept ?? topic.kept), ...set.kept } } : {}) };
   }
@@ -156,6 +172,8 @@ export function changedSettings(topic: TopicSettings, attributes: ReadonlyMap<st
 /** Whether a topic has the values given, as SNS compares them when a topic of that name is made again. */
 export function hasSettings(topic: TopicSettings, given: Partial<TopicSettings>): boolean {
   return (
+    (given.contentBasedDeduplication === undefined || given.contentBasedDeduplication === topic.contentBasedDeduplication) &&
+    (given.fifoThroughputScope === undefined || given.fifoThroughputScope === (topic.fifoThroughputScope ?? 'Topic')) &&
     (given.displayName === undefined || given.displayName === topic.displayName) &&
     (given.signatureVersion === undefined || given.signatureVersion === (topic.signatureVersion ?? '1')) &&
     (given.maximumMessageSize === undefined || given.maximumMessageSize === (topic.maximumMessageSize ?? DEFAULT_MESSAGE_BYTES)) &&
@@ -195,6 +213,8 @@ export function topicAttributes(topic: Topic, region: string, subscriptions: { c
     ['SubscriptionsConfirmed', String(subscriptions.confirmed)],
     ['SubscriptionsPending', String(subscriptions.pending)],
     ['SubscriptionsDeleted', String(topic.subscriptionsDeleted)],
+    ...(topic.fifo ? ([['FifoTopic', 'true'], ['ContentBasedDeduplication', String(topic.contentBasedDeduplication)]] as const) : []),
+    ...(topic.fifoThroughputScope === null ? [] : [['FifoThroughputScope', topic.fifoThroughputScope] as const]),
     ...(topic.signatureVersion === null ? [] : [['SignatureVersion', topic.signatureVersion] as const]),
     ...(topic.maximumMessageSize === null ? [] : [['MaximumMessageSize', String(topic.maximumMessageSize)] as const]),
     ...Object.entries(topic.kept),
@@ -346,9 +366,11 @@ const PROTOCOLS_NOT_OFFERED: Record<string, string> = {
   firehose: 'FF has no Firehose',
 };
 
-/** Subscribe's Protocol, one FF's topics send by. */
-export function checkProtocol(protocol: string): SubscriptionProtocol {
-  if (protocol === 'sqs' || protocol === 'lambda' || protocol === 'https') return protocol;
+/** Subscribe's Protocol, one FF's topics send by: a FIFO topic to queues alone, as SNS's. */
+export function checkProtocol(protocol: string, { fifo }: Pick<Topic, 'fifo'>): SubscriptionProtocol {
+  const offered = (['sqs', 'lambda', 'https'] as const).find((one) => one === protocol);
+  if (fifo && offered && offered !== 'sqs') throw invalidParameter(`Invalid protocol type: ${protocol}`);
+  if (offered) return offered;
   if (Object.hasOwn(PROTOCOLS_NOT_OFFERED, protocol)) throw refused('Protocol', PROTOCOLS_NOT_OFFERED[protocol]);
   throw invalidParameter(`Amazon SNS does not support this protocol string: ${protocol.slice(0, 100)}`);
 }

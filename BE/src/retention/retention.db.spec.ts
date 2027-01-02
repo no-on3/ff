@@ -28,6 +28,7 @@ import { DEFAULT_LIMITS } from '../plans/test-fixtures';
 import { UsageRecord } from '../usage/usage-record.entity';
 import { UsageService } from '../usage/usage.service';
 import { FifoStore } from '../queues/fifo-store';
+import { FifoTopics } from '../topics/fifo-topics';
 import { QueueStore } from '../queues/queue-store';
 import { noReaders } from '../queues/test-fixtures';
 import { RetentionService } from './retention.service';
@@ -122,6 +123,7 @@ run('what FF keeps only for a while (L2)', () => {
       config,
       new QueueStore(db.dataSource, { count: () => undefined } as never, noReaders()),
       new FifoStore(db.dataSource, noReaders()),
+      new FifoTopics(db.dataSource),
       { deleteAll: async () => 0 } as never,
     );
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);

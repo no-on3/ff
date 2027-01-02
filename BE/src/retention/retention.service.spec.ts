@@ -14,6 +14,7 @@ import { PackagesService } from '../packages/packages.service';
 import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { DEFAULT_LIMITS } from '../plans/test-fixtures';
 import { FifoStore } from '../queues/fifo-store';
+import { FifoTopics } from '../topics/fifo-topics';
 import { QueueStore } from '../queues/queue-store';
 import { DELIVERY_DAYS, EMAIL_DAYS, RetentionService } from './retention.service';
 
@@ -42,6 +43,7 @@ describe('RetentionService', () => {
   let audit: { record: jest.Mock };
   const queues = { purgeExpired: jest.fn(async () => 0) };
   const fifo = { purgeExpired: jest.fn(async () => 0) };
+  const fifoTopics = { forget: jest.fn(async () => undefined) };
   let service: RetentionService;
   let errors: jest.SpyInstance;
   let logs: jest.SpyInstance;
@@ -120,6 +122,7 @@ describe('RetentionService', () => {
       config,
       queues as unknown as QueueStore,
       fifo as unknown as FifoStore,
+      fifoTopics as unknown as FifoTopics,
       caches as unknown as CachesService,
     );
     errors = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
@@ -436,6 +439,7 @@ describe('RetentionService', () => {
         config,
         queues as unknown as QueueStore,
         fifo as unknown as FifoStore,
+        fifoTopics as unknown as FifoTopics,
         caches as unknown as CachesService,
       );
       try {
