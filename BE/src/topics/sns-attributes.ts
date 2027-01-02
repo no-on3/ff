@@ -207,10 +207,11 @@ const SUBSCRIPTION_NOT_OFFERED: Record<string, string> = {
   ReplayPolicy: 'FF keeps no archive of the messages published',
 };
 
-/** What one of SNS's attributes of a subscription, set to this text, changes of its settings; undefined for a name SNS has no such attribute of. */
-function subscriptionSetting(name: string, value: string): Partial<SubscriptionSettings> | undefined {
+/** What one of SNS's attributes of a subscription by this protocol, set to this text, changes of its settings; undefined for a name SNS has no such attribute of. */
+function subscriptionSetting(protocol: SubscriptionProtocol, name: string, value: string): Partial<SubscriptionSettings> | undefined {
   if (name === 'RawMessageDelivery') {
     if (value !== 'true' && value !== 'false') throw refused('Attributes', `RawMessageDelivery: Invalid value [${value.slice(0, 100)}]. Must be true or false.`);
+    if (value === 'true' && protocol === 'lambda') throw refused('Attributes', "RawMessageDelivery: a function gets SNS's event, never the message alone");
     return { rawDelivery: value === 'true' };
   }
   if (Object.hasOwn(SUBSCRIPTION_NOT_OFFERED, name)) {
@@ -220,24 +221,24 @@ function subscriptionSetting(name: string, value: string): Partial<SubscriptionS
   return undefined;
 }
 
-/** The settings Subscribe's Attributes give a subscription. */
-export function subscriptionSettings(attributes: ReadonlyMap<string, string>): Partial<SubscriptionSettings> {
+/** The settings Subscribe's Attributes give a subscription by this protocol. */
+export function subscriptionSettings(protocol: SubscriptionProtocol, attributes: ReadonlyMap<string, string>): Partial<SubscriptionSettings> {
   return Object.assign(
     {},
     ...[...attributes].map(([name, value]) => {
-      const set = subscriptionSetting(name, value);
+      const set = subscriptionSetting(protocol, name, value);
       if (!set) throw refused('Attributes', `Unknown attribute ${name.slice(0, 100)}`);
       return set;
     }),
   ) as Partial<SubscriptionSettings>;
 }
 
-/** The settings SetSubscriptionAttributes changes, these attributes set. */
-export function changedSubscription(attributes: ReadonlyMap<string, string>): Partial<SubscriptionSettings> {
+/** The settings of a subscription by this protocol that SetSubscriptionAttributes changes, these attributes set. */
+export function changedSubscription(protocol: SubscriptionProtocol, attributes: ReadonlyMap<string, string>): Partial<SubscriptionSettings> {
   return Object.assign(
     {},
     ...[...attributes].map(([name, value]) => {
-      const set = subscriptionSetting(name, value);
+      const set = subscriptionSetting(protocol, name, value);
       if (!set) throw invalidParameter('AttributeName');
       return set;
     }),
@@ -248,7 +249,7 @@ export function changedSubscription(attributes: ReadonlyMap<string, string>): Pa
 export const hasSubscriptionSettings = (subscription: SubscriptionSettings, given: Partial<SubscriptionSettings>): boolean =>
   given.rawDelivery === undefined || given.rawDelivery === subscription.rawDelivery;
 
-/** GetSubscriptionAttributes' answer. A queue of the account's needs no confirmation, and is the account's own. */
+/** GetSubscriptionAttributes' answer. A queue or a function of the account's needs no confirmation, and is the account's own. */
 export const subscriptionAttributes = (subscription: TopicSubscription, topic: string): Map<string, string> =>
   new Map([
     ['SubscriptionArn', subscriptionArn(topic, subscription.id)],
@@ -274,7 +275,7 @@ const PROTOCOLS_NOT_OFFERED: Record<string, string> = {
 
 /** Subscribe's Protocol, one FF's topics send by. */
 export function checkProtocol(protocol: string): SubscriptionProtocol {
-  if (protocol === 'sqs') return protocol;
+  if (protocol === 'sqs' || protocol === 'lambda') return protocol;
   if (Object.hasOwn(PROTOCOLS_NOT_OFFERED, protocol)) throw refused('Protocol', PROTOCOLS_NOT_OFFERED[protocol]);
   throw invalidParameter(`Amazon SNS does not support this protocol string: ${protocol.slice(0, 100)}`);
 }

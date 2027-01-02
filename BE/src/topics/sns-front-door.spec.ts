@@ -127,7 +127,7 @@ describe("topics' SNS endpoint, as AWS's clients call it (L1)", () => {
     expect(taken).toEqual(recorded.map(({ tool, operation }) => `${tool} ${operation} ${isSnsOperation(operation) ? 200 : 400}`));
     expect(new Set(recorded.map(({ tool }) => tool.split('/')[0])).size).toBeGreaterThanOrEqual(4);
     expect(run.mock.calls.map(([operation]) => operation)).toEqual(recorded.map(({ operation }) => operation).filter(isSnsOperation));
-    const nothingNamed = { buckets: null, queues: null, topics: null, functions: null };
+    const nothingNamed = { buckets: null, queues: null, topics: null, functions: null, functionId: null, functionAccess: null };
     expect(run.mock.calls[0][2]).toEqual({ accountId: KEY.accountId, readOnly: false, plan: view, reach: nothingNamed, used: expect.any(Function), trace: undefined });
     run.mock.calls[0][2].used?.('GetTopicAttributes', 'orders');
     expect(note).toHaveBeenCalledWith({ key: KEY, service: 'sns', resource: 'orders', operation: 'GetTopicAttributes' });

@@ -21,6 +21,14 @@ export interface ClaimedEvent {
   receiveCount: number;
 }
 
+/** An asynchronous call to keep: of which function, under which request ID, its event as JSON text, and what its origin keeps beside it. */
+export interface KeptCall {
+  fn: { id: string; accountId: string };
+  requestId: string;
+  body: string;
+  attributes?: Record<string, unknown>;
+}
+
 /** A claimed event as the claim's SQL returns it. */
 interface ClaimedRow {
   id: string;
@@ -76,23 +84,38 @@ export class QueueStore {
     expiresAt: Date,
     options: { manager?: EntityManager; attributes?: Record<string, unknown> } = {},
   ): Promise<void> {
-    const write = async (manager: EntityManager) => {
-      await manager.query(
-        `INSERT INTO "queues" ("account_id", "name", "kind", "function_id") VALUES ($1, $2::text, 'function', $2::uuid)
-         ON CONFLICT ("function_id") WHERE "kind" = 'function' DO NOTHING`,
-        [fn.accountId, fn.id],
-      );
-      await manager.query(
-        `INSERT INTO "queue_messages" ("queue_id", "function_id", "message_id", "body", "attributes", "size_bytes", "expires_at")
-         SELECT "id", $1, $2, $3, $4, $5, $6 FROM "queues" WHERE "function_id" = $1 AND "kind" = 'function'`,
-        [fn.id, requestId, body, options.attributes ?? null, Buffer.byteLength(body), expiresAt],
-      );
-      afterCommit(manager, () => {
-        this.counts.count({ functionId: fn.id, accountId: fn.accountId, received: 1 });
-        this.events.callKept();
-      });
-    };
+    const write = (manager: EntityManager) => this.sendEvents([{ fn, requestId, body, attributes: options.attributes }], expiresAt, manager);
     return options.manager ? write(options.manager) : this.dataSource.transaction(write);
+  }
+
+  /** Keeps several calls at once, of one function or of several, as `sendEvent` does one: in two statements, so that a topic's publish costs two whatever its functions. */
+  async sendEvents(calls: readonly KeptCall[], expiresAt: Date, manager: EntityManager): Promise<void> {
+    if (calls.length === 0) return;
+    const functions = new Map(calls.map(({ fn }) => [fn.id, fn.accountId]));
+    // In one order, so that two that make the same functions' queues at once never wait for each other.
+    await manager.query(
+      `INSERT INTO "queues" ("account_id", "name", "kind", "function_id")
+       SELECT f."account_id", f."id"::text, 'function'::text, f."id" FROM unnest($1::uuid[], $2::text[]) AS f ("id", "account_id") ORDER BY f."id"
+       ON CONFLICT ("function_id") WHERE "kind" = 'function' DO NOTHING`,
+      [[...functions.keys()], [...functions.values()]],
+    );
+    const values: unknown[] = [expiresAt];
+    const rows = calls.map(({ fn, requestId, body, attributes }) => {
+      const at = values.length;
+      values.push(fn.id, requestId, body, attributes ?? null, Buffer.byteLength(body));
+      return `($${at + 1}::uuid, $${at + 2}::uuid, $${at + 3}, $${at + 4}::jsonb, $${at + 5}::integer)`;
+    });
+    await manager.query(
+      `INSERT INTO "queue_messages" ("queue_id", "function_id", "message_id", "body", "attributes", "size_bytes", "expires_at")
+       SELECT q."id", v.*, $1::timestamptz
+         FROM (VALUES ${rows.join(', ')}) AS v ("function_id", "message_id", "body", "attributes", "size_bytes")
+         JOIN "queues" q ON q."function_id" = v."function_id" AND q."kind" = 'function'`,
+      values,
+    );
+    afterCommit(manager, () => {
+      for (const [functionId, accountId] of functions) this.counts.count({ functionId, accountId, received: calls.filter(({ fn }) => fn.id === functionId).length });
+      this.events.callKept();
+    });
   }
 
   /**

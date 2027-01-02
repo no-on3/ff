@@ -15,6 +15,9 @@ export class InvocationTriggerView {
   @ApiPropertyOptional({ description: 'The bucket whose notification it was' })
   bucket?: string;
 
+  @ApiPropertyOptional({ description: 'The topic whose message it was, by its name' })
+  topic?: string;
+
   @ApiPropertyOptional({ format: 'uuid', description: "The asynchronous call whose record it was, as that call's destination: its request ID" })
   recordOf?: string;
 }

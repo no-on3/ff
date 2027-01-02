@@ -12,7 +12,7 @@ import { TRACE_HEADER, traceRoot } from '../functions/trace';
 import { PlanView } from '../plans/plan-limits';
 import { PlansService } from '../plans/plans.service';
 import { countTopicRequest } from '../plans/rate-limits';
-import { namesOf } from '../storage/key-reach';
+import { reachOf } from '../storage/key-reach';
 import { KeyUses } from '../storage/key-uses.service';
 import { activeAccount, keyActor, signedKey } from '../storage/signed-key';
 import { StorageDirectory } from '../storage/storage-directory.service';
@@ -90,7 +90,7 @@ export class SnsFrontDoor extends AwsFrontDoor {
       accountId: key.accountId,
       readOnly: key.readOnly,
       plan,
-      reach: namesOf(key),
+      reach: reachOf(key),
       used: (operation, resource) => this.keyUses.note({ key, service: AwsEndpoint.SNS, resource, operation }),
       trace: traceRoot(single(request.headers[TRACE_HEADER])),
     };

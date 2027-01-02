@@ -1,8 +1,9 @@
 /**
  * L2: customers' topics on a real PostgreSQL (ADR 0021): SNS's operations as
  * the table says (sns-examples.json), from the request's parameters to what
- * the queues hold; then what one request at a time can't show: a publish that
- * is with every queue or with none, a queue that is gone, no room left, two
+ * the queues and the functions hold; then what one request at a time can't
+ * show: a publish that is with every queue and function or with none, one of
+ * them that is gone, no room left, two
  * requests at once for one place, lists longer than a page, what a key may
  * reach, and what is counted.
  * Each run works in a scratch database, dropped afterwards.
@@ -21,9 +22,11 @@ import { QueryInput, QueryValue } from '../common/query-protocol';
 import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { EncryptionService } from '../encryption/encryption.service';
+import { FunctionAlias } from '../functions/entities/function-alias.entity';
+import { Function, FunctionStatus, Runtime } from '../functions/entities/function.entity';
 import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { onePlan, plan } from '../plans/test-fixtures';
-import { AsyncEventCounts } from '../queues/async-event-counts.service';
+import { AsyncEventCounts, AsyncEventUse } from '../queues/async-event-counts.service';
 import { Received } from '../queues/customer-messages';
 import { CustomerQueues } from '../queues/customer-queues';
 import { QueueRequestCounts } from '../queues/queue-request-counts.service';
@@ -31,6 +34,7 @@ import { QueueStore } from '../queues/queue-store';
 import { QueueUse } from '../queues/queue-use';
 import { Queue } from '../queues/queue.entity';
 import { customerQueuesOf, noReaders } from '../queues/test-fixtures';
+import { KeyReach } from '../storage/key-reach';
 import { StorageDirectory } from '../storage/storage-directory.service';
 import { ResourceTag } from '../tags/resource-tag.entity';
 import { ResourceTagsService } from '../tags/resource-tags.service';
@@ -39,6 +43,7 @@ import { SnsOperation } from './sns-api';
 import { SnsError, refusalOf } from './sns-error';
 import { SnsCaller, SnsOperations } from './sns-operations';
 import { certificateOf, stringToSign } from './sns-signing';
+import { publicationOf } from './sns-messages';
 import { TopicPublisher } from './topic-publisher';
 import { TopicRequestCounts, TopicUse } from './topic-request-counts.service';
 import { TopicSigningKey } from './topic-signing-key.entity';
@@ -54,9 +59,15 @@ const REGION = 'tn-tunis-1';
 const BASE = 'https://sns.example.com';
 const TOPIC = `arn:aws:sns:${REGION}:${ACCOUNT}:orders`;
 const queueArnOf = (name: string) => `arn:aws:sqs:${REGION}:${ACCOUNT}:${name}`;
+const functionArnOf = (name: string) => `arn:aws:lambda:${REGION}:${ACCOUNT}:function:${name}`;
 
 type Json = string | number | boolean | null | undefined | Json[] | { [name: string]: Json };
 type Fields = { [name: string]: Json };
+
+/** SNS's event, as a function gets it. */
+interface SnsEvent {
+  Records: [{ Sns: Fields }];
+}
 
 interface Step {
   operation: SnsOperation;
@@ -64,6 +75,7 @@ interface Step {
   answer?: Fields;
   refused?: [number, string, string];
   received?: Record<string, Array<{ body?: string; json?: Fields; attributes?: Fields; group?: string }>>;
+  called?: { resize: Array<{ qualifier?: string; event: SnsEvent }> };
 }
 
 const { scenarios } = JSON.parse(readFileSync(join(__dirname, 'sns-examples.json'), 'utf8')) as { scenarios: Array<{ title: string; steps: Step[] }> };
@@ -119,14 +131,17 @@ run("customers' topics, in the database (L2)", () => {
   let db: ScratchDatabase;
   let queues: CustomerQueues;
   let operations: SnsOperations;
+  let publisher: TopicPublisher;
   let api: TopicsService;
   let signingKeys: TopicSigningKeys;
   /** Another backend's, with the same keys to seal with. */
   let otherKeys: () => TopicSigningKeys;
   let byName: Record<'mail' | 'stock', Queue>;
+  let resize: Function;
   const audited: AuditEvent[] = [];
   const queueUses: QueueUse[] = [];
   const topicUses: TopicUse[] = [];
+  const callUses: AsyncEventUse[] = [];
   const account: { storageDisabledAt: Date | null; storageDisabledReason: string } = { storageDisabledAt: null, storageDisabledReason: 'a test' };
   const roomy = plan({ topics: 300, subscriptionsPerTopic: 300, queueStorageMb: 100 });
   const caller = (changed: Partial<SnsCaller> = {}): SnsCaller => ({ accountId: ACCOUNT, readOnly: false, plan: roomy, ...changed });
@@ -139,10 +154,17 @@ run("customers' topics, in the database (L2)", () => {
     await db.dataSource.query('DELETE FROM queue_messages WHERE queue_id = $1', [queue.id]);
     return received;
   };
+  const subscribeFunction = (name: string, by: Partial<SnsCaller> = {}) => call('Subscribe', { TopicArn: TOPIC, Protocol: 'lambda', Endpoint: functionArnOf(name) }, by);
+  /** The calls a function has to run, taken from it, those of no version or alias first. */
+  const calledOf = async ({ id }: Function): Promise<Array<{ body: string; attributes: Record<string, string> }>> => {
+    const [rows] = await db.dataSource.query<[Array<{ body: string; attributes: Record<string, string> }>, number]>('DELETE FROM queue_messages WHERE function_id = $1 RETURNING body, attributes', [id]);
+    return rows.sort((a, b) => (a.attributes.qualifier ?? '').localeCompare(b.attributes.qualifier ?? ''));
+  };
   /** Whether a message's signature is good for what it says, by the certificate its address names, as its readers check it. */
   const isSigned = async (message: Fields): Promise<boolean> => {
-    const { Type, MessageId, TopicArn, Subject, Message, Timestamp } = message as Record<string, string>;
-    const certificate = await signingKeys.certificate(certificateOf(new URL(message.SigningCertURL as string).pathname) ?? '');
+    const { Type, MessageId, TopicArn, Message, Timestamp } = message as Record<string, string>;
+    const Subject = (message.Subject ?? undefined) as string | undefined;
+    const certificate = await signingKeys.certificate(certificateOf(new URL((message.SigningCertURL ?? message.SigningCertUrl) as string).pathname) ?? '');
     return verify(message.SignatureVersion === '2' ? 'sha256' : 'sha1', Buffer.from(stringToSign({ Type, MessageId, TopicArn, Subject, Message, Timestamp })), new X509Certificate(certificate ?? '').publicKey, Buffer.from(message.Signature as string, 'base64'));
   };
   const held = async () => Number((await db.dataSource.query<Array<{ n: string }>>('SELECT count(*) AS n FROM queue_messages'))[0].n);
@@ -157,29 +179,31 @@ run("customers' topics, in the database (L2)", () => {
     const tags = new ResourceTagsService(dataSource.getRepository(ResourceTag), audit);
     const config = new ConfigService({ sns: { base: BASE, region: REGION } });
     const counts = { count: (use: TopicUse) => void topicUses.push(use) } as unknown as TopicRequestCounts;
-    const store = new QueueStore(dataSource, {} as AsyncEventCounts, noReaders());
+    const store = new QueueStore(dataSource, { count: (use: AsyncEventUse) => void callUses.push(use) } as unknown as AsyncEventCounts, noReaders());
     const encryption = new EncryptionService({ getOrThrow: () => [{ id: 'test', key: randomBytes(32) }] } as unknown as ConfigService);
     otherKeys = () => new TopicSigningKeys(dataSource, encryption, config);
     signingKeys = otherKeys();
-    const publisher = new TopicPublisher(dataSource, queues, store, { count: (use: QueueUse) => void queueUses.push(use) } as unknown as QueueRequestCounts, counts, signingKeys, config);
+    publisher = new TopicPublisher(dataSource, queues, store, { count: (use: QueueUse) => void queueUses.push(use) } as unknown as QueueRequestCounts, counts, signingKeys, config);
     const topics = new CustomerTopics(dataSource, dataSource.getRepository(Topic), dataSource.getRepository(TopicSubscription), tags);
     operations = new SnsOperations(topics, publisher, tags, audit, counts, config);
     api = new TopicsService(operations, topics, onePlan(roomy), { admit: async () => undefined } as unknown as CreditService, { account: async () => account } as unknown as StorageDirectory, tags);
     const made = async (name: string) => (await queues.create(ACCOUNT, name, {}, { limit: 10, fifoLimit: 0, name: 'Topics' }, REGION)).queue;
     byName = { mail: await made('mail'), stock: await made('stock') };
+    resize = await dataSource.getRepository(Function).save({ name: 'resize', accountId: ACCOUNT, runtime: Runtime.NODEJS, code: 'x', memory: 128, timeout: 5, status: FunctionStatus.ACTIVE });
+    await dataSource.getRepository(FunctionAlias).insert({ functionId: resize.id, accountId: ACCOUNT, name: 'live', version: null });
   });
 
   afterEach(async () => {
     await db.dataSource.query('DELETE FROM topics');
     await db.dataSource.query('DELETE FROM queue_messages');
-    for (const list of [audited, queueUses, topicUses]) list.length = 0;
+    for (const list of [audited, queueUses, topicUses, callUses]) list.length = 0;
   });
 
   afterAll(() => db?.drop());
 
   it.each(scenarios.map(({ title, steps }) => [title, steps] as const))('%s', async (_title, steps) => {
     const names = new Names();
-    for (const [place, { operation, input, answer, refused, received }] of steps.entries()) {
+    for (const [place, { operation, input, answer, refused, received, called }] of steps.entries()) {
       const step = `step ${place + 1}, ${operation}`;
       const work = call(operation, names.fill(input));
       if (refused) expect([step, await refusal(work)]).toEqual([step, names.fill(refused)]);
@@ -206,6 +230,18 @@ run("customers' topics, in the database (L2)", () => {
             expect(Object.keys(notification)).toEqual(Object.keys(json));
           }
         }
+      }
+      const calls = called ? await calledOf(resize) : [];
+      const expected = names.fill(called?.resize ?? []);
+      expect([step, calls.map(({ attributes }) => attributes.qualifier)]).toEqual([step, expected.map(({ qualifier }) => qualifier)]);
+      for (const [n, { event }] of expected.entries()) {
+        const sent = JSON.parse(calls[n].body) as SnsEvent;
+        const { Sns } = sent.Records[0];
+        const { Timestamp, Signature, SigningCertUrl } = Sns;
+        const [record] = event.Records;
+        expect(sent).toEqual({ Records: [{ ...record, Sns: { ...record.Sns, Timestamp, Signature, SigningCertUrl } }] });
+        expect(JSON.stringify(Object.keys(Sns))).toBe(JSON.stringify(Object.keys(record.Sns)));
+        expect([await isSigned(Sns), await isSigned({ ...Sns, Message: `${Sns.Message as string}.` })]).toEqual([true, false]);
       }
     }
   });
@@ -260,6 +296,43 @@ run("customers' topics, in the database (L2)", () => {
       expect(mail.meta).toEqual({ senderId: TOPIC, systemAttributes: { AWSTraceHeader: { DataType: 'String', StringValue: 'Root=1-67891233-abcdef012345678912345678' } } });
       expect(await queues.receive(byName.stock, 10, 30, new Date())).toEqual([]);
       expect(await queues.receive(byName.stock, 10, 30, new Date(Date.now() + 61_000))).toHaveLength(1);
+    });
+
+    it('has its functions called once it commits, and not before, each in the trace it came with, or in one of its own', async () => {
+      await subscribeFunction('resize');
+      const topic = await db.dataSource.getRepository(Topic).findOneByOrFail({ name: 'orders' });
+      const publish = (Message: string, context: { trace?: string } = {}) =>
+        db.dataSource.transaction(async (manager) => {
+          await publisher.publish(topic, [publicationOf(QueryInput.of({ Message }), topic)], { plan: roomy, manager, ...context });
+          // Read on another connection, which the transaction isn't on.
+          expect([await held(), callUses]).toEqual([0, []]);
+        });
+
+      const trace = '1-67891233-abcdef012345678912345678';
+      await publish('hello', { trace });
+      expect((await calledOf(resize)).map(({ attributes }) => attributes)).toEqual([{ origin: 'topic', topic: 'orders', trace }]);
+      expect(callUses).toEqual([{ functionId: resize.id, accountId: ACCOUNT, received: 1 }]);
+      expect(await held()).toBe(2);
+
+      await db.dataSource.query('DELETE FROM queue_messages');
+      callUses.length = 0;
+      await publish('again');
+      expect((await calledOf(resize)).map(({ attributes }) => attributes.trace)).toEqual([expect.stringMatching(/^1-[0-9a-f]{8}-[0-9a-f]{24}$/)]);
+    });
+
+    it('goes on past a function that is gone, an alias that is, and an event too large for a call that doesn’t wait, each counted as failed', async () => {
+      for (const name of ['resize', 'resize:old', 'closed']) await subscribeFunction(name);
+      await call('Publish', { TopicArn: TOPIC, Message: 'hello' });
+      expect(await calledOf(resize)).toHaveLength(1);
+
+      // Each of these characters is six bytes in JSON: 1.2 MB of it.
+      await call('Publish', { TopicArn: TOPIC, Message: '\u0001'.repeat(200_000) });
+      expect(await calledOf(resize)).toEqual([]);
+      expect([(await taken(byName.mail)).length, (await taken(byName.stock)).length]).toEqual([2, 2]);
+      expect(topicUses.flatMap(({ delivered, failed }) => (delivered === undefined ? [] : [[delivered, failed]]))).toEqual([
+        [3, 2],
+        [2, 3],
+      ]);
     });
 
     it("is refused whole when the account's messages have no room for every copy, and no SDK sends it again", async () => {
@@ -387,11 +460,11 @@ run("customers' topics, in the database (L2)", () => {
     expect(await refusal(call('ListTopics', { NextToken: 'not a token' }))).toEqual([400, 'InvalidParameter', 'Invalid parameter: NextToken']);
   });
 
-  it('lets a key reach the topics it names alone, subscribe the queues it names alone, and only read when it is read-only', async () => {
+  it('lets a key reach the topics it names alone, subscribe the queues it names and the functions it may invoke alone, and only read when it is read-only', async () => {
     await call('CreateTopic', { Name: 'orders' });
     await call('CreateTopic', { Name: 'invoices' });
     await subscribe('mail');
-    const reach = { buckets: null, queues: ['mail'], topics: ['orders'], functions: null };
+    const reach: KeyReach = { buckets: null, queues: ['mail'], topics: ['orders'], functions: null, functionId: null, functionAccess: null };
     const other = TOPIC.replace('orders', 'invoices');
     const code = async (work: Promise<unknown>) => (await refusal(work)).slice(0, 2);
     const DENIED = [403, 'AuthorizationError'];
@@ -401,6 +474,9 @@ run("customers' topics, in the database (L2)", () => {
     for (const arn of [other, TOPIC.replace('orders', 'nowhere')]) expect(await code(call('Publish', { TopicArn: arn, Message: 'hello' }, { reach }))).toEqual(DENIED);
     expect(await code(call('CreateTopic', { Name: 'others' }, { reach }))).toEqual(DENIED);
     expect(await code(call('Subscribe', { TopicArn: TOPIC, Protocol: 'sqs', Endpoint: queueArnOf('stock') }, { reach }))).toEqual(DENIED);
+    expect(await code(subscribeFunction('resize', { reach }))).toEqual(DENIED);
+    expect(await code(subscribeFunction('resize', { reach: { ...reach, functions: ['resize'], functionAccess: 'read' } }))).toEqual(DENIED);
+    await subscribeFunction('resize', { reach: { ...reach, functions: ['resize'], functionAccess: 'invoke' } });
 
     const used: string[][] = [];
     const reader = { readOnly: true, used: (...use: string[]) => void used.push(use) };

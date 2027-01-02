@@ -2,10 +2,11 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AuditAction, AuditService } from '../audit/audit.service';
 import { QueryInput, QueryStructure } from '../common/query-protocol';
+import { parseFunctionArn } from '../functions/arns';
 import { PlanView } from '../plans/plan-limits';
 import { billedRequests } from '../queues/queue-use';
 import { isFifoName, parseQueueArn } from '../queues/sqs-attributes';
-import { KeyNames, reachesQueue, reachesTopic, topicsListed } from '../storage/key-reach';
+import { KeyReach, maySubscribeFunction, reachesQueue, reachesTopic, topicsListed } from '../storage/key-reach';
 import { ResourceTagsService, taggedTopic } from '../tags/resource-tags.service';
 import { CustomerTopics, ListedSubscription, Page } from './customer-topics';
 import { SnsOperation } from './sns-api';
@@ -30,7 +31,7 @@ import { Publication, batchEntries, checkBatchSize, publicationOf } from './sns-
 import { labelOf, permissionOf, policyWith, policyWithout } from './topic-policy';
 import { TopicPublisher } from './topic-publisher';
 import { TopicRequestCounts } from './topic-request-counts.service';
-import { TopicSubscription } from './topic-subscription.entity';
+import { SubscriptionProtocol, TopicSubscription } from './topic-subscription.entity';
 import { Topic } from './topic.entity';
 
 /** Who calls an operation: the account, its plan, and what the key the request is signed with may reach. */
@@ -39,7 +40,7 @@ export interface SnsCaller {
   readOnly: boolean;
   plan: PlanView;
   /** What the key names; none for FF's own API, whose caller acts for the whole account. */
-  reach?: KeyNames;
+  reach?: KeyReach;
   /** What the key used, by SNS's name for the operation: a topic, or '' for the account's; noted at the SNS endpoint alone. */
   used?: (operation: SnsOperation, topic: string) => void;
   /** The trace the request came with, which the messages it publishes keep. */
@@ -255,7 +256,7 @@ export class SnsOperations {
 
   /** Sets attributes of a subscription, all of them or none. */
   async setSubscriptionAttributes(subscription: ListedSubscription, attributes: ReadonlyMap<string, string>, caller: SnsCaller): Promise<void> {
-    const settings = changedSubscription(attributes);
+    const settings = changedSubscription(subscription.protocol, attributes);
     await this.topics.changeSubscription(subscription, settings);
     await this.record(caller, 'topic.update_subscription', subscription.topic.name, { protocol: subscription.protocol, endpoint: subscription.endpoint, attributes: settings });
   }
@@ -370,20 +371,27 @@ export class SnsOperations {
     const topic = await this.topicOf(input, caller, usage);
     const protocol = checkProtocol(input.required('Protocol'));
     const endpoint = input.required('Endpoint');
-    this.checkQueue(endpoint, caller);
-    const settings = subscriptionSettings(input.textMap('Attributes', MAX_ATTRIBUTES));
+    this.checkEndpoint(protocol, endpoint, caller);
+    const settings = subscriptionSettings(protocol, input.textMap('Attributes', MAX_ATTRIBUTES));
     const { subscription, created } = await this.topics.subscribe(topic, protocol, endpoint, settings, caller.plan);
     if (created) await this.record(caller, 'topic.subscribe', topic.name, { protocol, endpoint, attributes: settings });
     return { SubscriptionArn: this.subscriptionArnOf(topic, subscription) };
   }
 
-  /** A queue to subscribe: a standard one of the account's, which the key reaches too, as what is published will be written there. It may be made later, as on AWS. */
-  private checkQueue(arn: string, caller: SnsCaller): void {
-    const queue = parseQueueArn(arn);
-    if (!queue) throw invalidParameter('SQS endpoint ARN');
-    if (queue.accountId !== caller.accountId || queue.region !== this.region) throw invalidParameter(`Endpoint Reason: the queue must be the account's, in ${this.region}`);
-    if (isFifoName(queue.name)) throw invalidParameter('Invalid parameter: Endpoint Reason: FIFO SQS Queues can not be subscribed to standard SNS topics');
-    if (caller.reach && !reachesQueue(caller.reach, queue.name)) throw authorizationError(`Access to the queue ${arn} is denied: the access key names what it reaches, and not this one.`);
+  /**
+   * A queue or a function to subscribe: the account's, a queue being a
+   * standard one, which the key reaches too, as what is published will be
+   * written there, or call it. It may be made later, as on AWS.
+   */
+  private checkEndpoint(protocol: SubscriptionProtocol, arn: string, { accountId, reach }: SnsCaller): void {
+    const isQueue = protocol === 'sqs';
+    const kind = isQueue ? 'queue' : 'function';
+    const named = isQueue ? parseQueueArn(arn) : parseFunctionArn(arn);
+    if (!named) throw invalidParameter(`${isQueue ? 'SQS' : 'Lambda'} endpoint ARN`);
+    if (named.accountId !== accountId || named.region !== this.region) throw invalidParameter(`Endpoint Reason: the ${kind} must be the account's, in ${this.region}`);
+    if (isQueue && isFifoName(named.name)) throw invalidParameter('Invalid parameter: Endpoint Reason: FIFO SQS Queues can not be subscribed to standard SNS topics');
+    const mayReach = isQueue ? reachesQueue : maySubscribeFunction;
+    if (reach && !mayReach(reach, named.name)) throw authorizationError(`Access to the ${kind} ${arn} is denied: the access key names what it reaches, and not this one.`);
   }
 
   private async publish(input: QueryInput, caller: SnsCaller, usage: Usage): Result {

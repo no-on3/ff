@@ -69,5 +69,18 @@ export function mayUse(key: FunctionReach, name: string, needed: FunctionAccess)
 /** Whether a key may make one of Lambda's operations on the account, not on one function (ListFunctions, GetAccountSettings): an account's key that names functions. */
 export const reachesAnyFunction = (key: FunctionReach): boolean => key.functionId === null && key.functions !== null;
 
+/** What a key reaches of its account's: what it names, and what it may do with functions. */
+export type KeyReach = KeyNames & FunctionReach;
+
+/** What a key reaches, alone. */
+export const reachOf = ({ functionId, functionAccess, ...key }: KeyReach): KeyReach => ({ ...namesOf(key), functionId, functionAccess });
+
+/**
+ * Whether a key may have a topic call a function of its account: one that may
+ * invoke it; and one that names nothing, which has a bucket's notifications
+ * call any.
+ */
+export const maySubscribeFunction = (key: KeyReach, name: string): boolean => namesNothing(key) || mayInvoke(functionAccessOf(key, name));
+
 /** A key as a refusal names it: its name and its ID, or its ID alone for a key without a name. */
 export const keyLabel = (key: { id: string; name: string | null }): string => (key.name ? `${key.name} (${key.id})` : key.id);

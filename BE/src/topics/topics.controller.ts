@@ -79,7 +79,7 @@ export class TopicsController {
   @RequireActiveAccount()
   @ApiOperation({
     summary: 'Publish a message to a topic',
-    description: "As SNS's Publish: once it is answered, the message is in every queue subscribed. It counts as a request for each 64 KB, to the topic and to each queue it reaches.",
+    description: "As SNS's Publish: once it is answered, the message is in every queue subscribed, and kept for every function subscribed, which is called with it within seconds. It counts as a request for each 64 KB, to the topic and to each queue it reaches.",
   })
   @ApiResponse({ status: 201, type: PublishedMessageView })
   @ApiResponse({ status: 400, description: 'The message was refused, as SNS would refuse it' })

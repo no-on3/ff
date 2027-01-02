@@ -81,7 +81,7 @@ export class TopicView {
 
 /** A subscription's attributes, each left as it is when not given. */
 export class UpdateSubscriptionDto {
-  @ApiPropertyOptional({ example: true, description: "SNS's RawMessageDelivery: the message alone, with its attributes, rather than SNS's JSON around it; false by default" })
+  @ApiPropertyOptional({ example: true, description: "SNS's RawMessageDelivery: the message alone, with its attributes, rather than SNS's JSON around it; false by default, and for a function always" })
   @IsOptional()
   @IsBoolean()
   rawMessageDelivery?: boolean;
@@ -89,12 +89,12 @@ export class UpdateSubscriptionDto {
 
 /** POST /topics/:name/subscriptions: what gets the topic's messages, and how. */
 export class CreateSubscriptionDto extends UpdateSubscriptionDto {
-  @ApiProperty({ enum: ['sqs'], description: "What gets the messages: sqs, a queue of the account's" })
+  @ApiProperty({ enum: ['sqs', 'lambda'], description: "What gets the messages: sqs, a queue of the account's; lambda, a function of its, called with SNS's event without anyone waiting" })
   @IsString()
   @MaxLength(50)
   protocol: string;
 
-  @ApiProperty({ example: QUEUE_ARN, description: "A standard queue of the account's, by its ARN" })
+  @ApiProperty({ example: QUEUE_ARN, description: "A standard queue of the account's, or a function of its, a version or an alias of it, by its ARN" })
   @IsString()
   @Length(1, 2048)
   endpoint: string;

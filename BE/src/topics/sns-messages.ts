@@ -159,39 +159,87 @@ interface NotificationContext {
   sign: (fields: NotificationFields) => Promise<Signature>;
 }
 
+/** What a message says first, before its signature. */
+const fieldsOf = ({ messageId, subject }: Publication, message: string, { topicArn, at }: NotificationContext): NotificationFields => ({
+  Type: 'Notification',
+  MessageId: messageId,
+  TopicArn: topicArn,
+  Subject: subject,
+  Message: message,
+  Timestamp: at.toISOString(),
+});
+
+/** A message's attributes as SNS's JSON shows them. */
+const shownAttributes = ({ attributes }: Publication): Record<string, { Type: string; Value?: string }> =>
+  Object.fromEntries(Object.entries(attributes).map(([name, { DataType, StringValue, BinaryValue }]) => [name, { Type: DataType, Value: StringValue ?? BinaryValue }]));
+
 /**
- * SNS's JSON of a message, which a queue gets as its message's body and an
- * address as its request's. Of one message its subscribers' differ by the link
- * to unsubscribe alone, near the end, which the signature leaves out: the rest
- * is written, and signed, once.
+ * A JSON of which each subscriber gets its own, by a text or two alone, which
+ * the signature leaves out: the rest, the message in it, is written, signed
+ * and counted once.
  */
-export class Notification {
-  private readonly before: string;
-  private readonly after: string;
-  /** Whether a queue takes it: JSON escapes every character that one doesn't, but for two. */
-  readonly isSendable: boolean;
+class JsonForEach {
   private readonly sharedBytes: number;
 
-  static async of({ messageId, subject, attributes }: Publication, message: string, { topicArn, at, unsubscribeUrl, sign }: NotificationContext): Promise<Notification> {
-    const fields: NotificationFields = { Type: 'Notification', MessageId: messageId, TopicArn: topicArn, Subject: subject, Message: message, Timestamp: at.toISOString() };
-    return new Notification({ ...fields, ...(await sign(fields)) }, attributes, unsubscribeUrl);
-  }
-
-  private constructor(
-    fields: NotificationFields & Signature,
-    attributes: Publication['attributes'],
-    private readonly unsubscribeUrl: (subscriptionArn: string) => string,
+  /** `shared` are the parts that are the same for every subscriber, and `own` the texts between them. */
+  protected constructor(
+    private readonly shared: readonly string[],
+    private readonly own: (subscriptionArn: string) => string[],
   ) {
-    const shown = Object.fromEntries(Object.entries(attributes).map(([name, { DataType, StringValue, BinaryValue }]) => [name, { Type: DataType, Value: StringValue ?? BinaryValue }]));
-    this.before = `${JSON.stringify(fields).slice(0, -1)},"UnsubscribeURL":`;
-    this.after = Object.keys(shown).length > 0 ? `,"MessageAttributes":${JSON.stringify(shown)}}` : '}';
-    this.isSendable = isXmlText(this.before) && isXmlText(this.after);
-    this.sharedBytes = Buffer.byteLength(this.before) + Buffer.byteLength(this.after);
+    this.sharedBytes = shared.reduce((sum, part) => sum + Buffer.byteLength(part), 0);
   }
 
   /** The one the subscription of that ARN gets, and its bytes, known without going through it again. */
   for(subscriptionArn: string): { body: string; sizeBytes: number } {
-    const url = JSON.stringify(this.unsubscribeUrl(subscriptionArn));
-    return { body: `${this.before}${url}${this.after}`, sizeBytes: this.sharedBytes + Buffer.byteLength(url) };
+    const own = this.own(subscriptionArn).map((text) => JSON.stringify(text));
+    return {
+      body: this.shared.reduce((text, part, place) => `${text}${own[place - 1]}${part}`),
+      sizeBytes: own.reduce((sum, text) => sum + Buffer.byteLength(text), this.sharedBytes),
+    };
+  }
+}
+
+/** SNS's JSON of a message, which a queue gets as its message's body and an address as its request's: each subscriber's has its own link to unsubscribe. */
+export class Notification extends JsonForEach {
+  /** Whether a queue takes it: JSON escapes every character that one doesn't, but for two. */
+  readonly isSendable: boolean;
+
+  static async of(publication: Publication, message: string, context: NotificationContext): Promise<Notification> {
+    const fields = fieldsOf(publication, message, context);
+    const attributes = shownAttributes(publication);
+    return new Notification(
+      [
+        `${JSON.stringify({ ...fields, ...(await context.sign(fields)) }).slice(0, -1)},"UnsubscribeURL":`,
+        Object.keys(attributes).length > 0 ? `,"MessageAttributes":${JSON.stringify(attributes)}}` : '}',
+      ],
+      context,
+    );
+  }
+
+  private constructor(shared: string[], { unsubscribeUrl }: NotificationContext) {
+    super(shared, (subscriptionArn) => [unsubscribeUrl(subscriptionArn)]);
+    this.isSendable = shared.every(isXmlText);
+  }
+}
+
+/**
+ * SNS's event, which a function gets of a message: one record, the message's
+ * fields under its `Sns`, two of its addresses named as Lambda's event names
+ * them, no subject written as null and no attributes as none. Each
+ * subscriber's has its subscription's ARN, and its link to unsubscribe.
+ */
+export class NotificationEvent extends JsonForEach {
+  static async of(publication: Publication, message: string, context: NotificationContext): Promise<NotificationEvent> {
+    const fields = fieldsOf(publication, message, context);
+    const { SigningCertURL: SigningCertUrl, ...signature } = await context.sign(fields);
+    const sns = JSON.stringify({ ...fields, Subject: fields.Subject ?? null, ...signature, SigningCertUrl });
+    return new NotificationEvent(
+      [
+        '{"Records":[{"EventSource":"aws:sns","EventVersion":"1.0","EventSubscriptionArn":',
+        `,"Sns":${sns.slice(0, -1)},"UnsubscribeUrl":`,
+        `,"MessageAttributes":${JSON.stringify(shownAttributes(publication))}}}]}`,
+      ],
+      (subscriptionArn) => [subscriptionArn, context.unsubscribeUrl(subscriptionArn)],
+    );
   }
 }

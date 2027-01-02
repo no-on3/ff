@@ -156,7 +156,7 @@ export const INVOCATION_FIELDS = [
 ] as const satisfies ReadonlyArray<keyof FunctionInvocation>;
 
 /** What brought an invocation, beyond its source: the API's fields, which contract.test.ts checks. */
-export const INVOCATION_TRIGGER_FIELDS = ['schedule', 'queue', 'messageId', 'bucket', 'recordOf'] as const satisfies ReadonlyArray<keyof InvocationTrigger>;
+export const INVOCATION_TRIGGER_FIELDS = ['schedule', 'queue', 'messageId', 'bucket', 'topic', 'recordOf'] as const satisfies ReadonlyArray<keyof InvocationTrigger>;
 
 /** What brought an invocation, beyond its source: each field for the source it belongs to. */
 export interface InvocationTrigger {
@@ -167,6 +167,8 @@ export interface InvocationTrigger {
   messageId?: string;
   /** A bucket's notification: the bucket. */
   bucket?: string;
+  /** A message of a topic that the function is subscribed to: the topic. */
+  topic?: string;
   /** An asynchronous call's record, as its destination gets it: that call's request ID. */
   recordOf?: string;
 }

@@ -1,4 +1,4 @@
-import { FunctionReach, KeyNames, functionAccessOf, keyLabel, mayInvoke, mayUse, reachesAnyFunction, reachesBucket, reachesMail, reachesQueue, reachesTopic, topicsListed } from './key-reach';
+import { FunctionReach, KeyNames, functionAccessOf, keyLabel, mayInvoke, maySubscribeFunction, mayUse, reachesAnyFunction, reachesBucket, reachesMail, reachesQueue, reachesTopic, topicsListed } from './key-reach';
 
 const naming = (names: Partial<KeyNames>): KeyNames => ({ buckets: null, queues: null, topics: null, functions: null, ...names });
 
@@ -55,6 +55,14 @@ describe("what an access key may do with its account's functions", () => {
 
   it("invokes every function of its account when it is a function's own key, which names none", () => {
     expect(['orders', 'billing'].map((name) => functionAccessOf(reach({ functionId: 'f-1' }), name))).toEqual(['invoke', 'invoke']);
+  });
+
+  it('has a topic call the functions it may invoke, and any when it names nothing, as a bucket it notifies for does', () => {
+    const named = (functionAccess: FunctionReach['functionAccess']) => ({ ...naming({ topics: ['orders'], functions: ['thumbs'] }), functionId: null, functionAccess });
+    expect((['read', 'invoke', 'write'] as const).map((access) => maySubscribeFunction(named(access), 'thumbs'))).toEqual([false, true, true]);
+    expect(maySubscribeFunction(named('write'), 'billing')).toBe(false);
+    expect(maySubscribeFunction({ ...naming({ topics: ['orders'] }), ...reach({}) }, 'thumbs')).toBe(false);
+    expect(maySubscribeFunction({ ...naming({}), ...reach({}) }, 'thumbs')).toBe(true);
   });
 
   it('invokes at invoke and write, never at read nor without reaching the function', () => {

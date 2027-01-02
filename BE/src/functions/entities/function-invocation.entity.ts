@@ -42,6 +42,8 @@ export interface InvocationTrigger {
   messageId?: string;
   /** A bucket's notification: the bucket. */
   bucket?: string;
+  /** A message of a topic that the function is subscribed to: the topic. */
+  topic?: string;
   /** An asynchronous call's record, as its destination gets it: that call's request ID. */
   recordOf?: string;
 }

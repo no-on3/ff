@@ -6,7 +6,7 @@
  */
 import { QueryInput, QueryValue } from '../common/query-protocol';
 import { SnsError } from './sns-error';
-import { Notification, checkBatchSize, publicationOf } from './sns-messages';
+import { Notification, NotificationEvent, checkBatchSize, publicationOf } from './sns-messages';
 
 const TOPIC = { maximumMessageSize: null };
 const AT = new Date('2027-01-02T10:00:00.000Z');
@@ -14,8 +14,9 @@ const ARN = 'arn:aws:sns:tn-tunis-1:000000000001:orders';
 const publication = (input: { [name: string]: QueryValue }, topic: Parameters<typeof publicationOf>[1] = TOPIC) => publicationOf(QueryInput.of(input), topic);
 const attributes = (...entries: Array<[string, string, string]>) => ({ entry: entries.map(([Name, DataType, value]) => ({ Name, Value: { DataType, [DataType.startsWith('Binary') ? 'BinaryValue' : 'StringValue']: value } })) });
 const SIGNATURE = { SignatureVersion: '1' as const, Signature: 'c2lnbmVk', SigningCertURL: 'https://sns.example.com/SimpleNotificationService-0.pem' };
-const notification = (input: { Message: string; [name: string]: QueryValue }, sign = jest.fn(async (_fields: object) => SIGNATURE)) =>
-  Notification.of(publication(input), input.Message, { topicArn: ARN, at: AT, unsubscribeUrl: (subscription) => `https://sns.example.com/?SubscriptionArn=${subscription}`, sign });
+const signed = () => jest.fn(async (_fields: object) => SIGNATURE);
+const context = (sign = signed()) => ({ topicArn: ARN, at: AT, unsubscribeUrl: (subscription: string) => `https://sns.example.com/?SubscriptionArn=${subscription}`, sign });
+const notification = (input: { Message: string; [name: string]: QueryValue }, sign = signed()) => Notification.of(publication(input), input.Message, context(sign));
 const messageOf = (work: () => unknown): string => {
   try {
     work();
@@ -59,7 +60,7 @@ describe('a message published to a topic (L1)', () => {
 
 describe("SNS's JSON of a message (L1)", () => {
   it("is each subscriber's own by its link alone, signed once without it, and its bytes are those counted", async () => {
-    const sign = jest.fn(async (_fields: object) => SIGNATURE);
+    const sign = signed();
     const made = await notification({ Message: 'été "2027"\n', Subject: 'Ventes été', MessageAttributes: attributes(['ville', 'String', 'Béja'], ['picture', 'Binary', 'AAEC']) }, sign);
     const [one, two] = [made.for(`${ARN}:1`), made.for(`${ARN}:22`)];
 
@@ -83,5 +84,40 @@ describe("SNS's JSON of a message (L1)", () => {
   it('can be sent to a queue whatever control characters the message has, which JSON escapes, but for the two no XML holds', async () => {
     const sendable = await Promise.all(['a\u0000b\u001f', '\ud800', '\ufffe'].map(async (Message) => (await notification({ Message })).isSendable));
     expect(sendable).toEqual([true, true, false]);
+  });
+});
+
+describe("SNS's event, which a function gets of a message (L1)", () => {
+  it("holds the message as Lambda's event names it, no subject as null, signed without it, and each subscriber's own ARN and link", async () => {
+    const sign = signed();
+    const made = await NotificationEvent.of(publication({ Message: 'été "2027"\n' }), 'été "2027"\n', context(sign));
+    const [one, two] = [made.for(`${ARN}:1`), made.for(`${ARN}:22`)];
+
+    const event = (subscription: string) => ({
+      Records: [
+        {
+          EventSource: 'aws:sns',
+          EventVersion: '1.0',
+          EventSubscriptionArn: subscription,
+          Sns: {
+            Type: 'Notification',
+            MessageId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+            TopicArn: ARN,
+            Subject: null,
+            Message: 'été "2027"\n',
+            Timestamp: '2027-01-02T10:00:00.000Z',
+            SignatureVersion: '1',
+            Signature: SIGNATURE.Signature,
+            SigningCertUrl: SIGNATURE.SigningCertURL,
+            UnsubscribeUrl: `https://sns.example.com/?SubscriptionArn=${subscription}`,
+            MessageAttributes: {},
+          },
+        },
+      ],
+    });
+    expect([JSON.parse(one.body), JSON.parse(two.body)]).toEqual([event(`${ARN}:1`), event(`${ARN}:22`)]);
+    expect([one.sizeBytes, two.sizeBytes]).toEqual([one, two].map(({ body }) => Buffer.byteLength(body)));
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(sign.mock.calls[0][0]).toMatchObject({ Subject: undefined, Message: 'été "2027"\n' });
   });
 });

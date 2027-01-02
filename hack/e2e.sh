@@ -2450,6 +2450,38 @@ check "a queue deleted fails alone: the other has the message, and the topic its
 check "FF's API publishes to the same topic, and unsubscribes" "201 by the API 204 1 1" \
   "$(http POST /topics/e2e-news/publish '{"message": "by the API"}' >/dev/null; status) $(news_of stock .Body) \
 $(http DELETE "/subscriptions/${news_subscription[mail]##*:}" >/dev/null; status) $(http GET /topics/e2e-news | jq -r '"\(.subscriptions.confirmed) \(.subscriptions.deleted)"')"
+# A function subscribed, in a topic of its own: a call that nobody waits for, with the function's own retries and destinations.
+calls_topic="$(aws_sns create-topic --name e2e-calls --query TopicArn --output text)"
+called_code='export const handler = async (event: any) => { const { Sns } = event.Records[0]; if (Sns.Message === "fail") throw new Error("asked to fail"); return `${Sns.Type} ${Sns.TopicArn} ${Sns.Subject} ${Sns.Message}`; };'
+called_fn="$(http POST /functions "$(jq -n --arg code "$called_code" '{name: "e2e-news-called", runtime: "nodejs", code: $code, memory: 128, timeout: 5}')" | jq -r .id)"
+http PUT "/functions/$called_fn/event-invoke-config" "$(jq -cn --arg arn "arn:aws:sqs:tn-tunis-1:$tenant:e2e-news-stock" '{maximumRetryAttempts: 1, destinationConfig: {onFailure: {destination: $arn}}}')" >/dev/null
+called_subscription="$(aws_sns subscribe --topic-arn "$calls_topic" --protocol lambda --notification-endpoint "arn:aws:lambda:tn-tunis-1:$tenant:function:e2e-news-called" --query SubscriptionArn --output text)"
+# calls_ended <n>: the function's calls, the first first, once n of them have ended.
+calls_ended() {
+  for _ in $(seq 1 60); do
+    http GET "/functions/$called_fn/invocations?limit=50" | jq -c '.invocations | sort_by(.createdAt)' >"$work/calls.json"
+    [ "$(jq '[.[] | select(.status != "RUNNING")] | length' "$work/calls.json")" -ge "$1" ] && return 0
+    sleep 0.5
+  done
+}
+aws_sns publish --topic-arn "$calls_topic" --subject 'A subject' --message 'to a function' >/dev/null
+calls_ended 1
+check "a function subscribed is called with SNS's event of a message, and its history names the topic" \
+  "COMPLETED async e2e-calls Notification $calls_topic A subject to a function $called_subscription" \
+  "$(jq -r '.[0] | "\(.status) \(.source) \(.trigger.topic) \(.output) \(.input.Records[0].EventSubscriptionArn)"' "$work/calls.json")"
+aws_sns publish --topic-arn "$calls_topic" --message fail >/dev/null
+calls_ended 2
+failed_call="$(jq -r '.[1].requestId' "$work/calls.json")"
+# The minute its retry waits cut short, in FF's database, once its worker has put it back.
+for _ in $(seq 1 50); do [ "$(env_q "SELECT attributes->>'settled' FROM queue_messages WHERE message_id = '$failed_call'")" = 1 ] && break; sleep 0.2; done
+env_q "UPDATE queue_messages SET visible_at = now() WHERE message_id = '$failed_call'" >/dev/null
+calls_ended 3
+check "  ... a call that fails is tried again, then its record goes where the function's settings say" \
+  "1:ERROR 2:ERROR RetriesExhausted fail asked to fail" \
+  "$(jq -r '.[1:] | map("\(.attempt):\(.status)") | join(" ")' "$work/calls.json") \
+$(news_of stock '.Body | fromjson | "\(.requestContext.condition) \(.requestPayload.Records[0].Sns.Message) \(.responsePayload.errorMessage)"')"
+aws_sns delete-topic --topic-arn "$calls_topic"
+http DELETE "/functions/$called_fn" >/dev/null
 # A key that names a topic reaches it alone: it publishes to it, and subscribes no queue, which it doesn't name.
 aws_sns create-topic --name e2e-private >/dev/null
 named_key="$(http POST /storage-keys '{"topics": ["e2e-news"]}')"
@@ -2484,7 +2516,7 @@ check "the CLI deletes the topic, its subscriptions with it, and the audit log n
 topic_sqs delete-queue --queue-url "${news_url[stock]}"
 http DELETE "/storage-keys/$(jq -r .id <<<"$topic_key")" >/dev/null
 }
-section_def topics section_topics keys budget=60
+section_def topics section_topics keys budget=90
 
 section_buckets_room() {
 section "customers' buckets: the full account's room, made in their section, measured a minute on"

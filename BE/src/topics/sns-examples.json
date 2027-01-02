@@ -1,5 +1,5 @@
 {
-  "about": "SNS's operations as FF answers them, for the backend's tests (topics.db.spec.ts) and, once it has topics, ff local's, so that both answer alike. Each scenario begins with no topic and with the standard queues `mail` and `stock`, and runs its steps in order: `operation`, SNS's name, and `input`, its parameters, a list's under `member` and a map's under `entry`, as SNS's form numbers them. Then the answer, `answer`, none for an operation that answers nothing, or the refusal, `refused` (status, code, message). A name in braces stands for an ID or an ARN that FF makes: the first answer that holds it says what it is, and what comes after in the scenario means the same one. `{region}`, `{account}` and `{endpoint}` are the account's and the SNS endpoint's, `{262145 letters}` that many letters. `received` holds what each queue has after the step, each message taken from it: its `body`, or its body's JSON, `json`, with its fields in that order and `{time}` for its Timestamp; its `attributes` and its `group`, when it has some. A policy is written as the JSON it holds. `source` says where AWS's answers were recorded; where there is none, or for a refusal of what FF doesn't do, they are FF's own.",
+  "about": "SNS's operations as FF answers them, for the backend's tests (topics.db.spec.ts) and, once it has topics, ff local's, so that both answer alike. Each scenario begins with no topic and with the standard queues `mail` and `stock` and the function `resize`, which has an alias, `live`, and runs its steps in order: `operation`, SNS's name, and `input`, its parameters, a list's under `member` and a map's under `entry`, as SNS's form numbers them. Then the answer, `answer`, none for an operation that answers nothing, or the refusal, `refused` (status, code, message). A name in braces stands for an ID or an ARN that FF makes: the first answer that holds it says what it is, and what comes after in the scenario means the same one. `{region}`, `{account}` and `{endpoint}` are the account's and the SNS endpoint's, `{262145 letters}` that many letters. `received` holds what each queue has after the step, each message taken from it: its `body`, or its body's JSON, `json`, with its fields in that order and `{time}` for its Timestamp; its `attributes` and its `group`, when it has some. `called` holds the calls each function has to run after the step, taken from it: the `event`, its JSON's fields in that order, and the version or the alias it names, `qualifier`, for one that does. A policy is written as the JSON it holds. `source` says where AWS's answers were recorded; where there is none, or for a refusal of what FF doesn't do, they are FF's own.",
   "scenarios": [
     {
       "title": "a topic made with a name alone has SNS's policy and its way of delivering, and is the same one when it is made again",
@@ -2083,6 +2083,303 @@
               }
             ]
           }
+        }
+      ]
+    },
+    {
+      "title": "a function of the account is subscribed, as it is or by a version or an alias, and called with SNS's event of each message",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns.py: test_python_lambda_subscribe_sns_topic",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders"
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "lambda",
+            "Endpoint": "arn:aws:lambda:{region}:{account}:function:resize"
+          },
+          "answer": {
+            "SubscriptionArn": "{whole}"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "lambda",
+            "Endpoint": "arn:aws:lambda:{region}:{account}:function:resize:live"
+          },
+          "answer": {
+            "SubscriptionArn": "{live}"
+          }
+        },
+        {
+          "operation": "GetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{live}"
+          },
+          "answer": {
+            "Attributes": {
+              "SubscriptionArn": "{live}",
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Protocol": "lambda",
+              "Endpoint": "arn:aws:lambda:{region}:{account}:function:resize:live",
+              "Owner": "{account}",
+              "SubscriptionPrincipal": "arn:aws:iam::{account}:root",
+              "RawMessageDelivery": "false",
+              "PendingConfirmation": "false",
+              "ConfirmationWasAuthenticated": "true"
+            }
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello \"you\"\n"
+          },
+          "answer": {
+            "MessageId": "{first}"
+          },
+          "called": {
+            "resize": [
+              {
+                "event": {
+                  "Records": [
+                    {
+                      "EventSource": "aws:sns",
+                      "EventVersion": "1.0",
+                      "EventSubscriptionArn": "{whole}",
+                      "Sns": {
+                        "Type": "Notification",
+                        "MessageId": "{first}",
+                        "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+                        "Subject": null,
+                        "Message": "hello \"you\"\n",
+                        "Timestamp": "{time}",
+                        "SignatureVersion": "1",
+                        "Signature": "{signature}",
+                        "SigningCertUrl": "{certificate}",
+                        "UnsubscribeUrl": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={whole}",
+                        "MessageAttributes": {}
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "qualifier": "live",
+                "event": {
+                  "Records": [
+                    {
+                      "EventSource": "aws:sns",
+                      "EventVersion": "1.0",
+                      "EventSubscriptionArn": "{live}",
+                      "Sns": {
+                        "Type": "Notification",
+                        "MessageId": "{first}",
+                        "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+                        "Subject": null,
+                        "Message": "hello \"you\"\n",
+                        "Timestamp": "{time}",
+                        "SignatureVersion": "1",
+                        "Signature": "{signature}",
+                        "SigningCertUrl": "{certificate}",
+                        "UnsubscribeUrl": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={live}",
+                        "MessageAttributes": {}
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "operation": "Unsubscribe",
+          "input": {
+            "SubscriptionArn": "{live}"
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "{\"default\": \"for all\", \"lambda\": \"for functions\"}",
+            "MessageStructure": "json",
+            "Subject": "A subject",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": "colour",
+                  "Value": {
+                    "DataType": "String",
+                    "StringValue": "blue"
+                  }
+                },
+                {
+                  "Name": "picture",
+                  "Value": {
+                    "DataType": "Binary",
+                    "BinaryValue": "AAEC"
+                  }
+                }
+              ]
+            }
+          },
+          "answer": {
+            "MessageId": "{second}"
+          },
+          "called": {
+            "resize": [
+              {
+                "event": {
+                  "Records": [
+                    {
+                      "EventSource": "aws:sns",
+                      "EventVersion": "1.0",
+                      "EventSubscriptionArn": "{whole}",
+                      "Sns": {
+                        "Type": "Notification",
+                        "MessageId": "{second}",
+                        "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+                        "Subject": "A subject",
+                        "Message": "for functions",
+                        "Timestamp": "{time}",
+                        "SignatureVersion": "1",
+                        "Signature": "{signature}",
+                        "SigningCertUrl": "{certificate}",
+                        "UnsubscribeUrl": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={whole}",
+                        "MessageAttributes": {
+                          "colour": {
+                            "Type": "String",
+                            "Value": "blue"
+                          },
+                          "picture": {
+                            "Type": "Binary",
+                            "Value": "AAEC"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "lambda",
+            "Endpoint": "arn:aws:lambda:{region}:{account}:function:later"
+          },
+          "answer": {
+            "SubscriptionArn": "{later}"
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{whole}",
+            "AttributeName": "RawMessageDelivery",
+            "AttributeValue": "false"
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{whole}",
+            "AttributeName": "RawMessageDelivery",
+            "AttributeValue": "true"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Attributes Reason: RawMessageDelivery: a function gets SNS's event, never the message alone"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "lambda",
+            "Endpoint": "arn:aws:lambda:{region}:{account}:function:other",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "RawMessageDelivery",
+                  "value": "true"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Attributes Reason: RawMessageDelivery: a function gets SNS's event, never the message alone"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "lambda",
+            "Endpoint": "resize"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Lambda endpoint ARN"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "lambda",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:mail"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Lambda endpoint ARN"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "lambda",
+            "Endpoint": "arn:aws:lambda:{region}:000000000002:function:resize"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Endpoint Reason: the function must be the account's, in {region}"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "lambda",
+            "Endpoint": "arn:aws:lambda:eu-west-3:{account}:function:resize"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Endpoint Reason: the function must be the account's, in {region}"
+          ]
         }
       ]
     },

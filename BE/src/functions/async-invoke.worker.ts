@@ -23,9 +23,7 @@ import { messageSize } from '../queues/sqs-messages';
 import {
   AttemptOutcome,
   AttemptResponse,
-  EXPIRY_GRACE_SECONDS,
   EventEnd,
-  LAMBDA_RETRY_POLICY,
   MAX_ASYNC_INPUT_BYTES,
   Settlement,
   afterAttempt,
@@ -33,6 +31,7 @@ import {
   RecordedEnd,
   SCHEDULE_ORIGIN,
   deadLetterAttributes,
+  eventExpiry,
   invocationRecord,
   isRecorded,
   keptResponse,
@@ -385,11 +384,10 @@ export class AsyncInvokeWorker implements OnModuleInit, OnModuleDestroy {
     const target = await this.configs.destinationFunction(event.accountId, destination);
     if (!target) return undelivered(`its destination ${destination} is no function of the account, or no version or alias of it, any more`);
     if (size > MAX_ASYNC_INPUT_BYTES) return undelivered(`its record is ${size} bytes, over an asynchronous call's ${MAX_ASYNC_INPUT_BYTES}`);
-    const expiresAt = new Date(context.at.getTime() + (LAMBDA_RETRY_POLICY.maximumEventAgeSeconds + EXPIRY_GRACE_SECONDS) * 1000);
     // The record is a call that doesn't wait of what the destination names, as Lambda's: its version or alias; in the
     // call's trace.
     const attributes = { ...qualifierAttributes(target.qualifier), ...recordAttributes(event.requestId), ...traceAttributes(event.traceId) };
-    return (manager) => this.queues.sendEvent(target.function_, randomUUID(), body, expiresAt, { manager, attributes });
+    return (manager) => this.queues.sendEvent(target.function_, randomUUID(), body, eventExpiry(context.at), { manager, attributes });
   }
 
   /**

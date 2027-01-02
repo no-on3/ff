@@ -14,6 +14,7 @@ import {
   qualifierOf,
   recordAttributes,
   scheduleAttributes,
+  topicAttributes,
   triggerOf,
 } from './async-invoke';
 
@@ -38,6 +39,7 @@ describe('asynchronous calls, as AWS Lambda retries them (L1)', () => {
       expect(schedule).toEqual({ origin: 'schedule', scheduleId: 'sched-1', scheduleName: 'nightly' });
       expect(triggerOf({ ...schedule, qualifier: 'live', failures: 1 })).toEqual({ schedule: 'nightly' });
       expect(triggerOf(notificationAttributes('photos'))).toEqual({ bucket: 'photos' });
+      expect(triggerOf(topicAttributes('sales'))).toEqual({ topic: 'sales' });
       expect(triggerOf(recordAttributes('req-1'))).toEqual({ recordOf: 'req-1' });
     });
 

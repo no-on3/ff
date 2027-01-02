@@ -24,7 +24,10 @@ export interface RetryPolicy {
 export const LAMBDA_RETRY_POLICY: RetryPolicy = { maximumRetryAttempts: 2, maximumEventAgeSeconds: 6 * 3600 };
 
 /** How long an event is kept past the longest age a function may give it, so that the worker sees it past its age; the store deletes it then. */
-export const EXPIRY_GRACE_SECONDS = 3600;
+const EXPIRY_GRACE_SECONDS = 3600;
+
+/** When the store deletes an event sent at `at`, should no worker have: past the longest age a function may give one. */
+export const eventExpiry = (at: Date): Date => new Date(at.getTime() + (LAMBDA_RETRY_POLICY.maximumEventAgeSeconds + EXPIRY_GRACE_SECONDS) * 1000);
 
 /** What an event's queue keeps of its attempts beside it. */
 export interface EventAttempts {
@@ -84,6 +87,8 @@ export function qualifierAttributes(qualifier: string | null | undefined): { qua
 export const SCHEDULE_ORIGIN = 'schedule';
 /** ... beside a bucket's notification of a function (BucketEventDelivery). */
 const NOTIFICATION_ORIGIN = 'notification';
+/** ... beside a topic's message, sent to a function subscribed to it (TopicPublisher). */
+const TOPIC_ORIGIN = 'topic';
 /** ... beside a call's record, sent to the function its destination names. */
 const RECORD_ORIGIN = 'record';
 
@@ -97,6 +102,11 @@ export function notificationAttributes(bucket: string): Record<string, string> {
   return { origin: NOTIFICATION_ORIGIN, bucket };
 }
 
+/** What its queue keeps beside a topic's message for a function: the topic. */
+export function topicAttributes(topic: string): Record<string, string> {
+  return { origin: TOPIC_ORIGIN, topic };
+}
+
 /** What its queue keeps beside a call's record for the function its destination names: the call's request ID. */
 export function recordAttributes(requestId: string): Record<string, string> {
   return { origin: RECORD_ORIGIN, recordOf: requestId };
@@ -104,7 +114,7 @@ export function recordAttributes(requestId: string): Record<string, string> {
 
 /**
  * What brought an asynchronous call beyond its source, from what its queue kept beside it: a schedule's name, a
- * bucket's, the call whose record it is; undefined for a call of FF's API or Lambda's, or one kept before calls said.
+ * bucket's, a topic's, the call whose record it is; undefined for a call of FF's API or Lambda's, or one kept before calls said.
  */
 export function triggerOf(attributes: Record<string, unknown> | null): InvocationTrigger | undefined {
   const named = (field: string) => {
@@ -117,6 +127,8 @@ export function triggerOf(attributes: Record<string, unknown> | null): Invocatio
       return said({ schedule: named('scheduleName') });
     case NOTIFICATION_ORIGIN:
       return said({ bucket: named('bucket') });
+    case TOPIC_ORIGIN:
+      return said({ topic: named('topic') });
     case RECORD_ORIGIN:
       return said({ recordOf: named('recordOf') });
     default:

@@ -221,6 +221,9 @@ pub struct Trigger {
     /// A bucket's notification: the bucket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bucket: Option<String>,
+    /// A message of a topic that the function is subscribed to: the topic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
     /// An asynchronous call's record, as its destination got it: that call's request ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record_of: Option<String>,

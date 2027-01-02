@@ -1,23 +1,24 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
-import { DataSource, EntityManager, In } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { isXmlText } from '../common/xml';
 import { afterCommit } from '../database/after-commit';
-import { traceSystemAttributes } from '../functions/trace';
+import { MAX_ASYNC_INPUT_BYTES, eventExpiry, qualifierAttributes, topicAttributes } from '../functions/async-invoke';
+import { newTraceId, traceAttributes, traceSystemAttributes } from '../functions/trace';
 import { PlanView } from '../plans/plan-limits';
 import { Outgoing } from '../queues/customer-messages';
 import { CustomerQueues } from '../queues/customer-queues';
 import { QueueRequestCounts } from '../queues/queue-request-counts.service';
-import { QueueStore } from '../queues/queue-store';
+import { KeptCall, QueueStore } from '../queues/queue-store';
 import { billedRequests } from '../queues/queue-use';
-import { Queue, QueueKind } from '../queues/queue.entity';
-import { parseQueueArn } from '../queues/sqs-attributes';
+import { Queue } from '../queues/queue.entity';
 import { messageSize } from '../queues/sqs-messages';
 import { subscriptionArn, topicArn } from './sns-attributes';
 import { overLimit } from './sns-error';
-import { Notification, Publication } from './sns-messages';
+import { Notification, NotificationEvent, Publication } from './sns-messages';
 import { SigningKey, signatureOf } from './sns-signing';
+import { SubscribedFunction, subscribedFunctions, subscribedQueues } from './topic-endpoints';
 import { TopicRequestCounts } from './topic-request-counts.service';
 import { TopicSigningKeys } from './topic-signing-keys.service';
 import { TopicSubscription } from './topic-subscription.entity';
@@ -34,10 +35,15 @@ export interface PublishContext {
   manager?: EntityManager;
 }
 
-/** A message published, as its queues get it: whole, in SNS's JSON, signed, which a topic whose every subscription is raw has no use for; or raw, its text with its attributes. */
+/**
+ * A message published, as its subscribers get it: whole, in SNS's JSON,
+ * signed, or SNS's event for a function, each null when no subscription needs
+ * it; or raw, its text with its attributes.
+ */
 interface Published {
   publication: Publication;
   notification: Notification | null;
+  event: NotificationEvent | null;
   raw: { sent: Pick<Outgoing, 'body' | 'sizeBytes'>; isSendable: boolean };
 }
 
@@ -45,9 +51,11 @@ interface Published {
  * Publishes messages to a topic (ADR 0021): every delivery is a row written
  * before the publish answers, all of them in one transaction, so that a
  * message is with each of its subscribers, or the publish failed and it is
- * with none. A subscription whose queue is gone fails alone, and is counted.
- * Each message in a queue is a request to that queue, as the one SNS makes to
- * SQS.
+ * with none. A subscription whose queue or function is gone fails alone, and
+ * is counted. Each message in a queue is a request to that queue, as the one
+ * SNS makes to SQS; each to a function is a call that doesn't wait, which its
+ * worker runs with the function's own retries and destinations, as SNS calls
+ * Lambda.
  */
 @Injectable()
 export class TopicPublisher {
@@ -80,59 +88,51 @@ export class TopicPublisher {
     const now = new Date();
     const arn = topicArn(this.region, topic.accountId, topic.name);
     const subscriptions = await manager.find(TopicSubscription, { where: { topicId: topic.id }, order: { id: 'ASC' } });
-    const whole = subscriptions.some(({ rawDelivery }) => !rawDelivery);
-    const published = await Promise.all(publications.map((publication) => this.published(publication, topic, whole ? key : null, arn, now)));
-    const queues = await this.queuesOf(topic.accountId, subscriptions, manager);
+    const queues = await subscribedQueues(topic.accountId, subscriptions, manager);
+    const functions = await subscribedFunctions(topic.accountId, subscriptions, manager);
+    const shapes = {
+      notification: subscriptions.some(({ endpoint, rawDelivery }) => !rawDelivery && queues.has(endpoint)),
+      event: functions.size > 0,
+    };
+    const published = await Promise.all(publications.map((publication) => this.published(publication, topic, shapes, key, arn, now)));
     const sends: Array<{ queue: Queue; messages: Outgoing[] }> = [];
-    let failed = 0;
+    const calls: KeptCall[] = [];
     for (const subscription of subscriptions) {
       const queue = queues.get(subscription.endpoint);
+      const called = functions.get(subscription.endpoint);
       const messages = queue ? published.flatMap((one) => this.messageTo(subscription, queue, one, arn, trace)) : [];
-      failed += publications.length - messages.length;
       if (queue && messages.length > 0) sends.push({ queue, messages });
+      if (called) calls.push(...published.flatMap((one) => this.callOf(subscription, called, one, arn, topic.name, trace)));
     }
-    await this.checkRoom(topic.accountId, plan, sends, manager);
+    const queued = sends.reduce((sum, { messages }) => sum + messages.length, 0);
+    await this.checkRoom(topic.accountId, plan, [...sends.flatMap(({ messages }) => messages.map(({ sizeBytes }) => sizeBytes)), ...calls.map(({ body }) => Buffer.byteLength(body))], manager);
+    // The functions' first, then the queues': the order in which a call that ends hands its record on, so that neither waits for the other.
+    await this.store.sendEvents(calls, eventExpiry(now), manager);
     await this.queues.sendToEach(sends, now, manager);
     afterCommit(manager, () => {
       for (const { queue, messages } of sends) {
         const sentSizes = messages.map(({ sizeBytes }) => sizeBytes);
         this.queueCounts.count({ queueId: queue.id, accountId: queue.accountId, queueName: queue.name, requests: sentSizes.reduce((sum, size) => sum + billedRequests(size), 0), sentSizes });
       }
-      const delivered = sends.reduce((sum, { messages }) => sum + messages.length, 0);
-      this.counts.count({ topic, publishedSizes: publications.map(({ sizeBytes }) => sizeBytes), delivered, failed });
+      const delivered = queued + calls.length;
+      this.counts.count({ topic, publishedSizes: publications.map(({ sizeBytes }) => sizeBytes), delivered, failed: publications.length * subscriptions.length - delivered });
     });
   }
 
-  /**
-   * The queues the subscriptions name, by their ARNs, those the account has
-   * now: held until the publish ends, with the lock that writing a message
-   * takes, so that none goes between this look and the write.
-   */
-  private async queuesOf(accountId: string, subscriptions: TopicSubscription[], manager: EntityManager): Promise<Map<string, Queue>> {
-    const names = new Map(subscriptions.filter(({ protocol }) => protocol === 'sqs').map(({ endpoint }) => [parseQueueArn(endpoint)?.name ?? '', endpoint]));
-    if (names.size === 0) return new Map();
-    const queues = await manager.find(Queue, {
-      where: { accountId, kind: QueueKind.CUSTOMER, name: In([...names.keys()]) },
-      order: { id: 'ASC' },
-      lock: { mode: 'for_key_share' },
-    });
-    return new Map(queues.map((queue) => [names.get(queue.name) as string, queue]));
-  }
-
-  /** A message as its queues get it, what doesn't change from one to the next made once. */
-  private async published(publication: Publication, { signatureVersion }: Topic, key: SigningKey | null, arn: string, now: Date): Promise<Published> {
-    const { attributes } = publication;
-    const text = publication.perProtocol.sqs ?? publication.message;
+  /** A message as its subscribers get it, in the shapes they need, what doesn't change from one to the next made once. */
+  private async published(publication: Publication, { signatureVersion }: Topic, shapes: { notification: boolean; event: boolean }, key: SigningKey, arn: string, now: Date): Promise<Published> {
+    const { attributes, message, perProtocol } = publication;
+    const text = perProtocol.sqs ?? message;
+    const context = {
+      topicArn: arn,
+      at: now,
+      unsubscribeUrl: (subscription: string) => `${this.base}/?Action=Unsubscribe&SubscriptionArn=${subscription}`,
+      sign: (fields: Parameters<typeof signatureOf>[0]) => signatureOf(fields, signatureVersion ?? '1', key),
+    };
     return {
       publication,
-      notification:
-        key &&
-        (await Notification.of(publication, text, {
-          topicArn: arn,
-          at: now,
-          unsubscribeUrl: (subscription) => `${this.base}/?Action=Unsubscribe&SubscriptionArn=${subscription}`,
-          sign: (fields) => signatureOf(fields, signatureVersion ?? '1', key),
-        })),
+      notification: shapes.notification ? await Notification.of(publication, text, context) : null,
+      event: shapes.event ? await NotificationEvent.of(publication, perProtocol.lambda ?? message, context) : null,
       raw: { sent: { body: text, sizeBytes: messageSize(text, attributes) }, isSendable: [text, ...Object.values(attributes).map(({ StringValue }) => StringValue ?? '')].every(isXmlText) },
     };
   }
@@ -161,9 +161,16 @@ export class TopicPublisher {
     ];
   }
 
-  /** Whether the account's messages have room for these, all of them, within the plan's. */
-  private async checkRoom(accountId: string, plan: PlanView, sends: Array<{ messages: Outgoing[] }>, manager: EntityManager): Promise<void> {
-    const bytes = sends.reduce((sum, { messages }) => messages.reduce((total, { sizeBytes }) => total + sizeBytes, sum), 0);
+  /** The call a subscription's function gets: SNS's event, in the trace the publish came with, else one of its own; none for an event larger than a call that doesn't wait takes. */
+  private callOf({ id }: TopicSubscription, { fn, qualifier }: SubscribedFunction, { event }: Published, arn: string, topic: string, trace: string | undefined): KeptCall[] {
+    const sent = event?.for(subscriptionArn(arn, id));
+    if (!sent || sent.sizeBytes > MAX_ASYNC_INPUT_BYTES) return [];
+    return [{ fn, requestId: randomUUID(), body: sent.body, attributes: { ...qualifierAttributes(qualifier), ...topicAttributes(topic), ...traceAttributes(trace ?? newTraceId()) } }];
+  }
+
+  /** Whether the account's messages have room for these sizes together, within the plan's. */
+  private async checkRoom(accountId: string, plan: PlanView, sizes: readonly number[], manager: EntityManager): Promise<void> {
+    const bytes = sizes.reduce((sum, size) => sum + size, 0);
     const room = plan.limits.queueStorageMb;
     if (bytes > 0 && (await this.store.accountBytes(accountId, manager)) + bytes > room * MB) {
       throw overLimit(`The account's messages would hold more than the ${room} MB together of the ${plan.name} plan, its functions' asynchronous calls among them: publish again once some are deleted.`);

@@ -73,6 +73,7 @@ pub fn how_it_came(source: &str, attempt: Option<u32>, trigger: Option<&Trigger>
             ("schedule", &trigger.schedule),
             ("queue", &trigger.queue),
             ("bucket", &trigger.bucket),
+            ("topic", &trigger.topic),
             ("record of", &trigger.record_of),
         ];
         for (what, name) in named {
@@ -205,6 +206,7 @@ mod tests {
             queue: Some("orders".into()),
             message_id: Some("m-1".into()),
             bucket: Some("photos".into()),
+            topic: Some("sales".into()),
             record_of: Some("req-1".into()),
         };
         let one = TraceCall { trigger: Some(every.clone()), ..call("api", "url", "03.000", 12.0) };

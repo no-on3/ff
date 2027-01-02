@@ -9,7 +9,7 @@ import { InsufficientCreditException } from '../billing/credit-policy';
 import { CreditService } from '../billing/credit.service';
 import { describeError } from '../common/describe-error';
 import { unlessGone } from '../common/unless-gone';
-import { EXPIRY_GRACE_SECONDS, LAMBDA_RETRY_POLICY, qualifierAttributes, scheduleAttributes } from '../functions/async-invoke';
+import { eventExpiry, qualifierAttributes, scheduleAttributes } from '../functions/async-invoke';
 import { EventFormat, Function, FunctionStatus } from '../functions/entities/function.entity';
 import { FunctionsService } from '../functions/functions.service';
 import { qualifierText } from '../functions/qualifier';
@@ -143,9 +143,8 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
       { nextRunAt: next, lastRunAt: dueAt, lastRequestId: requestId, lastOutcome: typeof admitted === 'string' ? admitted : 'running' },
     );
     if (typeof admitted === 'string') return;
-    const expiresAt = new Date(now.getTime() + (LAMBDA_RETRY_POLICY.maximumEventAgeSeconds + EXPIRY_GRACE_SECONDS) * 1000);
     // Each run starts a trace, as EventBridge's does, which its attempts keep.
-    await this.queues.sendEvent(admitted.fn, requestId, JSON.stringify(admitted.event), expiresAt, {
+    await this.queues.sendEvent(admitted.fn, requestId, JSON.stringify(admitted.event), eventExpiry(now), {
       manager,
       attributes: { ...scheduleAttributes(schedule), ...qualifierAttributes(schedule.qualifier), ...traceAttributes(newTraceId(now)) },
     });
