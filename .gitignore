@@ -186,6 +186,7 @@ hack/.cli-e2e/
 # hack/k8s/cold-start-benchmark.sh: its tables, and the zips ff package made for it
 hack/.cold-start/
 hack/.aws-tools/
+hack/.order/
 hack/.code-delivery-spike/
 # hack/spikes/queue: pgmq's release, the SDKs, the dumps (step 3's spike)
 hack/.spike-queue/

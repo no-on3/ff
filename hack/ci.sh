@@ -34,6 +34,8 @@
 #   tools     the latest release of each tool the tests pin (the AWS CLI, the SDK for JavaScript, boto3, OpenTofu,
 #             Terraform and its AWS provider, the SAM CLI, Rust's stable toolchain), tried as the pinned ones run,
 #             and what changed said: nightly
+#   order     a FIFO queue's order under everything that could break it, and without the locks that keep it, which must
+#             fail (hack/e2e-order.sh): nightly, and before a release
 #   suggest   [<commit>] runs nothing: what the working tree's changes need, the stages and the suites' sections that
 #             cover the paths changed (hack/suggest.map), and the commands that run them, one at a time; since a
 #             commit too, when one is named (hack/lib/suggest.sh)
@@ -109,7 +111,7 @@ free_ports() {
 # with their own, and npm audit reads the lockfiles.
 declare -A stage_uses=(
   [static]="BE FE admin runtimes/nodejs rust minisign mdbook zola" [unit]="BE FE admin runtimes/nodejs rust sam" [db]=BE [security]=''
-  [l3]=BE [l4]=BE [l5]=BE [cli]="BE rust aws minisign" [aws-tools]="BE rust" [images]=BE [platform]='' [advisories]='' [tools]=''
+  [l3]=BE [l4]=BE [l5]=BE [cli]="BE rust aws minisign" [aws-tools]="BE rust" [images]=BE [order]=BE [platform]='' [advisories]='' [tools]=''
 )
 stage_uses[cluster]="${stage_uses[l3]} ${stage_uses[l4]} ${stage_uses[l5]} ${stage_uses[cli]} ${stage_uses[aws-tools]} ${stage_uses[images]}"
 stage_uses[all]="${stage_uses[static]} ${stage_uses[unit]} ${stage_uses[db]} ${stage_uses[security]} ${stage_uses[cluster]}"
@@ -226,6 +228,7 @@ stage_unit() {
   step "Python runtime: protocol tests" in_dir runtimes/python python3 -m unittest discover -s tests
   step "the cache server's agent: unit tests" node --test deploy/cache/agent.test.mjs
   step "the mail server's agent: unit tests" node --test deploy/mail/agent.test.mjs
+  step "the judge of a FIFO queue's order, on histories made by hand" node --test hack/lib/queue-order/judge.test.mjs
   step "the small app: its handlers, their clients stubbed" node --test examples/orders-app/test/handlers.test.js
   step "ff: unit tests, and its binary's against a scripted API (L1, L2)" in_dir cli cargo test --locked
   step "the SAM fixtures, which sam validate --lint takes, cfn-lint inside it" hack/test-sam-fixtures.sh
@@ -436,6 +439,8 @@ stage_images() {
 }
 stage_cluster() { stage_l3; stage_l4; stage_l5; stage_cli; stage_aws_tools; stage_images; }
 
+stage_order() { cluster_ready; step "a FIFO queue's order, which backends killed and connections cut must not break" hack/e2e-order.sh; }
+
 stage_platform() {
   prepare "kubectl and k3d, pinned and checked" hack/install-tools.sh
   step "FF deployed from deploy/k8s on a cluster of its own" hack/e2e-platform.sh
@@ -446,9 +451,9 @@ stage_platform() {
 ci_stages="$*"
 for stage in "$@"; do
   case "$stage" in
-    deps | static | unit | db | security | cluster | l3 | l4 | l5 | cli | aws-tools | images | advisories | tools | platform) "stage_${stage//-/_}" ;;
+    deps | static | unit | db | security | cluster | l3 | l4 | l5 | cli | aws-tools | images | advisories | tools | order | platform) "stage_${stage//-/_}" ;;
     all) stage_static; stage_unit; stage_db; stage_security; stage_cluster ;;
-    *) echo "unknown stage $stage: deps, static, unit, db, security, cluster (or l3, l4, l5, cli, aws-tools, images), advisories, tools, platform or all; suggest, alone" >&2; exit 2 ;;
+    *) echo "unknown stage $stage: deps, static, unit, db, security, cluster (or l3, l4, l5, cli, aws-tools, images), advisories, tools, order, platform or all; suggest, alone" >&2; exit 2 ;;
   esac
 done
 ci_done

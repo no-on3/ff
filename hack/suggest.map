@@ -1,7 +1,7 @@
 # Which stages and sections a change needs, for hack/ci.sh suggest (hack/lib/suggest.sh). Each line is a path pattern,
 # as bash's case reads it, so that * takes slashes too, then what a change there needs: stages of hack/ci.sh, or a
-# suite's sections as <suite>:<id>,<id>... (l4, l5, cli and aws-tools: hack/e2e.sh, hack/e2e-tenancy.sh,
-# hack/cli-e2e.sh and hack/e2e-aws-tools.sh, with --only, which runs what they need too). A path's line is the first
+# suite's sections as <suite>:<id>,<id>... (l4, l5, cli, aws-tools and order: hack/e2e.sh, hack/e2e-tenancy.sh,
+# hack/cli-e2e.sh, hack/e2e-aws-tools.sh and, for order, hack/e2e-order.sh, with --only, which runs what they need too). A path's line is the first
 # it matches, so the narrower come first; hack/test-suggest.sh checks that every file the repository tracks matches
 # one, and that a stage or a section named here exists.
 
@@ -19,6 +19,7 @@ docs/*                                  static
 LICENSE                                 static
 
 # The backend, a module at a time where its suites' sections are its own; L5 tries every route, so it runs whole.
+BE/src/queues/fifo-store.ts              static unit db l4:queues,mappings l5 cli:queues,event_sources aws-tools order
 BE/src/queues/*                         static unit db l4:queues,mappings,notifications,sites_counted l5 cli:queues,event_sources,queues_counted,local_queues,local_buckets aws-tools
 BE/src/event-sources/*                  static unit db l4:mappings l5 cli:event_sources,local_queues aws-tools
 BE/src/storage/*                        static unit db l4:buckets,buckets_room,notifications,sites,sites_counted l5 cli:buckets,sites,notifications,buckets_used,sites_counted,local_buckets,local_apps aws-tools
@@ -103,6 +104,9 @@ hack/e2e-tenancy.sh                     static l5
 hack/cli-e2e.sh                         static cli
 hack/e2e-aws-tools.sh                   static aws-tools
 hack/lib/provider_log.py                static aws-tools
+hack/e2e-order.sh                       static order
+hack/lib/queue-order/*                  static unit order
+hack/lib/sqs-request.mjs                static order
 hack/e2e-platform.sh                    static platform
 hack/test-images.sh                     static images
 hack/test-sam-fixtures.sh               static unit

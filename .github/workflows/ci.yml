@@ -240,6 +240,32 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # A FIFO queue's order, which a test tries to break, and the same test without the locks that keep it, which must fail.
+  order:
+    if: >-
+      github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.jobs == 'all' ||
+      inputs.jobs == 'nightly' || contains(format(',{0},', inputs.jobs), ',order,')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+        with:
+          room: true
+      - run: hack/ci.sh deps order
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure() # what the failed run left behind (hack/lib/evidence.sh), its history of every message among it, and the report of its steps and checks
+        timeout-minutes: 5
+        with:
+          name: failure-${{ github.job }}
+          path: |
+            hack/.ci/failure/
+            hack/.ci/report.md
+            hack/.order/*.json
+            hack/.order/reader.log
+          retention-days: 7
+          if-no-files-found: ignore
+
   # The branch's last SBOMs and the lockfiles checked again with the day's advisories (hack/ci.sh advisories): an image
   # or a package unchanged since its push can have a new one, and the nightly builds no image. In a run that builds
   # them too, as one of every job started by hand, it waits for the security job, so that it reads that run's SBOMs
@@ -311,7 +337,7 @@ jobs:
   # A red nightly opens an issue, or comments on the one open, and a green one closes it (hack/lib/nightly-issue.sh):
   # GitHub itself e-mails only whoever last changed this file.
   nightly-report:
-    needs: [platform, advisories, tools]
+    needs: [platform, order, advisories, tools]
     if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.jobs == 'nightly')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

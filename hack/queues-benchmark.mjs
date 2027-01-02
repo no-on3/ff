@@ -1,16 +1,15 @@
 #!/usr/bin/env node
 // How many requests a second FF's queues carry, through their endpoint as a customer's code reaches it: HTTPS, AWS's
-// signature, one request at a time on each connection, Node.js's standard library only so that the client costs little.
+// signature, one request at a time on each connection (lib/sqs-request.mjs, beside which it runs).
 // One JSON line for each measure and number of connections: requests and messages a second, and the time of a request.
 //   AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… node hack/queues-benchmark.mjs --endpoint https://sqs.example.com
 //     [--region tn-tunis-1] [--measures send,send-batch,cycle,cycle-batch,idle-receive] [--connections 1,16,64] [--seconds 8]
 //     [--fifo] [--groups 1000] [--body 256] [--queues 1]
 // It makes its queues, named ff-benchmark-…, and deletes them at the end, with what is left in them. The plan of the
 // key's account must allow the rate: a refusal for going too fast is counted apart, as `throttled`.
-import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { Agent, request as httpRequest } from 'node:http';
-import { Agent as TlsAgent, request as httpsRequest } from 'node:https';
+import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
+import { sqsClient } from './lib/sqs-request.mjs';
 
 const { values: options } = parseArgs({
   options: {
@@ -24,53 +23,11 @@ if (!options.endpoint || !key || !secret) {
   console.error('needs --endpoint, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY');
   process.exit(2);
 }
-const endpoint = new URL(options.endpoint);
-const secure = endpoint.protocol === 'https:';
-const agent = new (secure ? TlsAgent : Agent)({ keepAlive: true, maxSockets: Infinity });
-const send = secure ? httpsRequest : httpRequest;
+const { ask: sqs, close } = sqsClient({ endpoint: options.endpoint, key, secret, region: options.region });
 const seconds = Number(options.seconds);
 const body = 'x'.repeat(Number(options.body));
 
-const hmac = (with_, data) => createHmac('sha256', with_).update(data).digest();
-const sha256 = (data) => createHash('sha256').update(data).digest('hex');
-const signingKeys = new Map();
-function signingKey(day) {
-  if (!signingKeys.has(day)) signingKeys.set(day, hmac(hmac(hmac(hmac(`AWS4${secret}`, day), options.region), 'sqs'), 'aws4_request'));
-  return signingKeys.get(day);
-}
-
-/** One request to SQS, signed: its answer's status and document. */
-function sqs(operation, input) {
-  const payload = JSON.stringify(input);
-  const date = new Date().toISOString().replace(/[-:]|\.\d{3}/g, '');
-  const target = `AmazonSQS.${operation}`;
-  const signed = 'content-type;host;x-amz-date;x-amz-target';
-  const canonical = `POST\n/\n\ncontent-type:application/x-amz-json-1.0\nhost:${endpoint.host}\nx-amz-date:${date}\nx-amz-target:${target}\n\n${signed}\n${sha256(payload)}`;
-  const scope = `${date.slice(0, 8)}/${options.region}/sqs/aws4_request`;
-  const signature = createHmac('sha256', signingKey(date.slice(0, 8))).update(`AWS4-HMAC-SHA256\n${date}\n${scope}\n${sha256(canonical)}`).digest('hex');
-  return new Promise((resolve, reject) => {
-    const request = send(endpoint, {
-      method: 'POST', agent, timeout: 30_000,
-      headers: {
-        'content-type': 'application/x-amz-json-1.0', 'x-amz-date': date, 'x-amz-target': target, 'content-length': Buffer.byteLength(payload),
-        authorization: `AWS4-HMAC-SHA256 Credential=${key}/${scope}, SignedHeaders=${signed}, Signature=${signature}`,
-      },
-    }, (response) => {
-      let text = '';
-      response.setEncoding('utf8').on('data', (chunk) => (text += chunk)).on('end', () => {
-        let document;
-        try {
-          document = JSON.parse(text || '{}');
-        } catch {
-          document = { message: text.slice(0, 200) };
-        }
-        resolve({ status: response.statusCode, document });
-      });
-    });
-    request.on('timeout', () => request.destroy(new Error('no answer in 30 s'))).on('error', reject).end(payload);
-  });
-}
-/** The same, for what must succeed: a queue made, or deleted. */
+/** A request that must succeed: a queue made, or deleted. */
 async function must(operation, input) {
   const { status, document } = await sqs(operation, input);
   if (status !== 200) throw new Error(`${operation}: ${status} ${document.__type ?? ''} ${document.message ?? ''}`);
@@ -162,4 +119,4 @@ for (const name of options.measures.split(',')) {
   if (!MEASURES[name]) throw new Error(`no measure ${name}: ${Object.keys(MEASURES).join(', ')}`);
   for (const connections of options.connections.split(',').map(Number)) await measure(name, connections);
 }
-agent.destroy();
+close();

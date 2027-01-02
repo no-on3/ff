@@ -134,6 +134,6 @@ expect "--list says each budget after what the section needs" "slow N s slow (bu
   "$(suite "$budgeted" --list >/dev/null; tr -s ' ' <"$work/out" | sed -E 's/^([a-z]+) [0-9]+ s /\1 N s /' | paste -sd'|')"
 # The three suites' sections, each with its budget, which a section added without one would lack.
 expect "every section of L4, L5, the ff suite and AWS's tools' names a budget" "" \
-  "$(grep -h '^section_def ' "$hack/e2e.sh" "$hack/e2e-tenancy.sh" "$hack/cli-e2e.sh" "$hack/e2e-aws-tools.sh" | grep -v ' budget=[0-9]*$' | awk '{ print $2 }' | paste -sd' ')"
+  "$(grep -h '^section_def ' "$hack/e2e.sh" "$hack/e2e-tenancy.sh" "$hack/cli-e2e.sh" "$hack/e2e-aws-tools.sh" "$hack/e2e-order.sh" | grep -v ' budget=[0-9]*$' | awk '{ print $2 }' | paste -sd' ')"
 
 echo "test-sections: $asserted assertions passed"

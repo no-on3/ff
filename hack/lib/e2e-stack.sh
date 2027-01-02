@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# A whole FF stack for one end-to-end run, shared by hack/e2e.sh (L4) and
-# hack/e2e-tenancy.sh (L5): PostgreSQL and S3 in their own compose project, the
+# A whole FF stack for one end-to-end run, shared by hack/e2e.sh (L4),
+# hack/e2e-tenancy.sh (L5) and the other suites of sections: PostgreSQL and S3 in their own compose project, the
 # k3d dev cluster with the runtime images, and the built backend.
 #
 # Source it after hack/k8s/env.sh, with E2E_PROJECT (the compose project) and

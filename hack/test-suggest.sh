@@ -16,7 +16,7 @@ check "every file the repository tracks matches a line" "" \
   "$(cd "$repo" && git ls-files | while IFS= read -r path; do suggest_needs "$path" >/dev/null || echo "$path"; done | paste -sd' ')"
 # Each suite's sections, as its own list names them.
 declare -A ids=()
-for suite in l4 l5 cli aws-tools; do ids[$suite]=" $("$repo/${suggest_suite[$suite]}" --list | awk '{ print $1 }' | paste -sd' ') "; done
+for suite in l4 l5 cli aws-tools order; do ids[$suite]=" $("$repo/${suggest_suite[$suite]}" --list | awk '{ print $1 }' | paste -sd' ') "; done
 unknown=''
 while read -r pattern needs; do
   [[ -z "$pattern" || "$pattern" == \#* ]] && continue
