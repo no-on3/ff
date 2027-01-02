@@ -6,10 +6,10 @@
  * once refused, each in SES's words.
  */
 import { SignatureV4 } from '@smithy/signature-v4';
-import { canonicalUriTwice } from '../common/signature-v4';
+import { HeaderSignature, canonicalUriTwice, checkAuthorization, readAuthorization } from '../common/signature-v4';
 import { Sha256 } from '../common/test-fixtures';
 import { SesError } from './ses-error';
-import { SesSignature, checkSesSignature, readSesSignature } from './ses-signature';
+import { SES } from './ses-signature';
 
 const KEY = { accessKeyId: 'AKFFAAAAAAAAAAAAAAAA', secretAccessKey: 'a'.repeat(40) };
 
@@ -48,15 +48,15 @@ describe("SES v2's signatures, as AWS's signer makes them (L1, ADR 0012)", () =>
 
   it("reads the key, the day and the region signed for, and passes a request signed with the key's secret", async () => {
     const { headers, rawHeaders, body } = await signed(PATH);
-    const signature = readSesSignature(headers) as SesSignature;
+    const signature = readAuthorization(headers, SES) as HeaderSignature;
 
     expect(signature).toMatchObject({ accessKeyId: KEY.accessKeyId, region: 'tn-tunis-1' });
-    expect(() => checkSesSignature({ method: 'GET', rawPath: PATH, rawQuery: '', rawHeaders }, body, signature, KEY.secretAccessKey, new Date())).not.toThrow();
+    expect(() => checkAuthorization({ method: 'GET', rawPath: PATH, rawQuery: '', rawHeaders }, body, signature, KEY.secretAccessKey, new Date(), SES)).not.toThrow();
   });
 
   it('refuses another secret, a changed body, a path signed escaped once, as for S3, and a time more than 15 minutes away', async () => {
     const check = async (sent: Awaited<ReturnType<typeof signed>>, secret = KEY.secretAccessKey, body = sent.body) =>
-      refusal(() => checkSesSignature({ method: 'GET', rawPath: PATH, rawQuery: '', rawHeaders: sent.rawHeaders }, body, readSesSignature(sent.headers) as SesSignature, secret, new Date()));
+      refusal(() => checkAuthorization({ method: 'GET', rawPath: PATH, rawQuery: '', rawHeaders: sent.rawHeaders }, body, readAuthorization(sent.headers, SES) as HeaderSignature, secret, new Date(), SES));
     const mismatch = { type: 'SignatureDoesNotMatch', status: 403 };
 
     expect(await check(await signed(PATH), 'b'.repeat(40))).toMatchObject(mismatch);
@@ -67,10 +67,10 @@ describe("SES v2's signatures, as AWS's signer makes them (L1, ADR 0012)", () =>
 
   it('refuses a signature for another service, one without a key, and a session token FF never issued', async () => {
     const sqs = await signed(PATH, { service: 'sqs' });
-    expect(refusal(() => readSesSignature(sqs.headers))).toEqual({ type: 'SignatureDoesNotMatch', status: 403, message: "Credential should be scoped to correct service: 'ses'." });
-    expect(readSesSignature({})).toBeNull();
-    expect(refusal(() => readSesSignature({ authorization: 'Basic abc' }))).toMatchObject({ type: 'IncompleteSignatureException', status: 400 });
+    expect(refusal(() => readAuthorization(sqs.headers, SES))).toEqual({ type: 'SignatureDoesNotMatch', status: 403, message: "Credential should be scoped to correct service: 'ses'." });
+    expect(readAuthorization({}, SES)).toBeNull();
+    expect(refusal(() => readAuthorization({ authorization: 'Basic abc' }, SES))).toMatchObject({ type: 'IncompleteSignatureException', status: 400 });
     const withToken = await signed(PATH, { credentials: { ...KEY, sessionToken: 'token' } as typeof KEY });
-    expect(refusal(() => readSesSignature(withToken.headers))).toMatchObject({ type: 'UnrecognizedClientException', status: 403 });
+    expect(refusal(() => readAuthorization(withToken.headers, SES))).toMatchObject({ type: 'UnrecognizedClientException', status: 403 });
   });
 });

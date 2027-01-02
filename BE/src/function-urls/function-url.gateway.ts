@@ -1,10 +1,10 @@
-import { HttpStatus, Injectable, Logger, NotFoundException, OnModuleDestroy, UnauthorizedException } from '@nestjs/common';
+import { HttpStatus, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectThrottlerStorage, ThrottlerStorage } from '@nestjs/throttler';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'node:crypto';
-import { IncomingMessage, Server, ServerResponse, createServer } from 'node:http';
-import { AddressInfo, isIPv4 } from 'node:net';
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { isIPv4 } from 'node:net';
 import proxyAddr from 'proxy-addr';
 import { Repository } from 'typeorm';
 import { Account, AccountStatus } from '../accounts/entities/account.entity';
@@ -15,7 +15,7 @@ import { InsufficientCreditException } from '../billing/credit-policy';
 import { CreditService } from '../billing/credit.service';
 import { describeError } from '../common/describe-error';
 import { BodyRefusals, originForm, readBody, requestTarget, single } from '../common/http-request';
-import { closeHttp, listenHttp } from '../common/http-server';
+import { PortServer } from '../common/port-server';
 import { ALGORITHM, HeaderSignature, SignedService, checkAuthorization, readAuthorization, serviceWords } from '../common/signature-v4';
 import { withRequestContext } from '../common/request-context';
 import { InvocationSource } from '../functions/entities/function-invocation.entity';
@@ -143,11 +143,9 @@ const pathOf = (target: string | undefined): string => requestTarget(target).raw
  * answer that can't be sent.
  */
 @Injectable()
-export class FunctionUrlGateway implements OnModuleDestroy {
-  private readonly logger = new Logger(FunctionUrlGateway.name);
+export class FunctionUrlGateway extends PortServer {
   private readonly domain: string;
   private readonly trusted: (address: string, hop: number) => boolean;
-  private server?: Server;
 
   constructor(
     config: ConfigService,
@@ -164,28 +162,14 @@ export class FunctionUrlGateway implements OnModuleDestroy {
     private readonly websites: WebsiteServer,
     private readonly directory: StorageDirectory,
   ) {
+    super();
     this.domain = functionDomain(config.getOrThrow<string>('functionUrls.base'));
     // Behind the edge, the caller is in X-Forwarded-For, which only the proxies the API trusts may set.
     this.trusted = proxyAddr.compile(config.getOrThrow<string[]>('http.trustProxy'));
   }
 
-  /** Starts answering on the port; main.ts calls it once the API listens. Port 0 takes any free one, as the tests do. */
-  async listen(port: number, host?: string): Promise<AddressInfo> {
-    const server = createServer((request, response) => void this.serve(request, response));
-    const address = await listenHttp(server, port, host);
-    this.server = server;
-    return address;
-  }
-
-  /** Stops taking requests, and waits for the calls under way. */
-  async onModuleDestroy(): Promise<void> {
-    const server = this.server;
-    this.server = undefined;
-    if (server) await closeHttp(server);
-  }
-
   /** Answers one request; never throws, as nothing would catch it. */
-  private async serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  protected async serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
     // The request's ID is the invocation's, chosen first: the event names it, and so does every answer, a refusal too.
     const requestId = randomUUID();
     // Its trace too, the caller's when its X-Amzn-Trace-Id names one, as a function URL takes it.

@@ -1,6 +1,7 @@
 import { MAX_POLICY_BYTES, PolicyProblem, policyProblem } from '../common/access-policy';
 import { S3Error, malformedXml } from './s3-error';
-import { S3_NAMESPACE, XML_DECLARATION } from './xml';
+import { XML_DECLARATION } from '../common/xml';
+import { S3_NAMESPACE } from './xml';
 import { readS3Document } from './xml-reader';
 
 /**

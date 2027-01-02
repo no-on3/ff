@@ -1,9 +1,9 @@
 import { GetQueueUrlCommand, SQSClient } from '@aws-sdk/client-sqs';
 import { IncomingHttpHeaders, Server, createServer } from 'node:http';
 import { AddressInfo } from 'node:net';
-import { SignedRequest } from '../common/signature-v4';
+import { HeaderSignature, SignedRequest, checkAuthorization, readAuthorization } from '../common/signature-v4';
 import { SqsError } from './sqs-error';
-import { SqsSignature, checkSqsSignature, readSqsSignature } from './sqs-signature';
+import { SQS } from './sqs-signature';
 
 const KEY = { accessKeyId: 'AKFFAAAAAAAAAAAAAAAA', secretAccessKey: 'a'.repeat(40) };
 
@@ -55,7 +55,7 @@ describe("SQS's signatures, as AWS's SDK makes them", () => {
 
   it('reads the key, the day and the region signed for, from the Authorization header', async () => {
     const { headers } = await signed();
-    const signature = readSqsSignature(headers) as SqsSignature;
+    const signature = readAuthorization(headers, SQS) as HeaderSignature;
     expect(signature).toMatchObject({ accessKeyId: KEY.accessKeyId, region: 'tn-tunis-1' });
     expect(signature.date).toMatch(/^\d{8}$/);
     expect(signature.amzDate.startsWith(signature.date)).toBe(true);
@@ -66,50 +66,50 @@ describe("SQS's signatures, as AWS's SDK makes them", () => {
   it("accepts a request signed with the key's secret, its body's SHA-256 signed, as SQS's clients sign it", async () => {
     const { request, headers, body } = await signed();
     expect(JSON.parse(body.toString('utf8'))).toEqual({ QueueName: 'orders' });
-    expect(() => checkSqsSignature(request, body, readSqsSignature(headers) as SqsSignature, KEY.secretAccessKey, new Date())).not.toThrow();
+    expect(() => checkAuthorization(request, body, readAuthorization(headers, SQS) as HeaderSignature, KEY.secretAccessKey, new Date(), SQS)).not.toThrow();
   });
 
   it('refuses another secret, or another body than the one signed', async () => {
     const { request, headers, body } = await signed();
-    const signature = readSqsSignature(headers) as SqsSignature;
-    expect(refusal(() => checkSqsSignature(request, body, signature, 'b'.repeat(40), new Date())).type).toBe('SignatureDoesNotMatch');
-    expect(refusal(() => checkSqsSignature(request, Buffer.from('{"QueueName":"payroll"}'), signature, KEY.secretAccessKey, new Date())).type).toBe('SignatureDoesNotMatch');
+    const signature = readAuthorization(headers, SQS) as HeaderSignature;
+    expect(refusal(() => checkAuthorization(request, body, signature, 'b'.repeat(40), new Date(), SQS)).type).toBe('SignatureDoesNotMatch');
+    expect(refusal(() => checkAuthorization(request, Buffer.from('{"QueueName":"payroll"}'), signature, KEY.secretAccessKey, new Date(), SQS)).type).toBe('SignatureDoesNotMatch');
   });
 
   it('refuses a signature more than 15 minutes from the request, either way', async () => {
     const { request, headers, body } = await signed();
-    const signature = readSqsSignature(headers) as SqsSignature;
+    const signature = readAuthorization(headers, SQS) as HeaderSignature;
     for (const minutes of [16, -16]) {
       const at = new Date(Date.now() + minutes * 60_000);
-      expect(refusal(() => checkSqsSignature(request, body, signature, KEY.secretAccessKey, at)).message).toMatch(/^Signature expired: \d{8}T\d{6}Z is more than 15 minutes/);
+      expect(refusal(() => checkAuthorization(request, body, signature, KEY.secretAccessKey, at, SQS)).message).toMatch(/^Signature expired: \d{8}T\d{6}Z is more than 15 minutes/);
     }
   });
 
   it('refuses a signature whose headers leave the host out', async () => {
     const { request, headers, body } = await signed();
-    const signature = readSqsSignature(headers) as SqsSignature;
+    const signature = readAuthorization(headers, SQS) as HeaderSignature;
     const hostless = { ...signature, signedHeaders: signature.signedHeaders.filter((name) => name !== 'host') };
-    expect(refusal(() => checkSqsSignature(request, body, hostless, KEY.secretAccessKey, new Date())).message).toBe("'Host' must be a 'SignedHeader' in the AWS Authorization.");
+    expect(refusal(() => checkAuthorization(request, body, hostless, KEY.secretAccessKey, new Date(), SQS)).message).toBe("'Host' must be a 'SignedHeader' in the AWS Authorization.");
   });
 
   it('finds no signature without an Authorization header', () => {
-    expect(readSqsSignature({ 'x-amz-date': '20261023T080000Z' })).toBeNull();
+    expect(readAuthorization({ 'x-amz-date': '20261023T080000Z' }, SQS)).toBeNull();
   });
 
   it('refuses a session token: FF never issues one', async () => {
     const { headers } = await signed({ ...KEY, sessionToken: 'a-token-from-sts' });
-    expect(refusal(() => readSqsSignature(headers)).type).toBe('InvalidClientTokenId');
+    expect(refusal(() => readAuthorization(headers, SQS)).type).toBe('InvalidClientTokenId');
   });
 
   it("refuses a signature for another service than sqs, or not AWS4-HMAC-SHA256's, or without its parts", async () => {
     const { headers } = await signed();
     const authorization = headers.authorization as string;
-    expect(refusal(() => readSqsSignature({ ...headers, authorization: authorization.replace('/sqs/aws4_request', '/s3/aws4_request') }))).toEqual({
+    expect(refusal(() => readAuthorization({ ...headers, authorization: authorization.replace('/sqs/aws4_request', '/s3/aws4_request') }, SQS))).toEqual({
       type: 'SignatureDoesNotMatch',
       message: "Credential should be scoped to correct service: 'sqs'.",
     });
-    expect(refusal(() => readSqsSignature({ ...headers, authorization: authorization.replace('AWS4-HMAC-SHA256', 'AWS4-ECDSA-P256-SHA256') })).type).toBe('IncompleteSignature');
-    expect(refusal(() => readSqsSignature({ ...headers, authorization: 'AWS4-HMAC-SHA256 Credential=AKFF/20261023/tn-tunis-1/sqs/aws4_request' })).type).toBe('IncompleteSignature');
-    expect(refusal(() => readSqsSignature({ ...headers, 'x-amz-date': undefined })).type).toBe('IncompleteSignature');
+    expect(refusal(() => readAuthorization({ ...headers, authorization: authorization.replace('AWS4-HMAC-SHA256', 'AWS4-ECDSA-P256-SHA256') }, SQS)).type).toBe('IncompleteSignature');
+    expect(refusal(() => readAuthorization({ ...headers, authorization: 'AWS4-HMAC-SHA256 Credential=AKFF/20261023/tn-tunis-1/sqs/aws4_request' }, SQS)).type).toBe('IncompleteSignature');
+    expect(refusal(() => readAuthorization({ ...headers, 'x-amz-date': undefined }, SQS)).type).toBe('IncompleteSignature');
   });
 });

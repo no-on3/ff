@@ -62,7 +62,7 @@ import { ActiveKey, EXPIRED, StorageDirectory } from './storage-directory.servic
 import { crc32Of, notedUses, useLine } from './test-fixtures';
 import { StorageRequestCountsService } from './storage-request-counts.service';
 import { WebsiteConfiguration } from './website';
-import { escapeXml } from './xml';
+import { escapeXml } from '../common/xml';
 
 /** A request on the wire, as the table writes it: its body a string, or a text so many times. */
 interface WireRequest {

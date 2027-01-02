@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { text } from 'node:stream/consumers';
 import { S3Error, errorDocument, noSuchBucket } from './s3-error';
-import { escapeXml, listBucketsDocument, locationDocument, replacing } from './xml';
+import { escapeXml } from '../common/xml';
+import { listBucketsDocument, locationDocument, replacing } from './xml';
 
 /** The front door's own documents as S3 writes them, which ff local's S3 writes too. */
 const { documents } = JSON.parse(readFileSync(join(__dirname, 's3-examples.json'), 'utf8')) as {

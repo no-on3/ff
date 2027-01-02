@@ -1,40 +1,36 @@
-import { HttpException, Injectable, Logger, NotFoundException, OnModuleDestroy } from '@nestjs/common';
+import { HttpException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectThrottlerStorage, ThrottlerStorage } from '@nestjs/throttler';
-import { randomUUID } from 'node:crypto';
-import { IncomingMessage, Server, ServerResponse, createServer } from 'node:http';
-import { AddressInfo } from 'node:net';
+import { IncomingMessage } from 'node:http';
 import { AccountStatus } from '../accounts/entities/account.entity';
+import { AwsFrontDoor, DoorAnswer, UnderWay } from '../common/aws-front-door';
 import { describeError } from '../common/describe-error';
 import { BodyRefusals, readBody, requestTarget } from '../common/http-request';
-import { closeHttp, listenHttp } from '../common/http-server';
 import { withRequestContext } from '../common/request-context';
 import { FunctionNamed, parseFunctionName, qualifiedFunctionArn } from '../functions/arns';
 import { FunctionsService } from '../functions/functions.service';
 import { PlansService } from '../plans/plans.service';
 import { countWrite } from '../plans/rate-limits';
 import { mayUse, reachesAnyFunction } from '../storage/key-reach';
-import { EXPIRED, StorageDirectory } from '../storage/storage-directory.service';
+import { activeAccount, keyActor, signedKey } from '../storage/signed-key';
+import { StorageDirectory } from '../storage/storage-directory.service';
 import {
   LambdaError,
   accessDenied,
-  expiredToken,
   invalidParameterValue,
   invalidRequestContent,
   keyCannot,
   lambdaErrorOf,
-  missingAuthenticationToken,
   notOffered,
   requestEntityTooLarge,
   resourceNotFound,
   serviceException,
   tooManyRequests,
   unknownOperation,
-  unrecognizedClient,
 } from './lambda-error';
 import { CODE_LINK_PATH, LambdaCodeLinks } from './lambda-code-links';
 import { LambdaAnswer, LambdaCall, LambdaCaller, LambdaOperations, PAYLOAD_BYTES, laterOperationOf, operationOf } from './lambda-operations';
-import { checkLambdaSignature, readLambdaSignature } from './lambda-signature';
+import { LAMBDA } from './lambda-signature';
 
 
 /** A body past its operation's limit, or a client gone before it ended: Lambda's words, the operation's limit named. */
@@ -59,12 +55,9 @@ const bodyRefusals = (operation: string | undefined): BodyRefusals => ({
  * link GetFunction gave names, for its 10 minutes.
  */
 @Injectable()
-export class LambdaFrontDoor implements OnModuleDestroy {
-  private readonly logger = new Logger(LambdaFrontDoor.name);
+export class LambdaFrontDoor extends AwsFrontDoor {
+  protected readonly requestName = 'A Lambda request';
   private readonly region: string;
-  private server?: Server;
-  /** Once the server stops, each answer closes its connection: a client kept alive doesn't hold the stop up. */
-  private stopping = false;
 
   constructor(
     config: ConfigService,
@@ -75,55 +68,26 @@ export class LambdaFrontDoor implements OnModuleDestroy {
     private readonly plans: PlansService,
     @InjectThrottlerStorage() private readonly throttler: ThrottlerStorage,
   ) {
+    super();
     this.region = config.getOrThrow<string>('lambda.region');
   }
 
-  /** Starts answering on the port; main.ts calls it once the API listens. Port 0 takes any free one, as the tests do. */
-  async listen(port: number, host?: string): Promise<AddressInfo> {
-    const server = createServer((request, response) => void this.serve(request, response));
-    const address = await listenHttp(server, port, host);
-    this.server = server;
-    return address;
+  protected async answer(request: IncomingMessage, { id }: UnderWay): Promise<DoorAnswer> {
+    return sent(await this.run(request, id));
   }
 
-  /** Stops taking requests, and waits for those under way. */
-  async onModuleDestroy(): Promise<void> {
-    const server = this.server;
-    this.server = undefined;
-    this.stopping = true;
-    if (server) await closeHttp(server);
+  /** FF's services refuse as FF's API answers: the same refusal, under Lambda's name. */
+  protected refusal(error: unknown): DoorAnswer | null {
+    const known = error instanceof LambdaError ? error : error instanceof HttpException ? lambdaErrorOf(error, this.region) : undefined;
+    return known ? refused(known) : null;
   }
 
-  /** Answers one request; never throws, as nothing would catch it. */
-  private async serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const id = randomUUID();
-    try {
-      this.reply(request, response, id, await this.answer(request, id));
-    } catch (error) {
-      // FF's services refuse as FF's API answers: the same refusal, under Lambda's name.
-      const known = error instanceof LambdaError ? error : error instanceof HttpException ? lambdaErrorOf(error, this.region) : undefined;
-      if (!known) this.logger.error(`A Lambda request failed (request ${id}): ${describeError(error)}`, error instanceof Error ? error.stack : undefined);
-      const refusal = known ?? serviceException();
-      this.reply(request, response, id, { status: refusal.status, document: refusal.document(), headers: { 'x-amzn-errortype': refusal.type, ...refusal.headers } });
-    }
-  }
-
-  /** The answer, its JSON or its body as is, unless the client went; a body not read is not waited for. */
-  private reply(request: IncomingMessage, response: ServerResponse, id: string, answer: LambdaAnswer): void {
-    if (response.headersSent || response.destroyed) return;
-    const body = answer.body ?? (answer.document === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(answer.document)));
-    response.writeHead(answer.status, {
-      'content-type': 'application/json',
-      'content-length': body.length,
-      'x-amzn-requestid': id,
-      ...(request.complete && !this.stopping ? {} : { connection: 'close' }),
-      ...answer.headers,
-    });
-    response.end(body);
+  protected failure(): DoorAnswer {
+    return refused(serviceException());
   }
 
   /** The operation's answer, once the request is signed by a key that may make it with what it names. */
-  private async answer(request: IncomingMessage, requestId: string): Promise<LambdaAnswer> {
+  private async run(request: IncomingMessage, requestId: string): Promise<LambdaAnswer> {
     const method = request.method ?? 'GET';
     const { rawPath, rawQuery } = requestTarget(request.url);
     const route = operationOf(method, rawPath);
@@ -134,15 +98,8 @@ export class LambdaFrontDoor implements OnModuleDestroy {
     // A link to a function's code, which GetFunction gave: unsigned, its token the proof.
     const link = method === 'GET' ? CODE_LINK_PATH.exec(rawPath) : null;
     if (link) return this.code(link[1]);
-    const signature = readLambdaSignature(request.headers);
-    if (!signature) throw missingAuthenticationToken();
-    const key = await this.directory.key(signature.accessKeyId);
-    if (key === EXPIRED) throw expiredToken();
-    if (!key) throw unrecognizedClient();
-    checkLambdaSignature({ method, rawPath, rawQuery, rawHeaders: request.rawHeaders }, body, signature, key.secret, new Date());
-    this.directory.touch(key.id);
-    const account = await this.directory.account(key.accountId);
-    if (!account || account.status !== AccountStatus.ACTIVE) throw accessDenied(`The account is ${account?.status ?? 'gone'}: its functions answer no key.`);
+    const key = await signedKey(this.directory, request, body, LAMBDA);
+    const account = await activeAccount(this.directory, key.accountId, (state) => accessDenied(`The account is ${state}: its functions answer no key.`));
     // What FF doesn't offer, named as asked, once the key is known to be good: an unsigned request learns nothing.
     if (later) throw notOffered(later.name, later.instead);
     if (!route) throw unknownOperation(`FF doesn't offer this operation of Lambda's API yet: ${method} ${rawPath}.`);
@@ -156,7 +113,7 @@ export class LambdaFrontDoor implements OnModuleDestroy {
       plan: await this.plans.get(account.planId),
       mayUse: (name, needed) => mayUse(key, name, needed),
       // Changes are the key's in the audit log, which a request here doesn't name otherwise.
-      actor: { id: `access_key:${key.id}`, label: `access key ${key.id}` },
+      actor: keyActor(key),
       ip: request.socket.remoteAddress,
     };
     await this.admit(call, caller);
@@ -215,6 +172,14 @@ export class LambdaFrontDoor implements OnModuleDestroy {
     caller.function_ = function_;
   }
 }
+
+/** An operation's answer as it is sent: its JSON, or its body as is. */
+function sent({ status, document, body, headers }: LambdaAnswer): DoorAnswer {
+  return { status, headers: { 'content-type': 'application/json', ...headers }, body: body ?? (document === undefined ? '' : JSON.stringify(document)) };
+}
+
+/** A refusal, its name in the header AWS's tools read it from. */
+const refused = (error: LambdaError): DoorAnswer => sent({ status: error.status, document: error.document(), headers: { 'x-amzn-errortype': error.type, ...error.headers } });
 
 /** A refusal of a code link, in S3's XML, as Lambda's links are S3's. */
 function s3Refusal(status: number, code: string, message: string): LambdaAnswer {

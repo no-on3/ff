@@ -1,24 +1,25 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
-import { IncomingMessage, Server, ServerResponse, createServer } from 'node:http';
-import { AddressInfo } from 'node:net';
-import { AccountStatus } from '../accounts/entities/account.entity';
+import { Injectable } from '@nestjs/common';
+import { IncomingMessage } from 'node:http';
 import { AwsEndpoint } from '../common/aws-endpoint';
-import { describeError } from '../common/describe-error';
+import { AwsFrontDoor, DoorAnswer } from '../common/aws-front-door';
 import { BodyRefusals, readBody, requestTarget } from '../common/http-request';
-import { closeHttp, listenHttp } from '../common/http-server';
 import { reachesMail } from '../storage/key-reach';
 import { KeyUses } from '../storage/key-uses.service';
-import { EXPIRED, StorageDirectory } from '../storage/storage-directory.service';
+import { activeAccount, keyActor, signedKey } from '../storage/signed-key';
+import { StorageDirectory } from '../storage/storage-directory.service';
 import { EmailIdentitiesService } from './email-identities.service';
-import { SesError, accessDenied, badRequest, expiredToken, internalFailure, missingAuthenticationToken, requestTooLarge, unrecognizedClient } from './ses-error';
+import { SesError, accessDenied, badRequest, internalFailure, requestTooLarge } from './ses-error';
 import { SesOperations } from './ses-operations';
-import { checkSesSignature, readSesSignature } from './ses-signature';
+import { SES } from './ses-signature';
 
 /** The most a request's body holds: a raw message of 10 MB, SES's, in base64, and its JSON around it. */
 const MAX_BODY_BYTES = 14 * 1024 * 1024;
 
 const BODY_REFUSALS: BodyRefusals = { tooLarge: requestTooLarge, incomplete: () => badRequest('The client went before its request ended.') };
+
+/** An answer in SES v2's REST JSON protocol. */
+const json = (status: number, document: unknown, headers: Record<string, string> = {}): DoorAnswer => ({ status, headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(document) });
+const refused = (error: SesError): DoorAnswer => json(error.status, error.document(), { 'x-amzn-errortype': error.errorType() });
 
 /** A page of the address's link: a sentence in French, then in English. */
 const page = (title: string, french: string, english: string): string =>
@@ -38,77 +39,38 @@ const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, (char) => 
  * to prove it.
  */
 @Injectable()
-export class SesFrontDoor implements OnModuleDestroy {
-  private readonly logger = new Logger(SesFrontDoor.name);
-  private server?: Server;
-  /** Once the server stops, each answer closes its connection: a client kept alive doesn't hold the stop up. */
-  private stopping = false;
+export class SesFrontDoor extends AwsFrontDoor {
+  protected readonly requestName = 'An SES request';
 
   constructor(
     private readonly directory: StorageDirectory,
     private readonly operations: SesOperations,
     private readonly identities: EmailIdentitiesService,
     private readonly keyUses: KeyUses,
-  ) {}
-
-  /** Starts answering on the port; main.ts calls it once the API listens. Port 0 takes any free one, as the tests do. */
-  async listen(port: number, host?: string): Promise<AddressInfo> {
-    const server = createServer((request, response) => void this.serve(request, response));
-    const address = await listenHttp(server, port, host);
-    this.server = server;
-    return address;
+  ) {
+    super();
   }
 
-  /** Stops taking requests, and waits for those under way. */
-  async onModuleDestroy(): Promise<void> {
-    const server = this.server;
-    this.server = undefined;
-    this.stopping = true;
-    if (server) await closeHttp(server);
+  protected async answer(request: IncomingMessage): Promise<DoorAnswer> {
+    const { rawPath, rawQuery } = requestTarget(request.url);
+    if (request.method === 'GET' && rawPath === '/verify') return this.verify(new URLSearchParams(rawQuery));
+    return json(200, await this.run(request, rawPath, rawQuery));
   }
 
-  /** Answers one request; never throws, as nothing would catch it. */
-  private async serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const id = randomUUID();
-    try {
-      const { rawPath, rawQuery } = requestTarget(request.url);
-      if (request.method === 'GET' && rawPath === '/verify') return await this.verify(response, id, new URLSearchParams(rawQuery));
-      this.reply(request, response, id, 200, await this.answer(request, rawPath, rawQuery));
-    } catch (error) {
-      if (!(error instanceof SesError)) this.logger.error(`An SES request failed (request ${id}): ${describeError(error)}`, error instanceof Error ? error.stack : undefined);
-      const refusal = error instanceof SesError ? error : internalFailure();
-      this.reply(request, response, id, refusal.status, refusal.document(), { 'x-amzn-errortype': refusal.errorType() });
-    }
+  protected refusal(error: unknown): DoorAnswer | null {
+    return error instanceof SesError ? refused(error) : null;
   }
 
-  /** The answer, as JSON, unless the client went; a body not read is not waited for. */
-  private reply(request: IncomingMessage, response: ServerResponse, id: string, status: number, document: unknown, headers: Record<string, string> = {}): void {
-    if (response.headersSent || response.destroyed) return;
-    const body = JSON.stringify(document);
-    response.writeHead(status, {
-      'content-type': 'application/json',
-      'content-length': Buffer.byteLength(body),
-      'x-amzn-requestid': id,
-      ...(request.complete && !this.stopping ? {} : { connection: 'close' }),
-      ...headers,
-    });
-    response.end(body);
+  protected failure(): DoorAnswer {
+    return refused(internalFailure());
   }
 
   /** The operation's answer, once the request is signed by a key that reaches its account's mail. */
-  private async answer(request: IncomingMessage, rawPath: string, rawQuery: string): Promise<unknown> {
+  private async run(request: IncomingMessage, rawPath: string, rawQuery: string): Promise<unknown> {
     const body = await readBody(request, MAX_BODY_BYTES, BODY_REFUSALS);
-    const signature = readSesSignature(request.headers);
-    if (!signature) throw missingAuthenticationToken();
-    const key = await this.directory.key(signature.accessKeyId);
-    if (key === EXPIRED) throw expiredToken();
-    if (!key) throw unrecognizedClient();
-    const method = request.method ?? 'GET';
-    checkSesSignature({ method, rawPath, rawQuery, rawHeaders: request.rawHeaders }, body, signature, key.secret, new Date());
-    this.directory.touch(key.id);
+    const key = await signedKey(this.directory, request, body, SES);
     if (!reachesMail(key)) throw accessDenied(`The access key ${key.id} names buckets, queues or functions, and reaches those alone: not the account's mail.`);
-    const account = await this.directory.account(key.accountId);
-    if (!account || account.status !== AccountStatus.ACTIVE) throw accessDenied(`The account is ${account?.status ?? 'gone'}: its mail answers no key.`);
+    await activeAccount(this.directory, key.accountId, (state) => accessDenied(`The account is ${state}: its mail answers no key.`));
     let input: Record<string, unknown> = {};
     if (body.length > 0) {
       try {
@@ -120,12 +82,12 @@ export class SesFrontDoor implements OnModuleDestroy {
     }
     // The path's segments are matched as sent, each name then decoded, so that an escaped "/" in a name stays in its segment.
     return this.operations.run(
-      { method, path: rawPath, query: new URLSearchParams(rawQuery), input },
+      { method: request.method ?? 'GET', path: rawPath, query: new URLSearchParams(rawQuery), input },
       {
         accountId: key.accountId,
         keyId: key.id,
         readOnly: key.readOnly,
-        actor: { id: `access_key:${key.id}`, label: `access key ${key.id}` },
+        actor: keyActor(key),
         ip: request.socket.remoteAddress,
         used: (operation, identity) => this.keyUses.note({ key, service: AwsEndpoint.SESV2, resource: identity, operation }),
       },
@@ -133,7 +95,7 @@ export class SesFrontDoor implements OnModuleDestroy {
   }
 
   /** The link FF e-mails an address: followed, it proves the address; a page says so, or that the link is no longer good. */
-  private async verify(response: ServerResponse, id: string, query: URLSearchParams): Promise<void> {
+  private async verify(query: URLSearchParams): Promise<DoorAnswer> {
     const proved = await this.identities.verifyAddress(query.get('token') ?? '');
     const html = proved
       ? page(
@@ -146,7 +108,6 @@ export class SesFrontDoor implements OnModuleDestroy {
           "Ce lien ne sert plus : l'adresse est peut-être déjà confirmée. Un nouveau lien se demande depuis la console, ou avec ff email identities verify.",
           'This link is no longer good: the address may be confirmed already. A new link is asked for from the console, or with ff email identities verify.',
         );
-    response.writeHead(proved ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', 'content-length': Buffer.byteLength(html), 'x-amzn-requestid': id, 'cache-control': 'no-store' });
-    response.end(html);
+    return { status: proved ? 200 : 404, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }, body: html };
   }
 }

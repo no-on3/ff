@@ -1,4 +1,4 @@
-import { XML_DECLARATION, escapeXml } from './xml';
+import { XML_DECLARATION, escapeXml } from '../common/xml';
 
 /**
  * An answer the front door gives itself, in S3's words: its status, its code

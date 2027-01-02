@@ -1,14 +1,13 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
-import { IncomingMessage, Server, ServerResponse, createServer } from 'node:http';
-import { AddressInfo } from 'node:net';
+import { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { AccountStatus } from '../accounts/entities/account.entity';
 import { describeError } from '../common/describe-error';
 import { single } from '../common/http-request';
-import { closeHttp, listenHttp } from '../common/http-server';
+import { PortServer } from '../common/port-server';
 import { PlansService } from '../plans/plans.service';
 import { Bucket } from './bucket.entity';
 import { servedContentType } from './content-types';
@@ -17,7 +16,7 @@ import { SiteTransfer } from './site-transfer.service';
 import { StorageDirectory } from './storage-directory.service';
 import { StorageRequestCountsService } from './storage-request-counts.service';
 import { StoreClient } from './store-client';
-import { escapeXml } from './xml';
+import { escapeXml } from '../common/xml';
 
 const GB = 1024 ** 3;
 
@@ -100,12 +99,10 @@ interface Visit {
  * reads do.
  */
 @Injectable()
-export class WebsiteServer implements OnModuleDestroy {
-  private readonly logger = new Logger(WebsiteServer.name);
+export class WebsiteServer extends PortServer {
   /** The host sites live under: each at <bucket>.<host>. */
   private readonly host: string;
   private readonly store: StoreClient;
-  private server?: Server;
 
   constructor(
     config: ConfigService,
@@ -114,6 +111,7 @@ export class WebsiteServer implements OnModuleDestroy {
     private readonly plans: PlansService,
     private readonly transfer: SiteTransfer,
   ) {
+    super();
     this.host = new URL(config.getOrThrow<string>('website.base')).hostname;
     const objectStore = config.getOrThrow<{ endPoint: string; port: number; useSSL: boolean; accessKey: string; secretKey: string }>('objectStore');
     this.store = new StoreClient({
@@ -123,22 +121,16 @@ export class WebsiteServer implements OnModuleDestroy {
     });
   }
 
-  /** Starts answering on the port; main.ts calls it once the API listens. Port 0 takes any free one, as the tests do. */
-  async listen(port: number, host?: string): Promise<AddressInfo> {
-    const server = createServer((request, response) => void this.serve(request, response));
+  protected create(): Server {
+    const server = super.create();
     // A visitor's connection idle for 2 minutes goes; a large file may take longer to send than Node.js's default.
     server.requestTimeout = 0;
     server.setTimeout(120_000);
-    const address = await listenHttp(server, port, host);
-    this.server = server;
-    return address;
+    return server;
   }
 
-  /** Stops taking requests, and waits for those under way. */
   async onModuleDestroy(): Promise<void> {
-    const server = this.server;
-    this.server = undefined;
-    if (server) await closeHttp(server);
+    await super.onModuleDestroy();
     this.store.close();
   }
 

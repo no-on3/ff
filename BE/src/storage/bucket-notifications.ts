@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { invalidArgument, malformedXml } from './s3-error';
-import { S3_NAMESPACE, XML_DECLARATION, escapeXml } from './xml';
+import { XML_DECLARATION, escapeXml } from '../common/xml';
+import { S3_NAMESPACE } from './xml';
 import { childText, childrenNamed, readS3Document } from './xml-reader';
 
 /** Where a rule's events go: a function of the account, called without waiting, as S3 calls Lambda; or a queue of it, a message each. */

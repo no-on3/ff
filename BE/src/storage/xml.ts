@@ -1,15 +1,8 @@
 import { Transform } from 'node:stream';
+import { XML_DECLARATION, escapeXml } from '../common/xml';
 
 /** S3's namespace, which its answers declare. */
 export const S3_NAMESPACE = 'http://s3.amazonaws.com/doc/2006-03-01/';
-
-/** The declaration S3's documents begin with. */
-export const XML_DECLARATION = '<?xml version="1.0" encoding="UTF-8"?>\n';
-
-/** Text made safe in an XML element or attribute. */
-export function escapeXml(text: string): string {
-  return text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
-}
 
 /** One bucket in ListBuckets' answer. */
 export interface ListedBucket {

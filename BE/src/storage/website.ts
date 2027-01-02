@@ -1,5 +1,6 @@
 import { S3Error, invalidArgument, malformedXml, notImplemented } from './s3-error';
-import { S3_NAMESPACE, XML_DECLARATION, escapeXml } from './xml';
+import { XML_DECLARATION, escapeXml } from '../common/xml';
+import { S3_NAMESPACE } from './xml';
 import { XmlElement, childText, childrenNamed, readS3Document } from './xml-reader';
 
 /**

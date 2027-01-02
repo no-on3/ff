@@ -1,5 +1,6 @@
 import { S3Error } from './s3-error';
-import { S3_NAMESPACE, XML_DECLARATION, escapeXml } from './xml';
+import { XML_DECLARATION, escapeXml } from '../common/xml';
+import { S3_NAMESPACE } from './xml';
 
 /** One of a bucket's settings FF's buckets don't have: S3's query parameter that reads it, and S3's answer for a bucket without it. */
 interface Unset {

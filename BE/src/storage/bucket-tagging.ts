@@ -1,6 +1,7 @@
 import { tagsProblem } from '../tags/tag-rules';
 import { S3Error, malformedXml } from './s3-error';
-import { S3_NAMESPACE, XML_DECLARATION, escapeXml } from './xml';
+import { XML_DECLARATION, escapeXml } from '../common/xml';
+import { S3_NAMESPACE } from './xml';
 import { XmlElement, childrenNamed, readS3Document } from './xml-reader';
 
 export const invalidTag = (message: string) => new S3Error(400, 'InvalidTag', message);

@@ -1,9 +1,8 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectThrottlerStorage, ThrottlerStorage } from '@nestjs/throttler';
 import { createHash, randomBytes } from 'node:crypto';
-import { IncomingMessage, Server, ServerResponse, createServer } from 'node:http';
-import { AddressInfo } from 'node:net';
+import { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { AccountStatus } from '../accounts/entities/account.entity';
@@ -12,7 +11,7 @@ import { CreditService } from '../billing/credit.service';
 import { describeError } from '../common/describe-error';
 import { AwsEndpoint } from '../common/aws-endpoint';
 import { requestTarget, single } from '../common/http-request';
-import { closeHttp, listenHttp } from '../common/http-server';
+import { PortServer } from '../common/port-server';
 import { withRequestContext } from '../common/request-context';
 import { SigningChain, decodeEscapes } from '../common/signature-v4';
 import { PlanView } from '../plans/plan-limits';
@@ -39,6 +38,7 @@ import { RequestSignature, UNSIGNED_PAYLOAD, checkSignature, readSignature } fro
 import { StoreClient } from './store-client';
 import { reachesBucket } from './key-reach';
 import { KeyUses } from './key-uses.service';
+import { keyActor } from './signed-key';
 import { ActiveKey, EXPIRED, StorageDirectory } from './storage-directory.service';
 import { StorageRequestCountsService } from './storage-request-counts.service';
 import { noSuchWebsiteConfiguration, websiteFromXml, websiteXml } from './website';
@@ -202,8 +202,7 @@ function expectedChecksum(request: IncomingMessage): { checksum?: ExpectedChecks
  * object; deletes and reads go on without credit.
  */
 @Injectable()
-export class S3FrontDoor implements OnModuleDestroy {
-  private readonly logger = new Logger(S3FrontDoor.name);
+export class S3FrontDoor extends PortServer {
   /** The events of answered writes still being sent. */
   private readonly notifying = new Set<Promise<void>>();
   /** The host customers reach it at: path-style there, and virtual-hosted under it. */
@@ -211,7 +210,6 @@ export class S3FrontDoor implements OnModuleDestroy {
   private readonly protocol: string;
   private readonly region: string;
   private readonly store: StoreClient;
-  private server?: Server;
 
   constructor(
     config: ConfigService,
@@ -227,6 +225,7 @@ export class S3FrontDoor implements OnModuleDestroy {
     private readonly buckets: BucketsService,
     private readonly access: BucketAccessService,
   ) {
+    super();
     const base = new URL(config.getOrThrow<string>('storage.base'));
     this.host = base.hostname;
     this.protocol = base.protocol;
@@ -239,24 +238,17 @@ export class S3FrontDoor implements OnModuleDestroy {
     });
   }
 
-  /** Starts answering on the port; main.ts calls it once the API listens. Port 0 takes any free one, as the tests do. */
-  async listen(port: number, host?: string): Promise<AddressInfo> {
-    const server = createServer();
-    server.on('request', (request: IncomingMessage, response: ServerResponse) => void this.serve(request, response, false));
+  protected create(): Server {
+    const server = super.create();
     server.on('checkContinue', (request: IncomingMessage, response: ServerResponse) => void this.serve(request, response, true));
     // Uploads of gigabytes take longer than Node.js's default 5 minutes; a connection silent for 2 minutes goes.
     server.requestTimeout = 0;
     server.setTimeout(120_000);
-    const address = await listenHttp(server, port, host);
-    this.server = server;
-    return address;
+    return server;
   }
 
-  /** Stops taking requests, and waits for those under way. */
   async onModuleDestroy(): Promise<void> {
-    const server = this.server;
-    this.server = undefined;
-    if (server) await closeHttp(server);
+    await super.onModuleDestroy();
     // Events of writes the store took, still being sent: a stop waits for them rather than lose them.
     await this.notified();
     this.store.close();
@@ -268,7 +260,7 @@ export class S3FrontDoor implements OnModuleDestroy {
   }
 
   /** Answers one request; never throws, as nothing would catch it. */
-  private async serve(request: IncomingMessage, response: ServerResponse, expectsContinue: boolean): Promise<void> {
+  protected async serve(request: IncomingMessage, response: ServerResponse, expectsContinue = false): Promise<void> {
     const { rawPath, rawQuery } = requestTarget(request.url);
     const exchange: Exchange = {
       id: randomBytes(8).toString('hex').toUpperCase(),
@@ -603,7 +595,7 @@ export class S3FrontDoor implements OnModuleDestroy {
 
   /** Who changed a bucket's settings through the front door: the access key, from the caller's address. */
   private changedBy(exchange: Exchange, key: ActiveKey): ChangedBy {
-    return { actor: { id: `access_key:${key.id}`, label: `access key ${key.id}` }, ip: exchange.request.socket.remoteAddress, requestId: exchange.id };
+    return { actor: keyActor(key), ip: exchange.request.socket.remoteAddress, requestId: exchange.id };
   }
 
   /**
