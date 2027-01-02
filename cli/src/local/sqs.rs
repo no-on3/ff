@@ -10,11 +10,12 @@
 //! ends; one received as often as its queue's redrive policy allows goes to the dead-letter queue at the next receive,
 //! from which a move (`moves`) sends it back; a long poll ends as soon as a message comes. What only FF has isn't here:
 //! the plan's storage and rate, the credit, the audit log, the counts SQS bills, the tags; nor are the queues made,
-//! changed or deleted, which the template does.
+//! changed or deleted, which the template does. A FIFO queue keeps each group's messages in order (`fifo`).
 
+mod fifo;
 mod moves;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -28,8 +29,10 @@ use super::http::{Request, Response};
 use super::key::Key;
 use super::schedule_expression::Millis;
 use super::sqs_event;
+use crate::config::is_fifo_queue_name;
 use crate::md5;
 use crate::sigv4::{SignedRequest, Words, check_authorization, read_authorization, words};
+pub(super) use fifo::sequence_number;
 
 /// SQS's JSON protocol: its content type, and the target's prefix before the operation's name.
 const CONTENT_TYPE: &str = "application/x-amz-json-1.0";
@@ -58,7 +61,7 @@ const THE_TEMPLATES: [&str; 8] = [
 ];
 
 /// The attributes GetQueueAttributes answers, `All` aside.
-const ATTRIBUTE_NAMES: [&str; 15] = [
+const ATTRIBUTE_NAMES: [&str; 19] = [
     "QueueArn",
     "ApproximateNumberOfMessages",
     "ApproximateNumberOfMessagesNotVisible",
@@ -74,6 +77,10 @@ const ATTRIBUTE_NAMES: [&str; 15] = [
     "RedriveAllowPolicy",
     "Policy",
     "SqsManagedSseEnabled",
+    "FifoQueue",
+    "ContentBasedDeduplication",
+    "DeduplicationScope",
+    "FifoThroughputLimit",
 ];
 
 /// An error as SQS answers it in its JSON protocol: its status, the body's `__type` after `com.amazonaws.sqs#`, its
@@ -345,7 +352,7 @@ fn invalid_value(value: impl std::fmt::Display, parameter: &str, reason: &str) -
     invalid_parameter(format!("Value {value} for parameter {parameter} is invalid. Reason: {reason}"))
 }
 
-/// A message's group or deduplication ID, as SQS takes them: 1 to 128 letters, digits and punctuation.
+/// A message's group or deduplication ID, or a receive's attempt, as SQS takes them: 1 to 128 letters, digits and punctuation.
 fn check_token(input: &Value, parameter: &str) -> Result<Option<String>, SqsError> {
     let value = match input.get(parameter) {
         None | Some(Value::Null) => return Ok(None),
@@ -473,6 +480,10 @@ pub struct QueueSettings {
     pub redrive_allow: Option<RedriveAllow>,
     /// Its policy's text, without effect.
     pub policy: Option<String>,
+    /// A FIFO queue's three, which a standard one has at their defaults; the last one is without effect.
+    pub content_based_deduplication: bool,
+    pub deduplication_scope: String,
+    pub fifo_throughput_limit: String,
 }
 
 impl Default for QueueSettings {
@@ -487,6 +498,9 @@ impl Default for QueueSettings {
             redrive: None,
             redrive_allow: None,
             policy: None,
+            content_based_deduplication: false,
+            deduplication_scope: "queue".into(),
+            fifo_throughput_limit: "perQueue".into(),
         }
     }
 }
@@ -496,6 +510,8 @@ impl QueueSettings {
     pub fn of(attributes: &Value) -> Self {
         let defaults = QueueSettings::default();
         let number = |name: &str, default: i64| attributes.get(name).and_then(Value::as_i64).unwrap_or(default);
+        let text =
+            |name: &str, default: String| attributes.get(name).and_then(Value::as_str).map_or(default, str::to_owned);
         let redrive = attributes.get("redrivePolicy").and_then(|policy| {
             Some(Redrive {
                 dead_letter_target_arn: policy.get("deadLetterTargetArn")?.as_str()?.to_owned(),
@@ -521,6 +537,9 @@ impl QueueSettings {
             redrive,
             redrive_allow,
             policy: attributes.get("policy").filter(|policy| !policy.is_null()).map(Value::to_string),
+            content_based_deduplication: attributes.get("contentBasedDeduplication") == Some(&Value::Bool(true)),
+            deduplication_scope: text("deduplicationScope", defaults.deduplication_scope),
+            fifo_throughput_limit: text("fifoThroughputLimit", defaults.fifo_throughput_limit),
         }
     }
 }
@@ -533,6 +552,9 @@ pub(super) struct Message {
     pub(super) body: String,
     /// The group it was sent with, if any: given back, and no more on a standard queue.
     pub(super) group: Option<String>,
+    /// In a FIFO queue, what a repeat of it is known by, and its place among the queue's messages.
+    pub(super) deduplication_id: Option<String>,
+    pub(super) number: Option<u64>,
     pub(super) attributes: Attributes,
     pub(super) trace_header: Option<String>,
     pub(super) sender_id: String,
@@ -562,6 +584,7 @@ impl Message {
 pub struct Outgoing {
     body: String,
     group: Option<String>,
+    deduplication_id: Option<String>,
     attributes: Attributes,
     trace_header: Option<String>,
     sender_id: String,
@@ -572,15 +595,33 @@ pub struct Outgoing {
 impl Outgoing {
     /// A message FF itself sends, as `sender_id`: after the queue's own delay.
     pub fn sent_by_ff(body: String, attributes: Attributes, sender_id: String) -> Self {
-        Outgoing { body, group: None, attributes, trace_header: None, sender_id, delay_seconds: None }
+        Outgoing {
+            body,
+            group: None,
+            deduplication_id: None,
+            attributes,
+            trace_header: None,
+            sender_id,
+            delay_seconds: None,
+        }
     }
 }
 
 #[derive(Debug)]
 struct Queue {
     settings: QueueSettings,
-    /// Oldest first, as the queue's rows are.
+    /// Oldest first, as the queue's rows are; a FIFO queue's in the order of their numbers.
     messages: Vec<Message>,
+    /// What a FIFO queue remembers; none for a standard queue, which remembers nothing.
+    remembered: Option<fifo::Remembered>,
+}
+
+impl Queue {
+    /// A queue of that name, empty: a FIFO queue when its name says so.
+    fn named(name: &str, settings: QueueSettings) -> Self {
+        let remembered = is_fifo_queue_name(name).then(fifo::Remembered::default);
+        Queue { settings, messages: Vec::new(), remembered }
+    }
 }
 
 /// How many of a queue's messages are in each state.
@@ -595,6 +636,8 @@ struct Counts {
 struct State {
     queues: BTreeMap<String, Queue>,
     next_row: u64,
+    /// The number of the next message a FIFO queue takes, whichever it is.
+    next_number: u64,
     /// The moves of dead-letter queues' messages, the last started last.
     moves: Vec<moves::Move>,
 }
@@ -604,21 +647,35 @@ impl State {
         self.queues.get_mut(name).expect("a queue found before")
     }
 
-    /// The messages kept, each its row the next, visible once its delay ends, kept for the queue's retention.
-    fn keep(&mut self, name: &str, messages: Vec<Outgoing>, now: Millis) -> Vec<String> {
-        let mut ids = Vec::new();
+    /// A number for a message that comes to the queue; none for a standard queue's.
+    fn number_in(&mut self, name: &str) -> Option<u64> {
+        let fifo = self.queue(name).is_fifo();
+        self.next_number += u64::from(fifo);
+        fifo.then_some(self.next_number)
+    }
+
+    /// The messages kept, each its row the next, visible once its delay ends, kept for the queue's retention; one that
+    /// repeats another of a FIFO queue's isn't, and is answered as the first was.
+    fn keep(&mut self, name: &str, messages: Vec<Outgoing>, now: Millis) -> Vec<fifo::Sent> {
+        let mut answers = Vec::new();
         for message in messages {
+            let sent = fifo::Sent { message_id: new_message_id(), number: self.number_in(name) };
+            if let Some(first) = self.queue(name).repeated(&message, &sent, now) {
+                answers.push(first);
+                continue;
+            }
+            answers.push(sent.clone());
             let row = self.next_row;
             self.next_row += 1;
             let queue = self.queue(name);
             let delay = message.delay_seconds.unwrap_or(queue.settings.delay_seconds);
-            let message_id = new_message_id();
-            ids.push(message_id.clone());
             queue.messages.push(Message {
                 row,
-                message_id,
+                message_id: sent.message_id,
                 body: message.body,
                 group: message.group,
+                deduplication_id: message.deduplication_id,
+                number: sent.number,
                 attributes: message.attributes,
                 trace_header: message.trace_header,
                 sender_id: message.sender_id,
@@ -631,31 +688,52 @@ impl State {
                 earlier_receives: 0,
             });
         }
-        ids
+        answers
     }
 
-    /// Up to `max` messages that can be received, the oldest first, each hidden for `visibility` and its receive
-    /// counted; those received as often as the redrive policy allows moved to the dead-letter queue first, kept there
-    /// for its retention from when they were sent. `arns` is what the queues' ARNs begin with.
-    fn receive(&mut self, name: &str, max: usize, visibility: i64, now: Millis, arns: &str) -> Vec<Message> {
+    /// Up to `max` messages that can be received, the oldest first, a FIFO queue's in their groups' order, each hidden
+    /// for `visibility` and its receive counted; those received as often as the redrive policy allows moved to the
+    /// dead-letter queue first. A receive that names its attempt, as a FIFO queue's may, is answered as that attempt
+    /// was. `arns` is what the queues' ARNs begin with.
+    fn receive(
+        &mut self,
+        name: &str,
+        max: usize,
+        visibility: i64,
+        attempt: Option<&str>,
+        now: Millis,
+        arns: &str,
+    ) -> Vec<Message> {
         self.work_on_moves(now, arns);
+        self.queue(name).messages.retain(|message| message.expires_at > now);
+        if let Some(again) = attempt.and_then(|attempt| self.queue(name).received_before(attempt, visibility, now)) {
+            return again;
+        }
         self.move_to_dead_letters(name, now, arns);
         let queue = self.queue(name);
-        queue.messages.retain(|message| message.expires_at > now);
-        let ready = queue.messages.iter_mut().filter(|message| message.visible_at <= now).take(max);
-        ready
-            .map(|message| {
+        let ready: Vec<usize> = match queue.is_fifo() {
+            true => queue.next_in_order(max, now),
+            false => (0..queue.messages.len()).filter(|at| queue.messages[*at].visible_at <= now).take(max).collect(),
+        };
+        let received: Vec<Message> = ready
+            .into_iter()
+            .map(|at| {
+                let message = &mut queue.messages[at];
                 message.receive_count += 1;
                 message.first_received_at.get_or_insert(now);
                 message.visible_at = now + visibility * 1000;
                 message.clone()
             })
-            .collect()
+            .collect();
+        if let Some(attempt) = attempt {
+            queue.remember_attempt(attempt, &received, now);
+        }
+        received
     }
 
     /// The messages received as often as the queue's redrive policy allows moved to its dead-letter queue, when it is
     /// another queue here: each with the queue it came from and its receives there, those in the dead-letter queue
-    /// counted from none.
+    /// counted from none. Each is kept there for its retention from when it was sent; from a FIFO queue, from now.
     fn move_to_dead_letters(&mut self, name: &str, now: Millis, arns: &str) {
         let Some(policy) = self.queue(name).settings.redrive.clone() else { return };
         let target = policy.dead_letter_target_arn.strip_prefix(arns);
@@ -664,21 +742,39 @@ impl State {
             return;
         };
         let queue = self.queue(name);
-        let (moved, kept): (Vec<Message>, Vec<Message>) = std::mem::take(&mut queue.messages)
-            .into_iter()
-            .partition(|message| message.visible_at <= now && message.receive_count >= policy.max_receive_count);
+        let fifo = queue.is_fifo();
+        let mut leading = fifo::Leading::of(queue);
+        let (moved, kept): (Vec<Message>, Vec<Message>) =
+            std::mem::take(&mut queue.messages).into_iter().partition(|message| {
+                leading.goes(message, message.visible_at <= now && message.receive_count >= policy.max_receive_count)
+            });
         queue.messages = kept;
-        let target = self.queue(dead_letter);
-        target.messages.extend(moved.into_iter().map(|message| Message {
-            receive_count: 0,
-            first_received_at: None,
-            visible_at: now,
-            expires_at: message.sent_at + retention * 1000,
-            source: Some(format!("{arns}{name}")),
-            earlier_receives: message.earlier_receives + message.receive_count,
-            ..message
-        }));
-        target.messages.sort_by_key(|message| message.row);
+        for message in moved {
+            let sent_at = if fifo { now } else { message.sent_at };
+            let message = Message {
+                receive_count: 0,
+                first_received_at: None,
+                sent_at,
+                visible_at: now,
+                expires_at: sent_at + retention * 1000,
+                source: Some(format!("{arns}{name}")),
+                earlier_receives: message.earlier_receives + message.receive_count,
+                ..message
+            };
+            self.append(dead_letter, message);
+        }
+    }
+
+    /// A message moved to a queue: in its row's place in a standard one; in a FIFO one as the last, under a number of
+    /// its own there, a repeat of it known by its ID.
+    fn append(&mut self, name: &str, message: Message) {
+        let number = self.number_in(name);
+        let queue = self.queue(name);
+        let deduplication_id = number.map(|_| message.message_id.clone());
+        queue.messages.push(Message { number, deduplication_id, ..message });
+        if number.is_none() {
+            queue.messages.sort_by_key(|message| message.row);
+        }
     }
 
     fn counts(&self, name: &str, now: Millis) -> Counts {
@@ -770,12 +866,15 @@ impl Queues {
         queues: impl IntoIterator<Item = (String, QueueSettings)>,
         clock: Arc<dyn Fn() -> Millis + Send + Sync>,
     ) -> Self {
-        let queues = queues.into_iter().map(|(name, settings)| (name, Queue { settings, messages: Vec::new() }));
+        let queues = queues.into_iter().map(|(name, settings)| {
+            let queue = Queue::named(&name, settings);
+            (name, queue)
+        });
         Queues {
             region: region.to_owned(),
             account: account.to_owned(),
             made_at: clock() / 1000,
-            state: Mutex::new(State { queues: queues.collect(), next_row: 1, moves: Vec::new() }),
+            state: Mutex::new(State { queues: queues.collect(), next_row: 1, next_number: 0, moves: Vec::new() }),
             news: Condvar::new(),
             clock,
         }
@@ -901,7 +1000,7 @@ impl Queues {
             }
             "PurgeQueue" => {
                 let name = self.queue_of(input)?;
-                self.lock().queue(&name).messages.clear();
+                self.lock().queue(&name).purge();
                 Ok(json!({}))
             }
             "SendMessage" => self.send_message(input, caller),
@@ -909,15 +1008,12 @@ impl Queues {
             "ReceiveMessage" => self.receive_message(input),
             "DeleteMessage" => {
                 let name = self.queue_of(input)?;
-                self.delete(&name, &receipt(input.get("ReceiptHandle"))?);
+                self.delete(&name, input)?;
                 Ok(json!({}))
             }
             "DeleteMessageBatch" => {
                 let name = self.queue_of(input)?;
-                batch(input, |entry| {
-                    self.delete(&name, &receipt(entry.get("ReceiptHandle"))?);
-                    Ok(())
-                })
+                batch(input, |entry| self.delete(&name, entry))
             }
             "ChangeMessageVisibility" => {
                 let name = self.queue_of(input)?;
@@ -1058,43 +1154,53 @@ impl Queues {
         if let Some(policy) = &settings.policy {
             all.push(("Policy", policy.clone()));
         }
+        if state.queues[name].is_fifo() {
+            all.extend([
+                ("FifoQueue", "true".to_owned()),
+                ("ContentBasedDeduplication", settings.content_based_deduplication.to_string()),
+                ("DeduplicationScope", settings.deduplication_scope.clone()),
+                ("FifoThroughputLimit", settings.fifo_throughput_limit.clone()),
+            ]);
+        }
         let every = asked.iter().any(|wanted| wanted == "All");
         let chosen = all.into_iter().filter(|(attribute, _)| every || asked.iter().any(|wanted| wanted == attribute));
         Ok(chosen.map(|(attribute, value)| (attribute.to_owned(), value.into())).collect())
     }
 
+    /// A queue's settings, and whether it is a FIFO queue.
+    fn settings_of(&self, name: &str) -> (QueueSettings, bool) {
+        let state = self.lock();
+        let queue = &state.queues[name];
+        (queue.settings.clone(), queue.is_fifo())
+    }
+
     /// A message to keep, checked as SQS checks one, its size the queue's maximum at most.
-    fn outgoing(&self, name: &str, entry: &Value, caller: &Caller) -> Result<Outgoing, SqsError> {
+    fn outgoing(&self, name: &str, entry: &Value, caller: &Caller, batched: bool) -> Result<Outgoing, SqsError> {
         let body = check_body(entry.get("MessageBody"))?;
         let attributes = check_attributes(entry.get("MessageAttributes"), "MessageAttributes")?;
         let system = check_system_attributes(entry.get("MessageSystemAttributes"))?;
-        let settings = self.lock().queues[name].settings.clone();
+        let (settings, fifo) = self.settings_of(name);
         if message_size(&body, &attributes) > settings.maximum_message_size {
             return Err(invalid_parameter(format!(
                 "One or more parameters are invalid. Reason: Message must be shorter than {} bytes.",
                 settings.maximum_message_size
             )));
         }
-        let group = check_token(entry, "MessageGroupId")?;
-        if let Some(id) = check_token(entry, "MessageDeduplicationId")? {
-            let reason = "The request include parameter that is not valid for this queue type.";
-            return Err(invalid_value(id, "MessageDeduplicationId", reason));
-        }
-        let delay = integer(entry, "DelaySeconds", 0, 900, settings.delay_seconds)?;
+        let place = Self::place_of(entry, &body, batched, fifo, &settings)?;
         Ok(Outgoing {
             body,
-            group,
+            group: place.group,
+            deduplication_id: place.deduplication_id,
             attributes,
             trace_header: system.get("AWSTraceHeader").and_then(|header| header.string.clone()),
             sender_id: caller.key_id.to_owned(),
-            delay_seconds: Some(delay),
+            delay_seconds: Some(place.delay_seconds),
         })
     }
 
-    /// What SendMessage answers of a message kept: its ID, and the MD5 sums the SDKs check.
-    fn sent(message: &Outgoing, message_id: &str) -> Map<String, Value> {
+    /// The MD5 sums of a message sent, which the SDKs check: what SendMessage answers of it besides what it is known by.
+    fn sums(message: &Outgoing) -> Map<String, Value> {
         let mut answer = Map::new();
-        answer.insert("MessageId".into(), message_id.into());
         answer.insert("MD5OfMessageBody".into(), md5::hex(message.body.as_bytes()).into());
         if let Some(sum) = attributes_md5(&message.attributes) {
             answer.insert("MD5OfMessageAttributes".into(), sum.into());
@@ -1110,22 +1216,26 @@ impl Queues {
         answer
     }
 
-    /// Messages kept, a long poll told; each one's ID.
-    fn keep(&self, name: &str, messages: Vec<Outgoing>) -> Vec<String> {
-        let ids = self.lock().keep(name, messages, self.now());
+    /// Messages kept, a long poll told; what SendMessage answers of each: its ID, its number in a FIFO queue, the first
+    /// one's for a repeat, and its sums.
+    fn keep(&self, name: &str, messages: Vec<Outgoing>) -> Vec<Map<String, Value>> {
+        let sums: Vec<Map<String, Value>> = messages.iter().map(Self::sums).collect();
+        let sent = self.lock().keep(name, messages, self.now());
         self.news.notify_all();
-        ids
+        let answers = sums.into_iter().zip(sent).map(|(mut answer, sent)| {
+            answer.insert("MessageId".into(), sent.message_id.into());
+            if let Some(number) = sent.number {
+                answer.insert("SequenceNumber".into(), fifo::sequence_number(number).into());
+            }
+            answer
+        });
+        answers.collect()
     }
 
     fn send_message(&self, input: &Value, caller: &Caller) -> Result<Value, SqsError> {
         let name = self.queue_of(input)?;
-        let message = self.outgoing(&name, input, caller)?;
-        let answer = Self::sent(&message, "");
-        let ids = self.keep(&name, vec![message]);
-        Ok(Value::Object(Map::from_iter(answer.into_iter().map(|(field, value)| match field.as_str() {
-            "MessageId" => (field, ids[0].clone().into()),
-            _ => (field, value),
-        }))))
+        let message = self.outgoing(&name, input, caller, false)?;
+        Ok(Value::Object(self.keep(&name, vec![message]).remove(0)))
     }
 
     fn send_message_batch(&self, input: &Value, caller: &Caller) -> Result<Value, SqsError> {
@@ -1133,7 +1243,7 @@ impl Queues {
         let mut kept = Vec::new();
         let mut failed = Vec::new();
         for entry in entries(input)? {
-            match self.outgoing(&name, entry, caller) {
+            match self.outgoing(&name, entry, caller, true) {
                 Ok(message) => kept.push((entry["Id"].clone(), message)),
                 Err(error) => failed.push(json!({
                     "Id": entry["Id"], "Code": error.kind, "SenderFault": true, "Message": error.message,
@@ -1148,14 +1258,10 @@ impl Queues {
                 format!("Batch requests cannot be longer than {MAX_BATCH_BYTES} bytes. You have sent {bytes} bytes."),
             ));
         }
-        let answers: Vec<(Value, Map<String, Value>)> =
-            kept.iter().map(|(id, message)| (id.clone(), Self::sent(message, ""))).collect();
-        let ids = self.keep(&name, kept.into_iter().map(|(_, message)| message).collect());
-        let successful = answers.into_iter().zip(ids).map(|((id, mut answer), message_id)| {
-            answer.insert("MessageId".into(), message_id.into());
-            let mut entry = Map::from_iter([("Id".to_owned(), id)]);
-            entry.extend(answer);
-            Value::Object(entry)
+        let (ids, messages): (Vec<Value>, Vec<Outgoing>) = kept.into_iter().unzip();
+        let successful = ids.into_iter().zip(self.keep(&name, messages)).map(|(id, mut answer)| {
+            answer.insert("Id".into(), id);
+            Value::Object(answer)
         });
         Ok(json!({ "Successful": successful.collect::<Vec<_>>(), "Failed": failed }))
     }
@@ -1164,12 +1270,13 @@ impl Queues {
     /// it waits for a message, up to the wait, answering as soon as there are some.
     fn receive_message(&self, input: &Value) -> Result<Value, SqsError> {
         let name = self.queue_of(input)?;
-        let settings = self.lock().queues[&name].settings.clone();
+        let (settings, fifo) = self.settings_of(&name);
         let max = usize::try_from(integer(input, "MaxNumberOfMessages", 1, 10, 1)?).unwrap_or(1);
         let visibility = integer(input, "VisibilityTimeout", 0, 43_200, settings.visibility_timeout)?;
         let wait = integer(input, "WaitTimeSeconds", 0, 20, settings.receive_wait_seconds)?;
-        let received =
-            self.receive_waiting(&name, max, visibility, Duration::from_secs(u64::try_from(wait).unwrap_or(0)));
+        let attempt = Self::attempt_of(input, fifo)?;
+        let wait = Duration::from_secs(u64::try_from(wait).unwrap_or(0));
+        let received = self.receive_waiting(&name, max, visibility, attempt.as_deref(), wait);
         let system_names: Vec<Value> =
             [list(input.get("AttributeNames")), list(input.get("MessageSystemAttributeNames"))].concat();
         let attribute_names = list(input.get("MessageAttributeNames"));
@@ -1180,11 +1287,18 @@ impl Queues {
 
     /// Up to `max` messages received from the queue, as [`State::receive`] receives them; when there is none, waiting
     /// up to `wait` for one, woken as one is kept.
-    fn receive_waiting(&self, name: &str, max: usize, visibility: i64, wait: Duration) -> Vec<Message> {
+    fn receive_waiting(
+        &self,
+        name: &str,
+        max: usize,
+        visibility: i64,
+        attempt: Option<&str>,
+        wait: Duration,
+    ) -> Vec<Message> {
         let deadline = Instant::now() + wait;
         let mut state = self.lock();
         loop {
-            let received = state.receive(name, max, visibility, self.now(), &self.arn(""));
+            let received = state.receive(name, max, visibility, attempt, self.now(), &self.arn(""));
             let left = deadline.saturating_duration_since(Instant::now());
             if !received.is_empty() || left.is_zero() {
                 return received;
@@ -1197,20 +1311,41 @@ impl Queues {
     /// timeout, each as its record in SQS's event; when there is none, waiting up to `wait` for one.
     pub fn receive_records(&self, name: &str, max: usize, wait: Duration) -> Vec<Value> {
         let visibility = self.lock().queues[name].settings.visibility_timeout;
-        let received = self.receive_waiting(name, max, visibility, wait);
+        let received = self.receive_waiting(name, max, visibility, None, wait);
         received.iter().map(|message| sqs_event::record(message, &self.arn(name), &self.region)).collect()
     }
 
     /// The message a receipt handle names deleted, when it is that receive's: an older handle deletes nothing, as SQS's.
-    fn delete(&self, name: &str, receipt: &Receipt) {
-        self.lock().queue(name).messages.retain(|message| !message.receipt_matches(receipt));
+    /// From a FIFO queue, whether it is still that receive's, or is gone: one received again since, or whose visibility
+    /// timeout ended, stays, as another may be handling what comes after it.
+    fn delete_by(&self, name: &str, receipt: &Receipt) -> bool {
+        let now = self.now();
+        let mut state = self.lock();
+        let queue = state.queue(name);
+        let fifo = queue.is_fifo();
+        let of_the_receive =
+            |message: &Message| message.receipt_matches(receipt) && (!fifo || message.visible_at > now);
+        queue.messages.retain(|message| !of_the_receive(message));
+        let stays = |message: &Message| message.row == receipt.row && message.message_id == receipt.message_id;
+        !(fifo && queue.messages.iter().any(stays))
     }
 
-    /// The messages an event source mapping's call handled, deleted by their records' receipt handles.
-    pub fn delete_received<'a>(&self, name: &str, handles: impl IntoIterator<Item = &'a str>) {
-        for receipt in handles.into_iter().filter_map(parse_receipt) {
-            self.delete(name, &receipt);
+    /// The message of a request's receipt handle deleted; refused in a FIFO queue when its receive has it no more.
+    fn delete(&self, name: &str, input: &Value) -> Result<(), SqsError> {
+        let handle = input.get("ReceiptHandle");
+        match self.delete_by(name, &receipt(handle)?) {
+            true => Ok(()),
+            false => {
+                let handle = handle.map(shown).unwrap_or_default();
+                Err(invalid_value(handle, "ReceiptHandle", "The receipt handle has expired."))
+            }
         }
+    }
+
+    /// The messages an event source mapping's call handled, deleted by their records' receipt handles; how many of a
+    /// FIFO queue's stay, whose visibility timeout ended during the call.
+    pub fn delete_received<'a>(&self, name: &str, handles: impl IntoIterator<Item = &'a str>) -> usize {
+        handles.into_iter().filter_map(parse_receipt).filter(|receipt| !self.delete_by(name, receipt)).count()
     }
 
     /// A received message's visibility changed, from now, while it is hidden still.
@@ -1311,6 +1446,12 @@ fn answered_message(message: &Message, system_names: &[Value], attribute_names: 
     if let Some(group) = &message.group {
         system.push(("MessageGroupId", group.clone()));
     }
+    if let Some(id) = &message.deduplication_id {
+        system.push(("MessageDeduplicationId", id.clone()));
+    }
+    if let Some(number) = message.number {
+        system.push(("SequenceNumber", fifo::sequence_number(number)));
+    }
     if let Some(source) = &message.source {
         system.push(("DeadLetterQueueSourceArn", source.clone()));
     }
@@ -1389,12 +1530,18 @@ pub mod tests {
         }
     }
 
-    /// Each `{messageId}` the ID of the next message kept.
-    fn with_ids(value: &Value, ids: &mut impl Iterator<Item = String>) -> Value {
+    /// Each `{messageId}` the ID of the next message kept, and each `{sequenceNumber}` that message's number.
+    fn with_ids(value: &Value, kept: &mut impl Iterator<Item = Value>, last: &mut Value) -> Value {
         match value {
-            Value::String(text) if text == "{messageId}" => ids.next().unwrap_or_default().into(),
-            Value::Array(items) => items.iter().map(|item| with_ids(item, ids)).collect(),
-            Value::Object(fields) => fields.iter().map(|(name, item)| (name.clone(), with_ids(item, ids))).collect(),
+            Value::String(text) if text == "{messageId}" => {
+                *last = kept.next().unwrap_or_default();
+                last["messageId"].clone()
+            }
+            Value::String(text) if text == "{sequenceNumber}" => last["sequenceNumber"].clone(),
+            Value::Array(items) => items.iter().map(|item| with_ids(item, kept, last)).collect(),
+            Value::Object(fields) => {
+                fields.iter().map(|(name, item)| (name.clone(), with_ids(item, kept, last))).collect()
+            }
             other => other.clone(),
         }
     }
@@ -1429,6 +1576,10 @@ pub mod tests {
                 if let Some(group) = &message.group {
                     held["messageGroupId"] = group.as_str().into();
                 }
+                if let (Some(id), Some(number)) = (&message.deduplication_id, message.number) {
+                    held["deduplicationId"] = id.as_str().into();
+                    held["sequenceNumber"] = fifo::sequence_number(number).into();
+                }
                 held
             };
             state.queues[name].messages.iter().map(as_table).collect()
@@ -1441,12 +1592,14 @@ pub mod tests {
             for held in holds {
                 let message = held_message(held, retention);
                 state.next_row = state.next_row.max(message.row + 1);
+                state.next_number = state.next_number.max(message.number.unwrap_or_default());
                 state.queue(name).messages.push(message);
             }
         }
     }
 
-    /// A message as a table of the backend's writes one held: its row's `id`, `messageId`, `body`, its group if any,
+    /// A message as a table of the backend's writes one held: its row's `id`, `messageId`, `body`, its group if any, its
+    /// deduplication ID and its number in a FIFO queue,
     /// `meta` (its sender, its attributes, its trace header), when it was sent, received first and is visible, by default when it was
     /// sent, and its receives; kept for `retention` seconds.
     pub(in crate::local) fn held_message(held: &Value, retention: i64) -> Message {
@@ -1457,6 +1610,8 @@ pub mod tests {
             message_id: held["messageId"].as_str().unwrap().to_owned(),
             body: held["body"].as_str().unwrap().to_owned(),
             group: held.get("messageGroupId").and_then(Value::as_str).map(str::to_owned),
+            deduplication_id: held.get("deduplicationId").and_then(Value::as_str).map(str::to_owned),
+            number: held.get("sequenceNumber").and_then(Value::as_str).map(|number| number[1..].parse().unwrap()),
             attributes: check_attributes(meta.get("messageAttributes"), "messageAttributes").unwrap(),
             trace_header: meta
                 .pointer("/systemAttributes/AWSTraceHeader/StringValue")
@@ -1473,33 +1628,52 @@ pub mod tests {
         }
     }
 
-    /// Each case of the table's operations: on `orders`, holding what the case says when it is asked, its answer or
-    /// its refusal, what a send kept, none when refused, and what the queue holds after when the case says.
     #[test]
     fn the_operations_answer_the_backends_cases_as_the_backend_does() {
-        let table = table();
+        assert_eq!(check_cases(&table()["operations"], "orders"), 59, "every case of the table");
+    }
+
+    #[test]
+    fn a_fifo_queue_answers_the_backends_cases_as_the_backend_does() {
+        assert_eq!(
+            check_cases(&table()["fifo"], "orders.fifo"),
+            18,
+            "every case but those that make or change a queue"
+        );
+    }
+
+    /// Each of these cases of the table: on the queue of that name, or the one the case names, holding what the case
+    /// says when it is asked, its answer or its refusal, what a send kept, none when refused, and what the queue holds
+    /// after when the case says. Those whose operation is the template's here are left out. How many there were.
+    fn check_cases(groups: &Value, name: &str) -> usize {
         let mut cases = 0;
-        for (group, examples) in table["operations"].as_object().unwrap() {
+        for (group, examples) in groups.as_object().unwrap() {
             for example in examples.as_array().unwrap() {
+                let operation = example["operation"].as_str().unwrap();
+                if THE_TEMPLATES.contains(&operation) {
+                    continue;
+                }
+                let name = example.pointer("/queue/name").and_then(Value::as_str).unwrap_or(name);
+                let on_it = example.to_string().replace("{queueUrl}", &format!("{{endpoint}}/{{account}}/{name}"));
+                let example: Value = serde_json::from_str(&on_it).unwrap();
                 let title = format!("{group}: {}", example["title"].as_str().unwrap());
                 let at = Arc::new(AtomicI64::new(millis(example["at"].as_str().unwrap_or(NOON))));
                 let queues = Queues::new(
                     REGION,
                     ACCOUNT,
-                    [("orders".to_owned(), QueueSettings::of(example.get("queue").unwrap_or(&json!({}))))],
+                    [(name.to_owned(), QueueSettings::of(example.get("queue").unwrap_or(&json!({}))))],
                     clock_at(&at),
                 );
                 let holds = filled(example.get("holds").unwrap_or(&json!([])), ENDPOINT, KEY_ID);
                 let holds = holds.as_array().cloned().unwrap_or_default();
-                queues.hold("orders", &holds);
+                queues.hold(name, &holds);
                 let caller = Caller { key_id: KEY_ID, endpoint: ENDPOINT };
-                let operation = example["operation"].as_str().unwrap();
 
                 let answered = queues.run(operation, &filled(&example["input"], ENDPOINT, KEY_ID), &caller);
 
                 let held_rows: Vec<&str> = holds.iter().filter_map(|held| held["id"].as_str()).collect();
                 let kept: Vec<Value> = queues
-                    .held("orders")
+                    .held(name)
                     .into_iter()
                     .filter(|message| !held_rows.contains(&message["id"].as_str().unwrap()))
                     .collect();
@@ -1518,8 +1692,8 @@ pub mod tests {
                         );
                     }
                     None => {
-                        let mut ids = kept.iter().map(|message| message["messageId"].as_str().unwrap().to_owned());
-                        let wanted = with_ids(&filled(&example["answer"], ENDPOINT, KEY_ID), &mut ids);
+                        let answer = filled(&example["answer"], ENDPOINT, KEY_ID);
+                        let wanted = with_ids(&answer, &mut kept.iter().cloned(), &mut Value::Null);
                         assert_eq!(answered.expect(&title), wanted, "{title}");
                     }
                 }
@@ -1537,20 +1711,22 @@ pub mod tests {
                             "sizeBytes": message_size(message["body"].as_str().unwrap(), &attributes),
                             "delaySeconds": delay,
                         });
-                        if let Some(group) = message.get("messageGroupId") {
-                            kept["messageGroupId"] = group.clone();
+                        for field in ["messageGroupId", "deduplicationId"] {
+                            if let Some(value) = message.get(field) {
+                                kept[field] = value.clone();
+                            }
                         }
                         kept
                     })
                     .collect();
                 assert_eq!(Value::from(kept_as_table), wanted_kept, "{title}: kept");
                 if let Some(left) = example.get("left") {
-                    assert_eq!(Value::from(queues.held("orders")), *left, "{title}: left");
+                    assert_eq!(Value::from(queues.held(name)), *left, "{title}: left");
                 }
                 cases += 1;
             }
         }
-        assert_eq!(cases, 59, "every case of the table");
+        cases
     }
 
     /// A queue holding `orders` and its dead-letter queue, `dead`, after two receives.

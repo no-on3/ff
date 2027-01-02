@@ -941,8 +941,69 @@ check "then deletes the stack with what it made, its function with its alias and
   "$(code) $(out | paste -sd' ')"
 ff get "$hello"
 check "which is gone" "3" "$(code)"
+
+# FIFO queues, in a stack of their own: one with its dead-letter queue, whose name the stack gives, and a function reading it.
+local steps="$work/cli-steps"
+rm -rf "$steps" && mkdir -p "$steps/src"
+printf 'export const handler = async () => ({ batchItemFailures: [] });\n' >"$steps/src/app.mjs"
+cat >"$steps/template.yaml" <<'EOF'
+Transform: AWS::Serverless-2016-10-31
+Resources:
+  Steps:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: cli-steps.fifo
+      FifoQueue: true
+      DeduplicationScope: messageGroup
+      FifoThroughputLimit: perMessageGroupId
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt StepsFailed.Arn
+        maxReceiveCount: 3
+  StepsFailed:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+  Worker:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: cli-steps-worker
+      CodeUri: src/
+      Handler: app.handler
+      Runtime: nodejs24.x
+      Events:
+        Steps:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt Steps.Arn
+            FunctionResponseTypes: [ReportBatchItemFailures]
+EOF
+sed -e 's/BatchItemFailures\]/&\n            MaximumBatchingWindowInSeconds: 5/' "$steps/template.yaml" >"$steps/windowed.yaml"
+in_folder "$steps" deploy windowed.yaml --stack-name cli-steps
+check "a template's FIFO queue read with a batching window is refused at its line, before any change" "2 true" \
+  "$(code) $(err | grep -E "^windowed.yaml:[0-9]+: Worker: event Steps's MaximumBatchingWindowInSeconds 5: a FIFO queue has no batching window" >/dev/null && echo true || echo false)"
+in_folder "$steps" deploy template.yaml --stack-name cli-steps --output json
+check "ff deploy makes its FIFO queues, the dead-letter queue first, its name CloudFormation's way with the ending, and the function reads one" \
+  "0 created StepsFailed, created Steps true cli-steps.fifo" \
+  "$(code) $(out | jq -r '.queues | map("\(.action) \(.logicalId)") | join(", ")') \
+$(out | jq -r '.queues[0].name | test("^cli-steps-StepsFailed-[A-Z0-9]{12}\\.fifo$")') \
+$(ff event-sources list --function cli-steps-worker --output json; out | jq -r '.[0].eventSourceArn | split(":") | last')"
+ff queues get cli-steps.fifo --output json
+check "  ... with the template's settings, and SQS's defaults" "true false messageGroup perMessageGroupId" \
+  "$(out | jq -r '"\(.fifoQueue) \(.contentBasedDeduplication) \(.deduplicationScope) \(.fifoThroughputLimit)"')"
+sed -i 's/^      DeduplicationScope: messageGroup$/      ContentBasedDeduplication: true\n&/' "$steps/template.yaml"
+in_folder "$steps" deploy template.yaml --stack-name cli-steps --output json
+check "  ... a setting changed in the template is changed on FF, and nothing else" "0 unchanged StepsFailed , updated Steps contentBasedDeduplication" \
+  "$(code) $(out | jq -r '.queues | map("\(.action) \(.logicalId) \(.changed | join(","))") | join(", ")')"
+rm -rf "$work/steps-to-aws"
+ff export "$work/steps-to-aws" --functions cli-steps-worker
+code=0
+SAM_CLI_TELEMETRY=0 "$FF_REPO_ROOT/hack/bin/sam" validate --lint --region eu-west-3 --template "$work/steps-to-aws/template.yaml" >"$work/sam.out" 2>&1 || code=$?
+check "ff export writes them as AWS's FIFO queues, in a template sam validate --lint takes, and for Terraform" "0 0 2 2" \
+  "$(code) $code $(grep -c '^      FifoQueue: true$' "$work/steps-to-aws/template.yaml") $(grep -cE '^  fifo_queue +' "$work/steps-to-aws/terraform/queues.tf")"
+in_folder "$steps" delete-stack cli-steps --yes
+check "  ... and ff delete-stack deletes them" "0 0" "$(code) $(ff queues list --output json; out | jq '[.[] | select(.name | startswith("cli-steps"))] | length')"
 }
-section_def stacks section_stacks backend budget=80
+section_def stacks section_stacks backend budget=90
 
 section_template_rest_api() {
 section "ff init --template rest-api: a REST API at a function's URL, its items in PostgreSQL; the Python one deployed on FF with a database of ff db's, then each runtime's run here as its README says, with ff local start --with postgres"
@@ -3012,7 +3073,7 @@ received() {
   shift
   sqs_cli receive-message --queue-url "$url/$queue" --attribute-names All --message-attribute-names All "$@"
 }
-rm -rf "$app" && mkdir -p "$app/sender" "$app/failing" "$app/reader"
+rm -rf "$app" && mkdir -p "$app/sender" "$app/failing" "$app/reader" "$app/steps"
 cat >"$app/template.yaml" <<'YAML'
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
@@ -3074,6 +3135,28 @@ Resources:
         maxReceiveCount: 2
   JobsDead:
     Type: AWS::SQS::Queue
+  Ordered:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+      ContentBasedDeduplication: true
+  Steps:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: steps.fifo
+      FifoQueue: true
+      VisibilityTimeout: 3
+  StepsReader:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: steps/
+      Timeout: 3
+      Events:
+        Steps:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt Steps.Arn
+            BatchSize: 2
 YAML
 # A function that sends to its queue as an SDK would, with no setting: the endpoint, the region and the key FF gives
 # it, its request signed by hand, as the runtime images have no SDK.
@@ -3108,6 +3191,19 @@ def handler(event, context):
     return {"batchItemFailures": failures}
 PY
 
+# A function reading a FIFO queue whose first call fails: each batch's messages are logged, in the order it has them.
+cat >"$app/steps/app.py" <<'PY'
+calls = 0
+
+
+def handler(event, context):
+    global calls
+    calls += 1
+    print("steps " + " ".join(record["body"] for record in event["Records"]), flush=True)
+    if calls == 1:
+        raise RuntimeError("the first call fails")
+PY
+
 port="$(free_port)"
 url="http://127.0.0.1:$port/000000000000"
 FF_TEST_ASYNC_SECOND_MS=20 FF_TEST_NOW=2026-11-10T12:00:00Z \
@@ -3116,7 +3212,7 @@ check "the start lists the template's queues, their URLs and a redrive policy" "
   "$(grep -F "Its queues, SQS's at http://127.0.0.1:$port, kept while it runs:" "$work/queues.out" >/dev/null && echo true || echo false) \
 $(grep -E "^  Orders +$url/Orders, to Dead after 2 receives$" "$work/queues.out" >/dev/null && echo true || echo false) \
 $(grep -E "^  Records +$url/Records$" "$work/queues.out" >/dev/null && echo true || echo false)"
-check "the AWS CLI lists them and finds one's URL, with the local key" "$url/Dead $url/Jobs $url/JobsDead $url/Orders $url/Records $url/Orders" \
+check "the AWS CLI lists them and finds one's URL, with the local key" "$url/Dead $url/Jobs $url/JobsDead $url/Ordered.fifo $url/Orders $url/Records $url/steps.fifo $url/Orders" \
   "$(sqs_cli list-queues | jq -r '.QueueUrls | join(" ")') $(sqs_cli get-queue-url --queue-name Orders | jq -r .QueueUrl)"
 sqs_cli send-message --queue-url "$url/Orders" --message-body 'Ahlan from the CLI' --message-group-id customer-42 \
   --message-attributes '{"source": {"DataType": "String", "StringValue": "aws-cli"}}' >"$work/sent.json"
@@ -3198,10 +3294,32 @@ $(sqs_cli get-queue-attributes --queue-url "$url/Jobs" --attribute-names Approxi
   | jq -r '.Attributes | "\(.ApproximateNumberOfMessages) \(.ApproximateNumberOfMessagesNotVisible)"')"
 check "  ... and, received as often as the queue's redrive policy allows, goes to its dead-letter queue" "fail 4" \
   "$(jq -r '.Messages[0].Body' "$work/jobs-dead.json") $(records | wc -l | tr -d ' ')"
+# ordered_send <group> <body>: a message sent to the FIFO queue, its ID and its number answered.
+ordered_send() { sqs_cli send-message --queue-url "$url/Ordered.fifo" --message-group-id "$1" --message-body "$2" | jq -r '"\(.MessageId) \(.SequenceNumber)"'; }
+ordered="$(ordered_send shop-1 a1)"
+ordered_send shop-1 a2 >/dev/null
+ordered_send shop-2 b1 >/dev/null
+check "a FIFO queue, named with its ending where the template gives no name, keeps a message sent twice once, answered the same" "true" \
+  "$([ "$(ordered_send shop-1 a1)" = "$ordered" ] && [[ "$ordered" =~ \ 1[0-9]{19}$ ]] && echo true || echo false)"
+received Ordered.fifo >"$work/ordered.json"
+received Ordered.fifo --max-number-of-messages 10 >"$work/ordered-more.json"
+check "  ... gives a group's first message, then other groups' while it is in flight, and its next once it is deleted" "a1 shop-1|b1|a2" \
+  "$(jq -r '.Messages[0] | "\(.Body) \(.Attributes.MessageGroupId)"' "$work/ordered.json")|$(jq -r '[.Messages[].Body] | join(" ")' "$work/ordered-more.json")|\
+$(sqs_cli delete-message --queue-url "$url/Ordered.fifo" --receipt-handle "$(jq -r '.Messages[0].ReceiptHandle' "$work/ordered.json")"
+  received Ordered.fifo | jq -r '.Messages[0].Body')"
+check "  ... and refuses a message without a group, in SQS's words" "An error occurred (MissingParameter)" \
+  "$(refused send-message --queue-url "$url/Ordered.fifo" --message-body alone)"
+for number in 1 2 3; do
+  printf '{"Id": "a%s", "MessageBody": "a%s", "MessageGroupId": "a", "MessageDeduplicationId": "a%s"}\n' "$number" "$number" "$number"
+done | jq -s . >"$work/steps.json"
+sqs_cli send-message-batch --queue-url "$url/steps.fifo" --entries "file://$work/steps.json" >/dev/null
+steps() { sed -n 's/^.*steps //p' "$app/.ff/local/logs/StepsReader.log" 2>/dev/null | paste -sd'|'; }
+for _ in $(seq 200); do [[ "$(steps)" == *a3* ]] && break; sleep 0.1; done
+check "a function reads a FIFO queue in order: a batch that failed comes back whole before its group goes on" "a1 a2|a1 a2|a3" "$(steps)"
 local_stopped
 check "Ctrl-C removes their containers" 0 "$(leftover)"
 }
-section_def local_queues section_local_queues backend budget=45
+section_def local_queues section_local_queues backend budget=50
 
 section_local_buckets() {
 section "ff local start's buckets: S3 at the front door, the AWS CLI's cases of L4, objects as files kept from a start to the next, a function writing to its bucket, their events to a function and a queue, a site from its objects or a folder"

@@ -96,7 +96,7 @@ pub struct Options<'a> {
 }
 
 /// The names the template's functions, queues and buckets have here, as a deploy keeps the last one's: each one's
-/// logical ID, as `sam local` names functions, a bucket's in lower case. Those the template names keep their names,
+/// logical ID, as `sam local` names functions, a bucket's in lower case, a FIFO queue's with its ending. Those the template names keep their names,
 /// and a logical ID that can't be such a name is named CloudFormation's way.
 fn local_names(template: &Template) -> Vec<StackResource> {
     let resources = template.value.get("Resources").and_then(Value::as_object);
@@ -104,6 +104,7 @@ fn local_names(template: &Template) -> Vec<StackResource> {
         let kind = resource.get("Type").and_then(Value::as_str)?;
         let name = match kind {
             FUNCTION if is_function_name(id) => id.clone(),
+            QUEUE if plan::is_fifo(resource.pointer("/Properties/FifoQueue")) => format!("{id}.fifo"),
             QUEUE if is_queue_name(id) => id.clone(),
             BUCKET if is_bucket_name(&id.to_ascii_lowercase()) => id.to_ascii_lowercase(),
             _ => return None,

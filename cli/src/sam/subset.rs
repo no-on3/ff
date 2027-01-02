@@ -78,7 +78,6 @@ const LAYERS: &str = "FF has no layers: put the libraries in the function's zip"
 const TABLES: &str = "FF has no DynamoDB: its databases are PostgreSQL's, made with `ff db create` beside the template";
 const API_GATEWAY: &str = "FF has no API Gateway: a function's FunctionUrlConfig gives it a URL";
 const CONDITIONS: &str = "FF's subset has no conditions yet: each resource is made, each value as written";
-const FIFO: &str = "FF's queues are standard queues: FIFO queues come later";
 const STEP_FUNCTIONS: &str = "FF has no Step Functions";
 const NESTED: &str = "FF deploys no nested stacks or applications: each template is deployed on its own";
 const NO_SCHEDULE_OPTIONS: &str = "FF's schedules run their function, retried as an asynchronous call is";
@@ -177,10 +176,10 @@ const QUEUE_PROPERTIES: &[(&str, Shape)] = &[
     ("RedriveAllowPolicy", V),
     ("Tags", V),
     ("SqsManagedSseEnabled", V),
-    ("FifoQueue", OneOf(&["false"], FIFO)),
-    ("ContentBasedDeduplication", Outside(FIFO)),
-    ("DeduplicationScope", Outside(FIFO)),
-    ("FifoThroughputLimit", Outside(FIFO)),
+    ("FifoQueue", V),
+    ("ContentBasedDeduplication", V),
+    ("DeduplicationScope", V),
+    ("FifoThroughputLimit", V),
     ("KmsMasterKeyId", Outside(KMS)),
     ("KmsDataKeyReusePeriodSeconds", Outside(KMS)),
 ];
@@ -1146,7 +1145,7 @@ Resources:
   Queue:
     Type: AWS::SQS::Queue
     Properties:
-      FifoQueue: true
+      KmsMasterKeyId: alias/orders
 Outputs:
   Arn:
     Value: !GetAtt Orders.Arn
@@ -1183,7 +1182,8 @@ Extra: 1
                  some",
                 "50 outside: Other's event Route's PayloadFormatVersion 1.0: a function's URL sends the event of \
                  version 2.0, which an HttpApi's routes become",
-                "54 outside: Queue's FifoQueue true: FF's queues are standard queues: FIFO queues come later",
+                "54 outside: Queue's KmsMasterKeyId: FF seals what it keeps with its own keys: a KMS key has no place \
+                 here",
                 "58 outside: the output Arn's Export, which Fn::ImportValue reads in another stack: FF's stacks share \
                  no values",
                 "60 invalid: Extra: not one of a template's sections",

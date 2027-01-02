@@ -8,11 +8,11 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 
-use super::sqs::{Attribute, Message, attributes_md5, receipt_handle};
+use super::sqs::{Attribute, Message, attributes_md5, receipt_handle, sequence_number};
 use crate::md5;
 
-/// The message received, as Lambda's record: SQS's system attributes as strings, its trace header and its group
-/// among them, and its message attributes in Lambda's shape, with the lists SQS keeps empty.
+/// The message received, as Lambda's record: SQS's system attributes as strings, its trace header, its group and, from a
+/// FIFO queue, its deduplication ID and its number among them, and its message attributes in Lambda's shape, with the lists SQS keeps empty.
 pub(super) fn record(message: &Message, queue_arn: &str, region: &str) -> Value {
     let mut attributes = json!({
         "ApproximateReceiveCount": message.receives().to_string(),
@@ -25,6 +25,12 @@ pub(super) fn record(message: &Message, queue_arn: &str, region: &str) -> Value 
     }
     if let Some(group) = &message.group {
         attributes["MessageGroupId"] = group.as_str().into();
+    }
+    if let Some(id) = &message.deduplication_id {
+        attributes["MessageDeduplicationId"] = id.as_str().into();
+    }
+    if let Some(number) = message.number {
+        attributes["SequenceNumber"] = sequence_number(number).into();
     }
     if let Some(source) = &message.source {
         attributes["DeadLetterQueueSourceArn"] = source.as_str().into();
@@ -111,6 +117,14 @@ mod tests {
     /// The table's message, as a queue keeps it.
     fn message(table: &Value, case: &str) -> Message {
         held_message(&table["records"][case]["message"], 345_600)
+    }
+
+    #[test]
+    fn a_fifo_queues_message_has_its_group_its_deduplication_id_and_its_number() {
+        let table = table();
+        let (arn, region) = (table["queueArn"].as_str().unwrap(), table["region"].as_str().unwrap());
+        let message = held_message(&table["fifo"]["message"], 345_600);
+        assert_eq!(record(&message, arn, region), table["fifo"]["record"]);
     }
 
     #[test]

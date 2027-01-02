@@ -6,7 +6,8 @@
 //! ReportBatchItemFailures, the messages its answer doesn't name; one that fails deletes nothing, and its messages come
 //! back after the queue's visibility timeout, each receive counted towards its dead-letter queue. A mapping's batches
 //! are called one at a time, as a function here has one instance, where FF calls as many at once as the mapping's
-//! maximum concurrency and the function's instances allow.
+//! maximum concurrency and the function's instances allow. A FIFO queue's batches keep each group's order: a message
+//! that doesn't fit goes back to the queue at once with those after it, and begins the next batch from there.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use super::front_door::FrontDoor;
 use super::http::{PAYLOAD_LIMIT, request_id};
 use super::instances::Runner;
 use super::sqs_event::{EVENT_ENVELOPE_BYTES, Failed, failed_messages, record_bytes};
+use crate::config::is_fifo_queue_name;
 
 /// SQS's most messages one receive gives.
 const RECEIVE_MAX: usize = 10;
@@ -64,6 +66,11 @@ impl Batch<'_> {
             }
         }
     }
+}
+
+/// The records' receipt handles.
+fn receipts<'a>(records: impl IntoIterator<Item = &'a Value>) -> impl Iterator<Item = &'a str> {
+    records.into_iter().filter_map(|record| record["receiptHandle"].as_str())
 }
 
 impl<R: Runner> FrontDoor<R> {
@@ -116,7 +123,12 @@ impl<R: Runner> FrontDoor<R> {
             }
             receive(&mut batch, left.min(STEP));
         }
-        batch.records
+        let records = batch.records;
+        if is_fifo_queue_name(&mapping.queue) {
+            self.queues.give_back(&mapping.queue, receipts(&*pending));
+            pending.clear();
+        }
+        records
     }
 
     /// The batch's call, waited for, and the messages it handled deleted; the others come back after the queue's
@@ -151,8 +163,13 @@ impl<R: Runner> FrontDoor<R> {
         } else {
             records.iter().collect()
         };
-        self.queues
-            .delete_received(&mapping.queue, handled.iter().filter_map(|record| record["receiptHandle"].as_str()));
+        let late = self.queues.delete_received(&mapping.queue, receipts(handled));
+        if late > 0 {
+            (self.say)(&format!(
+                "Function {function} took longer than the visibility timeout of the queue {}: {late} of the {some} it handled come back",
+                mapping.queue
+            ));
+        }
     }
 }
 
@@ -173,14 +190,14 @@ mod tests {
     use super::*;
 
     const KEY_ID: &str = "AKFFLOCALKEY0000TEST";
-    const QUEUE_URL: &str = "http://127.0.0.1:3700/000000000000/orders";
 
-    /// `Orders` reading the queue `orders` as a mapping says, on the stand-in, until it is dropped.
+    /// `Orders` reading a queue as a mapping says, on the stand-in, until it is dropped.
     struct Reading {
         door: FrontDoor<Stand>,
         stand: Stand,
         said: Arc<Mutex<Vec<String>>>,
         stop: Arc<AtomicBool>,
+        queue_url: String,
     }
 
     impl Drop for Reading {
@@ -201,11 +218,12 @@ mod tests {
         }
     }
 
-    /// `Orders` with `mapping`, the queue `orders` hiding a message received for `visibility` seconds; read once
+    /// `Orders` with `mapping`, its queue hiding a message received for `visibility` seconds; read once
     /// [`Reading::start`] is called.
     fn reading(mapping: LocalMapping, visibility: i64) -> Reading {
         let said = Arc::new(Mutex::new(Vec::new()));
         let (instances, stand) = instances_of(vec![function("Orders", "app.handler")], &said);
+        let queue_name = mapping.queue.clone();
         let settings = Settings { mappings: vec![mapping], ..Settings::default() };
         let say_to = Arc::clone(&said);
         let queue = QueueSettings { visibility_timeout: visibility, ..QueueSettings::default() };
@@ -222,14 +240,15 @@ mod tests {
             queues: Arc::new(Queues::new(
                 "tn-tunis-1",
                 "000000000000",
-                [("orders".to_owned(), queue)],
+                [(queue_name.clone(), queue)],
                 Arc::new(|| schedules::now_ms(0)),
             )),
             buckets: Arc::new(Buckets::none()),
             // Never written: these tests send no mail.
             mail: Arc::new(Mail::new(Path::new("unused-mail"), Arc::new(|| schedules::now_ms(0)), Arc::new(|_| {}))),
         };
-        Reading { door, stand, said, stop: Arc::new(AtomicBool::new(false)) }
+        let queue_url = format!("http://127.0.0.1:3700/000000000000/{queue_name}");
+        Reading { door, stand, said, stop: Arc::new(AtomicBool::new(false)), queue_url }
     }
 
     /// The stand-in's answer of a call that returned `body`, or threw.
@@ -253,7 +272,7 @@ mod tests {
 
         /// A message sent to the queue, with what `more` adds to SendMessage's input; its ID.
         fn send(&self, body: &str, more: Value) -> String {
-            let mut input = json!({ "QueueUrl": QUEUE_URL, "MessageBody": body });
+            let mut input = json!({ "QueueUrl": self.queue_url, "MessageBody": body });
             input.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
             self.sqs("SendMessage", input)["MessageId"].as_str().unwrap().to_owned()
         }
@@ -279,7 +298,8 @@ mod tests {
         /// The queue's messages visible and in flight.
         fn counts(&self) -> (String, String) {
             let names = ["ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible"];
-            let attributes = self.sqs("GetQueueAttributes", json!({ "QueueUrl": QUEUE_URL, "AttributeNames": names }));
+            let attributes =
+                self.sqs("GetQueueAttributes", json!({ "QueueUrl": self.queue_url, "AttributeNames": names }));
             let count = |name: &str| attributes["Attributes"][name].as_str().unwrap_or_default().to_owned();
             (count(names[0]), count(names[1]))
         }
@@ -426,6 +446,61 @@ mod tests {
         assert!(reading.until(2, |reading| reading.calls().len() == 1 && emptied(reading)));
         std::thread::sleep(Duration::from_millis(1200));
         assert_eq!(reading.calls().len(), 1);
+    }
+
+    /// A message of a group to the FIFO queue, its deduplication ID its body's first letters.
+    fn send_in_order(reading: &Reading, group: &str, body: &str) {
+        let id: String = body.chars().take(20).collect();
+        reading.send(body, json!({ "MessageGroupId": group, "MessageDeduplicationId": id }));
+    }
+
+    #[test]
+    fn a_fifo_queues_group_waits_for_its_batch_that_failed_and_goes_on_in_order_as_another_does() {
+        let reading = reading(LocalMapping { queue: "orders.fifo".into(), batch_size: 2, ..mapping() }, 1);
+        for (group, body) in [("a", "a1"), ("a", "a2"), ("a", "a3"), ("b", "b1")] {
+            send_in_order(&reading, group, body);
+        }
+        let thrown = json!({ "errorType": "Error", "errorMessage": "thrown" });
+        reading.stand.script.lock().unwrap().push_back(Ok(answer(true, thrown)));
+        reading.start();
+
+        assert!(reading.until(6, |reading| reading.calls().len() == 4 && emptied(reading)), "{:?}", reading.batches());
+        assert_eq!(reading.batches(), [vec!["a1", "a2"], vec!["b1"], vec!["a1", "a2"], vec!["a3"]]);
+        let attributes = &reading.calls()[0]["Records"][0]["attributes"];
+        assert_eq!(
+            [&attributes["MessageGroupId"], &attributes["MessageDeduplicationId"], &attributes["SequenceNumber"]],
+            ["a", "a1", "10000000000000000001"]
+        );
+    }
+
+    #[test]
+    fn a_fifo_queues_messages_past_6_mb_go_back_with_their_receive_not_counted() {
+        let reading = reading(LocalMapping { queue: "orders.fifo".into(), ..mapping() }, 30);
+        for number in 1..=7 {
+            send_in_order(&reading, "a", &format!("{number}{}", "x".repeat(1_000_000)));
+        }
+        reading.start();
+
+        assert!(reading.until(5, |reading| reading.calls().len() == 2 && emptied(reading)));
+        let firsts = reading.batches().iter().flatten().map(|body| body[..1].to_owned()).collect::<String>();
+        assert_eq!((firsts.as_str(), reading.batches()[0].len()), ("1234567", 6));
+        assert_eq!(reading.calls()[1]["Records"][0]["attributes"]["ApproximateReceiveCount"], "1");
+    }
+
+    #[test]
+    fn a_fifo_queues_batch_handled_after_its_visibility_timeout_comes_back_which_is_said() {
+        let reading = reading(LocalMapping { queue: "orders.fifo".into(), ..mapping() }, 0);
+        send_in_order(&reading, "a", "a1");
+        reading.start();
+
+        assert!(reading.until(3, |reading| reading.calls().len() > 1));
+        reading.stop.store(true, Ordering::SeqCst);
+        assert_eq!(
+            reading.said.lock().unwrap().iter().find(|line| line.contains("orders.fifo")).map(String::as_str),
+            Some(
+                "Function Orders took longer than the visibility timeout of the queue orders.fifo: 1 of the 1 message of the queue orders.fifo it handled come back"
+            )
+        );
     }
 
     #[test]

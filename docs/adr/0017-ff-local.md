@@ -78,7 +78,6 @@ These are named in the guide's table:
 - gVisor;
 - the account's internet switch;
 - keys of several levels;
-- FIFO queues;
 - S3's versioning.
 
 An operation outside it answers as FF answers one it doesn't offer, in the service's words.

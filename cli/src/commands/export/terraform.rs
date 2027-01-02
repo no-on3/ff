@@ -578,6 +578,13 @@ impl<'a> Builder<'a> {
                 .attribute("delay_seconds", queue.delay_seconds)
                 .attribute("max_message_size", queue.maximum_message_size)
                 .attribute("receive_wait_time_seconds", queue.receive_message_wait_time_seconds);
+            if let Some(fifo) = queue.fifo() {
+                block = block
+                    .attribute("fifo_queue", true)
+                    .attribute("content_based_deduplication", fifo.content_based_deduplication)
+                    .attribute("deduplication_scope", fifo.deduplication_scope)
+                    .attribute("fifo_throughput_limit", fifo.throughput_limit);
+            }
             if let Some(policy) = &queue.redrive_policy {
                 block = block.attribute(
                     "redrive_policy",
@@ -819,7 +826,7 @@ impl<'a> Builder<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fixtures::{allow_orders_alone, hold_a_policy, shop};
+    use super::super::fixtures::{add_fifo, allow_orders_alone, hold_a_policy, shop};
     use super::*;
 
     const HEADER: &str = "# ff export wrote this on 2026-10-31 from FF's account 123456789012.\n";
@@ -928,6 +935,26 @@ mod tests {
 }
 "#;
         assert!(queues.contains(policy), "{queues}");
+    }
+
+    #[test]
+    fn a_fifo_queue_is_one_on_aws_with_its_settings() {
+        let mut account = shop();
+        add_fifo(&mut account);
+        let terraform = terraform(&account, false, "");
+        let queues = &terraform.files.iter().find(|(path, _)| path == "terraform/queues.tf").expect("queues.tf").1;
+
+        let mut written = queues.lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "));
+        for line in [
+            r#"name = "steps.fifo""#,
+            "fifo_queue = true",
+            "content_based_deduplication = true",
+            r#"deduplication_scope = "messageGroup""#,
+            r#"fifo_throughput_limit = "perMessageGroupId""#,
+        ] {
+            assert!(written.any(|other| other == line), "{line} in its turn in {queues}");
+        }
+        assert_eq!(queues.matches("fifo_queue").count(), 1);
     }
 
     #[test]

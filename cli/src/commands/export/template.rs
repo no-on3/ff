@@ -674,6 +674,14 @@ impl<'a> Builder<'a> {
             ("MaximumMessageSize".to_owned(), Yaml::from(queue.maximum_message_size)),
             ("ReceiveMessageWaitTimeSeconds".to_owned(), Yaml::from(queue.receive_message_wait_time_seconds)),
         ];
+        if let Some(fifo) = queue.fifo() {
+            properties.extend([
+                ("FifoQueue".to_owned(), Yaml::from(true)),
+                ("ContentBasedDeduplication".to_owned(), Yaml::from(fifo.content_based_deduplication)),
+                ("DeduplicationScope".to_owned(), Yaml::from(fifo.deduplication_scope)),
+                ("FifoThroughputLimit".to_owned(), Yaml::from(fifo.throughput_limit)),
+            ]);
+        }
         if let Some(policy) = &queue.redrive_policy {
             properties.push((
                 "RedrivePolicy".to_owned(),
@@ -865,7 +873,7 @@ fn key_filter(notification: &Notification) -> Option<Yaml> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fixtures::{allow_orders_alone, hold_a_policy, shop};
+    use super::super::fixtures::{add_fifo, allow_orders_alone, hold_a_policy, shop};
     use super::*;
 
     const HEADER: &str = "# ff export wrote this on 2026-10-31 from FF's account 123456789012.\n";
@@ -1002,6 +1010,27 @@ mod tests {
 ";
         assert!(text.contains(policy), "{text}");
         assert_eq!(text.matches("RedriveAllowPolicy").count(), 1);
+    }
+
+    #[test]
+    fn a_fifo_queue_is_one_on_aws_with_its_settings() {
+        let mut account = shop();
+        add_fifo(&mut account);
+        let text = template(&account, false, HEADER).text;
+
+        let queue = "      QueueName: steps.fifo
+      VisibilityTimeout: 30
+      MessageRetentionPeriod: 345600
+      DelaySeconds: 0
+      MaximumMessageSize: 1048576
+      ReceiveMessageWaitTimeSeconds: 0
+      FifoQueue: true
+      ContentBasedDeduplication: true
+      DeduplicationScope: messageGroup
+      FifoThroughputLimit: perMessageGroupId
+";
+        assert!(text.contains(queue), "{text}");
+        assert_eq!(text.matches("FifoQueue: ").count(), 1, "a standard queue has none, which CloudFormation refuses");
     }
 
     #[test]

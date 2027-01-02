@@ -14,7 +14,7 @@ use crate::api::types::{
     DEFAULT_MAX_INSTANCES, DeletionPolicy, REPORT_BATCH_ITEM_FAILURES, StackResource, name_in_arn,
 };
 use crate::cli::Runtime;
-use crate::config::{EVENT_TYPES, is_bucket_name, is_function_name, is_queue_name};
+use crate::config::{EVENT_TYPES, is_bucket_name, is_fifo_queue_name, is_function_name, is_queue_name};
 
 /// The resources SAM makes of a function that a stack keeps, by their CloudFormation types.
 pub const URL: &str = "AWS::Lambda::Url";
@@ -47,6 +47,13 @@ const QUEUE_ATTRIBUTES: [(&str, &str, i64, i64, &str, u32); 5] = [
     ("ReceiveMessageWaitTimeSeconds", "receiveMessageWaitTimeSeconds", 0, 20, "seconds", 0),
 ];
 
+/// The attributes a FIFO queue alone takes of a template, the same way: SQS's values, its default first.
+const FIFO_ATTRIBUTES: [(&str, &str, [&str; 2]); 2] = [
+    ("DeduplicationScope", "deduplicationScope", ["queue", "messageGroup"]),
+    ("FifoThroughputLimit", "fifoThroughputLimit", ["perQueue", "perMessageGroupId"]),
+];
+const CONTENT_BASED_DEDUPLICATION: &str = "ContentBasedDeduplication";
+
 /// The most notification configurations a bucket keeps, and the most characters of an object's key, which a filter's
 /// value, an index document and an error document have at most, as S3's.
 const MOST_NOTIFICATIONS: usize = 100;
@@ -59,6 +66,8 @@ const DEFAULT_MEMORY: u32 = 128;
 const DEFAULT_TIMEOUT: u32 = 3;
 /// The messages of one call of an SQS event, as Lambda's default; over it, Lambda wants a batching window.
 const DEFAULT_BATCH_SIZE: u32 = 10;
+/// The most messages of one call from a FIFO queue, Lambda's.
+const MOST_FIFO_BATCH: u32 = 10;
 /// What a random suffix of a name CloudFormation makes holds, and how long it is.
 const SUFFIX_CHARACTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 pub const SUFFIX_LENGTH: usize = 12;
@@ -1047,6 +1056,19 @@ fn schedule(reading: &mut Reading, event: &str, kind: &str, at: &str) -> Option<
     })
 }
 
+/// Whether an ARN is a FIFO queue's, as its queue's name says.
+fn is_fifo_queue_arn(arn: &str) -> bool {
+    arn.starts_with("arn:aws:sqs:") && is_fifo_queue_name(name_in_arn(arn))
+}
+
+/// Notes that what is sent at `path` goes to a FIFO queue, when its ARN is one's: `whose` takes a standard one there.
+fn check_standard(reading: &mut Reading, path: &str, arn: &str, whose: &str) {
+    if is_fifo_queue_arn(arn) {
+        let message = format!("{} {arn}: a standard queue, as {whose}, and this one is a FIFO queue", said(path));
+        reading.problem(path, message);
+    }
+}
+
 /// An SQS event: the function reading a queue of the account in FF's region, as Lambda's mapping.
 fn mapping(reading: &mut Reading, event: &str, at: &str, place: &Place) -> Option<Mapping> {
     let queue_at = format!("{at}/Queue");
@@ -1062,7 +1084,19 @@ fn mapping(reading: &mut Reading, event: &str, at: &str, place: &Place) -> Optio
     };
     let batch_size = number(reading, "BatchSize", 1, 10_000, "messages", DEFAULT_BATCH_SIZE);
     let batching_window = number(reading, "MaximumBatchingWindowInSeconds", 0, 300, "seconds", 0);
-    if let (Some(batch), Some(0)) = (batch_size, batching_window)
+    if is_fifo_queue_arn(&queue_arn) {
+        if let Some(batch) = batch_size.filter(|batch| *batch > MOST_FIFO_BATCH) {
+            let message =
+                format!("event {event}'s BatchSize {batch}: {MOST_FIFO_BATCH} at most from a FIFO queue, as Lambda's");
+            reading.problem(&format!("{at}/BatchSize"), message);
+        }
+        if let Some(window) = batching_window.filter(|window| *window > 0) {
+            let message = format!(
+                "event {event}'s MaximumBatchingWindowInSeconds {window}: a FIFO queue has no batching window, as Lambda's"
+            );
+            reading.problem(&format!("{at}/MaximumBatchingWindowInSeconds"), message);
+        }
+    } else if let (Some(batch), Some(0)) = (batch_size, batching_window)
         && batch > DEFAULT_BATCH_SIZE
     {
         reading.problem(
@@ -1194,6 +1228,9 @@ fn function(
         true => reading.text("DeadLetterQueue/TargetArn"),
         false => None,
     };
+    if let Some(arn) = &dead_letter {
+        check_standard(reading, "DeadLetterQueue/TargetArn", arn, "Lambda's");
+    }
     Some(Function {
         id: reading.id.to_owned(),
         name,
@@ -1232,6 +1269,8 @@ fn event_invoke_config(reading: &mut Reading, config: &Value) -> Value {
         let Some(destination) = config.pointer(&format!("/DestinationConfig/{field}")) else { continue };
         match destination.get("Destination").and_then(Value::as_str) {
             Some(arn) => {
+                let at = format!("EventInvokeConfig/DestinationConfig/{field}/Destination");
+                check_standard(reading, &at, arn, "Lambda's");
                 destinations.insert(name.into(), json!({ "destination": arn }));
             }
             None => reading.problem(
@@ -1250,8 +1289,8 @@ fn event_invoke_config(reading: &mut Reading, config: &Value) -> Value {
 }
 
 /// How the template's resources of a type are named on FF: the property that names one, what it is in words, the rule
-/// its name keeps, the most characters a name has, CloudFormation's included, and whether CloudFormation writes its
-/// names in lower case, as it does a bucket's.
+/// its name keeps, the most characters a name has, CloudFormation's included, what CloudFormation ends its names with,
+/// and whether it writes them in lower case, as it does a bucket's.
 struct Naming {
     kind: &'static str,
     property: &'static str,
@@ -1259,6 +1298,7 @@ struct Naming {
     valid: fn(&str) -> bool,
     rule: &'static str,
     most: usize,
+    ending: &'static str,
     lower_case: bool,
 }
 
@@ -1269,6 +1309,7 @@ const FUNCTIONS: Naming = Naming {
     valid: is_function_name,
     rule: "1 to 64 letters, digits, hyphens or underscores, as Lambda's",
     most: 64,
+    ending: "",
     lower_case: false,
 };
 
@@ -1277,9 +1318,18 @@ const QUEUES: Naming = Naming {
     property: "QueueName",
     what: "queue",
     valid: is_queue_name,
-    rule: "1 to 80 letters, digits, hyphens or underscores, as SQS's",
+    rule: "1 to 80 letters, digits, hyphens or underscores, as SQS's, a FIFO queue's alone ending with .fifo, which \
+           FifoQueue true makes",
     most: 80,
+    ending: "",
     lower_case: false,
+};
+
+const FIFO_QUEUES: Naming = Naming {
+    valid: is_fifo_queue_name,
+    rule: "1 to 80 letters, digits, hyphens or underscores, the last five .fifo, as SQS's for a FIFO queue",
+    ending: ".fifo",
+    ..QUEUES
 };
 
 const BUCKETS: Naming = Naming {
@@ -1290,6 +1340,7 @@ const BUCKETS: Naming = Naming {
     rule: "3 to 63 lower-case letters, digits and hyphens, a letter or a digit first and last, as S3's, without dots \
            on FF",
     most: 63,
+    ending: "",
     lower_case: true,
 };
 
@@ -1304,7 +1355,7 @@ fn names(
     suffix: &mut dyn FnMut() -> String,
     problems: &mut Problems,
 ) -> BTreeMap<String, String> {
-    let Naming { kind, property, what, valid, rule, most, lower_case } = naming;
+    let Naming { kind, property, what, valid, rule, most, ending, lower_case } = naming;
     let mut names = BTreeMap::new();
     for id in ids {
         let pointer = format!("/Resources/{id}/Properties/{property}");
@@ -1317,10 +1368,11 @@ fn names(
             }
             None => {
                 let kept = last.iter().find(|resource| resource.logical_id == *id && resource.kind == *kind);
-                match kept.and_then(|resource| resource.physical_id.clone()) {
+                // One made as the other type of queue had a name this one can't have: it is another resource.
+                match kept.and_then(|resource| resource.physical_id.clone()).filter(|name| valid(name)) {
                     Some(name) => name,
                     None => {
-                        let made = generated_name(known.place.stack, id, &suffix(), *most);
+                        let made = generated_name(known.place.stack, id, &suffix(), most - ending.len()) + ending;
                         let made = if *lower_case { made.to_ascii_lowercase() } else { made };
                         if !valid(&made) {
                             problems.push((
@@ -1343,8 +1395,58 @@ fn names(
     names
 }
 
-/// A queue of the template as FF's API takes it: SQS's attributes, its redrive policy to another queue of the
-/// account, which queues may use it as their dead-letter queue, and its tags.
+/// Whether a queue of the template is a FIFO queue, as its FifoQueue says: what it is made as, and never changed to.
+pub fn is_fifo(fifo_queue: Option<&Value>) -> bool {
+    fifo_queue.and_then(flag) == Some(true)
+}
+
+/// What a FIFO queue's attributes are in the template, each SQS's default when it is left out, as FF's API takes them;
+/// a standard queue has none, and one given is a problem. None for one that isn't SQS's.
+fn fifo_attributes(reading: &mut Reading, fifo: bool) -> Option<Map<String, Value>> {
+    let mut attributes = Map::new();
+    if reading.has("FifoQueue") && reading.known("FifoQueue").is_some_and(|value| flag(&value).is_none()) {
+        reading.problem("FifoQueue", "FifoQueue is true or false".to_owned());
+    }
+    if !fifo {
+        for property in FIFO_ATTRIBUTES.map(|(property, ..)| property).into_iter().chain([CONTENT_BASED_DEDUPLICATION])
+        {
+            if reading.has(property) {
+                reading.problem(property, format!("{property} is a FIFO queue's, which FifoQueue true makes"));
+            }
+        }
+        return Some(attributes);
+    }
+    let by_content = match reading.has(CONTENT_BASED_DEDUPLICATION) {
+        true => {
+            let given = reading.known(CONTENT_BASED_DEDUPLICATION)?;
+            let by_content = flag(&given);
+            if by_content.is_none() {
+                let message = format!("{CONTENT_BASED_DEDUPLICATION} is true or false");
+                reading.problem(CONTENT_BASED_DEDUPLICATION, message);
+            }
+            by_content
+        }
+        false => Some(false),
+    };
+    attributes.insert("contentBasedDeduplication".to_owned(), by_content?.into());
+    for (property, field, values) in FIFO_ATTRIBUTES {
+        let value = if reading.has(property) { reading.text(property)? } else { values[0].to_owned() };
+        if !values.contains(&value.as_str()) {
+            reading.problem(property, format!("{property} {value}: {} or {}", values[0], values[1]));
+            return None;
+        }
+        attributes.insert(field.to_owned(), value.into());
+    }
+    if attributes["fifoThroughputLimit"] == "perMessageGroupId" && attributes["deduplicationScope"] != "messageGroup" {
+        let message = "FifoThroughputLimit perMessageGroupId goes with the DeduplicationScope messageGroup, as SQS's";
+        reading.problem("FifoThroughputLimit", message.to_owned());
+        return None;
+    }
+    Some(attributes)
+}
+
+/// A queue of the template as FF's API takes it: SQS's attributes, a FIFO queue's own among them, its redrive policy to
+/// another queue of the account, which queues may use it as their dead-letter queue, and its tags.
 fn queue(reading: &mut Reading, name: String, place: &Place, policies: Policies) -> Option<Queue> {
     let mut attributes = Map::new();
     let mut complete = true;
@@ -1357,6 +1459,7 @@ fn queue(reading: &mut Reading, name: String, place: &Place, policies: Policies)
             None => complete = false,
         }
     }
+    let fifo = fifo_attributes(reading, is_fifo_queue_name(&name));
     let redrive = match reading.has("RedrivePolicy") {
         true => redrive_policy(reading, &name, place),
         false => Some(Value::Null),
@@ -1366,6 +1469,7 @@ fn queue(reading: &mut Reading, name: String, place: &Place, policies: Policies)
         false => Some(Value::Null),
     };
     let tags = if reading.has("Tags") { reading.tag_list("Tags") } else { BTreeMap::new() };
+    attributes.extend(fifo?);
     attributes.insert("redrivePolicy".to_owned(), redrive?);
     attributes.insert("redriveAllowPolicy".to_owned(), allowed?);
     complete.then(|| Queue { id: reading.id.to_owned(), name, attributes: Value::Object(attributes), tags, policies })
@@ -1428,6 +1532,15 @@ fn redrive_policy(reading: &mut Reading, name: &str, place: &Place) -> Option<Va
         Some(dead_letter) if dead_letter == name => {
             let message =
                 format!("{} names the queue itself: its dead-letter queue is another, as SQS's", said(target_at));
+            reading.problem(target_at, message);
+            return None;
+        }
+        Some(dead_letter) if is_fifo_queue_name(dead_letter) != is_fifo_queue_name(name) => {
+            let (own, other) = if is_fifo_queue_name(name) { ("FIFO", "standard") } else { ("standard", "FIFO") };
+            let message = format!(
+                "{} {target}: the dead-letter queue of a {own} queue is a {own} queue, as SQS's, and this one is a {other} one",
+                said(target_at)
+            );
             reading.problem(target_at, message);
             return None;
         }
@@ -1547,6 +1660,9 @@ fn bucket(reading: &mut Reading, name: String, place: &Place, policies: Policies
                 }
                 of_the_account
             });
+            if let Some(arn) = &arn {
+                check_standard(reading, &arn_at, arn, "S3's");
+            }
             let filter = key_filter(reading, &format!("{at}/Filter"));
             let (Some(events), Some(arn), Some((prefix, suffix))) = (events, arn, filter) else {
                 complete = false;
@@ -1682,7 +1798,13 @@ pub fn plan(
     let mut problems = Problems::new();
     let mut known = Known::new(place, values, place.sqs_function_endpoint);
     let function_names = names(&FUNCTIONS, &merged, &ids, &known, last, suffix, &mut problems);
-    known.queues = names(&QUEUES, &merged, &queue_ids, &known, last, suffix, &mut problems);
+    let (fifo_ids, standard_ids): (Vec<String>, Vec<String>) = queue_ids.iter().cloned().partition(|id| {
+        let fifo_queue = merged.pointer(&format!("/Resources/{id}/Properties/FifoQueue"));
+        is_fifo(fifo_queue.map(|value| known.resolve(value)).as_ref())
+    });
+    known.queues = names(&QUEUES, &merged, &standard_ids, &known, last, suffix, &mut problems);
+    let fifo_names = names(&FIFO_QUEUES, &merged, &fifo_ids, &known, last, suffix, &mut problems);
+    known.queues.extend(fifo_names);
     known.buckets = names(&BUCKETS, &merged, &bucket_ids, &known, last, suffix, &mut problems);
     for id in &ids {
         let Some(name) = function_names.get(id) else { continue };
@@ -2449,7 +2571,7 @@ Resources:
         let problems = planned(template, &[], &[]).unwrap_err();
 
         let expected = [
-            ("Named/Properties/QueueName", "Named: QueueName jobs.fifo: 1 to 80 letters, digits, hyphens or underscores, as SQS's, known before the deploy"),
+            ("Named/Properties/QueueName", "Named: QueueName jobs.fifo: 1 to 80 letters, digits, hyphens or underscores, as SQS's, a FIFO queue's alone ending with .fifo, which FifoQueue true makes, known before the deploy"),
             ("Again/Properties/QueueName", "Again: QueueName jobs is Twin's too: a queue's name is its own"),
             ("Bounds/Properties/VisibilityTimeout", "Bounds: VisibilityTimeout 50000: a whole number of seconds from 0 to 43200"),
             ("Bounds/Properties/MaximumMessageSize", "Bounds: MaximumMessageSize 100: a whole number of bytes from 1024 to 1048576"),
@@ -2466,6 +2588,125 @@ Resources:
             ("Pong/Properties/RedrivePolicy", "Pong: RedrivePolicy's dead-letter queues go round in a circle, which CloudFormation refuses"),
         ]
         .map(|(at, message)| (format!("/Resources/{at}"), message.to_owned()));
+        assert_eq!(problems, expected);
+    }
+
+    /// A template's FIFO queues and a function reading one, a fixture `sam validate --lint` takes.
+    const WITH_FIFO_QUEUES: &str = include_str!("testdata/fifo-queues.yaml");
+
+    #[test]
+    fn makes_a_templates_fifo_queues_their_names_ending_with_fifo_and_a_function_reading_one_in_order() {
+        let plan = planned(WITH_FIFO_QUEUES, &[], &[]).unwrap();
+
+        let arn = |name: &str| format!("arn:aws:sqs:tn-tunis-1:000000000001:{name}");
+        let fifo_of = |queue: &Queue| {
+            ["contentBasedDeduplication", "deduplicationScope", "fifoThroughputLimit"]
+                .map(|field| queue.attributes[field].clone())
+        };
+        let [failed, steps] = &plan.queues[..] else { panic!("{plan:?}") };
+        // The name a stack gives it, CloudFormation's way, within SQS's 80 characters with its ending.
+        assert_eq!((failed.name.as_str(), steps.name.as_str()), ("shop-Failed-SUFFIX000001.fifo", "steps.fifo"));
+        // SQS's defaults where the template says nothing.
+        assert_eq!(fifo_of(failed), [json!(false), json!("queue"), json!("perQueue")]);
+        assert_eq!(fifo_of(steps), [json!(true), json!("messageGroup"), json!("perMessageGroupId")]);
+        assert_eq!(steps.attributes["redrivePolicy"]["deadLetterTargetArn"], arn("shop-Failed-SUFFIX000001.fifo"));
+        let [worker] = &plan.functions[..] else { panic!("{plan:?}") };
+        assert_eq!(
+            (worker.mappings[0].queue_arn.as_str(), worker.mappings[0].batch_size),
+            (arn("steps.fifo").as_str(), 10)
+        );
+
+        // Another deploy keeps the name; a queue that was a standard one is another queue now.
+        let last = |name: &str| [resource("Failed", QUEUE, Some(name))];
+        let name_after = |name: &str| planned(WITH_FIFO_QUEUES, &last(name), &[]).unwrap().queues[0].name.clone();
+        assert_eq!(name_after("shop-Failed-AAAABBBBCCCC.fifo"), "shop-Failed-AAAABBBBCCCC.fifo");
+        assert_eq!(name_after("shop-Failed-AAAABBBBCCCC"), "shop-Failed-SUFFIX000001.fifo");
+    }
+
+    #[test]
+    fn says_what_a_fifo_queue_and_what_names_one_cant_have() {
+        let template = "\
+Transform: AWS::Serverless-2016-10-31
+Resources:
+  Steps:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: steps.fifo
+      FifoQueue: 'true'
+      FifoThroughputLimit: perMessageGroupId
+  Scoped:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+      DeduplicationScope: account
+  Unnamed:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: unnamed
+      FifoQueue: true
+  Standard:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: standard
+      FifoQueue: false
+      ContentBasedDeduplication: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt Mixed.Arn
+        maxReceiveCount: 3
+  Mixed:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: mixed.fifo
+      FifoQueue: true
+      RedrivePolicy:
+        deadLetterTargetArn: arn:aws:sqs:tn-tunis-1:000000000001:failed
+        maxReceiveCount: 3
+  Worker:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: worker
+      CodeUri: orders
+      Handler: index.handler
+      Runtime: nodejs24.x
+      DeadLetterQueue:
+        Type: SQS
+        TargetArn: !GetAtt Mixed.Arn
+      EventInvokeConfig:
+        DestinationConfig:
+          OnFailure: {Type: SQS, Destination: !GetAtt Mixed.Arn}
+      Events:
+        Steps:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt Mixed.Arn
+            BatchSize: 11
+            MaximumBatchingWindowInSeconds: 5
+  Uploads:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: uploads
+      NotificationConfiguration:
+        QueueConfigurations:
+          - Event: s3:ObjectCreated:*
+            Queue: !GetAtt Mixed.Arn
+";
+        let problems = planned(template, &[], &[]).unwrap_err();
+
+        let mixed = "arn:aws:sqs:tn-tunis-1:000000000001:mixed.fifo";
+        let expected = [
+            ("Unnamed/Properties/QueueName", "Unnamed: QueueName unnamed: 1 to 80 letters, digits, hyphens or underscores, the last five .fifo, as SQS's for a FIFO queue, known before the deploy".to_owned()),
+            ("Worker/Properties/Events/Steps/Properties/BatchSize", "Worker: event Steps's BatchSize 11: 10 at most from a FIFO queue, as Lambda's".to_owned()),
+            ("Worker/Properties/Events/Steps/Properties/MaximumBatchingWindowInSeconds", "Worker: event Steps's MaximumBatchingWindowInSeconds 5: a FIFO queue has no batching window, as Lambda's".to_owned()),
+            ("Worker/Properties/EventInvokeConfig/DestinationConfig/OnFailure/Destination", format!("Worker: EventInvokeConfig.DestinationConfig.OnFailure.Destination {mixed}: a standard queue, as Lambda's, and this one is a FIFO queue")),
+            ("Worker/Properties/DeadLetterQueue/TargetArn", format!("Worker: DeadLetterQueue.TargetArn {mixed}: a standard queue, as Lambda's, and this one is a FIFO queue")),
+            ("Steps/Properties/FifoThroughputLimit", "Steps: FifoThroughputLimit perMessageGroupId goes with the DeduplicationScope messageGroup, as SQS's".to_owned()),
+            ("Scoped/Properties/DeduplicationScope", "Scoped: DeduplicationScope account: queue or messageGroup".to_owned()),
+            ("Standard/Properties/ContentBasedDeduplication", "Standard: ContentBasedDeduplication is a FIFO queue's, which FifoQueue true makes".to_owned()),
+            ("Standard/Properties/RedrivePolicy/deadLetterTargetArn", format!("Standard: RedrivePolicy.deadLetterTargetArn {mixed}: the dead-letter queue of a standard queue is a standard queue, as SQS's, and this one is a FIFO one")),
+            ("Mixed/Properties/RedrivePolicy/deadLetterTargetArn", "Mixed: RedrivePolicy.deadLetterTargetArn arn:aws:sqs:tn-tunis-1:000000000001:failed: the dead-letter queue of a FIFO queue is a FIFO queue, as SQS's, and this one is a standard one".to_owned()),
+            ("Uploads/Properties/NotificationConfiguration/QueueConfigurations/0/Queue", format!("Uploads: NotificationConfiguration.QueueConfigurations[0].Queue {mixed}: a standard queue, as S3's, and this one is a FIFO queue")),
+        ]
+        .map(|(at, message)| (format!("/Resources/{at}"), message));
         assert_eq!(problems, expected);
     }
 

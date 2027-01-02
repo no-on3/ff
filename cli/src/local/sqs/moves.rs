@@ -103,13 +103,15 @@ impl State {
         }
     }
 
-    /// The move once what it has to move by now is moved: ended when it moved as many messages as its queue held at
+    /// The move once what it has to move by now is moved, a FIFO queue's groups each in their order: ended when it moved as many messages as its queue held at
     /// its start, when none is left there, hidden ones waited for, when a message can't go, or after 36 hours.
     fn worked_on(&mut self, mut task: Move, now: Millis, arns: &str) -> Move {
+        let mut leading = fifo::Leading::of(self.queue(&task.from));
         let messages = std::mem::take(&mut self.queue(&task.from).messages);
         let mut left = Vec::new();
         for message in messages.into_iter().filter(|message| message.expires_at > now) {
-            if task.failure.is_some() || task.moved >= task.due(now) || message.visible_at > now {
+            let due = task.failure.is_none() && task.moved < task.due(now) && message.visible_at <= now;
+            if !leading.goes(&message, due) {
                 left.push(message);
                 continue;
             }
@@ -144,19 +146,19 @@ impl State {
 
     /// A message moved to a queue as a new one: another ID, sent now, its receives and its source forgotten.
     fn keep_moved(&mut self, name: &str, message: Message, now: Millis) {
-        let queue = self.queue(name);
-        queue.messages.push(Message {
+        let retention = self.queue(name).settings.retention_seconds;
+        let message = Message {
             message_id: new_message_id(),
             sent_at: now,
             visible_at: now,
-            expires_at: now + queue.settings.retention_seconds * 1000,
+            expires_at: now + retention * 1000,
             receive_count: 0,
             first_received_at: None,
             source: None,
             earlier_receives: 0,
             ..message
-        });
-        queue.messages.sort_by_key(|message| message.row);
+        };
+        self.append(name, message);
     }
 }
 
@@ -178,6 +180,13 @@ impl Queues {
         };
         if destination.as_ref() == Some(&source_arn) {
             return Err(invalid_parameter("The destination must be another queue than the one its messages leave."));
+        }
+        let fifo = is_fifo_queue_name(&from);
+        if destination.as_deref().is_some_and(|arn| is_fifo_queue_name(arn.rsplit(':').next().unwrap_or(arn)) != fifo) {
+            let kind = if fifo { "FIFO" } else { "standard" };
+            return Err(invalid_parameter(format!(
+                "The destination must be a {kind} queue, as the one its messages leave."
+            )));
         }
         let per_second = match input.get("MaxNumberOfMessagesPerSecond") {
             None | Some(Value::Null) => None,

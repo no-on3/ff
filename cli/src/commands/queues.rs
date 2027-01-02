@@ -81,6 +81,14 @@ pub(super) struct Queue {
     updated_at: String,
 }
 
+/// A FIFO queue's settings of its own, by SQS's values.
+pub(super) struct Fifo<'a> {
+    pub(super) content_based_deduplication: bool,
+    pub(super) deduplication_scope: &'a str,
+    /// Without effect on FF.
+    pub(super) throughput_limit: &'a str,
+}
+
 /// A message attribute: a string or a number as text, or bytes in base64.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -280,19 +288,26 @@ fn attributes_text(queue: &Queue) -> String {
 
 /// How a FIFO queue knows a message sent again, in words; none for a standard queue, which keeps each one.
 fn repeats_known(queue: &Queue) -> Option<String> {
-    if !queue.fifo_queue {
-        return None;
-    }
-    let by = if queue.content_based_deduplication == Some(true) {
+    let fifo = queue.fifo()?;
+    let by = if fifo.content_based_deduplication {
         "by their deduplication ID, or their body when sent without one"
     } else {
         "by their deduplication ID, which each message is sent with"
     };
-    let group = queue.deduplication_scope.as_deref() == Some(DeduplicationScope::MessageGroup.as_str());
-    Some(format!("{by}, in {}", if group { "their group" } else { "the whole queue" }))
+    let by_group = fifo.deduplication_scope == DeduplicationScope::MessageGroup.as_str();
+    Some(format!("{by}, in {}", if by_group { "their group" } else { "the whole queue" }))
 }
 
 impl Queue {
+    /// A FIFO queue's settings of its own; none for a standard queue.
+    pub(super) fn fifo(&self) -> Option<Fifo<'_>> {
+        self.fifo_queue.then(|| Fifo {
+            content_based_deduplication: self.content_based_deduplication == Some(true),
+            deduplication_scope: self.deduplication_scope.as_deref().unwrap_or(DeduplicationScope::Queue.as_str()),
+            throughput_limit: self.fifo_throughput_limit.as_deref().unwrap_or("perQueue"),
+        })
+    }
+
     /// Its redrive allow policy's permission, and the queues it names, by name: those of byQueue.
     pub(super) fn redrive_allowed(&self) -> Option<(&str, Vec<&str>)> {
         let policy = self.redrive_allow_policy.as_ref()?;

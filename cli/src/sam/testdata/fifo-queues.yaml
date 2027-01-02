@@ -1,0 +1,32 @@
+# A template's FIFO queues as ff deploy makes them: one with its dead-letter queue, a FIFO queue too, whose name the
+# stack gives, and a function reading it, each group's messages in order.
+Transform: AWS::Serverless-2016-10-31
+Resources:
+  Steps:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: steps.fifo
+      FifoQueue: true
+      ContentBasedDeduplication: true
+      DeduplicationScope: messageGroup
+      FifoThroughputLimit: perMessageGroupId
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt Failed.Arn
+        maxReceiveCount: 3
+  Failed:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+  Worker:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: worker
+      CodeUri: orders
+      Handler: index.handler
+      Runtime: nodejs24.x
+      Events:
+        Steps:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt Steps.Arn
+            FunctionResponseTypes: [ReportBatchItemFailures]

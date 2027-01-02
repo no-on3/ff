@@ -235,3 +235,16 @@ pub fn allow_orders_alone(account: &mut Account) {
     dead_letters.redrive_allow_policy =
         Some(json!({ "redrivePermission": "byQueue", "sourceQueueArns": [arn("sqs", "orders")] }));
 }
+
+/// A FIFO queue more, `steps.fifo`, which nothing names.
+pub fn add_fifo(account: &mut Account) {
+    let settings = [
+        ("fifoQueue", json!(true)),
+        ("contentBasedDeduplication", json!(true)),
+        ("deduplicationScope", json!("messageGroup")),
+        ("fifoThroughputLimit", json!("perMessageGroupId")),
+    ];
+    let steps =
+        settings.into_iter().fold(queue("steps.fifo", 30, None), |queue, (field, value)| with(queue, field, value));
+    account.queues.push(read(steps));
+}
