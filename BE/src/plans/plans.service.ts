@@ -39,7 +39,10 @@ export class PlansService {
     if (!fresh && cached && cached.until > now) return cached.plan;
     const row = await this.plans.findOne({ where: { id: planId } });
     if (!row) throw new Error(`The plan "${planId}" doesn't exist`);
-    const plan: PlanView = { id: row.id, name: row.name, limits: parsePlanLimits(row.id, row.limits) };
+    const limits = parsePlanLimits(row.id, row.limits, (others) =>
+      this.logger.warn(`The plan "${row.id}" has limits this backend doesn't know, and goes by without: ${others.join(', ')}`),
+    );
+    const plan: PlanView = { id: row.id, name: row.name, limits };
     this.cache.set(planId, { plan, until: now + PLAN_CACHE_MS });
     return plan;
   }

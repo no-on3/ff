@@ -1,4 +1,4 @@
-import { DEFAULT_PLAN, parsePlanLimits, PLATFORM_LIMITS } from './plan-limits';
+import { DEFAULT_PLAN, PLATFORM_LIMITS, parsePlanLimits, planLimitsSchema } from './plan-limits';
 import { DEFAULT_LIMITS } from './test-fixtures';
 
 describe('parsePlanLimits (P-15, D5)', () => {
@@ -22,8 +22,16 @@ describe('parsePlanLimits (P-15, D5)', () => {
     expect(refusal(withoutOne)).toBe('The plan "pro" has invalid limits: invokesPerSecond: Invalid input: expected number, received undefined');
   });
 
-  it("refuses limits it doesn't know, so a misspelt one isn't silently ignored", () => {
-    expect(refusal({ ...DEFAULT_LIMITS, memoryMB: 2048 })).toMatch(/^The plan "pro" has invalid limits: limits: Unrecognized key: "memoryMB"/);
+  it("reads a plan with a limit it doesn't know, as a newer version's migrations leave one, and names it", () => {
+    const unknown = jest.fn();
+
+    expect(parsePlanLimits('pro', { ...DEFAULT_LIMITS, rockets: 3, trains: 1 }, unknown)).toEqual(DEFAULT_LIMITS);
+    expect(parsePlanLimits('pro', DEFAULT_LIMITS, unknown)).toEqual(DEFAULT_LIMITS);
+    expect(unknown.mock.calls).toEqual([[['rockets', 'trains']]]);
+  });
+
+  it("refuses an edit with a limit it doesn't know, so a misspelt one isn't silently ignored", () => {
+    expect(planLimitsSchema.safeParse({ ...DEFAULT_LIMITS, memoryMB: 2048 }).error?.issues[0].message).toBe('Unrecognized key: "memoryMB"');
   });
 
   it("refuses more than the platform can run", () => {

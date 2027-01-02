@@ -96,10 +96,20 @@ export interface PlanView {
   limits: PlanLimits;
 }
 
-/** A plan's limits, checked: a plan that lacks one, or has a wrong one, stops the request (a platform failure). */
-export function parsePlanLimits(planId: string, value: unknown): PlanLimits {
-  const parsed = planLimitsSchema.safeParse(value);
-  if (parsed.success) return parsed.data;
+/**
+ * A plan's limits as the database holds them, checked: a plan that lacks one,
+ * or has a wrong one, stops the request (a platform failure). One this backend
+ * doesn't know is left out, and named to `unknown`: a new version's migrations
+ * have run while the backend before it still answers, until it is replaced.
+ * An operator's edit, held to planLimitsSchema itself, can't write one.
+ */
+export function parsePlanLimits(planId: string, value: unknown, unknown?: (limits: string[]) => void): PlanLimits {
+  const parsed = planLimitsSchema.strip().safeParse(value);
+  if (parsed.success) {
+    const others = Object.keys(value as object).filter((name) => !(name in planLimitsSchema.shape));
+    if (others.length > 0) unknown?.(others);
+    return parsed.data;
+  }
   const problems = parsed.error.issues.map((issue) => `${issue.path.join('.') || 'limits'}: ${issue.message}`);
   throw new Error(`The plan "${planId}" has invalid limits: ${problems.join('; ')}`);
 }
