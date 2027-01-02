@@ -255,6 +255,21 @@ boto3_python() {
   echo "$venv/bin/python"
 }
 
+# celery_checks <check> <how many lines> <NAME=value>…: that check of hack/lib/sqs-clients with Celery at the version the
+# queues were measured with, in a venv of its own made once in hack/.cache, in that environment; its lines checked.
+celery_checks() {
+  local check="$1" lines="$2" celery="$FF_REPO_ROOT/hack/.cache/celery"
+  shift 2
+  if [ ! -x "$celery/bin/celery" ]; then
+    python3 -m venv "$celery"
+    "$celery/bin/pip" install --quiet --disable-pip-version-check 'celery[sqs]==5.7.0' kombu==5.7.0 boto3==1.43.118
+  fi
+  env "$@" DONE="$work/$check-done" PYTHONPATH="$FF_REPO_ROOT/hack/lib/sqs-clients" PYTHONDONTWRITEBYTECODE=1 \
+    AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
+    "$celery/bin/python" "$FF_REPO_ROOT/hack/lib/sqs-clients/$check.py" >"$work/$check.jsonl" 2>"$work/$check.log" || true
+  client_checks "$work/$check.jsonl" "$lines"
+}
+
 # written_within <seconds> <table> <id> <since>: true when the backend wrote the table's first row for the id within
 # that many seconds of <since> (seconds since the epoch), else how long after, as its log says: in development, each
 # query with its time. A sample read minutes after it was due is timed there.
@@ -2349,14 +2364,7 @@ fi
 MODULES="$sqs_clients/node_modules" ENDPOINT="$sqs_endpoint" KEY="$queue_key_id" SECRET="$queue_key_secret" \
   node "$FF_REPO_ROOT/hack/lib/sqs-clients/consumer.mjs" >"$work/sqs-consumer.jsonl" 2>"$work/sqs-consumer.log" || true
 client_checks "$work/sqs-consumer.jsonl" 3
-celery="$FF_REPO_ROOT/hack/.cache/celery"
-if [ ! -x "$celery/bin/celery" ]; then
-  python3 -m venv "$celery"
-  "$celery/bin/pip" install --quiet --disable-pip-version-check 'celery[sqs]==5.7.0' kombu==5.7.0 boto3==1.43.118
-fi
-ENDPOINT="$sqs_endpoint" KEY="$queue_key_id" SECRET="$queue_key_secret" DONE="$work/celery-done" PYTHONPATH="$FF_REPO_ROOT/hack/lib/sqs-clients" PYTHONDONTWRITEBYTECODE=1 \
-  AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null "$celery/bin/python" "$FF_REPO_ROOT/hack/lib/sqs-clients/celery_fifo.py" >"$work/celery.jsonl" 2>"$work/celery.log" || true
-client_checks "$work/celery.jsonl" 3
+celery_checks celery_fifo 3 ENDPOINT="$sqs_endpoint" KEY="$queue_key_id" SECRET="$queue_key_secret"
 aws_sqs delete-queue --queue-url "$sqs_endpoint/$tenant/e2e-celery.fifo"
 # Two messages left waiting in a queue, and an alarm on them, as a dead-letter queue is watched: judged at the end of
 # the queues' sections, by when a minute has sampled them.
@@ -2664,6 +2672,13 @@ env "${sns_env[@]}" MODULES="$sns_clients/node_modules" node "$FF_REPO_ROOT/hack
 client_checks "$work/sns-validators.jsonl" 6
 env "${sns_env[@]}" "$(boto3_python)" "$FF_REPO_ROOT/hack/lib/sns-clients/boto3_checks.py" >"$work/sns-boto3.jsonl" 2>"$work/sns-boto3.log" || true
 client_checks "$work/sns-boto3.jsonl" 6
+# Celery, whose fan-out exchanges are topics: it makes them, their queues and the subscriptions itself.
+celery_checks celery_fanout 3 "${sns_env[@]}" AWS_ENDPOINT_URL_SQS="http://localhost:$sqs_port" AWS_ENDPOINT_URL_SNS="http://localhost:$sns_port"
+check "  ... each topic of its own, with its two queues subscribed, each raw" "e2e-celery-ledger.fifo:2 e2e-celery-news:2 true" \
+  "$(aws_sns list-subscriptions --output json | jq -r '[.Subscriptions[].TopicArn | select(test(":e2e-celery-")) | split(":")[5]] | group_by(.) | map("\(.[0]):\(length)") | join(" ")') \
+$(http GET /topics/e2e-celery-news/subscriptions | jq 'all(.[]; .rawMessageDelivery)')"
+for topic in e2e-celery-news e2e-celery-ledger.fifo; do aws_sns delete-topic --topic-arn "arn:aws:sns:tn-tunis-1:$tenant:$topic"; done
+for queue in mail stock books.fifo audit.fifo; do topic_sqs delete-queue --queue-url "http://localhost:$sqs_port/$tenant/e2e-celery-$queue"; done
 # One topic stays until its minutes are counted (section_topics_counted): a message published to it is in its queue, and
 # its other queue doesn't exist. Its alarm looks back an hour: the copy that failed is in it, however long the run.
 watched_topic="$(aws_sns create-topic --name e2e-watched --query TopicArn --output text)"

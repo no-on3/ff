@@ -122,7 +122,7 @@ hack/test-evidence.sh                   static l3
 hack/k8s/test-it.sh                     static l3
 hack/k8s/cold-start*                    static l3 l4:cold_start_api_read
 hack/lib/s3-clients/*                   static l4:buckets
-hack/lib/sqs-clients/*                  static l4:queues
+hack/lib/sqs-clients/*                  static l4:queues l4:topics
 hack/lib/sns-clients/*                  static l4:topics
 hack/lib/local-functions/*              static cli:local_queues,local_topics,local_buckets,local_mail
 hack/lib/mail-receiver.mjs              static l4:mail_sent

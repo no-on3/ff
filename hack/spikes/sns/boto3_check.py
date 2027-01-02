@@ -25,7 +25,8 @@ def step(name, want, action):
     except Exception as error:  # what the client itself refuses, or can't read
         got, detail = type(error).__name__, str(error)
     failed = failed or got != want
-    print(json.dumps({'step': name, 'want': want, 'got': got, 'as_wanted': got == want, 'detail': str(detail)[:400]}), flush=True)
+    shown = str(detail) if got == 'ok' else f'{got}: {detail}'
+    print(json.dumps({'step': name, 'want': want, 'got': got, 'ok': got == want, 'shown': shown[:400]}), flush=True)
     return detail
 
 

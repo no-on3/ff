@@ -1,5 +1,5 @@
-"""What changed between two runs of run.sh: the pinned tools' (the recordings kept in the repository) and other
-versions' (the nightly's latest, hack/ci.sh tools). For each tool: its steps' outcomes, the operations it called, and
+"""What changed between two runs of run.sh, this spike's or the topics' (hack/spikes/sns), whose recordings read the same:
+the pinned tools' (kept in the repository) and other versions' (the nightly's latest, hack/ci.sh tools). For each tool: its steps' outcomes, the operations it called, and
 for each operation how it signed the path and which headers. A step that passed and now fails, a refusal that now goes
 through (the tool retrying or skipping it), an operation called or no longer called, a path or headers signed otherwise:
 each a line "  FAIL <tool>: ...", and the exit status 1. What moves from run to run is a line "  note ..." at most: the
@@ -18,6 +18,14 @@ def load(path):
         return None
 
 
+def signed_headers(request):
+    """The headers a request signed: as the endpoint says, or as its Authorization header names them."""
+    if 'signedHeaders' in request:
+        return request['signedHeaders']
+    authorization = next((value for name, value in request.get('headers', []) if name.lower() == 'authorization'), '')
+    return authorization.partition('SignedHeaders=')[2].partition(',')[0].split(';') if 'SignedHeaders=' in authorization else []
+
+
 def profile(requests):
     """Each operation's count, the ways its path was signed, and the headers signed."""
     ops = {}
@@ -25,7 +33,7 @@ def profile(requests):
         op = ops.setdefault(request.get('operation', '?'), {'count': 0, 'paths': set(), 'headers': set()})
         op['count'] += 1
         op['paths'].add(request.get('signedPath', ''))
-        op['headers'].update(name.lower() for name in request.get('signedHeaders', []))
+        op['headers'].update(name.lower() for name in signed_headers(request))
     return ops
 
 

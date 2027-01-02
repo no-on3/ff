@@ -3,8 +3,10 @@
 # for each client, recording every request; then the AWS CLI, AWS's SDK for JavaScript v3 with the two validators of a
 # message's signature, boto3, Celery's kombu fanning out to queues, and Terraform's AWS provider with OpenTofu and with
 # Terraform's CLI, each with its defaults and only the endpoint, the region and a key. Each client's steps and its
-# requests land in hack/.spikes/sns/, the requests in recordings/ too, for a test to replay without the clients, and
-# analyze.py says what each called. It fails when a step isn't as it should be.
+# requests land in hack/.spikes/sns/, and in recordings/ too: the requests for a test to replay without the clients, both
+# for the nightly to compare the newest clients with (hack/ci.sh tools, with hack/spikes/lambda/compare.py). analyze.py
+# says what each called. It fails when a step isn't as it should be.
+#   AWS_CLI_VERSION=2.37.9                                                   # the AWS CLI's image of that version, not this machine's
 #   hack/spikes/sns/run.sh [cli] [sdk] [boto3] [kombu] [tofu] [terraform]    # all without an argument; Terraform's waits make the time
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -48,16 +50,23 @@ print(one.getsockname()[1], two.getsockname()[1])')
   : >"$work/$1.requests.jsonl" # the probe above isn't the client's
 }
 
-run_step() { # <step> <wanted: ok, or a word of the refusal> <command…>: its JSON line; its output is the detail
-  local step=$1 want=$2 got=ok detail as_wanted=true started
+run_step() { # <step> <wanted: ok, or a word of the refusal> <command…>: its JSON line, with what the command said
+  local step=$1 want=$2 got=ok shown ok=true started
   shift 2
   started="$(date +%s%3N)"
-  detail="$("$@" 2>&1)" || got="${detail:-failed}"
-  if [ "$want" = ok ]; then [ "$got" = ok ] || as_wanted=false; else [[ "$got" == *"$want"* ]] || as_wanted=false; fi
-  jq -cn --arg step "$step" --arg want "$want" --arg got "${got:0:300}" --arg detail "${detail:0:400}" --argjson as_wanted "$as_wanted" --argjson ms "$(($(date +%s%3N) - started))" \
-    '{step: $step, want: $want, got: $got, as_wanted: $as_wanted, ms: $ms, detail: $detail}'
+  shown="$("$@" 2>&1)" || got="${shown:-failed}"
+  if [ "$want" = ok ]; then [ "$got" = ok ] || ok=false; else [[ "$got" == *"$want"* ]] || ok=false; fi
+  jq -cn --arg step "$step" --arg want "$want" --arg got "${got:0:300}" --arg shown "${shown:0:400}" --argjson ok "$ok" --argjson ms "$(($(date +%s%3N) - started))" \
+    '{step: $step, want: $want, got: $got, ok: $ok, ms: $ms, shown: $shown}'
 }
 
+# The AWS CLI: this machine's, or its image at the version asked for, on this machine's network.
+if [ -n "${AWS_CLI_VERSION:-}" ]; then
+  aws() {
+    docker run --rm --network host -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_REGION -e AWS_DEFAULT_REGION -e AWS_ENDPOINT_URL -e AWS_PAGER= \
+      "amazon/aws-cli:$AWS_CLI_VERSION" "$@"
+  }
+fi
 client_cli() {
   local url arn subscription
   url="$(aws sqs create-queue --queue-name cli-orders --query QueueUrl --output text)"
@@ -85,10 +94,11 @@ iac() { # <the command>: made, nothing to change, one value changed, nothing to 
   local command="$1" dir="$work/$1"
   mkdir -p "$dir"
   cp "$here/terraform/main.tf" "$dir/main.tf"
+  # Another version of the provider than the one main.tf names: AWS_PROVIDER_VERSION, as hack/install-tools.sh takes it.
+  if [ -n "${AWS_PROVIDER_VERSION:-}" ]; then sed -i "s/version = \"[0-9.]*\"/version = \"$AWS_PROVIDER_VERSION\"/" "$dir/main.tf"; fi
   export TF_IN_AUTOMATION=1 CHECKPOINT_DISABLE=1 TF_VAR_endpoint="$ENDPOINT" TF_VAR_name="$command"
-  # The provider weighs hundreds of MB: taken from where hack/install-tools.sh keeps it, when it is there.
-  local cache="${TF_PLUGIN_CACHE_DIR:-$repo/hack/.terraform/plugin-cache}"
-  [ ! -d "$cache" ] || export TF_PLUGIN_CACHE_DIR="$cache" TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=1
+  # The provider weighs hundreds of MB: from the mirror hack/install-tools.sh fills.
+  export TF_CLI_CONFIG_FILE="$repo/hack/.terraform/cli.tfrc"
   rm -f "$dir"/terraform.tfstate*
   run_step init ok "$tools_bin/$command" -chdir="$dir" init -input=false -no-color
   run_step apply ok "$tools_bin/$command" -chdir="$dir" apply -auto-approve -input=false -no-color
@@ -107,11 +117,12 @@ run_client() {
   trap 'kill "$endpoint_pid" 2>/dev/null || true' EXIT
   "client_$client" >"$work/$client.steps.jsonl" 2>"$work/$client.errors.log" || status=1
   # Terraform's CLI and OpenTofu run one provider, which sends the same calls: one recording for both.
-  [ "$client" = terraform ] || cp "$work/$client.requests.jsonl" "$recordings/"
+  [ "$client" = terraform ] || cp "$work/$client.requests.jsonl" "$work/$client.steps.jsonl" "$recordings/"
   return "$status"
 }
 
 [ $# -gt 0 ] || set -- cli sdk boto3 kombu tofu terraform
+case " $* " in *" tofu "* | *" terraform "*) "$repo/hack/install-tools.sh" tofu terraform aws-provider >/dev/null ;; esac
 failed=0
 running=()
 for client in "$@"; do
@@ -127,9 +138,9 @@ for client in "$@"; do
 done
 for client in "$@"; do
   echo "== $client"
-  jq -r '"  \(if .as_wanted then "ok  " else "FAIL" end) \(.step)\(if .as_wanted then "" else ": \(.got) \(.detail)" end)"' "$work/$client.steps.jsonl"
+  jq -r '"  \(if .ok then "ok  " else "FAIL" end) \(.step)\(if .ok then "" else ": \(.shown)" end)"' "$work/$client.steps.jsonl"
   if [ -s "$work/$client.errors.log" ]; then head -5 "$work/$client.errors.log"; fi
-  jq -e -s 'length > 0 and all(.[]; .as_wanted)' "$work/$client.steps.jsonl" >/dev/null || failed=1
+  jq -e -s 'length > 0 and all(.[]; .ok)' "$work/$client.steps.jsonl" >/dev/null || failed=1
 done
 python3 "$here/analyze.py" "$work" "$@" | tee "$work/summary.md"
 exit "$failed"

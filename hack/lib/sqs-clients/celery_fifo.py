@@ -4,14 +4,14 @@
    each task with its group, and reads the queue with requests it signs itself, without boto3. One JSON line a check,
    {client, want, got, what}, for hack/e2e.sh.
    ENDPOINT=http://localhost:<port> KEY=… SECRET=… DONE=<a file the worker writes> python celery_fifo.py"""
-import json
 import os
 import subprocess
 import sys
-import time
 from urllib.parse import quote
 
 from celery import Celery
+
+from celery_checks import done, say
 
 QUEUE = "e2e-celery.fifo"
 endpoint = os.environ["ENDPOINT"].removeprefix("http://")
@@ -27,21 +27,6 @@ app.conf.update(
 def handle(group, number):
     with open(os.environ["DONE"], "a") as done:
         done.write(f"{group} {number}\n")
-
-
-def say(what, actual, wanted):
-    print(json.dumps({"client": "celery", "want": "ok", "got": "ok" if actual == wanted else "refused", "what": what, "detail": "" if actual == wanted else f"got {actual!r}, not {wanted!r}"[:200]}), flush=True)
-
-
-def done(count):
-    """What the worker has done, once it is that many tasks, or after half a minute."""
-    for _ in range(300):
-        with open(os.environ["DONE"]) as lines:
-            tasks = lines.read().split("\n")[:-1]
-        if len(tasks) >= count:
-            break
-        time.sleep(0.1)
-    return tasks
 
 
 if __name__ == "__main__":

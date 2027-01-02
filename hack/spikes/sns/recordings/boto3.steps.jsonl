@@ -1,0 +1,24 @@
+{"step": "create_topic", "want": "ok", "got": "ok", "ok": true, "shown": "arn:aws:sns:tn-tunis-1:123456789012:boto3-orders"}
+{"step": "create_topic again, with a tag", "want": "InvalidParameter", "got": "InvalidParameter", "ok": true, "shown": "InvalidParameter: Invalid parameter: Tags Reason: Topic already exists with different tags"}
+{"step": "get_topic_attributes", "want": "ok", "got": "ok", "ok": true, "shown": "['DisplayName', 'EffectiveDeliveryPolicy', 'Owner', 'Policy', 'SubscriptionsConfirmed', 'SubscriptionsDeleted', 'SubscriptionsPending', 'TopicArn']"}
+{"step": "get_topic_attributes of none", "want": "NotFound", "got": "NotFound", "ok": true, "shown": "NotFound: Topic does not exist"}
+{"step": "get_topic_attributes of no ARN", "want": "InvalidParameter", "got": "InvalidParameter", "ok": true, "shown": "InvalidParameter: Invalid parameter: TopicArn Reason: An ARN must have at least 6 elements, not 1"}
+{"step": "subscribe a queue, filtered, raw", "want": "ok", "got": "ok", "ok": true, "shown": "arn:aws:sns:tn-tunis-1:123456789012:boto3-orders:ce4f878d-a107-44bc-891c-f9c642d47ee0"}
+{"step": "subscribe an address of mail", "want": "InvalidParameter", "got": "InvalidParameter", "ok": true, "shown": "InvalidParameter: Invalid parameter: Amazon SNS does not support this protocol string: email"}
+{"step": "publish", "want": "ok", "got": "ok", "ok": true, "shown": "4469b581-b09b-42cc-85d3-6bc50e5eae04"}
+{"step": "the message as received", "want": "ok", "got": "ok", "ok": true, "shown": "[('\u00e9 <&> \"quoted\"\\nsecond line', {'kind': {'StringValue': 'order', 'DataType': 'String'}, 'blob': {'BinaryValue': b'\\x00\\xff', 'DataType': 'Binary'}})]"}
+{"step": "publish, one message a protocol", "want": "ok", "got": "ok", "ok": true, "shown": "338ace96-964d-4cf1-82e7-6efaa4be61c7"}
+{"step": "the one for queues", "want": "ok", "got": "ok", "ok": true, "shown": "for queues"}
+{"step": "publish, no default", "want": "InvalidParameter", "got": "InvalidParameter", "ok": true, "shown": "InvalidParameter: Invalid parameter: Message Structure - No default entry in JSON message body"}
+{"step": "publish to a telephone", "want": "InvalidParameter", "got": "InvalidParameter", "ok": true, "shown": "InvalidParameter: Invalid parameter: PhoneNumber Reason: FF sends no SMS"}
+{"step": "publish_batch", "want": "ok", "got": "ok", "ok": true, "shown": "10"}
+{"step": "publish_batch of eleven", "want": "TooManyEntriesInBatchRequest", "got": "TooManyEntriesInBatchRequest", "ok": true, "shown": "TooManyEntriesInBatchRequest: The batch request contains more entries than permissible."}
+{"step": "publish_batch of none", "want": "EmptyBatchRequest", "got": "EmptyBatchRequest", "ok": true, "shown": "EmptyBatchRequest: The batch request doesn't contain any entries."}
+{"step": "set_subscription_attributes, an empty policy", "want": "ok", "got": "ok", "ok": true, "shown": "200"}
+{"step": "set_subscription_attributes, no value", "want": "ok", "got": "ok", "ok": true, "shown": "200"}
+{"step": "get_subscription_attributes", "want": "ok", "got": "ok", "ok": true, "shown": "['ConfirmationWasAuthenticated', 'Endpoint', 'Owner', 'PendingConfirmation', 'Protocol', 'RawMessageDelivery', 'SubscriptionArn', 'SubscriptionPrincipal', 'TopicArn']"}
+{"step": "add_permission, remove_permission", "want": "ok", "got": "ok", "ok": true, "shown": "None"}
+{"step": "the resource: create_topic, publish, its subscriptions", "want": "ok", "got": "ok", "ok": true, "shown": "['7adc956c-0ff1-4056-81b7-676fd790b61f', ['arn:aws:sns:tn-tunis-1:123456789012:boto3-orders:ce4f878d-a107-44bc-891c-f9c642d47ee0']]"}
+{"step": "unsubscribe, twice", "want": "ok", "got": "ok", "ok": true, "shown": "None"}
+{"step": "delete_topic", "want": "ok", "got": "ok", "ok": true, "shown": "None"}
+{"step": "list_topics, by pages", "want": "ok", "got": "ok", "ok": true, "shown": "[]"}

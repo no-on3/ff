@@ -46,6 +46,12 @@ check "a path signed once, not twice: it fails" '1 FAIL tool: signs CreateFuncti
   "$(other "sed -i '1s/\"twice\"/\"once\"/' tool.requests.jsonl")"
 check "a header signed more, one less: it fails, naming them" '1 FAIL tool: signs Invoke with other headers: +x-amz-content-sha256, -x-amz-log-type' \
   "$(other "sed -i 's/x-amz-log-type/x-amz-content-sha256/' tool.requests.jsonl")"
+# The topics' spike keeps each request whole: the headers it signed are where its Authorization header names them.
+whole() { jq -cn --arg signed "$1" '{operation: "Publish", target: "/", headers: [["Host", "127.0.0.1"], ["Authorization", "AWS4-HMAC-SHA256 Credential=key/20270101/tn-tunis-1/sns/aws4_request, SignedHeaders=\($signed), Signature=abc"]]}'; }
+whole 'content-type;host;x-amz-date' >>"$work/pinned/tool.requests.jsonl"
+check "a request kept whole, signed as before: it passes" "0 " "$(other true)"
+check "  ... and a header signed more: it fails, naming it" '1 FAIL tool: signs Publish with other headers: +x-amz-sns-new' \
+  "$(other "sed -i 's/host;x-amz-date,/host;x-amz-date;x-amz-sns-new,/' tool.requests.jsonl")"
 check "no steps at all, the run having ended before the flow: it fails" '1 FAIL tool: no steps recorded: the run ended before its flow' \
   "$(other "rm tool.steps.jsonl")"
 

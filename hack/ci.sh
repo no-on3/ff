@@ -384,7 +384,7 @@ stage_advisories() {
 }
 
 # The latest release of each tool the tests pin, tried as the pinned ones run: a change of theirs is seen the night it
-# comes out, before a pin moves. Into hack/.ci/tools/: the versions (latest.env), the spike's log and recordings.
+# comes out, before a pin moves. Into hack/.ci/tools/: the versions (latest.env), each spike's log and recordings.
 latest_tools() {
   mkdir -p "$ci_dir/tools"
   "$repo/hack/lib/latest-tools.sh" >"$ci_dir/tools/latest.env"
@@ -395,24 +395,33 @@ rust_stable() { # the ff command's lints and tests with Rust's newest stable rel
     in_dir cli env RUSTUP_TOOLCHAIN=stable cargo clippy --all-targets --locked -- -D warnings &&
     in_dir cli env RUSTUP_TOOLCHAIN=stable cargo test --locked
 }
-tools_spike() { # the Lambda spike's flows with the latest, compared with the pinned ones' recordings; the spike's output in a log
-  local dir="$ci_dir/tools"
+# tools_spike <lambda|sns> <argument for its run.sh>… -- <tool>…: that spike's flows with the latest, compared with the
+# pinned ones' recordings; the spike's output in a log.
+tools_spike() {
+  local spike="$1" dir="$ci_dir/tools/$1" arguments=()
+  shift
+  while [ "$1" != -- ]; do arguments+=("$1") && shift; done
+  shift
   rm -rf "$dir/recordings"
+  mkdir -p "$dir"
   # The newest tools in a directory of their own: the pinned ones in hack/bin stay the other stages', on a laptop too.
-  if ! (set -a && source "$dir/latest.env" && set +a &&
-    FF_TOOLS_BIN="$dir/bin" FF_SAM_DIR="$dir/sam" SPIKE_WORK="$dir/spike" SPIKE_RECORDINGS="$dir/recordings" \
-      "$repo/hack/spikes/lambda/run.sh") >"$dir/spike.log" 2>&1; then
-    echo "the spike's run failed (hack/.ci/tools/spike.log):" >&2
+  if ! (set -a && source "$ci_dir/tools/latest.env" && set +a &&
+    FF_TOOLS_BIN="$ci_dir/tools/bin" FF_SAM_DIR="$ci_dir/tools/sam" SPIKE_WORK="$dir/work" SPIKE_RECORDINGS="$dir/recordings" \
+      "$repo/hack/spikes/$spike/run.sh" "${arguments[@]}") >"$dir/spike.log" 2>&1; then
+    echo "the spike's run failed (hack/.ci/tools/$spike/spike.log):" >&2
     tail -20 "$dir/spike.log" >&2
     return 1
   fi
-  python3 "$repo/hack/spikes/lambda/compare.py" "$repo/hack/spikes/lambda/recordings" "$dir/recordings" cli sdk boto3 tofu terraform sam
+  python3 "$repo/hack/spikes/lambda/compare.py" "$repo/hack/spikes/$spike/recordings" "$dir/recordings" "$@"
 }
 stage_tools() {
   "$repo/hack/check-resources.sh"
   prepare "the latest releases of the tools the tests pin" latest_tools
   step "Rust's latest stable release: the ff command's lints and tests" rust_stable
-  step "the AWS tools' latest releases: the Lambda spike's flows, as the pinned ones ran" tools_spike
+  step "the AWS tools' latest releases: the Lambda spike's flows, as the pinned ones ran" tools_spike lambda -- cli sdk boto3 tofu terraform sam
+  # Terraform's CLI and OpenTofu run one provider, which sends the same calls: once is enough.
+  step "SNS's clients' latest releases: the topics spike's flows, as the pinned ones ran" \
+    tools_spike sns cli sdk boto3 kombu tofu -- cli sdk boto3 kombu tofu
 }
 
 runtime_images() { # the tags the backend runs, which the cluster tests import

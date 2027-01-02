@@ -1,0 +1,14 @@
+{"step":"create-topic, its ARN","want":"ok","got":"ok","ok":true,"ms":1,"shown":""}
+{"step":"subscribe, its ARN at once","want":"ok","got":"ok","ok":true,"ms":1,"shown":""}
+{"step":"publish","want":"ok","got":"ok","ok":true,"ms":558,"shown":"{\n    \"MessageId\": \"5888f76f-2e0d-4483-996e-3184946650e8\"\n}"}
+{"step":"the message in the queue","want":"ok","got":"ok","ok":true,"ms":1,"shown":""}
+{"step":"publish-batch","want":"ok","got":"ok","ok":true,"ms":536,"shown":"{\n    \"Successful\": [\n        {\n            \"Id\": \"a\",\n            \"MessageId\": \"9a4dfa16-c334-4c3a-a628-90011ccbc8f5\"\n        },\n        {\n            \"Id\": \"b\",\n            \"MessageId\": \"97438c8b-f161-49aa-a9ef-be9d0d151ff9\"\n        }\n    ],\n    \"Failed\": []\n}"}
+{"step":"set-subscription-attributes","want":"ok","got":"ok","ok":true,"ms":569,"shown":""}
+{"step":"get-subscription-attributes","want":"ok","got":"ok","ok":true,"ms":622,"shown":"{\n    \"Attributes\": {\n        \"RawMessageDelivery\": \"true\",\n        \"FilterPolicyScope\": \"MessageAttributes\",\n        \"FilterPolicy\": \"{\\\"kind\\\": [\\\"order\\\"]}\",\n        \"SubscriptionArn\": \"arn:aws:sns:tn-tunis-1:123456789012:cli-orders:608cf08d-63da-4b01-afcf-452503484552\",\n        \"TopicArn\": \"arn:aws:sns:tn-tunis-1:123456789012:cli-orders\",\n        \"Protocol\": \"sqs\",\n        \"Endpoint\": \"arn:aws"}
+{"step":"set-topic-attributes","want":"ok","got":"ok","ok":true,"ms":564,"shown":""}
+{"step":"get-topic-attributes","want":"ok","got":"ok","ok":true,"ms":585,"shown":"Other"}
+{"step":"get-topic-attributes of none","want":"Topic does not exist","got":"\naws: [ERROR]: An error occurred (NotFound) when calling the GetTopicAttributes operation: Topic does not exist","ok":true,"ms":545,"shown":"\naws: [ERROR]: An error occurred (NotFound) when calling the GetTopicAttributes operation: Topic does not exist"}
+{"step":"list-topics","want":"ok","got":"ok","ok":true,"ms":590,"shown":"{\n    \"Topics\": [\n        {\n            \"TopicArn\": \"arn:aws:sns:tn-tunis-1:123456789012:cli-orders\"\n        }\n    ]\n}"}
+{"step":"list-subscriptions","want":"ok","got":"ok","ok":true,"ms":890,"shown":"{\n    \"Subscriptions\": [\n        {\n            \"SubscriptionArn\": \"arn:aws:sns:tn-tunis-1:123456789012:cli-orders:608cf08d-63da-4b01-afcf-452503484552\",\n            \"Owner\": \"123456789012\",\n            \"Protocol\": \"sqs\",\n            \"Endpoint\": \"arn:aws:sqs:tn-tunis-1:123456789012:cli-orders\",\n            \"TopicArn\": \"arn:aws:sns:tn-tunis-1:123456789012:cli-orders\"\n        }\n    ]\n}"}
+{"step":"unsubscribe","want":"ok","got":"ok","ok":true,"ms":550,"shown":""}
+{"step":"delete-topic","want":"ok","got":"ok","ok":true,"ms":845,"shown":""}

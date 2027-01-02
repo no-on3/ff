@@ -316,14 +316,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }} # the tools' releases on GitHub
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: failure() # the versions tried, the spike's log and what each tool sent, and the report of its steps
+        if: failure() # the versions tried, each spike's log and what each tool sent, and the report of its steps
         timeout-minutes: 5
         with:
           name: failure-${{ github.job }}
           path: |
             hack/.ci/tools/latest.env
-            hack/.ci/tools/spike.log
-            hack/.ci/tools/recordings/
+            hack/.ci/tools/*/spike.log
+            hack/.ci/tools/*/recordings/
             hack/.ci/report.md
           retention-days: 7
           if-no-files-found: ignore

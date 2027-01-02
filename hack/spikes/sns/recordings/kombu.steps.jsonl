@@ -1,0 +1,2 @@
+{"step": "a fan-out exchange to two queues", "want": "ok", "got": "ok", "ok": true, "shown": "[('', {'order': 1}), ('', {'order': 1})]"}
+{"step": "a FIFO fan-out exchange to two FIFO queues", "want": "ok", "got": "ok", "ok": true, "shown": "[('', {'order': 1}), ('', {'order': 1})]"}

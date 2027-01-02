@@ -24,7 +24,7 @@ for client in sys.argv[2:]:
         if 'error' in one:
             refused[f"{one['operation']}: {one['error']}"] += 1
     shown = lambda counter: ', '.join(f'{name}{f" ×{count}" if count > 1 else ""}' for name, count in counter.most_common()) or 'none'
-    print(f"| {client} | {sum(step['as_wanted'] for step in steps)} of {len(steps)} | {shown(calls)} | {shown(set_names)} | {shown(refused)} |")
+    print(f"| {client} | {sum(step['ok'] for step in steps)} of {len(steps)} | {shown(calls)} | {shown(set_names)} | {shown(refused)} |")
 print()
 for client in sys.argv[2:]:
     sent = [json.loads(line) for line in (folder / f'{client}.requests.jsonl').read_text().splitlines()]

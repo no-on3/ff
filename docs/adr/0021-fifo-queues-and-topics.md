@@ -89,7 +89,7 @@ A minimal SNS endpoint, and each client against it with only the endpoint change
 - **The protocol** is a form in and XML out, `Version=2010-03-31`, the signature over the service `sns`. Every client sent it so.
 - **The AWS CLI, boto3 and the SDK for JavaScript** ran a topic's whole life: made twice, subscribed, published to, filtered, tagged, deleted.
 - **A message's signature:** `sns-validator` and `@aws-sdk/lib-sns` accept FF's own once they are told its host, in both versions of the signature, for a notification and for a confirmation; both refuse it as they come, since they know AWS's hosts alone, and both refuse a changed message.
-- **Celery** (kombu) makes the topic with `FifoTopic` `false` and two tags, subscribes each queue with raw delivery, and writes the queue's policy: it reads `Policy` and sets it, and works with a FIFO topic and FIFO queues too.
+- **Celery** (kombu) makes the topic with `FifoTopic` `false` and two tags, subscribes each queue with raw delivery, and writes the queue's policy: it reads `Policy` and sets it, and works with a FIFO topic and FIFO queues too. It sends SNS's calls to the broker's address when that names a host, so with FF the broker names none, and the two endpoints are AWS's settings, `AWS_ENDPOINT_URL_SQS` and `AWS_ENDPOINT_URL_SNS`.
 - **Terraform's provider** sets a topic's attributes one call at a time after making it, the delivery logs' sample rates among them, unasked; then reads them. It reads a new queue's attributes again every five seconds for 25 s before it believes them, one queue after another where one names the other, so the spike's stack, with a dead-letter queue, took 82 s to apply. A second plan finds nothing to change.
 
 ### Decision

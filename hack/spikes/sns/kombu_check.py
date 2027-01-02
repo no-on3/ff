@@ -13,8 +13,8 @@ endpoint = os.environ['ENDPOINT'].removeprefix('http://')
 received = []
 
 
-def say(step, ok, detail):
-    print(json.dumps({'step': step, 'want': 'ok', 'got': 'ok' if ok else 'failed', 'as_wanted': ok, 'detail': str(detail)[:400]}), flush=True)
+def say(step, ok, shown):
+    print(json.dumps({'step': step, 'want': 'ok', 'got': 'ok' if ok else 'failed', 'ok': ok, 'shown': str(shown)[:400]}), flush=True)
     return ok
 
 

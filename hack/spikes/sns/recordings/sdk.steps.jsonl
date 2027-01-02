@@ -1,0 +1,36 @@
+{"step":"CreateTopic","want":"ok","got":"ok","ok":true,"ms":7,"shown":"arn:aws:sns:tn-tunis-1:123456789012:sdk-orders"}
+{"step":"CreateTopic again, without attributes","want":"ok","got":"ok","ok":true,"ms":3,"shown":"true"}
+{"step":"CreateTopic again, with another attribute","want":"InvalidParameter","got":"InvalidParameterException","ok":true,"ms":4,"shown":"InvalidParameterException: Invalid parameter: Attributes Reason: Topic already exists with different attributes"}
+{"step":"GetTopicAttributes, its text unescaped","want":"ok","got":"ok","ok":true,"ms":4,"shown":"DisplayName EffectiveDeliveryPolicy Owner Policy SubscriptionsConfirmed SubscriptionsDeleted SubscriptionsPending TopicArn"}
+{"step":"GetTopicAttributes of a topic that is not there","want":"NotFound","got":"NotFoundException","ok":true,"ms":3,"shown":"NotFoundException: Topic does not exist"}
+{"step":"Subscribe a queue","want":"ok","got":"ok","ok":true,"ms":4,"shown":"arn:aws:sns:tn-tunis-1:123456789012:sdk-orders:272d80bf-b1dd-4a77-8849-a6198ff22068"}
+{"step":"Publish, with attributes of each type","want":"ok","got":"ok","ok":true,"ms":5,"shown":"3c45d380-f15a-4e93-9afd-7c0dc7adf542"}
+{"step":"the document in the queue","want":"ok","got":"ok","ok":true,"ms":0,"shown":"Type MessageId TopicArn Subject Message Timestamp SignatureVersion Signature SigningCertURL UnsubscribeURL MessageAttributes | attributes {\"kind\":{\"Type\":\"String\",\"Value\":\"order\"},\"price\":{\"Type\":\"Number\",\"Value\":\"12.5\"},\"tags\":{\"Type\":\"String.Array\",\"Value\":\"[\\\"a\\\",\\\"b\\\"]\"},\"blob\":{\"Type\":\"Binary\",\"Value\":\"AQID\"}}"}
+{"step":"sns-validator, told the host","want":"ok","got":"ok","ok":true,"ms":12,"shown":"valid"}
+{"step":"sns-validator, a changed message","want":"signature is invalid","got":"The message signature is invalid.","ok":true,"ms":1,"shown":"Error: The message signature is invalid."}
+{"step":"sns-validator, as it comes","want":"invalid domain","got":"The certificate is located on an invalid domain.","ok":true,"ms":0,"shown":"Error: The certificate is located on an invalid domain."}
+{"step":"lib-sns, told the host","want":"ok","got":"ok","ok":true,"ms":2,"shown":"valid"}
+{"step":"lib-sns, as it comes","want":"domain","got":"The certificate is located on an invalid domain.","ok":true,"ms":0,"shown":"Error: The certificate is located on an invalid domain."}
+{"step":"SetTopicAttributes, SignatureVersion 2","want":"ok","got":"ok","ok":true,"ms":3}
+{"step":"version 2, sns-validator","want":"ok","got":"ok","ok":true,"ms":0,"shown":"valid"}
+{"step":"version 2, lib-sns","want":"ok","got":"ok","ok":true,"ms":1,"shown":"valid"}
+{"step":"SetSubscriptionAttributes, raw","want":"ok","got":"ok","ok":true,"ms":2}
+{"step":"PublishBatch","want":"ok","got":"ok","ok":true,"ms":5,"shown":"2 in, 0 out"}
+{"step":"raw: the message and its attributes alone","want":"ok","got":"ok","ok":true,"ms":2,"shown":"1 {\"n\":{\"DataType\":\"Number\",\"StringValue\":\"1\"}} | 2 {}"}
+{"step":"PublishBatch, an ID twice","want":"BatchEntryIdsNotDistinct","got":"BatchEntryIdsNotDistinctException","ok":true,"ms":2,"shown":"BatchEntryIdsNotDistinctException: Two or more batch entries in the request have the same Id."}
+{"step":"Subscribe an address","want":"ok","got":"ok","ok":true,"ms":12,"shown":"arn:aws:sns:tn-tunis-1:123456789012:sdk-orders:753446f0-b200-4df5-8425-ffc8c21f52de"}
+{"step":"its confirmation, sns-validator","want":"ok","got":"ok","ok":true,"ms":1,"shown":"valid"}
+{"step":"its confirmation, lib-sns","want":"ok","got":"ok","ok":true,"ms":3,"shown":"valid"}
+{"step":"confirmed by the link","want":"ok","got":"ok","ok":true,"ms":2,"shown":"ConfirmationWasAuthenticated Endpoint Owner PendingConfirmation Protocol RawMessageDelivery SubscriptionArn SubscriptionPrincipal TopicArn"}
+{"step":"ConfirmSubscription with a wrong token","want":"InvalidParameter","got":"InvalidParameterException","ok":true,"ms":2,"shown":"InvalidParameterException: Invalid parameter: Token"}
+{"step":"its notification, lib-sns","want":"ok","got":"ok","ok":true,"ms":1,"shown":"valid"}
+{"step":"CreateTopic, FIFO","want":"ok","got":"ok","ok":true,"ms":4,"shown":"arn:aws:sns:tn-tunis-1:123456789012:sdk-orders.fifo"}
+{"step":"Publish to a FIFO topic without a group","want":"InvalidParameter","got":"InvalidParameterException","ok":true,"ms":7,"shown":"InvalidParameterException: Invalid parameter: The MessageGroupId parameter is required for FIFO topics"}
+{"step":"Publish to a FIFO topic","want":"ok","got":"ok","ok":true,"ms":2,"shown":"10000000000000000006"}
+{"step":"its document","want":"ok","got":"ok","ok":true,"ms":1,"shown":"Type MessageId SequenceNumber TopicArn Message Timestamp UnsubscribeURL | group g"}
+{"step":"ListTopics, by pages","want":"ok","got":"ok","ok":true,"ms":2,"shown":"2 topics"}
+{"step":"ListSubscriptionsByTopic","want":"ok","got":"ok","ok":true,"ms":2,"shown":"2 subscriptions"}
+{"step":"TagResource, UntagResource, ListTagsForResource","want":"ok","got":"ok","ok":true,"ms":4,"shown":"[{\"Key\":\"stage\",\"Value\":\"x\"}]"}
+{"step":"Unsubscribe","want":"ok","got":"ok","ok":true,"ms":2}
+{"step":"DeleteTopic, twice","want":"ok","got":"ok","ok":true,"ms":3}
+{"step":"an operation the endpoint does not have","want":"InvalidAction","got":"InvalidAction","ok":true,"ms":2,"shown":"InvalidAction: The action ListPlatformApplications is not valid for this web service."}
