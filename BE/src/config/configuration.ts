@@ -420,7 +420,7 @@ const appShape = {
   FF_RETENTION_INTERVAL_SECONDS: integer(3600, 5, 86400),
   // How often the backend sends the notifications that are due: e-mails and webhooks; tests shorten it.
   FF_NOTIFY_INTERVAL_SECONDS: integer(10, 1, 3600),
-  // Lets webhooks reach private addresses, such as a receiver on this machine: for development and tests only.
+  // Lets webhooks, and the addresses topics send to, be private ones, such as a receiver on this machine: for development and tests only.
   FF_WEBHOOK_ALLOW_PRIVATE: flag(false),
   // Leaves out the lock that keeps a FIFO queue's group to one receiver: for the test of the order alone, which must then fail.
   FF_TEST_UNLOCK_QUEUE_GROUPS: flag(false),

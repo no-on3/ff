@@ -1,10 +1,12 @@
 import { Check, Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
 import { Function } from '../functions/entities/function.entity';
+import { TopicSubscription } from '../topics/topic-subscription.entity';
 
-/** What a queue holds: a customer's messages, as SQS's queues do, or a function's own asynchronous calls waiting to run. */
+/** What a queue holds: a customer's messages, as SQS's queues do; a function's own asynchronous calls waiting to run; or what waits to be posted to the address a topic's subscription names. */
 export enum QueueKind {
   CUSTOMER = 'customer',
   FUNCTION = 'function',
+  SUBSCRIPTION = 'subscription',
 }
 
 /** SQS's redrive policy: after `maxReceiveCount` receives, a message goes to the dead-letter queue its ARN names. */
@@ -23,15 +25,19 @@ export interface RedriveAllowPolicy {
  * A queue (ADR 0010). A customer's, of the kind `customer`, is a queue of
  * Amazon SQS's, standard or FIFO, with SQS's attributes and their defaults. A
  * function's own, of the kind `function`, keeps its asynchronous calls until
- * they run: made at its first, it goes with the function, and no customer
- * lists it. Its messages are in queue_messages.
+ * they run: made at its first, it goes with the function. A subscription's,
+ * of the kind `subscription`, keeps what goes to its address until it is
+ * delivered, and goes with the subscription. No customer lists either. A
+ * queue's messages are in queue_messages.
  */
 @Entity('queues')
 @Index(['accountId', 'name'], { unique: true, where: `"kind" = 'customer'` })
 @Index(['functionId'], { unique: true, where: `"kind" = 'function'` })
+@Index(['subscriptionId'], { unique: true, where: `"kind" = 'subscription'` })
 @Index(['accountId'])
-@Check(`"kind" IN ('customer', 'function')`)
+@Check(`"kind" IN ('customer', 'function', 'subscription')`)
 @Check(`("kind" = 'function') = ("function_id" IS NOT NULL)`)
+@Check(`("kind" = 'subscription') = ("subscription_id" IS NOT NULL)`)
 @Check(`"visibility_timeout" BETWEEN 0 AND 43200`)
 @Check(`"message_retention_seconds" BETWEEN 60 AND 1209600`)
 @Check(`"delay_seconds" BETWEEN 0 AND 900`)
@@ -47,7 +53,7 @@ export class Queue {
   @Column({ type: 'char', length: 12 })
   accountId: string;
 
-  /** A customer's name for it; a function's own is named after the function's ID. */
+  /** A customer's name for it; a function's own, or a subscription's, is named after its ID. */
   @Column({ type: 'text' })
   name: string;
 
@@ -60,6 +66,13 @@ export class Queue {
   @ManyToOne(() => Function, { onDelete: 'CASCADE', nullable: true })
   @JoinColumn({ name: 'function_id' })
   function?: Function;
+
+  @Column({ type: 'uuid', nullable: true })
+  subscriptionId: string | null;
+
+  @ManyToOne(() => TopicSubscription, { onDelete: 'CASCADE', nullable: true })
+  @JoinColumn({ name: 'subscription_id' })
+  subscription?: TopicSubscription;
 
   /**
    * Whether it is a FIFO queue, its name ending with .fifo as on SQS: each

@@ -1,28 +1,27 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
-import { DataSource, EntityManager } from 'typeorm';
+import { DataSource, EntityManager, IsNull, Not } from 'typeorm';
 import { isXmlText } from '../common/xml';
 import { afterCommit } from '../database/after-commit';
 import { MAX_ASYNC_INPUT_BYTES, eventExpiry, qualifierAttributes, topicAttributes } from '../functions/async-invoke';
 import { newTraceId, traceAttributes, traceSystemAttributes } from '../functions/trace';
 import { PlanView } from '../plans/plan-limits';
 import { Outgoing } from '../queues/customer-messages';
-import { CustomerQueues } from '../queues/customer-queues';
-import { QueueRequestCounts } from '../queues/queue-request-counts.service';
 import { KeptCall, QueueStore } from '../queues/queue-store';
-import { billedRequests } from '../queues/queue-use';
-import { Queue } from '../queues/queue.entity';
+import { Queue, QueueKind } from '../queues/queue.entity';
 import { messageSize } from '../queues/sqs-messages';
 import { subscriptionArn, topicArn } from './sns-attributes';
 import { overLimit } from './sns-error';
 import { Notification, NotificationEvent, Publication, textFor } from './sns-messages';
 import { SigningKey, signatureOf } from './sns-signing';
-import { SubscribedFunction, subscribedFunctions, subscribedQueues } from './topic-endpoints';
+import { DeliveryMeta } from './subscription-confirmations';
 import { SubscriptionFilters } from './subscription-filters';
+import { SubscribedFunction, addressQueues, functionsNamed, queuesNamed } from './topic-endpoints';
+import { TopicQueues, requestsOf } from './topic-queues';
 import { TopicRequestCounts } from './topic-request-counts.service';
 import { TopicSigningKeys } from './topic-signing-keys.service';
-import { TopicSubscription } from './topic-subscription.entity';
+import { SubscriptionProtocol, TopicSubscription } from './topic-subscription.entity';
 import { Topic } from './topic.entity';
 
 /** A megabyte, as the plans count what messages hold. */
@@ -41,18 +40,20 @@ type MessageContext = Parameters<typeof Notification.of>[2];
 
 /** A message published, in each of the shapes its subscribers get it in, each made once, when the first of them wants it. */
 class Published {
-  private whole?: Promise<Notification>;
+  private readonly documents = new Map<string, Promise<Notification>>();
   private forFunctions?: Promise<NotificationEvent>;
-  private alone?: { sent: Pick<Outgoing, 'body' | 'sizeBytes'>; isSendable: boolean };
 
   constructor(
     readonly publication: Publication,
-    private readonly context: MessageContext,
+    readonly context: MessageContext,
   ) {}
 
-  /** In SNS's JSON, signed. */
-  notification(): Promise<Notification> {
-    return (this.whole ??= Notification.of(this.publication, textFor('sqs', this.publication), this.context));
+  /** In SNS's JSON, signed: as those who get it by this protocol read it, when it has a text for each. */
+  notification(protocol: SubscriptionProtocol): Promise<Notification> {
+    const text = textFor(protocol, this.publication);
+    const made = this.documents.get(text) ?? Notification.of(this.publication, text, this.context);
+    this.documents.set(text, made);
+    return made;
   }
 
   /** SNS's event, signed. */
@@ -61,13 +62,43 @@ class Published {
   }
 
   /** Its text, its attributes beside it; whether a queue takes them. */
-  get raw(): { sent: Pick<Outgoing, 'body' | 'sizeBytes'>; isSendable: boolean } {
+  raw(protocol: SubscriptionProtocol): { sent: Pick<Outgoing, 'body' | 'sizeBytes'>; isSendable: boolean } {
     const { attributes } = this.publication;
-    const text = textFor('sqs', this.publication);
-    return (this.alone ??= {
+    const text = textFor(protocol, this.publication);
+    return {
       sent: { body: text, sizeBytes: messageSize(text, attributes) },
       isSendable: [text, ...Object.values(attributes).map(({ StringValue }) => StringValue ?? '')].every(isXmlText),
-    });
+    };
+  }
+}
+
+/** What a topic's subscriptions reach, as it is while a publish is written. */
+interface Reached {
+  queues: Map<string, Queue>;
+  functions: Map<string, SubscribedFunction>;
+  addresses: Map<string, Queue>;
+}
+
+/** What a publish writes, and what became of its messages, a message to a subscription one. */
+class Deliveries {
+  readonly sends = new Map<Queue, Outgoing[]>();
+  readonly calls: KeptCall[] = [];
+  readonly counts = { delivered: 0, failed: 0, filteredOut: 0, redriven: 0 };
+
+  send(queue: Queue, message: Outgoing): void {
+    const messages = this.sends.get(queue);
+    if (messages) messages.push(message);
+    else this.sends.set(queue, [message]);
+  }
+
+  /** The messages that wait for addresses: no queue's requests, they are the topic's. */
+  get toAddresses(): Outgoing[] {
+    return [...this.sends].flatMap(([{ kind }, messages]) => (kind === QueueKind.SUBSCRIPTION ? messages : []));
+  }
+
+  /** What each write holds. */
+  get sizes(): number[] {
+    return [...[...this.sends.values()].flatMap((messages) => messages.map(({ sizeBytes }) => sizeBytes)), ...this.calls.map(({ body }) => Buffer.byteLength(body))];
   }
 }
 
@@ -76,10 +107,12 @@ class Published {
  * before the publish answers, all of them in one transaction, so that a
  * message is with each of its subscribers, or the publish failed and it is
  * with none. A subscription gets the messages its filter policy wants; one
- * whose queue or function is gone fails alone; both are counted. Each message
- * in a queue is a request to that queue, as the one SNS makes to SQS; each to
- * a function is a call that doesn't wait, which its worker runs with the
- * function's own retries and destinations, as SNS calls Lambda.
+ * whose queue or function is gone fails alone, its message in its dead-letter
+ * queue if it has one; all are counted. Each message in a queue is a request
+ * to that queue, as the one SNS makes to SQS; each to a function is a call
+ * that doesn't wait, which its worker runs with the function's own retries and
+ * destinations, as SNS calls Lambda; each to an address waits in a queue of
+ * the subscription's own, which a worker posts (AddressDeliveries).
  */
 @Injectable()
 export class TopicPublisher {
@@ -88,9 +121,8 @@ export class TopicPublisher {
 
   constructor(
     private readonly dataSource: DataSource,
-    private readonly queues: CustomerQueues,
+    private readonly topicQueues: TopicQueues,
     private readonly store: QueueStore,
-    private readonly queueCounts: QueueRequestCounts,
     private readonly counts: TopicRequestCounts,
     private readonly signingKeys: TopicSigningKeys,
     config: ConfigService,
@@ -110,74 +142,109 @@ export class TopicPublisher {
 
   private async write(topic: Topic, publications: Publication[], key: SigningKey, { plan, trace }: PublishContext, manager: EntityManager): Promise<void> {
     const now = new Date();
-    const arn = topicArn(this.region, topic.accountId, topic.name);
-    const subscriptions = await manager.find(TopicSubscription, { where: { topicId: topic.id }, order: { id: 'ASC' } });
-    const queues = await subscribedQueues(topic.accountId, subscriptions, manager);
-    const functions = await subscribedFunctions(topic.accountId, subscriptions, manager);
     const context = {
-      topicArn: arn,
+      topicArn: topicArn(this.region, topic.accountId, topic.name),
       at: now,
       unsubscribeUrl: (subscription: string) => `${this.base}/?Action=Unsubscribe&SubscriptionArn=${subscription}`,
       sign: (fields: Parameters<typeof signatureOf>[0]) => signatureOf(fields, topic.signatureVersion ?? '1', key),
     };
     const published = publications.map((publication) => new Published(publication, context));
+    // Those that wait for their address to confirm them get nothing, and count for nothing.
+    const subscriptions = await manager.find(TopicSubscription, { where: { topicId: topic.id, confirmedAt: Not(IsNull()) }, order: { id: 'ASC' } });
+    const reached = await this.reached(topic.accountId, subscriptions, manager);
     const filters = new SubscriptionFilters();
-    const sends: Array<{ queue: Queue; messages: Outgoing[] }> = [];
-    const calls: KeptCall[] = [];
+    const deliveries = new Deliveries();
     for (const subscription of subscriptions) {
-      const wanted = published.filter(({ publication }) => filters.want(subscription, publication));
-      const queue = queues.get(subscription.endpoint);
-      const called = functions.get(subscription.endpoint);
-      if (queue) {
-        const messages = (await Promise.all(wanted.map((one) => this.messageTo(subscription, queue, one, arn, trace)))).filter((message) => message !== null);
-        if (messages.length > 0) sends.push({ queue, messages });
+      for (const one of published) {
+        const verdict = filters.verdict(subscription, one.publication);
+        if (verdict === 'unwanted') deliveries.counts.filteredOut += 1;
+        else if (verdict !== 'wanted' || !(await this.deliver(subscription, one, reached, deliveries, topic, trace))) await this.fail(subscription, one, reached, deliveries, trace);
       }
-      if (called) calls.push(...(await Promise.all(wanted.map((one) => this.callOf(subscription, called, one, arn, topic.name, trace)))).filter((call) => call !== null));
     }
-    const queued = sends.reduce((sum, { messages }) => sum + messages.length, 0);
-    await this.checkRoom(topic.accountId, plan, [...sends.flatMap(({ messages }) => messages.map(({ sizeBytes }) => sizeBytes)), ...calls.map(({ body }) => Buffer.byteLength(body))], manager);
+    await this.checkRoom(topic.accountId, plan, deliveries.sizes, manager);
     // The functions' first, then the queues': the order in which a call that ends hands its record on, so that neither waits for the other.
-    await this.store.sendEvents(calls, eventExpiry(now), manager);
-    await this.queues.sendToEach(sends, now, manager);
-    afterCommit(manager, () => {
-      for (const { queue, messages } of sends) {
-        const sentSizes = messages.map(({ sizeBytes }) => sizeBytes);
-        this.queueCounts.count({ queueId: queue.id, accountId: queue.accountId, queueName: queue.name, requests: sentSizes.reduce((sum, size) => sum + billedRequests(size), 0), sentSizes });
-      }
-      const delivered = queued + calls.length;
-      const { filteredOut } = filters;
-      const failed = publications.length * subscriptions.length - delivered - filteredOut;
-      this.counts.count({ topic, publishedSizes: publications.map(({ sizeBytes }) => sizeBytes), delivered, failed, filteredOut });
-    });
+    await this.store.sendEvents(deliveries.calls, eventExpiry(now), manager);
+    await this.topicQueues.send(deliveries.sends, now, manager);
+    afterCommit(manager, () =>
+      this.counts.count({ topic, requests: requestsOf(deliveries.toAddresses), publishedSizes: publications.map(({ sizeBytes }) => sizeBytes), ...deliveries.counts }),
+    );
+  }
+
+  /** The queues, the functions and the addresses' queues the subscriptions name, their dead-letter queues among the first. */
+  private async reached(accountId: string, subscriptions: readonly TopicSubscription[], manager: EntityManager): Promise<Reached> {
+    const by = (protocol: SubscriptionProtocol) => subscriptions.filter((subscription) => subscription.protocol === protocol);
+    const endpoints = (protocol: SubscriptionProtocol) => by(protocol).map(({ endpoint }) => endpoint);
+    const deadLetterQueues = subscriptions.map(({ deadLetterQueueArn }) => deadLetterQueueArn).filter((arn) => arn !== null);
+    return {
+      queues: await queuesNamed(accountId, [...endpoints('sqs'), ...deadLetterQueues], manager),
+      functions: await functionsNamed(accountId, endpoints('lambda'), manager),
+      addresses: await addressQueues(by('https').map(({ id }) => id), manager),
+    };
+  }
+
+  /** Adds the message to what is written for a subscription that wants it; false when it can't get it: what it names is gone, or doesn't take such a message. */
+  private async deliver(subscription: TopicSubscription, one: Published, { queues, functions, addresses }: Reached, deliveries: Deliveries, topic: Topic, trace: string | undefined): Promise<boolean> {
+    const { protocol, endpoint, id, rawDelivery } = subscription;
+    if (protocol === 'lambda') {
+      const called = functions.get(endpoint);
+      const call = called ? await this.callOf(subscription, called, one, topic, trace) : null;
+      if (call) deliveries.calls.push(call);
+      if (call) deliveries.counts.delivered += 1;
+      return call !== null;
+    }
+    const queue = protocol === 'sqs' ? queues.get(endpoint) : addresses.get(id);
+    const message = queue ? await this.messageOf(subscription, one, trace) : null;
+    if (!queue || !message) return false;
+    if (protocol === 'https') {
+      // Delivered once its address has answered, which the worker sees and counts.
+      const meta: DeliveryMeta = { ...message.meta, type: 'Notification', ...(rawDelivery ? { raw: true } : {}) };
+      deliveries.send(queue, { ...message, messageId: one.publication.messageId, meta });
+      return true;
+    }
+    deliveries.send(queue, { ...message, delaySeconds: queue.delaySeconds });
+    deliveries.counts.delivered += 1;
+    return true;
+  }
+
+  /** A message a subscription can't get, or whose filter can't say: counted, and in its dead-letter queue when it has one that takes it. */
+  private async fail(subscription: TopicSubscription, one: Published, { queues }: Reached, deliveries: Deliveries, trace: string | undefined): Promise<void> {
+    deliveries.counts.failed += 1;
+    const queue = subscription.deadLetterQueueArn === null ? undefined : queues.get(subscription.deadLetterQueueArn);
+    const message = queue ? await this.messageOf(subscription, one, trace) : null;
+    if (!queue || !message) return;
+    deliveries.send(queue, { ...message, delaySeconds: queue.delaySeconds });
+    deliveries.counts.redriven += 1;
   }
 
   /**
-   * The message a subscription's queue gets. The queue's own largest message
-   * doesn't bound it, as on AWS; one with a character no queue takes goes to
-   * none.
+   * The message as the subscription has it, for a queue: SNS's JSON, or what
+   * was published alone. The queue's own largest message doesn't bound it, as
+   * on AWS; one with a character no queue takes goes to none.
    */
-  private async messageTo({ id, rawDelivery }: TopicSubscription, queue: Queue, one: Published, arn: string, trace: string | undefined): Promise<Outgoing | null> {
-    const notification = rawDelivery ? null : await one.notification();
-    if (!(notification ?? one.raw).isSendable) return null;
+  private async messageOf({ id, protocol, rawDelivery }: TopicSubscription, one: Published, trace: string | undefined): Promise<Outgoing | null> {
+    const notification = rawDelivery ? null : await one.notification(protocol);
+    const raw = one.raw(protocol);
+    if (!(notification ?? raw).isSendable) return null;
     const { attributes, messageGroupId } = one.publication;
+    const arn = one.context.topicArn;
     return {
       messageId: randomUUID(),
-      ...(notification ? notification.for(subscriptionArn(arn, id)) : one.raw.sent),
+      ...(notification ? notification.for(subscriptionArn(arn, id)) : raw.sent),
       ...(messageGroupId === undefined ? {} : { messageGroupId }),
       meta: {
         senderId: arn,
         ...(rawDelivery && Object.keys(attributes).length > 0 ? { messageAttributes: attributes } : {}),
         ...(trace ? { systemAttributes: traceSystemAttributes(trace) } : {}),
       },
-      delaySeconds: queue.delaySeconds,
+      delaySeconds: 0,
     };
   }
 
   /** The call a subscription's function gets: SNS's event, in the trace the publish came with, else one of its own; null for an event larger than a call that doesn't wait takes. */
-  private async callOf({ id }: TopicSubscription, { fn, qualifier }: SubscribedFunction, one: Published, arn: string, topic: string, trace: string | undefined): Promise<KeptCall | null> {
-    const { body, sizeBytes } = (await one.event()).for(subscriptionArn(arn, id));
+  private async callOf({ id }: TopicSubscription, { fn, qualifier }: SubscribedFunction, one: Published, { name }: Topic, trace: string | undefined): Promise<KeptCall | null> {
+    const { body, sizeBytes } = (await one.event()).for(subscriptionArn(one.context.topicArn, id));
     if (sizeBytes > MAX_ASYNC_INPUT_BYTES) return null;
-    return { fn, requestId: randomUUID(), body, attributes: { ...qualifierAttributes(qualifier), ...topicAttributes(topic), ...traceAttributes(trace ?? newTraceId()) } };
+    return { fn, requestId: randomUUID(), body, attributes: { ...qualifierAttributes(qualifier), ...topicAttributes(name), ...traceAttributes(trace ?? newTraceId()) } };
   }
 
   /** Whether the account's messages have room for these sizes together, within the plan's. */

@@ -8,6 +8,7 @@ import { SubscriptionProtocol } from '../topic-subscription.entity';
 
 const TOPIC_ARN = 'arn:aws:sns:tn-tunis-1:000000000001:orders';
 const QUEUE_ARN = 'arn:aws:sqs:tn-tunis-1:000000000001:mail';
+const DEAD_LETTER_ARN = 'arn:aws:sqs:tn-tunis-1:000000000001:mail-failed';
 
 /** A topic's attributes and tags, as SNS's are named, each left as it is when not given. */
 export class UpdateTopicDto {
@@ -28,6 +29,17 @@ export class UpdateTopicDto {
   @Min(MIN_MESSAGE_BYTES)
   @Max(MAX_MESSAGE_BYTES)
   maximumMessageSize?: number;
+
+  @ApiPropertyOptional({
+    type: 'object',
+    additionalProperties: true,
+    nullable: true,
+    example: { http: { defaultHealthyRetryPolicy: { minDelayTarget: 5, maxDelayTarget: 300, numRetries: 10, backoffFunction: 'exponential' } } },
+    description: "SNS's DeliveryPolicy: how a message is tried again at an address that failed it, how fast messages go there, and what type the request says its body has; null for SNS's own way, three more tries, twenty seconds apart",
+  })
+  @IsOptional()
+  @IsObject()
+  deliveryPolicy?: Record<string, unknown> | null;
 
   @ApiPropertyOptional({
     type: 'object',
@@ -73,6 +85,7 @@ export class TopicView {
   @ApiProperty({ example: 'Orders' }) displayName: string;
   @ApiProperty({ enum: ['1', '2'] }) signatureVersion: '1' | '2';
   @ApiProperty({ example: 262_144 }) maximumMessageSize: number;
+  @ApiProperty({ type: 'object', additionalProperties: true, nullable: true, description: "Null when it has SNS's own" }) deliveryPolicy: Record<string, unknown> | null;
   @ApiProperty({ type: 'object', additionalProperties: true, nullable: true, description: 'Null when it has the one SNS gives every topic' }) policy: Record<string, unknown> | null;
   @ApiProperty({ type: SubscriptionCountsView }) subscriptions: SubscriptionCountsView;
   @ApiPropertyOptional({ type: 'object', additionalProperties: { type: 'string' }, example: { team: 'orders' }, description: 'In the answer of one topic, not in the list' }) tags?: Record<string, string>;
@@ -102,16 +115,41 @@ export class UpdateSubscriptionDto {
   @IsOptional()
   @IsIn(FILTER_SCOPES)
   filterPolicyScope?: FilterScope;
+
+  @ApiPropertyOptional({
+    type: 'object',
+    additionalProperties: true,
+    nullable: true,
+    example: { healthyRetryPolicy: { numRetries: 5 }, throttlePolicy: { maxReceivesPerSecond: 10 } },
+    description: "SNS's DeliveryPolicy, an address's alone, in place of its topic's; null for the topic's",
+  })
+  @IsOptional()
+  @IsObject()
+  deliveryPolicy?: Record<string, unknown> | null;
+
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    example: DEAD_LETTER_ARN,
+    description: "The queue its RedrivePolicy names, a standard one of the account's: where a message goes that can't be delivered; null for nowhere, and such a message is lost",
+  })
+  @IsOptional()
+  @IsString()
+  @Length(1, 2048)
+  deadLetterQueueArn?: string | null;
 }
 
 /** POST /topics/:name/subscriptions: what gets the topic's messages, and how. */
 export class CreateSubscriptionDto extends UpdateSubscriptionDto {
-  @ApiProperty({ enum: ['sqs', 'lambda'], description: "What gets the messages: sqs, a queue of the account's; lambda, a function of its, called with SNS's event without anyone waiting" })
+  @ApiProperty({
+    enum: ['sqs', 'lambda', 'https'],
+    description: "What gets the messages: sqs, a queue of the account's; lambda, a function of its, called with SNS's event without anyone waiting; https, an address, which FF posts to once it has confirmed the subscription",
+  })
   @IsString()
   @MaxLength(50)
   protocol: string;
 
-  @ApiProperty({ example: QUEUE_ARN, description: "A standard queue of the account's, or a function of its, a version or an alias of it, by its ARN" })
+  @ApiProperty({ example: QUEUE_ARN, description: "A standard queue of the account's, or a function of its, a version or an alias of it, by its ARN; or an https:// address" })
   @IsString()
   @Length(1, 2048)
   endpoint: string;
@@ -123,9 +161,12 @@ export class SubscriptionView {
   @ApiProperty({ example: 'orders', description: "Its topic's name" }) topic: string;
   @ApiProperty({ enum: ['sqs', 'lambda', 'https'] }) protocol: SubscriptionProtocol;
   @ApiProperty({ example: QUEUE_ARN }) endpoint: string;
+  @ApiProperty({ enum: ['pending', 'confirmed'], description: 'pending while it waits for its address to confirm it, two days at most: it gets no message yet' }) status: 'pending' | 'confirmed';
   @ApiProperty() rawMessageDelivery: boolean;
   @ApiProperty({ type: 'object', additionalProperties: true, nullable: true, description: 'Null when it gets every message' }) filterPolicy: Record<string, unknown> | null;
   @ApiProperty({ enum: FILTER_SCOPES }) filterPolicyScope: FilterScope;
+  @ApiProperty({ type: 'object', additionalProperties: true, nullable: true, description: "Null when it has its topic's" }) deliveryPolicy: Record<string, unknown> | null;
+  @ApiProperty({ type: String, nullable: true, example: DEAD_LETTER_ARN }) deadLetterQueueArn: string | null;
   @ApiProperty() createdAt: Date;
 }
 

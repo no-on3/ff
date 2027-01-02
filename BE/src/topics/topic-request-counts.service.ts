@@ -16,6 +16,8 @@ export interface TopicUse {
   delivered?: number;
   failed?: number;
   filteredOut?: number;
+  /** Those that failed for good and are in their subscription's dead-letter queue. */
+  redriven?: number;
 }
 
 /** Topics' requests, a row for each topic and minute (MinuteCounts), each in the minute it was answered. */
@@ -26,7 +28,7 @@ export class TopicRequestCounts extends MinuteCounts<TopicRequestCount> {
   }
 
   /** What a request did to its topic, counted in this minute. */
-  count({ topic, requests = 0, publishedSizes = [], delivered = 0, failed = 0, filteredOut = 0 }: TopicUse): void {
+  count({ topic, requests = 0, publishedSizes = [], delivered = 0, failed = 0, filteredOut = 0, redriven = 0 }: TopicUse): void {
     this.add({
       topicId: topic.id,
       accountId: topic.accountId,
@@ -38,6 +40,7 @@ export class TopicRequestCounts extends MinuteCounts<TopicRequestCount> {
       delivered,
       failed,
       filteredOut,
+      redriven,
     });
   }
 }

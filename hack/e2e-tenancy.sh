@@ -1210,6 +1210,9 @@ check "  ... nor A's subscription read or changed" "NotFound NotFound" \
   "$(echo $(refused_b get-subscription-attributes --subscription-arn "$of_a") $(refused_b set-subscription-attributes --subscription-arn "$of_a" --attribute-name RawMessageDelivery --attribute-value true))"
 check "B's topic doesn't send to A's queue, which B can't subscribe" "InvalidParameter" \
   "$(refused_b subscribe --topic-arn "$topic_b" --protocol sqs --notification-endpoint "arn:aws:sqs:tn-tunis-1:$account_a:l5-events-a")"
+check "  ... nor has A's queue as its subscriptions' dead-letter queue" "InvalidParameter" \
+  "$(refused_b subscribe --topic-arn "$topic_b" --protocol sqs --notification-endpoint "arn:aws:sqs:tn-tunis-1:$account_b:l5-orders-b" \
+    --attributes "$(jq -cn --arg arn "arn:aws:sqs:tn-tunis-1:$account_a:l5-events-a" '{RedrivePolicy: ({deadLetterTargetArn: $arn} | tojson)}')")"
 # What isn't there is deleted, as SNS answers: B's calls answer so, and delete nothing.
 refused_b unsubscribe --subscription-arn "$of_a" >/dev/null
 refused_b delete-topic --topic-arn "$topic_a" >/dev/null

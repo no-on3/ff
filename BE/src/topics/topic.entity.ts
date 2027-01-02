@@ -31,6 +31,10 @@ export class Topic {
   @Column({ type: 'integer', nullable: true })
   maximumMessageSize: number | null;
 
+  /** SNS's DeliveryPolicy, as SNS gives it back: how its messages to addresses are tried again, and how fast they go; null: SNS's own way. */
+  @Column({ type: 'text', nullable: true })
+  deliveryPolicy: string | null;
+
   /** SNS's Policy, as it was sent: kept and given back for the move to AWS, without effect; null: the one SNS gives every topic. */
   @Column({ type: 'text', nullable: true })
   policy: string | null;

@@ -7,10 +7,13 @@ import { PlansModule } from '../plans/plans.module';
 import { QueuesModule } from '../queues/queues.module';
 import { StorageModule } from '../storage/storage.module';
 import { TagsModule } from '../tags/tags.module';
+import { AddressDeliveries } from './address-deliveries';
 import { CustomerTopics } from './customer-topics';
 import { SnsFrontDoor } from './sns-front-door';
 import { SnsOperations } from './sns-operations';
+import { SubscriptionConfirmations } from './subscription-confirmations';
 import { TopicPublisher } from './topic-publisher';
+import { TopicQueues } from './topic-queues';
 import { TopicRequestCount } from './topic-request-count.entity';
 import { TopicRequestCounts } from './topic-request-counts.service';
 import { TopicSigningKey } from './topic-signing-key.entity';
@@ -23,14 +26,15 @@ import { TopicsService } from './topics.service';
 /**
  * Customers' topics (ADR 0021), as Amazon SNS's: the topics and their
  * subscriptions, the publish that writes each message to every subscriber, the
- * keys that sign them, and their two ways in, the SNS endpoint that answers AWS's SDKs, CLI and
- * Terraform's provider on a port of its own, with the keys that reach the
- * account's buckets and queues, and FF's API, both running SNS's operations.
+ * worker that posts those of the addresses, the keys that sign them, and their
+ * two ways in, the SNS endpoint that answers AWS's SDKs, CLI and Terraform's
+ * provider on a port of its own, with the keys that reach the account's
+ * buckets and queues, and FF's API, both running SNS's operations.
  */
 @Module({
   imports: [TypeOrmModule.forFeature([Topic, TopicSubscription, TopicRequestCount, TopicSigningKey]), EncryptionModule, StorageModule, PlansModule, BillingModule, QueuesModule, AuditModule, TagsModule],
   controllers: [TopicsController, SubscriptionsController],
-  providers: [CustomerTopics, TopicPublisher, TopicRequestCounts, TopicSigningKeys, SnsOperations, SnsFrontDoor, TopicsService],
+  providers: [CustomerTopics, SubscriptionConfirmations, TopicQueues, TopicPublisher, AddressDeliveries, TopicRequestCounts, TopicSigningKeys, SnsOperations, SnsFrontDoor, TopicsService],
   exports: [SnsFrontDoor],
 })
 export class TopicsModule {}

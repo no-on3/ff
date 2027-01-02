@@ -95,7 +95,11 @@ A minimal SNS endpoint, and each client against it with only the endpoint change
 ### Decision
 
 - **Topics behind a front door of their own,** `sns.<domain>`, in SNS's protocol, with AWS's errors as recorded.
-- **A publish writes every delivery itself, in one transaction:** a row in each subscribed queue, in each function's queue of calls that do not wait, and in a table of deliveries for the HTTPS addresses. There is no moment when a publish has answered and a queue has not its message. A topic takes 100 subscriptions: at 100 queues the store carries about 500 publishes a second, and one takes about 9 ms.
+- **A publish writes every delivery itself, in one transaction:** a row in each subscribed queue, in each function's queue of calls that do not wait, and in a queue that FF keeps for each HTTPS address. There is no moment when a publish has answered and a queue has not its message. A topic takes 100 subscriptions: at 100 queues the store carries about 500 publishes a second, and one takes about 9 ms.
+- **An HTTPS address has a queue of its own, of a kind no customer sees,** and no table of deliveries beside it. A delivery is what a queue's message is already: a body kept until it is taken, hidden while someone works on it, counted each time, counted in the account's room, and deleted with what it belongs to. The worker takes one from each address in turn, 50 at once in a backend and 10 to one host, so that an address that answers slowly holds up no other.
+- **An address confirms its subscription before it gets anything,** by a link with a token that it alone was sent, good for two days. FF keeps the token's SHA-256. The link in each message ends the subscription for whoever follows it, as SNS's does; the address is told, and may take it back for two days.
+- **What an address answers:** 2xx is delivered; 5xx, 429 and no answer are tried again, as the delivery policy says; anything else is final. AWS gives the four backoff functions in a drawing alone, so FF's formulas go through points measured on it. A request goes to the internet alone, to the address that was checked, as a webhook's does, and to `https://` alone: messages cross the internet.
+- **A subscription's dead-letter queue** gets what can't be delivered, for a queue, a function and an address alike: in the publish's own transaction when its queue or its function is gone, and in the one that ends the last try when an address fails it.
 - **A FIFO topic's message carries no signature:** AWS's has none, and its subscribers are queues alone.
 - **A filter policy is read by FF's own matcher,** from one table of cases, AWS's documents and its recorded answers, which `ff local` is to read too. Its limits are SNS's, counted before the policy is read further. One publish's filters share one allowance of work: past it, a delivery whose filter has not been read fails alone, so that no message's shape holds the backend up.
 
@@ -108,4 +112,5 @@ Through FF as installed on the development server (one backend, 8 processors sha
 - `queue_messages` stays the one store, one backup, one retention job. A standard queue's messages leave the new columns empty.
 - A FIFO queue's order depends on one lock, which one module takes. A test that must fail without it runs beside the one that must pass.
 - A dead-letter queue's message keeps its receive count, as AWS's does; FF's started again at 0.
+- A message may reach an address twice, as on SNS, when a backend stops between the answer and its record. Its ID is the same.
 - Not settled by any recording: what a message sent twice is answered. FF answers the first message's ID and number.

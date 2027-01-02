@@ -18,7 +18,7 @@ import { activeAccount, keyActor, signedKey } from '../storage/signed-key';
 import { StorageDirectory } from '../storage/storage-directory.service';
 import { REFUSED_OPERATIONS, isSnsOperation } from './sns-api';
 import { SNS_NAMESPACE, authorizationError, incompleteRequest, internalFailure, invalidAction, notFound, refusalOf, requestTooLarge, throttling } from './sns-error';
-import { PUBLISHING_OPERATIONS, SnsCaller, SnsOperations } from './sns-operations';
+import { LINK_OPERATIONS, LinkOperation, PUBLISHING_OPERATIONS, SnsCaller, SnsOperations } from './sns-operations';
 import { SNS } from './sns-signature';
 import { certificateOf } from './sns-signing';
 import { TopicSigningKeys } from './topic-signing-keys.service';
@@ -31,8 +31,11 @@ const BODY_REFUSALS: BodyRefusals = { tooLarge: requestTooLarge, incomplete: inc
 /** The one version of SNS's API there is, which every request names. */
 const API_VERSION = '2010-03-31';
 
-/** Who follows the link to unsubscribe that a message holds, as the audit log names them: nobody FF knows. */
-const LINK: Actor = { id: 'unsubscribe_link', label: "the link to unsubscribe in a topic's message" };
+/** Who follows each link that a topic's message holds, as the audit log names them: nobody FF knows. */
+const LINKS: Record<LinkOperation, Actor> = {
+  ConfirmSubscription: { id: 'confirmation_link', label: "the link to confirm a subscription in a topic's message" },
+  Unsubscribe: { id: 'unsubscribe_link', label: "the link to unsubscribe in a topic's message" },
+};
 
 /** A request's caller and address, for what the services record of it. */
 function contextOf(request: IncomingMessage, requestId: string, actor: Actor): RequestContext {
@@ -53,8 +56,8 @@ const xml = (status: number, body: string): DoorAnswer => ({ status, headers: { 
  * too, as for a message sent to a queue. An operation FF doesn't offer is
  * named in its refusal, once the key is known to be good: an unsigned request
  * learns nothing. What a message names, anyone may GET, as on SNS: the
- * certificate of the key that signed it, and its link to unsubscribe. Each
- * answer carries its request ID, in x-amzn-RequestId and in the XML.
+ * certificate of the key that signed it, and its links to unsubscribe and to
+ * confirm a subscription. Each answer carries its request ID, in x-amzn-RequestId and in the XML.
  */
 @Injectable()
 export class SnsFrontDoor extends AwsFrontDoor {
@@ -99,7 +102,7 @@ export class SnsFrontDoor extends AwsFrontDoor {
     return xml(200, queryAnswer(SNS_NAMESPACE, action, result, id));
   }
 
-  /** The answer to what a message names, which no key signs: a signing key's certificate, or the link to unsubscribe; null for anything else. */
+  /** The answer to what a message names, which no key signs: a signing key's certificate, or one of its links; null for anything else. */
   private async answerToAnyone(request: IncomingMessage, id: string): Promise<DoorAnswer | null> {
     const { rawPath, rawQuery } = requestTarget(request.url);
     const signingKey = certificateOf(rawPath);
@@ -109,9 +112,10 @@ export class SnsFrontDoor extends AwsFrontDoor {
       return { status: 200, headers: { 'content-type': 'application/x-pem-file', 'cache-control': 'public, max-age=86400' }, body: certificate };
     }
     const asked = new URLSearchParams(rawQuery);
-    if (request.headers.authorization !== undefined || asked.has('X-Amz-Algorithm') || asked.get('Action') !== 'Unsubscribe') return null;
-    await withRequestContext(contextOf(request, id, LINK), () => this.operations.unsubscribeByLink(QueryInput.read(rawQuery)));
-    return xml(200, queryAnswer(SNS_NAMESPACE, 'Unsubscribe', undefined, id));
+    const operation = LINK_OPERATIONS.find((one) => one === asked.get('Action'));
+    if (request.headers.authorization !== undefined || asked.has('X-Amz-Algorithm') || !operation) return null;
+    const result = await withRequestContext(contextOf(request, id, LINKS[operation]), () => this.operations.byLink(operation, QueryInput.read(rawQuery)));
+    return xml(200, queryAnswer(SNS_NAMESPACE, operation, result, id));
   }
 
   protected refusal(error: unknown, id: string): DoorAnswer | null {

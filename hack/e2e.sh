@@ -320,6 +320,11 @@ lambda_port="$(free_port)"
 sns_port="$(free_port)"
 # Customers' domains are checked against a DNS server of the test's, its test zone's apex on this machine.
 dns_port="$(free_port)"
+# The addresses topics send to are https ones: the suite's receiver has a certificate of its own, which this backend trusts.
+receiver_certificate="$work/receiver.pem"
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
+  -keyout "$work/receiver-key.pem" -out "$work/receiver-certificate.pem" 2>"$work/receiver-certificate.log"
+cat "$work/receiver-key.pem" "$work/receiver-certificate.pem" >"$receiver_certificate"
 be_env=("${e2e_base_env[@]}" PORT="$be_port" FF_AUTH_MODE=dev FF_DEV_ACCOUNT_ID="$tenant"
   FF_METRICS_HOST="$metrics_host" FF_METRICS_PORT="$metrics_port" FF_LOG_FORMAT=json
   FF_FUNCTION_URL_PORT="$url_port" FF_FUNCTION_URL_BASE="http://fn.localhost:$url_port"
@@ -334,6 +339,7 @@ be_env=("${e2e_base_env[@]}" PORT="$be_port" FF_AUTH_MODE=dev FF_DEV_ACCOUNT_ID=
   FF_LAMBDA_FUNCTION_ENDPOINT="http://$cluster_gateway:$lambda_port" FF_LAMBDA_FUNCTION_CIDRS="$cluster_gateway/32"
   FF_SNS_PORT="$sns_port" FF_SNS_BASE="http://localhost:$sns_port"
   FF_SNS_FUNCTION_ENDPOINT="http://$cluster_gateway:$sns_port" FF_SNS_FUNCTION_CIDRS="$cluster_gateway/32"
+  NODE_EXTRA_CA_CERTS="$work/receiver-certificate.pem"
   FF_DOMAIN_RESOLVERS="127.0.0.1:$dns_port" FF_EDGE_ADDRESSES=127.0.0.1 "${e2e_data_db_env[@]}" "${e2e_cache_env[@]}" "${e2e_mail_env[@]}")
 # Production refuses development settings, at boot (the same variables, with NODE_ENV=production).
 refused=0
@@ -2513,6 +2519,52 @@ check "  ... a call that fails is tried again, then its record goes where the fu
 $(news_of stock '.Body | fromjson | "\(.requestContext.condition) \(.requestPayload.Records[0].Sns.Message) \(.responsePayload.errorMessage)"')"
 aws_sns delete-topic --topic-arn "$calls_topic"
 http DELETE "/functions/$called_fn" >/dev/null
+# An address subscribed, in a topic of its own: the suite's receiver, which answers what the section tells it to.
+shop_topic="$(aws_sns create-topic --name e2e-shop --query TopicArn --output text)"
+shop_port="$(free_port)"
+shop_url="https://127.0.0.1:$shop_port/orders"
+: >"$work/shop.jsonl"
+: >"$work/shop-answers"
+python3 "$FF_REPO_ROOT/hack/lib/webhook-receiver.py" "$shop_port" "$work/shop.jsonl" "$receiver_certificate" "$work/shop-answers" &
+e2e_pids+=("$!")
+for _ in $(seq 1 50); do curl -sk -o /dev/null "$shop_url" && break; sleep 0.1; done
+# shop_requests <n>: waits until the address has had n requests in all; answers how many it had.
+shop_requests() {
+  for _ in $(seq 1 75); do [ "$(wc -l <"$work/shop.jsonl")" -ge "$1" ] && break; sleep 0.2; done
+  wc -l <"$work/shop.jsonl"
+}
+# shop_request <n> <jq filter>: what the n-th request says, its body read as SNS's JSON.
+shop_request() { sed -n "$1p" "$work/shop.jsonl" | jq -r '.body |= (fromjson? // .) | '"$2"; }
+pending="$(aws_sns subscribe --topic-arn "$shop_topic" --protocol https --notification-endpoint "$shop_url" --query SubscriptionArn --output text \
+  --attributes "$(jq -cn --arg arn "arn:aws:sqs:tn-tunis-1:$tenant:e2e-news-stock" '{DeliveryPolicy: ({healthyRetryPolicy: {minDelayTarget: 1, maxDelayTarget: 1, numRetries: 3}} | tojson), RedrivePolicy: ({deadLetterTargetArn: $arn} | tojson)}')")"
+check "an address subscribed waits, and is asked to confirm it" "pending confirmation 1 SubscriptionConfirmation /orders $shop_topic PendingConfirmation" \
+  "$pending $(shop_requests 1) $(shop_request 1 '"\(.headers["x-amz-sns-message-type"]) \(.path) \(.body.TopicArn)"') \
+$(aws_sns list-subscriptions-by-topic --topic-arn "$shop_topic" --query 'Subscriptions[].SubscriptionArn' --output text)"
+shop_confirm="$(shop_request 1 .body.SubscribeURL)"
+shop_subscription="$(curl -s "$shop_confirm" | grep -oE '<SubscriptionArn>[^<]+' | cut -d'>' -f2)"
+check "  ... by a link that anyone follows, which confirms it, and again the same" "$shop_subscription 1" \
+  "$(curl -s "$shop_confirm" | grep -oE '<SubscriptionArn>[^<]+' | cut -d'>' -f2) $(http GET /topics/e2e-shop | jq .subscriptions.confirmed)"
+aws_sns publish --topic-arn "$shop_topic" --subject 'A subject' --message 'to an address' >/dev/null
+check "  ... from when on it gets each message, in SNS's JSON and with its headers" \
+  "2 Notification $shop_subscription text/plain; charset=UTF-8 A subject to an address" \
+  "$(shop_requests 2) $(shop_request 2 '"\(.body.Type) \(.headers["x-amz-sns-subscription-arn"]) \(.headers["content-type"]) \(.body.Subject) \(.body.Message)"')"
+printf '500\n500\n200\n' >"$work/shop-answers"
+aws_sns publish --topic-arn "$shop_topic" --message 'tried again' >/dev/null
+shop_requests 5 >/dev/null
+check "one it fails twice is sent again, the same message, until it answers 200" "500 500 200 1 tried again" \
+  "$(sed -n '3,5p' "$work/shop.jsonl" | jq -r .status | tr '\n' ' ')$(sed -n '3,5p' "$work/shop.jsonl" | jq -r '.headers["x-amz-sns-message-id"]' | sort -u | wc -l) $(shop_request 5 .body.Message)"
+printf '400\n' >"$work/shop-answers"
+aws_sns publish --topic-arn "$shop_topic" --message refused >/dev/null
+shop_requests 6 >/dev/null
+check "one it refuses is not sent again, and is in the subscription's dead-letter queue" "400 refused 6" \
+  "$(shop_request 6 .status) $(news_of stock '.Body | fromjson | .Message') $(sleep 2; wc -l <"$work/shop.jsonl")"
+curl -s "$(shop_request 2 .body.UnsubscribeURL)" >/dev/null
+aws_sns publish --topic-arn "$shop_topic" --message 'to nobody' >/dev/null
+check "its link to unsubscribe ends it, which it is told, with a link to take it back" "7 UnsubscribeConfirmation 0 1" \
+  "$(shop_requests 7) $(shop_request 7 .body.Type) $(http GET /topics/e2e-shop | jq -r '"\(.subscriptions.confirmed) \(.subscriptions.deleted)"')"
+curl -s "$(shop_request 7 .body.SubscribeURL)" >/dev/null
+check "  ... which does" "1" "$(http GET /topics/e2e-shop | jq .subscriptions.confirmed)"
+aws_sns delete-topic --topic-arn "$shop_topic"
 # A key that names a topic reaches it alone: it publishes to it, and subscribes no queue, which it doesn't name.
 aws_sns create-topic --name e2e-private >/dev/null
 named_key="$(http POST /storage-keys '{"topics": ["e2e-news"]}')"
@@ -3298,22 +3350,8 @@ section_def usage_records section_usage_records backend budget=70
 section_alarms() {
 section "alarms: an error fires an alarm, and the alarm on its alias's calls, a quiet minute recovers it, each change told to a webhook"
 receiver_port="$(free_port)"
-cat >"$work/receiver.py" <<'PY'
-import json, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
-class Receiver(BaseHTTPRequestHandler):
-    def do_POST(self):
-        body = self.rfile.read(int(self.headers.get('content-length', 0))).decode()
-        with open(sys.argv[2], 'a') as out:
-            out.write(json.dumps({'headers': {k.lower(): v for k, v in self.headers.items()}, 'body': body}) + '\n')
-        self.send_response(204)
-        self.end_headers()
-    def log_message(self, *args):
-        pass
-HTTPServer(('127.0.0.1', int(sys.argv[1])), Receiver).serve_forever()
-PY
 : >"$work/webhooks.jsonl"
-python3 "$work/receiver.py" "$receiver_port" "$work/webhooks.jsonl" &
+python3 "$FF_REPO_ROOT/hack/lib/webhook-receiver.py" "$receiver_port" "$work/webhooks.jsonl" &
 e2e_pids+=("$!")
 failing='export async function handler(event: { fail?: boolean }) {
   if (event.fail) throw new Error("asked to fail");

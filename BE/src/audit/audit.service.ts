@@ -122,6 +122,7 @@ export type AuditAction =
   | 'topic.tag'
   | 'topic.untag'
   | 'topic.subscribe'
+  | 'topic.confirm_subscription'
   | 'topic.update_subscription'
   | 'topic.unsubscribe'
   // A stack (ADR 0016), put as a deploy left it, or forgotten: what it made stays.

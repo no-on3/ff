@@ -51,9 +51,10 @@ describe('what a webhook may reach', () => {
     // One private address among public ones is enough: a later lookup could choose it.
     expect(await resolveWebhook(url, false, lookup(['41.226.22.10', '10.0.0.5']))).toEqual({
       problem: 'hooks.example.tn is 10.0.0.5, a private or reserved address: webhooks only go to the internet',
+      blocked: true,
     });
     expect(await resolveWebhook(url, true, lookup(['127.0.0.1']))).toEqual({ address: '127.0.0.1', family: 4 });
-    expect(await resolveWebhook(new URL('http://[::1]:8080/'), false, lookup([]))).toEqual({ problem: '::1 is ::1, a private or reserved address: webhooks only go to the internet' });
+    expect(await resolveWebhook(new URL('http://[::1]:8080/'), false, lookup([]))).toEqual({ problem: '::1 is ::1, a private or reserved address: webhooks only go to the internet', blocked: true });
     expect(await resolveWebhook(new URL('http://169.254.169.254/latest'), false, lookup([]))).toMatchObject({ problem: expect.stringContaining('169.254.169.254') });
     const missing = Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' });
     expect(await resolveWebhook(url, false, () => Promise.reject(missing))).toEqual({ problem: 'hooks.example.tn could not be found (ENOTFOUND)' });

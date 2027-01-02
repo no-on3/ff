@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { AuditAction, AuditService } from '../audit/audit.service';
 import { QueryInput, QueryStructure } from '../common/query-protocol';
 import { parseFunctionArn } from '../functions/arns';
+import { webhookUrlProblem } from '../notifications/webhook-target';
 import { PlanView } from '../plans/plan-limits';
 import { billedRequests } from '../queues/queue-use';
 import { isFifoName, parseQueueArn } from '../queues/sqs-attributes';
@@ -18,6 +19,7 @@ import {
   changedSubscription,
   checkArn,
   checkProtocol,
+  isLine,
   parseSubscriptionArn,
   parseTopicArn,
   subscriptionArn,
@@ -27,7 +29,7 @@ import {
   topicAttributes,
   topicSettings,
 } from './sns-attributes';
-import { authorizationError, invalidParameter, notFound, refusalOf, resourceNotFound } from './sns-error';
+import { SnsError, authorizationError, invalidParameter, notFound, refusalOf, resourceNotFound } from './sns-error';
 import { Publication, batchEntries, checkBatchSize, publicationOf } from './sns-messages';
 import { labelOf, permissionOf, policyWith, policyWithout } from './topic-policy';
 import { TopicPublisher } from './topic-publisher';
@@ -56,6 +58,10 @@ interface Usage {
 }
 
 type Result = Promise<QueryStructure | undefined>;
+
+/** The operations the links in a topic's messages ask for, which no key signs. */
+export const LINK_OPERATIONS = ['ConfirmSubscription', 'Unsubscribe'] as const;
+export type LinkOperation = (typeof LINK_OPERATIONS)[number];
 
 /** The operations a read-only key may call, as IAM's read access level has them. */
 const READ_OPERATIONS: ReadonlySet<SnsOperation> = new Set<SnsOperation>([
@@ -152,22 +158,28 @@ export class SnsOperations {
   }
 
   /**
-   * Deletes the subscription that the link in its messages names, for whoever
-   * follows it, as SNS does: its ID, drawn at random, is known to those who
-   * get its messages and to its account alone.
+   * What the links in a topic's messages ask for, done for whoever follows
+   * them, as SNS does: to unsubscribe, by the subscription's ID, drawn at
+   * random and known to those who get its messages and to its account alone;
+   * and to confirm, by the token that the address alone was given.
    */
-  async unsubscribeByLink(input: QueryInput): Promise<void> {
+  async byLink(operation: LinkOperation, input: QueryInput): Result {
     const usage: Usage = { publishedBytes: 0 };
-    const topic = parseTopicArn(parseSubscriptionArn(input.required('SubscriptionArn'))?.topicArn ?? '');
-    if (topic) await this.unsubscribe(input, { accountId: topic.accountId }, usage);
-    if (usage.topic) this.counts.count({ topic: usage.topic, requests: 1 });
+    try {
+      if (operation === 'ConfirmSubscription') return await this.confirm(input, null, usage);
+      const topic = parseTopicArn(parseSubscriptionArn(input.required('SubscriptionArn'))?.topicArn ?? '');
+      if (topic) await this.unsubscribe(input, { accountId: topic.accountId }, usage, true);
+      return undefined;
+    } finally {
+      if (usage.topic) this.counts.count({ topic: usage.topic, requests: 1 });
+    }
   }
 
   private readonly handlers: Record<SnsOperation, (input: QueryInput, caller: SnsCaller, usage: Usage) => Result> = {
     CreateTopic: (input, caller, usage) => this.createTopic(input, caller, usage),
     GetTopicAttributes: async (input, caller, usage) => {
       const topic = await this.topicOf(input, caller, usage);
-      return { Attributes: topicAttributes(topic, this.region, { confirmed: await this.topics.subscriptionsOf(topic), pending: 0 }) };
+      return { Attributes: topicAttributes(topic, this.region, await this.topics.subscriptionsOf(topic)) };
     },
     SetTopicAttributes: async (input, caller, usage) => {
       const topic = await this.topicOf(input, caller, usage);
@@ -205,12 +217,7 @@ export class SnsOperations {
       return undefined;
     },
     Subscribe: (input, caller, usage) => this.subscribe(input, caller, usage),
-    // A queue of the account's is subscribed at once: no subscription waits for an answer, and no token was given.
-    ConfirmSubscription: async (input, caller, usage) => {
-      await this.topicOf(input, caller, usage);
-      input.required('Token');
-      throw invalidParameter('Token');
-    },
+    ConfirmSubscription: (input, caller, usage) => this.confirm(input, caller, usage),
     Unsubscribe: async (input, caller, usage) => {
       await this.unsubscribe(input, caller, usage);
       return undefined;
@@ -258,7 +265,11 @@ export class SnsOperations {
   /** Sets attributes of a subscription, all of them or none. */
   async setSubscriptionAttributes(subscription: ListedSubscription, attributes: ReadonlyMap<string, string>, caller: SnsCaller): Promise<void> {
     let settings: Partial<SubscriptionSettings> = {};
-    await this.topics.changeSubscription(subscription, (current) => (settings = changedSubscription(current, attributes)));
+    await this.topics.changeSubscription(subscription, (current) => {
+      settings = changedSubscription(current, attributes);
+      this.checkDeadLetterQueue(settings, caller);
+      return settings;
+    });
     await this.record(caller, 'topic.update_subscription', subscription.topic.name, { protocol: subscription.protocol, endpoint: subscription.endpoint, attributes: settings });
   }
 
@@ -326,11 +337,31 @@ export class SnsOperations {
     return subscription;
   }
 
-  /** Deletes the subscription a request names; one that is there no more is deleted, as SNS answers. */
-  private async unsubscribe(input: QueryInput, caller: Pick<SnsCaller, 'accountId' | 'reach'>, usage: Usage): Promise<void> {
+  /** Deletes the subscription a request names, or ends it as its link does; one that is there no more is deleted, as SNS answers. */
+  private async unsubscribe(input: QueryInput, caller: Pick<SnsCaller, 'accountId' | 'reach'>, usage: Usage, byLink = false): Promise<void> {
     const subscription = await this.findSubscription(input, caller, usage);
-    if (!subscription || !(await this.topics.unsubscribe(subscription))) return;
+    if (!subscription) return;
+    if (byLink && subscription.authenticateOnUnsubscribe) throw authorizationError("The subscription was confirmed with AuthenticateOnUnsubscribe: one of the account's keys alone ends it.");
+    if (!(await (byLink ? this.topics.unsubscribeByLink(subscription) : this.topics.unsubscribe(subscription)))) return;
     await this.record(caller, 'topic.unsubscribe', subscription.topic.name, { protocol: subscription.protocol, endpoint: subscription.endpoint });
+  }
+
+  /** Confirms the subscription that a token is of, whichever its topic's name is: asked by one of an account's keys, or by nobody FF knows. */
+  private async confirm(input: QueryInput, caller: SnsCaller | null, usage: Usage): Result {
+    const named = parseTopicArn(input.required('TopicArn'));
+    if (!named || named.region !== this.region) throw invalidParameter('Topic');
+    const token = input.required('Token');
+    // What no token looks like is refused in words of its own, as SNS does.
+    if (!/^[0-9a-f]+$/i.test(token)) throw new SnsError(400, 'InvalidParameter', 'Invalid token');
+    if (caller) this.checkReach(caller, named.name);
+    const answer = await this.topics.confirm(token, { account: caller?.accountId, authenticateOnUnsubscribe: input.text('AuthenticateOnUnsubscribe') === 'true' });
+    if (!answer) throw invalidParameter('Token');
+    const { subscription, confirmed } = answer;
+    const { topic, protocol, endpoint } = subscription;
+    // Another account's key may hold the token, and has no use of the topic's counted as its own.
+    if (!caller || caller.accountId === topic.accountId) usage.topic = topic;
+    if (confirmed) await this.record(topic, 'topic.confirm_subscription', topic.name, { protocol, endpoint });
+    return { SubscriptionArn: this.subscriptionArnOf(topic, subscription) };
   }
 
   private async subscriptionOf(input: QueryInput, caller: SnsCaller, usage: Usage): Promise<ListedSubscription> {
@@ -342,7 +373,7 @@ export class SnsOperations {
   private subscriptionsPage({ entries, next }: Page<ListedSubscription>): QueryStructure {
     return {
       Subscriptions: entries.map((subscription) => ({
-        SubscriptionArn: this.subscriptionArnOf(subscription.topic, subscription),
+        SubscriptionArn: subscription.confirmedAt === null ? 'PendingConfirmation' : this.subscriptionArnOf(subscription.topic, subscription),
         Owner: subscription.accountId,
         Protocol: subscription.protocol,
         Endpoint: subscription.endpoint,
@@ -374,17 +405,27 @@ export class SnsOperations {
     const endpoint = input.required('Endpoint');
     this.checkEndpoint(protocol, endpoint, caller);
     const settings = subscriptionSettings(protocol, input.textMap('Attributes', MAX_ATTRIBUTES));
+    this.checkDeadLetterQueue(settings, caller);
     const { subscription, created } = await this.topics.subscribe(topic, protocol, endpoint, settings, caller.plan);
     if (created) await this.record(caller, 'topic.subscribe', topic.name, { protocol, endpoint, attributes: settings });
-    return { SubscriptionArn: this.subscriptionArnOf(topic, subscription) };
+    // One that waits has no ARN to show, as on SNS, but to who asks for it.
+    const isShown = subscription.confirmedAt !== null || input.text('ReturnSubscriptionArn') === 'true';
+    return { SubscriptionArn: isShown ? this.subscriptionArnOf(topic, subscription) : 'pending confirmation' };
   }
 
   /**
-   * A queue or a function to subscribe: the account's, a queue being a
+   * An address to subscribe: an https one, which FF posts to once it has
+   * confirmed it. Or a queue or a function: the account's, a queue being a
    * standard one, which the key reaches too, as what is published will be
    * written there, or call it. It may be made later, as on AWS.
    */
   private checkEndpoint(protocol: SubscriptionProtocol, arn: string, { accountId, reach }: SnsCaller): void {
+    if (protocol === 'https') {
+      if (!/^https:\/\//i.test(arn)) throw invalidParameter('Endpoint must match the specified protocol');
+      const problem = isLine(arn) ? webhookUrlProblem(arn) : 'it holds characters that no address has';
+      if (problem) throw invalidParameter(`Endpoint Reason: ${problem.replace(/^webhookUrl/, 'it')}`);
+      return;
+    }
     const isQueue = protocol === 'sqs';
     const kind = isQueue ? 'queue' : 'function';
     const named = isQueue ? parseQueueArn(arn) : parseFunctionArn(arn);
@@ -393,6 +434,15 @@ export class SnsOperations {
     if (isQueue && isFifoName(named.name)) throw invalidParameter('Invalid parameter: Endpoint Reason: FIFO SQS Queues can not be subscribed to standard SNS topics');
     const mayReach = isQueue ? reachesQueue : maySubscribeFunction;
     if (reach && !mayReach(reach, named.name)) throw authorizationError(`Access to the ${kind} ${arn} is denied: the access key names what it reaches, and not this one.`);
+  }
+
+  /** The dead-letter queue that settings name: a standard one of the account's, which the key reaches, as messages will be written there. */
+  private checkDeadLetterQueue({ deadLetterQueueArn: arn }: Partial<SubscriptionSettings>, { accountId, reach }: SnsCaller): void {
+    const named = arn ? parseQueueArn(arn) : undefined;
+    if (!arn || !named) return;
+    if (named.accountId !== accountId || named.region !== this.region) throw invalidParameter(`RedrivePolicy: the dead-letter queue must be the account's, in ${this.region}`);
+    if (isFifoName(named.name)) throw invalidParameter("RedrivePolicy: a standard topic's dead-letter queue is a standard one");
+    if (reach && !reachesQueue(reach, named.name)) throw authorizationError(`Access to the queue ${arn} is denied: the access key names what it reaches, and not this one.`);
   }
 
   private async publish(input: QueryInput, caller: SnsCaller, usage: Usage): Result {

@@ -1,12 +1,14 @@
 import { MAX_POLICY_BYTES, PolicyProblem, policyProblem, samePolicy } from '../common/access-policy';
 import { isXmlText } from '../common/xml';
+import { parseQueueArn } from '../queues/sqs-attributes';
+import { DeliveryPolicyError, effectivePolicy, effectiveTopicPolicy, subscriptionDeliveryPolicy, topicDeliveryPolicy } from './delivery-policy';
 import { FILTER_SCOPES, FilterPolicyError, filterOf } from './filter-policy';
 import { SubscriptionProtocol, TopicSubscription } from './topic-subscription.entity';
 import { Topic } from './topic.entity';
 import { SnsError, invalidParameter } from './sns-error';
 
 /** A topic's settings that SNS's attributes set, as a topic's row keeps them. */
-export type TopicSettings = Pick<Topic, 'displayName' | 'signatureVersion' | 'maximumMessageSize' | 'policy' | 'kept'>;
+export type TopicSettings = Pick<Topic, 'displayName' | 'signatureVersion' | 'maximumMessageSize' | 'deliveryPolicy' | 'policy' | 'kept'>;
 
 /** SNS's most for one message, its attributes included, when its topic says nothing: 256 KiB. */
 export const DEFAULT_MESSAGE_BYTES = 262_144;
@@ -76,7 +78,7 @@ const FIFO_ONLY: Record<string, string> = {
 };
 
 /** Whether an answer can give the text back on a line of its own: no control character, and nothing XML can't hold. */
-const isLine = (text: string): boolean => isXmlText(text) && !/\p{Cc}/u.test(text);
+export const isLine = (text: string): boolean => isXmlText(text) && !/\p{Cc}/u.test(text);
 
 const refused = (name: string, reason: string): SnsError => invalidParameter(`${name} Reason: ${reason}`);
 
@@ -100,6 +102,13 @@ function setting(name: string, value: string): Partial<TopicSettings> | undefine
     if (problem) throw refused(name, POLICY_PROBLEMS[problem]);
     if (!isXmlText(value)) throw refused(name, 'it holds characters that no XML answer can give back');
     return { policy: value === '' ? null : value };
+  }
+  if (name === 'DeliveryPolicy') {
+    try {
+      return { deliveryPolicy: topicDeliveryPolicy(value) };
+    } catch (error) {
+      throw error instanceof DeliveryPolicyError ? invalidParameter(error.message) : error;
+    }
   }
   if (name === 'TracingConfig') {
     if (value !== 'PassThrough') throw refused(name, 'FF traces no message of its own: it is PassThrough, and a message keeps the trace it came with');
@@ -150,6 +159,7 @@ export function hasSettings(topic: TopicSettings, given: Partial<TopicSettings>)
     (given.displayName === undefined || given.displayName === topic.displayName) &&
     (given.signatureVersion === undefined || given.signatureVersion === (topic.signatureVersion ?? '1')) &&
     (given.maximumMessageSize === undefined || given.maximumMessageSize === (topic.maximumMessageSize ?? DEFAULT_MESSAGE_BYTES)) &&
+    (given.deliveryPolicy === undefined || samePolicy(given.deliveryPolicy, topic.deliveryPolicy)) &&
     (given.policy === undefined || samePolicy(given.policy, topic.policy)) &&
     Object.entries(given.kept ?? {}).every(([name, value]) => (topic.kept[name] ?? '') === value)
   );
@@ -172,15 +182,6 @@ export const defaultPolicy = (arn: string, accountId: string): string =>
     ],
   });
 
-/** How SNS delivers to an address when no one said otherwise: three more tries, twenty seconds apart. */
-const DEFAULT_DELIVERY_POLICY = JSON.stringify({
-  http: {
-    defaultHealthyRetryPolicy: { minDelayTarget: 20, maxDelayTarget: 20, numRetries: 3, numMaxDelayRetries: 0, numNoDelayRetries: 0, numMinDelayRetries: 0, backoffFunction: 'linear' },
-    disableSubscriptionOverrides: false,
-    defaultRequestPolicy: { headerContentType: 'text/plain; charset=UTF-8' },
-  },
-});
-
 /** GetTopicAttributes' answer: what was set, what SNS gives of every topic, and its subscriptions counted. */
 export function topicAttributes(topic: Topic, region: string, subscriptions: { confirmed: number; pending: number }): Map<string, string> {
   const arn = topicArn(region, topic.accountId, topic.name);
@@ -189,7 +190,8 @@ export function topicAttributes(topic: Topic, region: string, subscriptions: { c
     ['Owner', topic.accountId],
     ['DisplayName', topic.displayName],
     ['Policy', topic.policy ?? defaultPolicy(arn, topic.accountId)],
-    ['EffectiveDeliveryPolicy', DEFAULT_DELIVERY_POLICY],
+    ...(topic.deliveryPolicy === null ? [] : [['DeliveryPolicy', topic.deliveryPolicy] as const]),
+    ['EffectiveDeliveryPolicy', JSON.stringify(effectiveTopicPolicy(topic.deliveryPolicy))],
     ['SubscriptionsConfirmed', String(subscriptions.confirmed)],
     ['SubscriptionsPending', String(subscriptions.pending)],
     ['SubscriptionsDeleted', String(topic.subscriptionsDeleted)],
@@ -200,7 +202,7 @@ export function topicAttributes(topic: Topic, region: string, subscriptions: { c
 }
 
 /** A subscription's settings that SNS's attributes set. */
-export type SubscriptionSettings = Pick<TopicSubscription, 'rawDelivery' | 'filterPolicy' | 'filterPolicyScope'>;
+export type SubscriptionSettings = Pick<TopicSubscription, 'rawDelivery' | 'filterPolicy' | 'filterPolicyScope' | 'deliveryPolicy' | 'deadLetterQueueArn'>;
 
 /** SNS's attributes of a subscription for what FF's don't do, and why. */
 const SUBSCRIPTION_NOT_OFFERED: Record<string, string> = {
@@ -211,6 +213,24 @@ const SUBSCRIPTION_NOT_OFFERED: Record<string, string> = {
 /** A refusal of an attribute, as SNS words it in one of the two operations that take a subscription's. */
 type Refusal = (reason: string) => SnsError;
 const atSubscribe: Refusal = (reason) => invalidParameter(`Attributes Reason: ${reason}`);
+
+/** The dead-letter queue a RedrivePolicy names, by its ARN; null for an empty policy, which takes it off. It may be made later, as the queue a subscription is of. */
+function deadLetterQueueOf(value: string, refusal: Refusal): string | null {
+  if (value === '') return null;
+  let policy: unknown;
+  try {
+    policy = JSON.parse(value);
+  } catch {
+    throw refusal('RedrivePolicy: failed to parse JSON.');
+  }
+  if (typeof policy !== 'object' || policy === null || Array.isArray(policy)) throw refusal('RedrivePolicy: failed to parse JSON.');
+  const { deadLetterTargetArn: arn, ...others } = policy as Record<string, unknown>;
+  const [unknown] = Object.keys(others);
+  if (unknown !== undefined) throw refusal(`RedrivePolicy: Unexpected JSON member: ${unknown.slice(0, 100)}`);
+  if (arn === undefined) return null;
+  if (typeof arn !== 'string' || !parseQueueArn(arn)) throw refusal('RedrivePolicy: deadLetterTargetArn is an invalid arn');
+  return arn;
+}
 
 /** What one of SNS's attributes of a subscription by this protocol, set to this text, changes of its settings; undefined for a name SNS has no such attribute of. */
 function subscriptionSetting(protocol: SubscriptionProtocol, name: string, value: string, refusal: Refusal): Partial<SubscriptionSettings> | undefined {
@@ -228,6 +248,12 @@ function subscriptionSetting(protocol: SubscriptionProtocol, name: string, value
     if (!scope) throw refusal(`FilterPolicyScope: Invalid value [${value.slice(0, 100)}]. Please use either MessageBody or MessageAttributes`);
     return { filterPolicyScope: scope };
   }
+  if (name === 'DeliveryPolicy') {
+    if (value !== '' && protocol !== 'https') throw refusal('DeliveryPolicy: it says how an address is delivered to, and this subscription has none');
+    // Read with the other settings, as what it may say depends on how the message goes.
+    return { deliveryPolicy: value === '' ? null : value };
+  }
+  if (name === 'RedrivePolicy') return { deadLetterQueueArn: deadLetterQueueOf(value, refusal) };
   if (Object.hasOwn(SUBSCRIPTION_NOT_OFFERED, name)) {
     if (value !== '' && value !== '{}') throw refused(name, SUBSCRIPTION_NOT_OFFERED[name]);
     return {};
@@ -235,13 +261,19 @@ function subscriptionSetting(protocol: SubscriptionProtocol, name: string, value
   return undefined;
 }
 
+/** What a subscription has that its attributes are read with. */
+type CurrentSubscription = Pick<TopicSubscription, 'protocol' | 'rawDelivery' | 'filterPolicy' | 'filterPolicyScope' | 'deliveryPolicy'>;
+const UNSET: Omit<CurrentSubscription, 'protocol'> = { rawDelivery: false, filterPolicy: null, filterPolicyScope: 'MessageAttributes', deliveryPolicy: null };
+
 /**
- * The settings these attributes set on a subscription that has `current`'s,
- * its filter policy read for its scope, whichever of the two changes; one
- * that asks for nothing, `{}`, takes the filter off.
+ * The settings these attributes set on a subscription that has `current`'s.
+ * Two of them are read with another, whichever of the two changes: its filter
+ * policy for its scope, where one that asks for nothing, `{}`, takes the
+ * filter off; and its delivery policy for whether the message goes alone,
+ * which has more content types.
  */
 function settingsSet(
-  current: Pick<TopicSubscription, 'protocol' | 'filterPolicy' | 'filterPolicyScope'>,
+  current: CurrentSubscription,
   attributes: ReadonlyMap<string, string>,
   refusal: Refusal,
   unknown: (name: string) => SnsError,
@@ -252,18 +284,19 @@ function settingsSet(
     if (!change) throw unknown(name);
     Object.assign(set, change);
   }
-  const { filterPolicy, filterPolicyScope } = { ...current, ...set };
-  if (filterPolicy === null) return set;
+  const { rawDelivery, filterPolicy, filterPolicyScope, deliveryPolicy } = { ...current, ...set };
   try {
-    return filterOf(filterPolicy, filterPolicyScope) ? set : { ...set, filterPolicy: null };
+    if (deliveryPolicy !== null && (set.deliveryPolicy !== undefined || set.rawDelivery !== undefined)) set.deliveryPolicy = subscriptionDeliveryPolicy(deliveryPolicy, rawDelivery);
+    if (filterPolicy !== null && !filterOf(filterPolicy, filterPolicyScope)) set.filterPolicy = null;
+    return set;
   } catch (error) {
-    throw error instanceof FilterPolicyError ? refusal(error.message) : error;
+    throw error instanceof FilterPolicyError || error instanceof DeliveryPolicyError ? refusal(error.message) : error;
   }
 }
 
 /** The settings Subscribe's Attributes give a subscription by this protocol. */
 export const subscriptionSettings = (protocol: SubscriptionProtocol, attributes: ReadonlyMap<string, string>): Partial<SubscriptionSettings> =>
-  settingsSet({ protocol, filterPolicy: null, filterPolicyScope: 'MessageAttributes' }, attributes, atSubscribe, (name) => atSubscribe(`Unknown attribute ${name.slice(0, 100)}`));
+  settingsSet({ protocol, ...UNSET }, attributes, atSubscribe, (name) => atSubscribe(`Unknown attribute ${name.slice(0, 100)}`));
 
 /** The settings of a subscription that SetSubscriptionAttributes changes, these attributes set. */
 export const changedSubscription = (current: TopicSubscription, attributes: ReadonlyMap<string, string>): Partial<SubscriptionSettings> =>
@@ -273,10 +306,15 @@ export const changedSubscription = (current: TopicSubscription, attributes: Read
 export const hasSubscriptionSettings = (subscription: SubscriptionSettings, given: Partial<SubscriptionSettings>): boolean =>
   (given.rawDelivery === undefined || given.rawDelivery === subscription.rawDelivery) &&
   (given.filterPolicy === undefined || samePolicy(given.filterPolicy, subscription.filterPolicy)) &&
-  (given.filterPolicyScope === undefined || given.filterPolicyScope === subscription.filterPolicyScope);
+  (given.filterPolicyScope === undefined || given.filterPolicyScope === subscription.filterPolicyScope) &&
+  (given.deliveryPolicy === undefined || samePolicy(given.deliveryPolicy, subscription.deliveryPolicy)) &&
+  (given.deadLetterQueueArn === undefined || given.deadLetterQueueArn === subscription.deadLetterQueueArn);
 
-/** GetSubscriptionAttributes' answer. A queue or a function of the account's needs no confirmation, and is the account's own; the filter's scope is said with a filter alone. */
-export const subscriptionAttributes = (subscription: TopicSubscription, topic: string): Map<string, string> =>
+/** The policy that names a dead-letter queue, as SNS gives it back. */
+export const redrivePolicy = (deadLetterTargetArn: string): string => JSON.stringify({ deadLetterTargetArn });
+
+/** GetSubscriptionAttributes' answer. A queue or a function of the account's needs no confirmation, and is the account's own; the filter's scope is said with a filter alone, and how it is delivered to for an address alone. */
+export const subscriptionAttributes = (subscription: TopicSubscription & { topic: Topic }, topic: string): Map<string, string> =>
   new Map([
     ['SubscriptionArn', subscriptionArn(topic, subscription.id)],
     ['TopicArn', topic],
@@ -285,8 +323,11 @@ export const subscriptionAttributes = (subscription: TopicSubscription, topic: s
     ['Owner', subscription.accountId],
     ['SubscriptionPrincipal', `arn:aws:iam::${subscription.accountId}:root`],
     ['RawMessageDelivery', String(subscription.rawDelivery)],
-    ['PendingConfirmation', 'false'],
-    ['ConfirmationWasAuthenticated', 'true'],
+    ['PendingConfirmation', String(subscription.confirmedAt === null)],
+    ['ConfirmationWasAuthenticated', String(subscription.confirmationAuthenticated)],
+    ...(subscription.deliveryPolicy === null ? [] : [['DeliveryPolicy', subscription.deliveryPolicy] as const]),
+    ...(subscription.protocol === 'https' ? [['EffectiveDeliveryPolicy', JSON.stringify(effectivePolicy(subscription.deliveryPolicy, subscription.topic.deliveryPolicy))] as const] : []),
+    ...(subscription.deadLetterQueueArn === null ? [] : [['RedrivePolicy', redrivePolicy(subscription.deadLetterQueueArn)] as const]),
     ...(subscription.filterPolicy === null
       ? []
       : ([
@@ -307,7 +348,7 @@ const PROTOCOLS_NOT_OFFERED: Record<string, string> = {
 
 /** Subscribe's Protocol, one FF's topics send by. */
 export function checkProtocol(protocol: string): SubscriptionProtocol {
-  if (protocol === 'sqs' || protocol === 'lambda') return protocol;
+  if (protocol === 'sqs' || protocol === 'lambda' || protocol === 'https') return protocol;
   if (Object.hasOwn(PROTOCOLS_NOT_OFFERED, protocol)) throw refused('Protocol', PROTOCOLS_NOT_OFFERED[protocol]);
   throw invalidParameter(`Amazon SNS does not support this protocol string: ${protocol.slice(0, 100)}`);
 }

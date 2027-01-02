@@ -44,7 +44,11 @@ export class TopicRequestCount {
   @Column({ type: 'int' })
   publishedMaxBytes: number;
 
-  /** What became of them, a message to a subscription one: written where it goes, or not, its target gone (NumberOfNotificationsDelivered, NumberOfNotificationsFailed). */
+  /**
+   * What became of them, a message to a subscription one: with its queue, its
+   * function or its address, or not (NumberOfNotificationsDelivered,
+   * NumberOfNotificationsFailed). Each try an address fails counts, as on SNS.
+   */
   @Column({ type: 'int' })
   delivered: number;
 
@@ -54,4 +58,8 @@ export class TopicRequestCount {
   /** Those a subscription's filter policy left out (NumberOfNotificationsFilteredOut). */
   @Column({ type: 'int', default: 0 })
   filteredOut: number;
+
+  /** Those that failed for good and went to their subscription's dead-letter queue (NumberOfNotificationsRedrivenToDlq). */
+  @Column({ type: 'int', default: 0 })
+  redriven: number;
 }

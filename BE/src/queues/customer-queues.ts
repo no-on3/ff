@@ -248,7 +248,10 @@ export class CustomerQueues {
       values,
     );
     afterCommit(manager, () => {
-      for (const { queue } of sends) this.events.messageCame(queue.id);
+      for (const { queue } of sends) {
+        if (queue.kind === QueueKind.SUBSCRIPTION) this.events.deliveryKept();
+        else this.events.messageCame(queue.id);
+      }
     });
   }
 

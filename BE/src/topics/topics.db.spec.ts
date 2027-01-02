@@ -5,7 +5,8 @@
  * show: a publish that is with every queue and function or with none, one of
  * them that is gone, no room left, a filter that asks too much, two requests
  * at once for one place, lists longer than a page, what a key may reach, and
- * what is counted.
+ * what is counted; and what an address gets, what it answers being the test's:
+ * the link to confirm, the tries, the dead-letter queue, the rate.
  * Each run works in a scratch database, dropped afterwards.
  *   docker compose up -d --wait postgres && npm run test:db
  */
@@ -20,6 +21,7 @@ import { Principal } from '../auth/principal';
 import { CreditService } from '../billing/credit.service';
 import { QueryInput, QueryValue } from '../common/query-protocol';
 import { databaseConfiguration } from '../config/configuration';
+import { WebhookRequest } from '../notifications/webhook-client';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { EncryptionService } from '../encryption/encryption.service';
 import { FunctionAlias } from '../functions/entities/function-alias.entity';
@@ -38,13 +40,16 @@ import { KeyReach } from '../storage/key-reach';
 import { StorageDirectory } from '../storage/storage-directory.service';
 import { ResourceTag } from '../tags/resource-tag.entity';
 import { ResourceTagsService } from '../tags/resource-tags.service';
+import { AddressDeliveries } from './address-deliveries';
 import { CustomerTopics } from './customer-topics';
 import { SnsOperation } from './sns-api';
 import { SnsError, refusalOf } from './sns-error';
 import { SnsCaller, SnsOperations } from './sns-operations';
 import { certificateOf, stringToSign } from './sns-signing';
 import { publicationOf } from './sns-messages';
+import { SubscriptionConfirmations } from './subscription-confirmations';
 import { TopicPublisher } from './topic-publisher';
+import { TopicQueues } from './topic-queues';
 import { TopicRequestCounts, TopicUse } from './topic-request-counts.service';
 import { TopicSigningKey } from './topic-signing-key.entity';
 import { TopicSigningKeys } from './topic-signing-keys.service';
@@ -114,7 +119,7 @@ function plain(value: unknown, name = ''): Json {
   if (value instanceof Map) return plain(Object.fromEntries(value as Map<string, unknown>));
   if (Array.isArray(value)) return value.map((entry) => plain(entry));
   if (typeof value === 'object' && value !== null) return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, plain(entry, key)]));
-  return ['Policy', 'EffectiveDeliveryPolicy'].includes(name) ? (JSON.parse(value as string) as Json) : (value as Json);
+  return ['Policy', 'DeliveryPolicy', 'EffectiveDeliveryPolicy', 'RedrivePolicy'].includes(name) ? (JSON.parse(value as string) as Json) : (value as Json);
 }
 
 const refusal = (work: Promise<unknown>): Promise<[number, string, string]> =>
@@ -133,6 +138,8 @@ run("customers' topics, in the database (L2)", () => {
   let operations: SnsOperations;
   let publisher: TopicPublisher;
   let api: TopicsService;
+  /** A backend that posts to addresses; private ones too, unless told otherwise. */
+  let backend: (allowPrivate?: boolean) => AddressDeliveries;
   let signingKeys: TopicSigningKeys;
   /** Another backend's, with the same keys to seal with. */
   let otherKeys: () => TopicSigningKeys;
@@ -183,8 +190,12 @@ run("customers' topics, in the database (L2)", () => {
     const encryption = new EncryptionService({ getOrThrow: () => [{ id: 'test', key: randomBytes(32) }] } as unknown as ConfigService);
     otherKeys = () => new TopicSigningKeys(dataSource, encryption, config);
     signingKeys = otherKeys();
-    publisher = new TopicPublisher(dataSource, queues, store, { count: (use: QueueUse) => void queueUses.push(use) } as unknown as QueueRequestCounts, counts, signingKeys, config);
-    const topics = new CustomerTopics(dataSource, dataSource.getRepository(Topic), dataSource.getRepository(TopicSubscription), tags);
+    const topicQueues = new TopicQueues(queues, { count: (use: QueueUse) => void queueUses.push(use) } as unknown as QueueRequestCounts);
+    publisher = new TopicPublisher(dataSource, topicQueues, store, counts, signingKeys, config);
+    const confirmations = new SubscriptionConfirmations(queues, signingKeys, config);
+    const topics = new CustomerTopics(dataSource, dataSource.getRepository(Topic), dataSource.getRepository(TopicSubscription), tags, confirmations);
+    backend = (allowPrivate = true) =>
+      new AddressDeliveries(dataSource, store, noReaders(), topics, topicQueues, counts, new ConfigService({ sns: { base: BASE, region: REGION }, notifications: { allowPrivate } }));
     operations = new SnsOperations(topics, publisher, tags, audit, counts, config);
     api = new TopicsService(operations, topics, onePlan(roomy), { admit: async () => undefined } as unknown as CreditService, { account: async () => account } as unknown as StorageDirectory, tags);
     const made = async (name: string) => (await queues.create(ACCOUNT, name, {}, { limit: 10, fifoLimit: 0, name: 'Topics' }, REGION)).queue;
@@ -280,8 +291,8 @@ run("customers' topics, in the database (L2)", () => {
         ['stock', 2, 1],
       ]);
       const topic = expect.objectContaining({ name: 'orders' });
-      expect(topicUses.filter(({ delivered }) => delivered !== undefined)).toEqual([{ topic, publishedSizes: [65_537], delivered: 2, failed: 1, filteredOut: 0 }]);
-      expect(topicUses.filter(({ requests }) => requests !== undefined)).toEqual([{ topic, requests: 1 }, { topic, requests: 2 }]);
+      expect(topicUses.filter(({ delivered }) => delivered !== undefined)).toEqual([{ topic, requests: 0, publishedSizes: [65_537], delivered: 2, failed: 1, filteredOut: 0, redriven: 0 }]);
+      expect(topicUses.filter(({ requests }) => requests)).toEqual([{ topic, requests: 1 }, { topic, requests: 2 }]);
     });
 
     it('waits for its queue’s delay, names the topic as its sender, and keeps the trace it came with', async () => {
@@ -422,7 +433,7 @@ run("customers' topics, in the database (L2)", () => {
     expect([link.searchParams.get('Action'), link.searchParams.get('SubscriptionArn')]).toEqual(['Unsubscribe', arn]);
     for (const list of [audited, topicUses]) list.length = 0;
 
-    const follow = (query: string) => operations.unsubscribeByLink(QueryInput.read(query));
+    const follow = (query: string) => operations.byLink('Unsubscribe', QueryInput.read(query));
     for (const other of [arn.replace(':orders:', ':invoices:'), arn.replace(ACCOUNT, '000000000002'), `${arn.slice(0, -4)}0000`]) await follow(`Action=Unsubscribe&SubscriptionArn=${other}`);
     expect([audited, topicUses]).toEqual([[], []]);
     await follow(link.search.slice(1));
@@ -431,6 +442,270 @@ run("customers' topics, in the database (L2)", () => {
     expect(audited).toEqual([{ accountId: ACCOUNT, action: 'topic.unsubscribe', resource: 'topic:orders', details: { protocol: 'sqs', endpoint: queueArnOf('mail') } }]);
     expect(topicUses).toEqual([{ topic: expect.objectContaining({ name: 'orders' }), requests: 1 }]);
     expect(plain(await call('GetTopicAttributes', { TopicArn: TOPIC }))).toMatchObject({ Attributes: { SubscriptionsConfirmed: '0', SubscriptionsDeleted: '1' } });
+  });
+
+  describe('an address', () => {
+    const SHOP = 'https://127.0.0.1:8443/orders';
+    const DAY = 24 * 3600_000;
+    let posted: WebhookRequest[];
+    let worker: AddressDeliveries;
+    /** What the addresses answer, one after the other, then 200: a status, or an error when nothing answers. */
+    let answers: Array<number | Error>;
+    const posting = (allowPrivate?: boolean) => {
+      const made = backend(allowPrivate);
+      made.post = async (request) => {
+        posted.push(request);
+        const answer = answers.shift() ?? 200;
+        if (answer instanceof Error) throw answer;
+        return answer;
+      };
+      return made;
+    };
+    const look = async (by = worker, at = new Date()) => {
+      await by.look(at);
+      await by.settled();
+      return posted.splice(0);
+    };
+    const later = (ms: number) => new Date(Date.now() + ms);
+    const document = ({ body }: WebhookRequest) => JSON.parse(body) as Record<string, string>;
+    const subscribeShop = async (attributes: Record<string, string> = {}, endpoint = SHOP) =>
+      (await call('Subscribe', {
+        TopicArn: TOPIC,
+        Protocol: 'https',
+        Endpoint: endpoint,
+        ReturnSubscriptionArn: 'true',
+        Attributes: { entry: Object.entries(attributes).map(([key, value]) => ({ key, value })) },
+      }))!.SubscriptionArn as string;
+    const followed = (link: string) => {
+      const { searchParams, search } = new URL(link);
+      return operations.byLink(searchParams.get('Action') as 'Unsubscribe', QueryInput.read(search.slice(1)));
+    };
+    /** An address that has confirmed its subscription. */
+    const confirmed = async (attributes: Record<string, string> = {}, endpoint = SHOP) => {
+      const arn = await subscribeShop(attributes, endpoint);
+      const asked = (await look()).find(({ url }) => url.href === endpoint);
+      await followed(document(asked!).SubscribeURL);
+      topicUses.length = 0;
+      return arn;
+    };
+    const publish = (Message: string, more: { [name: string]: QueryValue } = {}) => call('Publish', { TopicArn: TOPIC, Message, ...more });
+    const counted = () => topicUses.map(({ requests = 0, delivered = 0, failed = 0, redriven = 0 }) => ({ requests, delivered, failed, redriven })).reduce((sum, use) => ({ requests: sum.requests + use.requests, delivered: sum.delivered + use.delivered, failed: sum.failed + use.failed, redriven: sum.redriven + use.redriven }));
+
+    beforeEach(async () => {
+      [posted, answers] = [[], []];
+      worker = posting();
+      await call('CreateTopic', { Name: 'orders' });
+    });
+
+    it('is asked to confirm its subscription, by a signed message whose link anyone may follow, and gets what is published from then on', async () => {
+      const arn = await subscribeShop();
+      const [asked, ...others] = await look();
+      const { Signature, SigningCertURL, SignatureVersion, ...fields } = document(asked);
+      expect(others).toEqual([]);
+      expect(asked.headers).toMatchObject({ 'x-amz-sns-message-type': 'SubscriptionConfirmation', 'x-amz-sns-message-id': fields.MessageId, 'x-amz-sns-topic-arn': TOPIC, 'content-type': 'text/plain; charset=UTF-8' });
+      expect(asked.headers).not.toHaveProperty('x-amz-sns-subscription-arn');
+      expect(fields).toEqual({
+        Type: 'SubscriptionConfirmation',
+        MessageId: fields.MessageId,
+        Token: expect.stringMatching(/^[0-9a-f]{64}$/),
+        TopicArn: TOPIC,
+        Message: `You have chosen to subscribe to the topic ${TOPIC}.\nTo confirm the subscription, visit the SubscribeURL included in this message.`,
+        SubscribeURL: `${BASE}/?Action=ConfirmSubscription&TopicArn=${TOPIC}&Token=${fields.Token}`,
+        Timestamp: fields.Timestamp,
+      });
+      const certificate = new X509Certificate((await signingKeys.certificate(certificateOf(new URL(SigningCertURL).pathname)!))!);
+      expect([SignatureVersion, verify('sha1', Buffer.from(stringToSign(fields)), certificate.publicKey, Buffer.from(Signature, 'base64'))]).toEqual(['1', true]);
+
+      await publish('too early');
+      expect(await look()).toEqual([]);
+      audited.length = 0;
+      expect([await followed(fields.SubscribeURL), await followed(fields.SubscribeURL)]).toEqual([{ SubscriptionArn: arn }, { SubscriptionArn: arn }]);
+      expect(audited).toEqual([{ accountId: ACCOUNT, action: 'topic.confirm_subscription', resource: 'topic:orders', details: { protocol: 'https', endpoint: SHOP } }]);
+      expect(plain(await call('GetSubscriptionAttributes', { SubscriptionArn: arn }))).toMatchObject({ Attributes: { PendingConfirmation: 'false', ConfirmationWasAuthenticated: 'false' } });
+
+      topicUses.length = 0;
+      await publish('hello', { Subject: 'A new order' });
+      const [request] = await look();
+      const sent = document(request);
+      expect(sent).toMatchObject({ Type: 'Notification', TopicArn: TOPIC, Subject: 'A new order', Message: 'hello', UnsubscribeURL: `${BASE}/?Action=Unsubscribe&SubscriptionArn=${arn}` });
+      expect(await isSigned(sent)).toBe(true);
+      expect([request.url.href, request.address, request.headers]).toEqual([
+        SHOP,
+        '127.0.0.1',
+        {
+          'x-amz-sns-message-type': 'Notification',
+          'x-amz-sns-message-id': sent.MessageId,
+          'x-amz-sns-topic-arn': TOPIC,
+          'x-amz-sns-subscription-arn': arn,
+          'content-type': 'text/plain; charset=UTF-8',
+          'user-agent': 'Amazon Simple Notification Service Agent',
+          'accept-encoding': 'gzip,deflate',
+        },
+      ]);
+      // One request for the publish, and one for the message to the address.
+      expect(counted()).toEqual({ requests: 2, delivered: 1, failed: 0, redriven: 0 });
+      expect([await look(worker, later(DAY)), await held()]).toEqual([[], 0]);
+    });
+
+    it('gets a message alone when it asks for it, said to be what its policy says', async () => {
+      await confirmed({ RawMessageDelivery: 'true', DeliveryPolicy: '{"requestPolicy": {"headerContentType": "application/xml"}}' });
+      await publish('<order/>');
+
+      expect(await look()).toMatchObject([{ body: '<order/>', headers: { 'content-type': 'application/xml', 'x-amz-sns-rawdelivery': 'true' } }]);
+    });
+
+    it('is tried again after a failure that may pass, as its policy says, until it answers', async () => {
+      await confirmed();
+      answers = [500, new Error('timed out'), 429];
+      await publish('hello');
+
+      expect(await look()).toHaveLength(1);
+      expect(await look(worker, later(19_000))).toEqual([]);
+      for (let n = 0; n < 3; n += 1) expect(await look(worker, later(23_000))).toHaveLength(1);
+      expect(await look(worker, later(DAY))).toEqual([]);
+      expect(counted()).toEqual({ requests: 2, delivered: 1, failed: 3, redriven: 0 });
+    });
+
+    it('that fails every try, or refuses the message, or is one FF never calls, has it in the dead-letter queue, as it was sent', async () => {
+      const RedrivePolicy = JSON.stringify({ deadLetterTargetArn: queueArnOf('stock') });
+      await confirmed({ RedrivePolicy, RawMessageDelivery: 'true' });
+      const attributes = { entry: [{ Name: 'state', Value: { DataType: 'String', StringValue: 'paid' } }] };
+      answers = [503, 503, 503, 503];
+      await publish('tried', { MessageAttributes: attributes, MessageGroupId: 'customer-42' });
+      for (let n = 0; n < 4; n += 1) expect(await look(worker, later(23_000))).toHaveLength(1);
+      expect(await taken(byName.stock)).toMatchObject([{ body: 'tried', messageGroupId: 'customer-42', meta: { senderId: TOPIC, messageAttributes: { state: { DataType: 'String', StringValue: 'paid' } } } }]);
+      expect(counted()).toEqual({ requests: 2, delivered: 0, failed: 4, redriven: 1 });
+      expect(queueUses.at(-1)).toMatchObject({ queueName: 'stock', requests: 1 });
+
+      for (const final of [400, 404, 302]) {
+        answers = [final];
+        await publish(`answered ${final}`);
+        expect(await look()).toHaveLength(1);
+        expect((await taken(byName.stock)).map(({ body }) => body)).toEqual([`answered ${final}`]);
+      }
+
+      await publish('to a private address');
+      expect(await look(posting(false))).toEqual([]);
+      expect((await taken(byName.stock)).map(({ body, meta }) => [body, Object.keys(meta).sort()])).toEqual([['to a private address', ['senderId']]]);
+      expect(await held()).toBe(0);
+    });
+
+    it('gets each message once from backends that look at once, and no more at a time than its host is sent', async () => {
+      await confirmed();
+      for (let n = 0; n < 3; n += 1) {
+        await call('PublishBatch', { TopicArn: TOPIC, PublishBatchRequestEntries: { member: Array.from({ length: 10 }, (_, m) => ({ Id: String(m), Message: `${n}${m}` })) } });
+      }
+      const others = [worker, posting(), posting()];
+      await Promise.all(others.map((one) => one.look(new Date())));
+      await Promise.all(others.map((one) => one.settled()));
+      const first = posted.splice(0).map((request) => document(request).Message);
+      expect(first.length).toBeLessThanOrEqual(30);
+      expect(await worker.look(new Date())).toBeUndefined();
+      const rest = [...first];
+      for (let n = 0; n < 4; n += 1) rest.push(...(await look()).map((request) => document(request).Message));
+
+      expect([...rest].sort()).toEqual(Array.from({ length: 30 }, (_, n) => String(n).padStart(2, '0')));
+    });
+
+    it('gets ten at a time from one backend, whatever waits for it', async () => {
+      await confirmed();
+      for (let n = 0; n < 2; n += 1) {
+        await call('PublishBatch', { TopicArn: TOPIC, PublishBatchRequestEntries: { member: Array.from({ length: 10 }, (_, m) => ({ Id: String(m), Message: `${n}${m}` })) } });
+      }
+
+      expect([(await look()).length, (await look()).length, (await look()).length]).toEqual([10, 10, 0]);
+    });
+
+    it('gets no more a second than its policy says, each wait using none of its tries', async () => {
+      await confirmed({ DeliveryPolicy: '{"throttlePolicy": {"maxReceivesPerSecond": 2}}' });
+      await call('PublishBatch', { TopicArn: TOPIC, PublishBatchRequestEntries: { member: Array.from({ length: 5 }, (_, m) => ({ Id: String(m), Message: String(m) })) } });
+      const at = later(5000);
+      const counts = [];
+      for (const ms of [0, 10, 400, 600, 1000, 2000, 3000]) counts.push((await look(worker, new Date(at.getTime() + ms))).length);
+
+      expect(counts).toEqual([2, 0, 0, 1, 1, 1, 0]);
+      expect(counted()).toEqual({ requests: 6, delivered: 5, failed: 0, redriven: 0 });
+    });
+
+    it('whose subscription its link ends is told so, gets nothing more, and may take it back for two days', async () => {
+      const arn = await confirmed();
+      await publish('first');
+      const unsubscribe = document((await look())[0]).UnsubscribeURL;
+      await publish('on its way');
+      await followed(unsubscribe);
+      const [told, ...others] = await look();
+      expect(others).toEqual([]);
+      expect(told.headers).toMatchObject({ 'x-amz-sns-message-type': 'UnsubscribeConfirmation', 'x-amz-sns-subscription-arn': arn });
+      expect(document(told).Message).toBe(`You have chosen to deactivate subscription ${arn}.\nTo cancel this operation and restore the subscription, visit the SubscribeURL included in this message.`);
+      expect(plain(await call('ListSubscriptionsByTopic', { TopicArn: TOPIC }))).toMatchObject({ Subscriptions: [] });
+      expect(await refusal(call('GetSubscriptionAttributes', { SubscriptionArn: arn }))).toEqual([404, 'NotFound', 'Subscription does not exist']);
+      await publish('meanwhile');
+      expect(await look()).toEqual([]);
+
+      expect(await followed(document(told).SubscribeURL)).toEqual({ SubscriptionArn: arn });
+      await publish('again');
+      expect((await look()).map((request) => document(request).Message)).toEqual(['again']);
+      expect(plain(await call('GetTopicAttributes', { TopicArn: TOPIC }))).toMatchObject({ Attributes: { SubscriptionsConfirmed: '1', SubscriptionsDeleted: '0' } });
+
+      await followed(unsubscribe);
+      const [last] = await look();
+      await worker.tidy(later(2 * DAY + 1000));
+      expect(await refusal(followed(document(last).SubscribeURL) as Promise<unknown>)).toEqual([400, 'InvalidParameter', 'Invalid parameter: Token']);
+      expect(await db.dataSource.getRepository(TopicSubscription).count({ withDeleted: true })).toBe(0);
+    });
+
+    it('that never confirms its subscription has two days to, and the last token it was given alone', async () => {
+      await subscribeShop();
+      const [first] = await look();
+      await subscribeShop();
+      const [second] = await look();
+      expect(await refusal(followed(document(first).SubscribeURL) as Promise<unknown>)).toEqual([400, 'InvalidParameter', 'Invalid parameter: Token']);
+      await worker.tidy(later(2 * DAY - 60_000));
+      expect(await db.dataSource.getRepository(TopicSubscription).count()).toBe(1);
+      await worker.tidy(later(2 * DAY + 1000));
+      expect(await db.dataSource.getRepository(TopicSubscription).count()).toBe(0);
+      expect(await refusal(followed(document(second).SubscribeURL) as Promise<unknown>)).toEqual([400, 'InvalidParameter', 'Invalid parameter: Token']);
+      expect(await held()).toBe(0);
+    });
+
+    it("confirmed by one of the account's keys, which asks for it, isn't ended by its link", async () => {
+      const arn = await subscribeShop();
+      const { Token } = document((await look())[0]);
+      expect(await call('ConfirmSubscription', { TopicArn: TOPIC, Token, AuthenticateOnUnsubscribe: 'true' })).toEqual({ SubscriptionArn: arn });
+      expect(plain(await call('GetSubscriptionAttributes', { SubscriptionArn: arn }))).toMatchObject({ Attributes: { ConfirmationWasAuthenticated: 'true' } });
+      expect((await refusal(followed(`${BASE}/?Action=Unsubscribe&SubscriptionArn=${arn}`) as Promise<unknown>)).slice(0, 2)).toEqual([403, 'AuthorizationError']);
+
+      await call('Unsubscribe', { SubscriptionArn: arn });
+      expect([await look(), await db.dataSource.getRepository(TopicSubscription).count({ withDeleted: true })]).toEqual([[], 0]);
+    });
+
+    it("that may take its subscription back never makes the topic's pass the plan's, nor keeps its own place from a new one", async () => {
+      const narrow = { plan: plan({ topics: 1, subscriptionsPerTopic: 2, queueStorageMb: 100 }) };
+      const first = await confirmed();
+      const second = await confirmed({}, `${SHOP}/2`);
+      for (const arn of [first, second]) await followed(`${BASE}/?Action=Unsubscribe&SubscriptionArn=${arn}`);
+      const told = await look();
+      const restore = (arn: string) => followed(document(told.find(({ headers }) => headers['x-amz-sns-subscription-arn'] === arn)!).SubscribeURL);
+      await call('Subscribe', { TopicArn: TOPIC, Protocol: 'sqs', Endpoint: queueArnOf('mail') }, narrow);
+
+      // The one that waited the longest gave its place; the other may still be taken back, which fills the plan's.
+      expect(await refusal(restore(first) as Promise<unknown>)).toEqual([400, 'InvalidParameter', 'Invalid parameter: Token']);
+      expect(await restore(second)).toEqual({ SubscriptionArn: second });
+      expect((await refusal(call('Subscribe', { TopicArn: TOPIC, Protocol: 'sqs', Endpoint: queueArnOf('stock') }, narrow))).slice(0, 2)).toEqual([403, 'SubscriptionLimitExceeded']);
+
+      await followed(`${BASE}/?Action=Unsubscribe&SubscriptionArn=${second}`);
+      expect(await subscribeShop({}, `${SHOP}/2`)).not.toBe(second);
+      expect(await db.dataSource.getRepository(TopicSubscription).count({ withDeleted: true })).toBe(2);
+    });
+
+    it("of an account FF turned off gets nothing until it is on again", async () => {
+      await confirmed();
+      await publish('hello');
+      await db.dataSource.query('UPDATE accounts SET storage_disabled_at = now(), storage_disabled_reason = $1', ['a reason']);
+      expect(await look()).toEqual([]);
+      await db.dataSource.query('UPDATE accounts SET storage_disabled_at = NULL, storage_disabled_reason = NULL');
+      expect(await look()).toHaveLength(1);
+    });
   });
 
   describe('what two requests at once ask for', () => {
@@ -479,7 +754,7 @@ run("customers' topics, in the database (L2)", () => {
   it('lists a hundred topics and subscriptions at once, and the rest after the token of the last page', async () => {
     await call('CreateTopic', { Name: 'orders' });
     await db.dataSource.query(`INSERT INTO topics (account_id, name) SELECT $1, 'topic-' || lpad(i::text, 3, '0') FROM generate_series(1, 150) AS i`, [ACCOUNT]);
-    await db.dataSource.query(`INSERT INTO topic_subscriptions (topic_id, account_id, protocol, endpoint) SELECT id, account_id, 'sqs', 'arn:aws:sqs:${REGION}:${ACCOUNT}:q' || i FROM topics, generate_series(1, 101) AS i WHERE name = 'orders'`);
+    await db.dataSource.query(`INSERT INTO topic_subscriptions (topic_id, account_id, protocol, endpoint, confirmed_at) SELECT id, account_id, 'sqs', 'arn:aws:sqs:${REGION}:${ACCOUNT}:q' || i, now() FROM topics, generate_series(1, 101) AS i WHERE name = 'orders'`);
     const all = async (operation: SnsOperation, list: string, name: string, input: { [name: string]: QueryValue } = {}) => {
       const pages: string[][] = [];
       for (let token: string | undefined; pages.length === 0 || token; ) {
@@ -577,6 +852,17 @@ run("customers' topics, in the database (L2)", () => {
       expect(await status(api.subscription(ACCOUNT, made.id))).toEqual([404, 'The account has no such subscription']);
       expect(await status(api.subscription('000000000002', made.id))).toEqual([404, 'The account has no such subscription']);
       expect((await api.get(ACCOUNT, 'orders')).subscriptions).toEqual({ confirmed: 0, pending: 0, deleted: 1 });
+    });
+
+    it('subscribes an address, which waits to be confirmed, with how it is delivered to and its dead-letter queue', async () => {
+      const deliveryPolicy = { http: { defaultHealthyRetryPolicy: { numRetries: 5 } } };
+      expect(await api.create(principal, { name: 'orders', deliveryPolicy })).toMatchObject({ deliveryPolicy: { http: { ...deliveryPolicy.http, disableSubscriptionOverrides: false } } });
+      const made = await api.subscribe(principal, 'orders', { protocol: 'https', endpoint: 'https://shop.example.com/', deadLetterQueueArn: queueArnOf('stock'), deliveryPolicy: { healthyRetryPolicy: { numRetries: 9 } } });
+      expect(made).toMatchObject({ protocol: 'https', endpoint: 'https://shop.example.com/', status: 'pending', deadLetterQueueArn: queueArnOf('stock'), deliveryPolicy: { healthyRetryPolicy: { numRetries: 9 } } });
+      expect((await api.get(ACCOUNT, 'orders')).subscriptions).toEqual({ confirmed: 0, pending: 1, deleted: 0 });
+      expect(await api.updateSubscription(principal, made.id, { deadLetterQueueArn: null, deliveryPolicy: null })).toMatchObject({ deadLetterQueueArn: null, deliveryPolicy: null });
+      expect(await status(api.subscribe(principal, 'orders', { protocol: 'http', endpoint: 'http://shop.example.com/' }))).toEqual([400, 'Invalid parameter: Protocol Reason: FF sends messages to https:// addresses alone, as they cross the internet']);
+      expect(await api.update(principal, 'orders', { deliveryPolicy: null })).toMatchObject({ deliveryPolicy: null });
     });
 
     it('makes, subscribes and publishes nothing while FF has them off, and still deletes', async () => {

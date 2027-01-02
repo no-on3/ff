@@ -1656,7 +1656,7 @@
           "refused": [
             400,
             "InvalidParameter",
-            "Invalid parameter: Token"
+            "Invalid token"
           ]
         },
         {
@@ -3053,6 +3053,943 @@
             400,
             "InvalidParameter",
             "Invalid parameter: Endpoint Reason: the function must be the account's, in {region}"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "an address is subscribed when it has confirmed it: until then it waits, gets nothing, and has no ARN to show but to who asks for it",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns.py: test_subscribe_external_http_endpoint, test_sns_confirm_subscription_wrong_token; AWS's page of Subscribe; FF's own",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders"
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "https",
+            "Endpoint": "https://shop.example.com/orders?from=ff"
+          },
+          "answer": {
+            "SubscriptionArn": "pending confirmation"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "https",
+            "Endpoint": "https://shop.example.com/orders?from=ff",
+            "ReturnSubscriptionArn": "true"
+          },
+          "answer": {
+            "SubscriptionArn": "{shop}"
+          }
+        },
+        {
+          "operation": "ListSubscriptionsByTopic",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "answer": {
+            "Subscriptions": [
+              {
+                "SubscriptionArn": "PendingConfirmation",
+                "Owner": "{account}",
+                "Protocol": "https",
+                "Endpoint": "https://shop.example.com/orders?from=ff",
+                "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "GetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "answer": {
+            "Attributes": {
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Owner": "{account}",
+              "DisplayName": "",
+              "Policy": {
+                "Version": "2008-10-17",
+                "Id": "__default_policy_ID",
+                "Statement": [
+                  {
+                    "Sid": "__default_statement_ID",
+                    "Effect": "Allow",
+                    "Principal": {
+                      "AWS": "*"
+                    },
+                    "Action": [
+                      "SNS:GetTopicAttributes",
+                      "SNS:SetTopicAttributes",
+                      "SNS:AddPermission",
+                      "SNS:RemovePermission",
+                      "SNS:DeleteTopic",
+                      "SNS:Subscribe",
+                      "SNS:ListSubscriptionsByTopic",
+                      "SNS:Publish"
+                    ],
+                    "Resource": "arn:aws:sns:{region}:{account}:orders",
+                    "Condition": {
+                      "StringEquals": {
+                        "AWS:SourceOwner": "{account}"
+                      }
+                    }
+                  }
+                ]
+              },
+              "EffectiveDeliveryPolicy": {
+                "http": {
+                  "defaultHealthyRetryPolicy": {
+                    "minDelayTarget": 20,
+                    "maxDelayTarget": 20,
+                    "numRetries": 3,
+                    "numMaxDelayRetries": 0,
+                    "numNoDelayRetries": 0,
+                    "numMinDelayRetries": 0,
+                    "backoffFunction": "linear"
+                  },
+                  "disableSubscriptionOverrides": false,
+                  "defaultRequestPolicy": {
+                    "headerContentType": "text/plain; charset=UTF-8"
+                  }
+                }
+              },
+              "SubscriptionsConfirmed": "0",
+              "SubscriptionsPending": "1",
+              "SubscriptionsDeleted": "0"
+            }
+          }
+        },
+        {
+          "operation": "GetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{shop}"
+          },
+          "answer": {
+            "Attributes": {
+              "SubscriptionArn": "{shop}",
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Protocol": "https",
+              "Endpoint": "https://shop.example.com/orders?from=ff",
+              "Owner": "{account}",
+              "SubscriptionPrincipal": "arn:aws:iam::{account}:root",
+              "RawMessageDelivery": "false",
+              "PendingConfirmation": "true",
+              "ConfirmationWasAuthenticated": "false",
+              "EffectiveDeliveryPolicy": {
+                "healthyRetryPolicy": {
+                  "minDelayTarget": 20,
+                  "maxDelayTarget": 20,
+                  "numRetries": 3,
+                  "numMaxDelayRetries": 0,
+                  "numNoDelayRetries": 0,
+                  "numMinDelayRetries": 0,
+                  "backoffFunction": "linear"
+                },
+                "sicklyRetryPolicy": null,
+                "throttlePolicy": null,
+                "requestPolicy": {
+                  "headerContentType": "text/plain; charset=UTF-8"
+                },
+                "guaranteed": false
+              }
+            }
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello"
+          },
+          "answer": {
+            "MessageId": "{message}"
+          }
+        },
+        {
+          "operation": "ConfirmSubscription",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Token": "not a token"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid token"
+          ]
+        },
+        {
+          "operation": "ConfirmSubscription",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Token": "abababababababababababababababababababababababababababababababababababababababababababababababab"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Token"
+          ]
+        },
+        {
+          "operation": "ConfirmSubscription",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:elsewhere",
+            "Token": "51b2ff3edb47"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Token"
+          ]
+        },
+        {
+          "operation": "ConfirmSubscription",
+          "input": {
+            "TopicArn": "arn:aws:sns:eu-west-1:{account}:orders",
+            "Token": "51b2ff3edb47"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Topic"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "https",
+            "Endpoint": "http://shop.example.com/orders"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Endpoint must match the specified protocol"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "https",
+            "Endpoint": "https://shop:secret@shop.example.com/"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Endpoint Reason: it mustn't hold a user or a password: check the signature instead"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "https",
+            "Endpoint": "https://"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Endpoint Reason: it must be a URL, such as https://example.tn/ff-hooks"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "MaximumMessageSize",
+            "AttributeValue": "262145"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: MaximumMessageSize Reason: the topic has an address subscribed, which gets messages of 262144 bytes at most"
+          ]
+        },
+        {
+          "operation": "Unsubscribe",
+          "input": {
+            "SubscriptionArn": "{shop}"
+          }
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "MaximumMessageSize",
+            "AttributeValue": "262145"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "https",
+            "Endpoint": "https://shop.example.com/orders?from=ff"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Endpoint Reason: an address gets messages of 262144 bytes at most, and the topic takes larger ones"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "a delivery policy is a topic's or an address's own, given back as SNS gives it, beside the one in effect",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns.py: test_topic_delivery_policy_crud, test_subscribe_external_http_endpoint_content_type; the limits, AWS's page on message delivery retries",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders"
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "DeliveryPolicy",
+            "AttributeValue": "{\"http\": {\"defaultHealthyRetryPolicy\": {\"minDelayTarget\": 5, \"maxDelayTarget\": 6, \"numRetries\": 1}}}"
+          }
+        },
+        {
+          "operation": "GetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "answer": {
+            "Attributes": {
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Owner": "{account}",
+              "DisplayName": "",
+              "Policy": {
+                "Version": "2008-10-17",
+                "Id": "__default_policy_ID",
+                "Statement": [
+                  {
+                    "Sid": "__default_statement_ID",
+                    "Effect": "Allow",
+                    "Principal": {
+                      "AWS": "*"
+                    },
+                    "Action": [
+                      "SNS:GetTopicAttributes",
+                      "SNS:SetTopicAttributes",
+                      "SNS:AddPermission",
+                      "SNS:RemovePermission",
+                      "SNS:DeleteTopic",
+                      "SNS:Subscribe",
+                      "SNS:ListSubscriptionsByTopic",
+                      "SNS:Publish"
+                    ],
+                    "Resource": "arn:aws:sns:{region}:{account}:orders",
+                    "Condition": {
+                      "StringEquals": {
+                        "AWS:SourceOwner": "{account}"
+                      }
+                    }
+                  }
+                ]
+              },
+              "EffectiveDeliveryPolicy": {
+                "http": {
+                  "defaultHealthyRetryPolicy": {
+                    "minDelayTarget": 5,
+                    "maxDelayTarget": 6,
+                    "numRetries": 1,
+                    "numMaxDelayRetries": 0,
+                    "numNoDelayRetries": 0,
+                    "numMinDelayRetries": 0,
+                    "backoffFunction": "linear"
+                  },
+                  "disableSubscriptionOverrides": false,
+                  "defaultRequestPolicy": {
+                    "headerContentType": "text/plain; charset=UTF-8"
+                  }
+                }
+              },
+              "SubscriptionsConfirmed": "0",
+              "SubscriptionsPending": "0",
+              "SubscriptionsDeleted": "0",
+              "DeliveryPolicy": {
+                "http": {
+                  "defaultHealthyRetryPolicy": {
+                    "minDelayTarget": 5,
+                    "maxDelayTarget": 6,
+                    "numRetries": 1
+                  },
+                  "disableSubscriptionOverrides": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "DeliveryPolicy",
+            "AttributeValue": "{\"http\": {\"defaultHealthyRetryPolicy\": {\"numRetries\": 101}}}"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: DeliveryPolicy: http.defaultHealthyRetryPolicy.numRetries must be a whole number from 0 to 100"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "https",
+            "Endpoint": "https://shop.example.com/orders?from=ff",
+            "ReturnSubscriptionArn": "true",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "RawMessageDelivery",
+                  "value": "true"
+                },
+                {
+                  "key": "DeliveryPolicy",
+                  "value": "{\"healthyRetryPolicy\": {\"numRetries\": 9}, \"requestPolicy\": {\"headerContentType\": \"text/csv\"}}"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "SubscriptionArn": "{shop}"
+          }
+        },
+        {
+          "operation": "GetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{shop}"
+          },
+          "answer": {
+            "Attributes": {
+              "SubscriptionArn": "{shop}",
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Protocol": "https",
+              "Endpoint": "https://shop.example.com/orders?from=ff",
+              "Owner": "{account}",
+              "SubscriptionPrincipal": "arn:aws:iam::{account}:root",
+              "RawMessageDelivery": "true",
+              "PendingConfirmation": "true",
+              "ConfirmationWasAuthenticated": "false",
+              "DeliveryPolicy": {
+                "healthyRetryPolicy": {
+                  "numRetries": 9
+                },
+                "sicklyRetryPolicy": null,
+                "throttlePolicy": null,
+                "requestPolicy": {
+                  "headerContentType": "text/csv"
+                },
+                "guaranteed": false
+              },
+              "EffectiveDeliveryPolicy": {
+                "healthyRetryPolicy": {
+                  "minDelayTarget": 20,
+                  "maxDelayTarget": 20,
+                  "numRetries": 9,
+                  "numMaxDelayRetries": 0,
+                  "numNoDelayRetries": 0,
+                  "numMinDelayRetries": 0,
+                  "backoffFunction": "linear"
+                },
+                "sicklyRetryPolicy": null,
+                "throttlePolicy": null,
+                "requestPolicy": {
+                  "headerContentType": "text/csv"
+                },
+                "guaranteed": false
+              }
+            }
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{shop}",
+            "AttributeName": "RawMessageDelivery",
+            "AttributeValue": "false"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: DeliveryPolicy: requestPolicy.headerContentType must be one of text/plain and application/json, unless the message is delivered raw"
+          ]
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{shop}",
+            "AttributeName": "DeliveryPolicy",
+            "AttributeValue": ""
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{shop}",
+            "AttributeName": "RawMessageDelivery",
+            "AttributeValue": "false"
+          }
+        },
+        {
+          "operation": "GetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{shop}"
+          },
+          "answer": {
+            "Attributes": {
+              "SubscriptionArn": "{shop}",
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Protocol": "https",
+              "Endpoint": "https://shop.example.com/orders?from=ff",
+              "Owner": "{account}",
+              "SubscriptionPrincipal": "arn:aws:iam::{account}:root",
+              "RawMessageDelivery": "false",
+              "PendingConfirmation": "true",
+              "ConfirmationWasAuthenticated": "false",
+              "EffectiveDeliveryPolicy": {
+                "healthyRetryPolicy": {
+                  "minDelayTarget": 5,
+                  "maxDelayTarget": 6,
+                  "numRetries": 1,
+                  "numMaxDelayRetries": 0,
+                  "numNoDelayRetries": 0,
+                  "numMinDelayRetries": 0,
+                  "backoffFunction": "linear"
+                },
+                "sicklyRetryPolicy": null,
+                "throttlePolicy": null,
+                "requestPolicy": {
+                  "headerContentType": "text/plain; charset=UTF-8"
+                },
+                "guaranteed": false
+              }
+            }
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:mail",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "DeliveryPolicy",
+                  "value": "{\"healthyRetryPolicy\": {\"numRetries\": 9}}"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Attributes Reason: DeliveryPolicy: it says how an address is delivered to, and this subscription has none"
+          ]
+        },
+        {
+          "operation": "SetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "AttributeName": "DeliveryPolicy",
+            "AttributeValue": ""
+          }
+        },
+        {
+          "operation": "GetTopicAttributes",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          },
+          "answer": {
+            "Attributes": {
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Owner": "{account}",
+              "DisplayName": "",
+              "Policy": {
+                "Version": "2008-10-17",
+                "Id": "__default_policy_ID",
+                "Statement": [
+                  {
+                    "Sid": "__default_statement_ID",
+                    "Effect": "Allow",
+                    "Principal": {
+                      "AWS": "*"
+                    },
+                    "Action": [
+                      "SNS:GetTopicAttributes",
+                      "SNS:SetTopicAttributes",
+                      "SNS:AddPermission",
+                      "SNS:RemovePermission",
+                      "SNS:DeleteTopic",
+                      "SNS:Subscribe",
+                      "SNS:ListSubscriptionsByTopic",
+                      "SNS:Publish"
+                    ],
+                    "Resource": "arn:aws:sns:{region}:{account}:orders",
+                    "Condition": {
+                      "StringEquals": {
+                        "AWS:SourceOwner": "{account}"
+                      }
+                    }
+                  }
+                ]
+              },
+              "EffectiveDeliveryPolicy": {
+                "http": {
+                  "defaultHealthyRetryPolicy": {
+                    "minDelayTarget": 20,
+                    "maxDelayTarget": 20,
+                    "numRetries": 3,
+                    "numMaxDelayRetries": 0,
+                    "numNoDelayRetries": 0,
+                    "numMinDelayRetries": 0,
+                    "backoffFunction": "linear"
+                  },
+                  "disableSubscriptionOverrides": false,
+                  "defaultRequestPolicy": {
+                    "headerContentType": "text/plain; charset=UTF-8"
+                  }
+                }
+              },
+              "SubscriptionsConfirmed": "0",
+              "SubscriptionsPending": "1",
+              "SubscriptionsDeleted": "0"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "title": "what a subscription can't get goes to its dead-letter queue, as it would have got it, whatever it is of",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns.py: test_redrive_policy_sqs_queue_subscription, test_redrive_policy_lambda_subscription; FF's own",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders"
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:gone",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "RedrivePolicy",
+                  "value": "{\"deadLetterTargetArn\": \"arn:aws:sqs:{region}:{account}:stock\"}"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "SubscriptionArn": "{gone}"
+          }
+        },
+        {
+          "operation": "GetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{gone}"
+          },
+          "answer": {
+            "Attributes": {
+              "SubscriptionArn": "{gone}",
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Protocol": "sqs",
+              "Endpoint": "arn:aws:sqs:{region}:{account}:gone",
+              "Owner": "{account}",
+              "SubscriptionPrincipal": "arn:aws:iam::{account}:root",
+              "RawMessageDelivery": "false",
+              "PendingConfirmation": "false",
+              "ConfirmationWasAuthenticated": "true",
+              "RedrivePolicy": {
+                "deadLetterTargetArn": "arn:aws:sqs:{region}:{account}:stock"
+              }
+            }
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": "state",
+                  "Value": {
+                    "DataType": "String",
+                    "StringValue": "paid"
+                  }
+                }
+              ]
+            }
+          },
+          "answer": {
+            "MessageId": "{lost}"
+          },
+          "received": {
+            "mail": [],
+            "stock": [
+              {
+                "json": {
+                  "Type": "Notification",
+                  "MessageId": "{lost}",
+                  "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+                  "Message": "hello",
+                  "Timestamp": "",
+                  "SignatureVersion": "1",
+                  "Signature": "",
+                  "SigningCertURL": "",
+                  "UnsubscribeURL": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={gone}",
+                  "MessageAttributes": {
+                    "state": {
+                      "Type": "String",
+                      "Value": "paid"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{gone}",
+            "AttributeName": "RawMessageDelivery",
+            "AttributeValue": "true"
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": "state",
+                  "Value": {
+                    "DataType": "String",
+                    "StringValue": "paid"
+                  }
+                }
+              ]
+            }
+          },
+          "answer": {
+            "MessageId": "{second}"
+          },
+          "received": {
+            "mail": [],
+            "stock": [
+              {
+                "body": "hello",
+                "attributes": {
+                  "state": {
+                    "DataType": "String",
+                    "StringValue": "paid"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{gone}",
+            "AttributeName": "RedrivePolicy",
+            "AttributeValue": ""
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello"
+          },
+          "answer": {
+            "MessageId": "{third}"
+          },
+          "received": {
+            "mail": [],
+            "stock": []
+          }
+        },
+        {
+          "operation": "Unsubscribe",
+          "input": {
+            "SubscriptionArn": "{gone}"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "lambda",
+            "Endpoint": "arn:aws:lambda:{region}:{account}:function:closed",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "RedrivePolicy",
+                  "value": "{\"deadLetterTargetArn\": \"arn:aws:sqs:{region}:{account}:mail\"}"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "SubscriptionArn": "{closed}"
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": "state",
+                  "Value": {
+                    "DataType": "String",
+                    "StringValue": "paid"
+                  }
+                }
+              ]
+            }
+          },
+          "answer": {
+            "MessageId": "{last}"
+          },
+          "received": {
+            "mail": [
+              {
+                "json": {
+                  "Type": "Notification",
+                  "MessageId": "{last}",
+                  "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+                  "Message": "hello",
+                  "Timestamp": "",
+                  "SignatureVersion": "1",
+                  "Signature": "",
+                  "SigningCertURL": "",
+                  "UnsubscribeURL": "{endpoint}/?Action=Unsubscribe&SubscriptionArn={closed}",
+                  "MessageAttributes": {
+                    "state": {
+                      "Type": "String",
+                      "Value": "paid"
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "called": {
+            "resize": []
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{closed}",
+            "AttributeName": "RedrivePolicy",
+            "AttributeValue": "{\"deadLetterTargetArn\": \"arn:aws:sqs:{region}:{account}:later\"}"
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "hello"
+          },
+          "answer": {
+            "MessageId": "{none}"
+          },
+          "received": {
+            "mail": [],
+            "stock": []
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{closed}",
+            "AttributeName": "RedrivePolicy",
+            "AttributeValue": "{"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: RedrivePolicy: failed to parse JSON."
+          ]
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{closed}",
+            "AttributeName": "RedrivePolicy",
+            "AttributeValue": "{\"deadLetterTargetArn\": \"stock\"}"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: RedrivePolicy: deadLetterTargetArn is an invalid arn"
+          ]
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{closed}",
+            "AttributeName": "RedrivePolicy",
+            "AttributeValue": "{\"deadLetterTargetArn\": \"arn:aws:sqs:{region}:{account}:stock.fifo\"}"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: RedrivePolicy: a standard topic's dead-letter queue is a standard one"
+          ]
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{closed}",
+            "AttributeName": "RedrivePolicy",
+            "AttributeValue": "{\"deadLetterTargetArn\": \"arn:aws:sqs:{region}:000000000002:stock\"}"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: RedrivePolicy: the dead-letter queue must be the account's, in {region}"
           ]
         }
       ]

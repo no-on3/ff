@@ -71,9 +71,10 @@ const systemLookup: Lookup = (hostname) => lookup(hostname, { all: true, verbati
 /**
  * Where a webhook goes: its host's address, once every address the host has
  * was checked, so that the request reaches the address that was checked and
- * a second lookup can't send it elsewhere. Or why it can't go.
+ * a second lookup can't send it elsewhere. Or why it can't go: `blocked` when
+ * the address is one FF never calls, and not one it couldn't find just now.
  */
-export async function resolveWebhook(url: URL, allowPrivate: boolean, resolve: Lookup = systemLookup): Promise<{ address: string; family: 4 | 6 } | { problem: string }> {
+export async function resolveWebhook(url: URL, allowPrivate: boolean, resolve: Lookup = systemLookup): Promise<{ address: string; family: 4 | 6 } | { problem: string; blocked?: true }> {
   const host = url.hostname.replace(/^\[(.*)\]$/, '$1');
   let addresses: Array<{ address: string; family: number }>;
   if (isIP(host)) {
@@ -88,7 +89,7 @@ export async function resolveWebhook(url: URL, allowPrivate: boolean, resolve: L
   if (addresses.length === 0) return { problem: `${host} has no address` };
   const blocked = addresses.find(({ address }) => blockedAddress(address));
   if (blocked && !allowPrivate) {
-    return { problem: `${host} is ${blocked.address}, a private or reserved address: webhooks only go to the internet` };
+    return { problem: `${host} is ${blocked.address}, a private or reserved address: webhooks only go to the internet`, blocked: true };
   }
   const [first] = addresses;
   return { address: first.address, family: first.family === 6 ? 6 : 4 };

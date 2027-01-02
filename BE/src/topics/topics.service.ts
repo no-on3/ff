@@ -6,10 +6,10 @@ import { PlansService } from '../plans/plans.service';
 import { MessageAttributeDto } from '../queues/dto/queue.dto';
 import { StorageDirectory } from '../storage/storage-directory.service';
 import { ResourceTagsService, taggedTopic } from '../tags/resource-tags.service';
-import { CustomerTopics, ListedSubscription, Page } from './customer-topics';
+import { CustomerTopics, ListedSubscription, Page, SubscriptionCounts } from './customer-topics';
 import { CreateSubscriptionDto, CreateTopicDto, PublishMessageDto, PublishedMessageView, SubscriptionView, TopicView, UpdateSubscriptionDto, UpdateTopicDto } from './dto/topic.dto';
 import { SnsOperation } from './sns-api';
-import { DEFAULT_MESSAGE_BYTES, subscriptionArn } from './sns-attributes';
+import { DEFAULT_MESSAGE_BYTES, redrivePolicy, subscriptionArn } from './sns-attributes';
 import { SnsError, refusalOf } from './sns-error';
 import { SnsCaller, SnsOperations } from './sns-operations';
 import { Topic } from './topic.entity';
@@ -17,22 +17,31 @@ import { Topic } from './topic.entity';
 /** How many a list reads at once, of those it gives whole. */
 const PAGE = 1000;
 
+/** A document as SNS's attribute holds one, its text; an empty one takes it off. */
+const textOf = (document: Record<string, unknown> | null): string => (document === null ? '' : JSON.stringify(document));
+
+/** A document as the API gives one. */
+const documentOf = (text: string | null): Record<string, unknown> | null => (text === null ? null : (JSON.parse(text) as Record<string, unknown>));
+
 /** The SNS attributes that the API's names set on a topic, each as SNS writes it, a string; null is the policy SNS gives every topic. */
-function topicAttributesOf({ displayName, signatureVersion, maximumMessageSize, policy }: UpdateTopicDto): Map<string, string> {
+function topicAttributesOf({ displayName, signatureVersion, maximumMessageSize, deliveryPolicy, policy }: UpdateTopicDto): Map<string, string> {
   const attributes = new Map<string, string>();
   if (displayName !== undefined) attributes.set('DisplayName', displayName);
   if (signatureVersion !== undefined) attributes.set('SignatureVersion', signatureVersion);
   if (maximumMessageSize !== undefined) attributes.set('MaximumMessageSize', String(maximumMessageSize));
-  if (policy !== undefined) attributes.set('Policy', policy === null ? '' : JSON.stringify(policy));
+  if (deliveryPolicy !== undefined) attributes.set('DeliveryPolicy', textOf(deliveryPolicy));
+  if (policy !== undefined) attributes.set('Policy', textOf(policy));
   return attributes;
 }
 
 /** The SNS attributes that the API's names set on a subscription. */
-function subscriptionAttributesOf({ rawMessageDelivery, filterPolicy, filterPolicyScope }: UpdateSubscriptionDto): Map<string, string> {
+function subscriptionAttributesOf({ rawMessageDelivery, filterPolicy, filterPolicyScope, deliveryPolicy, deadLetterQueueArn }: UpdateSubscriptionDto): Map<string, string> {
   const attributes = new Map<string, string>();
   if (rawMessageDelivery !== undefined) attributes.set('RawMessageDelivery', String(rawMessageDelivery));
-  if (filterPolicy !== undefined) attributes.set('FilterPolicy', filterPolicy === null ? '' : JSON.stringify(filterPolicy));
+  if (filterPolicy !== undefined) attributes.set('FilterPolicy', textOf(filterPolicy));
   if (filterPolicyScope !== undefined) attributes.set('FilterPolicyScope', filterPolicyScope);
+  if (deliveryPolicy !== undefined) attributes.set('DeliveryPolicy', textOf(deliveryPolicy));
+  if (deadLetterQueueArn !== undefined) attributes.set('RedrivePolicy', deadLetterQueueArn === null ? '' : redrivePolicy(deadLetterQueueArn));
   return attributes;
 }
 
@@ -89,7 +98,7 @@ export class TopicsService {
 
   /** The account's topics, by name, each with its subscriptions counted. */
   async list(accountId: string): Promise<TopicView[]> {
-    const [topics, counts] = await Promise.all([whole((after) => this.topics.list(accountId, null, PAGE, after)), this.topics.subscriptionCounts(accountId)]);
+    const [topics, counts] = await Promise.all([whole((after) => this.topics.list(accountId, null, PAGE, after)), this.topics.subscriptionCounts({ accountId })]);
     return topics.map((topic) => this.view(topic, counts.get(topic.id)));
   }
 
@@ -158,7 +167,7 @@ export class TopicsService {
     await this.open(principal.accountId);
     const answer = await this.run(
       'Subscribe',
-      { TopicArn: this.operations.arnOf(topic), Protocol: dto.protocol, Endpoint: dto.endpoint, Attributes: entries(subscriptionAttributesOf(dto)) },
+      { TopicArn: this.operations.arnOf(topic), Protocol: dto.protocol, Endpoint: dto.endpoint, Attributes: entries(subscriptionAttributesOf(dto)), ReturnSubscriptionArn: 'true' },
       principal,
     );
     const id = (answer?.SubscriptionArn as string).split(':').at(-1) as string;
@@ -220,15 +229,16 @@ export class TopicsService {
     return subscriptionArn(this.operations.arnOf(topic), id);
   }
 
-  private view(topic: Topic, confirmed = 0): TopicView {
+  private view(topic: Topic, { confirmed, pending }: SubscriptionCounts = { confirmed: 0, pending: 0 }): TopicView {
     return {
       name: topic.name,
       arn: this.operations.arnOf(topic),
       displayName: topic.displayName,
       signatureVersion: topic.signatureVersion ?? '1',
       maximumMessageSize: topic.maximumMessageSize ?? DEFAULT_MESSAGE_BYTES,
-      policy: topic.policy ? (JSON.parse(topic.policy) as Record<string, unknown>) : null,
-      subscriptions: { confirmed, pending: 0, deleted: topic.subscriptionsDeleted },
+      deliveryPolicy: documentOf(topic.deliveryPolicy),
+      policy: documentOf(topic.policy),
+      subscriptions: { confirmed, pending, deleted: topic.subscriptionsDeleted },
       createdAt: topic.createdAt,
       updatedAt: topic.updatedAt,
     };
@@ -242,8 +252,11 @@ export class TopicsService {
       protocol: subscription.protocol,
       endpoint: subscription.endpoint,
       rawMessageDelivery: subscription.rawDelivery,
-      filterPolicy: subscription.filterPolicy === null ? null : (JSON.parse(subscription.filterPolicy) as Record<string, unknown>),
+      status: subscription.confirmedAt === null ? 'pending' : 'confirmed',
+      filterPolicy: documentOf(subscription.filterPolicy),
       filterPolicyScope: subscription.filterPolicyScope,
+      deliveryPolicy: documentOf(subscription.deliveryPolicy),
+      deadLetterQueueArn: subscription.deadLetterQueueArn,
       createdAt: subscription.createdAt,
     };
   }

@@ -6,7 +6,7 @@ import { QueueEvents } from './queue-events';
 import { Queue } from './queue.entity';
 
 /** The readers of no backend: for a test where no one waits for a message. */
-export const noReaders = (): QueueEvents => ({ messageCame: () => undefined, callKept: () => undefined }) as unknown as QueueEvents;
+export const noReaders = (): QueueEvents => ({ messageCame: () => undefined, callKept: () => undefined, deliveryKept: () => undefined, onDelivery: () => () => undefined }) as unknown as QueueEvents;
 
 /** Customers' queues over a test's database, FIFO ones among them. */
 export const customerQueuesOf = (dataSource: DataSource, events: QueueEvents = noReaders()): CustomerQueues =>
