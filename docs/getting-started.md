@@ -1576,8 +1576,8 @@ curl -s $FF/billing/balance | jq -c .
 curl -s "$FF/billing/transactions?limit=20" | jq -c '.transactions[] | {kind, occurredAt, amount}'   # newest first; pass next as before
 cd BE && npm run billing:reconcile -- --month 2026-10      # the month's charges against its usage records, priced afresh
 # 2026-10 until 2026-10-17T13:00:00.000Z (the end of the last hour rated):
-# Account         Charged  From usage  Requests rated  Requests used  GB-h rated  GB-h sampled  S3 requests rated  S3 requests counted  SQS requests rated  SQS requests counted
-# 000000000001  0.000 TND   0.000 TND               4              4       0.007         0.007                  0                    0                   0                     0  ok
+# Account         Charged  From usage  Requests rated  Requests used  GB-h rated  GB-h sampled  S3 requests rated  S3 requests counted  SQS requests rated  SQS requests counted  SNS requests rated  SNS requests counted
+# 000000000001  0.000 TND   0.000 TND               4              4       0.007         0.007                  0                    0                   0                     0                   0                     0  ok
 # The account agrees.
 ```
 

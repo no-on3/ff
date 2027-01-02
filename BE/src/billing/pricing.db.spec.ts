@@ -14,6 +14,7 @@ import { monthPartitions } from '../usage/usage.service';
 import { FIRST_PRICE_BOOK } from '../migrations/1792235773406-PriceBooks';
 import { OWN_PRICES } from '../migrations/1793780000000-OwnPrices';
 import { SERVER_PRICES } from '../migrations/1793800000000-ServerPrices';
+import { TOPIC_PRICES } from '../migrations/1793940000000-TopicPrice';
 import { Currency } from './currency.entity';
 import { Decimal } from './decimal';
 import { PriceBook } from './price-book.entity';
@@ -102,6 +103,13 @@ run('price books and pricing (L2, P-30)', () => {
         'A price book starts in the future, not on 2020-01-01 00:00:00+00',
       );
       await query('DELETE FROM price_books WHERE id = $1', [future.id]);
+    });
+
+    it("has the topics' price in FF's own last book, beside the queues' and the same, from a whole hour", async () => {
+      const last = await lastSystemBook();
+      const { prices } = last.prices;
+      expect(prices).toMatchObject({ ...TOPIC_PRICES, queueRequestsPerMillion: [{ price: TOPIC_PRICES.topicRequestsPerMillion }] });
+      expect(last.validFrom.getTime() % 3_600_000).toBe(0);
     });
 
     it('gives the usage records from before P-30 no minInstances: 0', async () => {

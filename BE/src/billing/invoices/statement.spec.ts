@@ -1,7 +1,7 @@
 /**
  * L1: a month's usage statement (client-readiness plan, P-36, D9), priced as
  * the hourly rating prices the month: each function's usage and cost, each
- * database's, queue's and cache's, each domain's mail, the free tier, the total rounded once, and
+ * database's, queue's, topic's and cache's, each domain's mail, the free tier, the total rounded once, and
  * what the rating debited or only rated in shadow mode.
  */
 import { Decimal } from '../decimal';
@@ -35,6 +35,8 @@ const queue = (resourceId: string, name: string, priceBookId: string, requests: 
   requests,
   bytes: 0n,
 });
+/** A topic asked `requests` requests in the month, as SNS bills them. */
+const topic = (resourceId: string, name: string, priceBookId: string, requests: bigint) => ({ ...queue(resourceId, name, priceBookId, requests), kind: 'topic' as const });
 /** A domain's mail in the month: its recipients, and its attachments' bytes, each recipient's copy. */
 const mail = (resourceId: string, name: string, priceBookId: string, recipients: bigint, bytes: bigint) => ({
   resourceId,
@@ -174,6 +176,24 @@ describe("a month's usage statement (L1, P-36)", () => {
       { resourceId: 'q-2', kind: 'queue', name: 'receipts', gbMonths: '0', hours: 0n, gbHours: '0', tier1Requests: 0n, tier2Requests: 0n, requests: 500_000n, attachmentsGb: '0', amountMinor: 602n },
     ]);
     expect([statement.usageMinor, statement.freeTierMinor, statement.totalMinor]).toEqual([4_211n, -1_203n, 3_008n]);
+  });
+
+  it("lists each topic by name after the queues, its requests at the topics' one price, none of them free", () => {
+    const priced = {
+      ...book('b1', '2026-10-01T00:00:00Z', '0.6016'),
+      queueRequestTiers: [{ upTo: null, price: Decimal.parse('0.000002') }],
+      freeQueueRequests: Decimal.ZERO,
+      perTopicRequest: Decimal.parse('0.000003'),
+    };
+
+    const statement = buildStatement({ ...OCTOBER, books: [priced], rows: [], resources: [topic('t-2', 'orders', 'b1', 1_500_000n), topic('t-1', 'alerts', 'b1', 10n), queue('q-1', 'orders', 'b1', 1_500_000n)] });
+
+    expect(statement.resources.map(({ kind, name, requests, amountMinor }) => [kind, name, requests, amountMinor])).toEqual([
+      ['queue', 'orders', 1_500_000n, 3_000n],
+      ['topic', 'alerts', 10n, 0n],
+      ['topic', 'orders', 1_500_000n, 4_500n],
+    ]);
+    expect([statement.usageMinor, statement.freeTierMinor, statement.totalMinor]).toEqual([7_500n, 0n, 7_500n]);
   });
 
   it('lists each cache by name, its hours, GB-hours and cost, as ElastiCache bills a node, with no free tier', () => {
