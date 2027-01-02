@@ -113,6 +113,20 @@ A minimal SNS endpoint, and each client against it with only the endpoint change
 
 Through FF as installed on the development server (one backend, 8 processors shared with other projects): 380 to 510 requests a second to a queue, whatever they are, each 6 to 10 ms when alone. The backend's one process is the limit, at one processor and a quarter; PostgreSQL has room left. Batches of ten carry more: 1,640 messages a second sent.
 
+FIFO queues and topics, measured there once installed, on 2027-01-02: requests a second at 16 connections, the mean of three rounds.
+
+| | A standard queue | A FIFO queue, 10,000 groups |
+|---|---|---|
+| Sent one at a time | 326 | 319 |
+| Sent ten at a time | 315 | 298 |
+| Sent, received and deleted one at a time | 371 | 320 |
+| Sent, received and deleted ten at a time | 355 | 262 |
+
+- **A batch is deleted in one statement, or one transaction on a FIFO queue.** Deleted one by one, as at first, ten messages of a FIFO queue took 54 ms, and the last line above was 132.
+- **One group is slower by nature,** its messages handed out one receive after the other: 15 messages a second sent, received and deleted one at a time, 109 ten at a time.
+- **A group behind another's million messages** is sent to, received from and deleted from in 9 ms a request, 11 with nothing waiting.
+- **A publish,** each queue getting the message as it was published: 316 a second to a topic that no queue is subscribed to, 251 to one queue, 223 to ten, 93 to a hundred. A consumer already waiting has the message 18 ms after the publish starts from one queue, 35 from the last of ten, 128 from the last of a hundred; a function's first line runs after 31 (medians of 50, one publish at a time).
+
 ## Consequences
 
 - `queue_messages` stays the one store, one backup, one retention job. A standard queue's messages leave the new columns empty.
