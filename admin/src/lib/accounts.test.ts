@@ -7,18 +7,22 @@ import {
   bucketStorageLabel,
   changedNotice,
   changesFor,
+  codeStorageLabel,
   dataDeletion,
   formatBytes,
   formatMegabytes,
   isAccountId,
   keyReach,
+  moveLabel,
   ownersOf,
   ownersSee,
   queueMessagesLabel,
   queueStorageLabel,
-  codeStorageLabel,
   statusLabel,
   storageLabel,
+  subscriptionLabel,
+  subscriptionsLabel,
+  waitingLabel,
 } from './accounts';
 
 describe('the status changes an account offers (P-71)', () => {
@@ -76,6 +80,27 @@ describe("an account's databases, buckets and queues, to read", () => {
     ]);
     expect(queueStorageLabel({ bytes: 2048, limitMb: 100 })).toBe("2 KB of the plan's 100 MB, its functions' calls that don't wait among them; past it, sends and those calls are refused");
     expect(codeStorageLabel({ bytes: 3_670_016, limitMb: 5120 })).toBe("3.5 MB of the plan's 5,120 MB, the packages its functions and their versions name, each once; past it, new code is refused");
+  });
+
+  it("says a move of a dead-letter queue's messages that runs, and nothing while none does", () => {
+    const when = (at: string) => at.slice(0, 10);
+    const move = { to: null, moved: 12, toMove: 1_040, startedAt: '2027-01-02T10:00:00Z' };
+    expect([moveLabel(null, when), moveLabel(move, when), moveLabel({ ...move, to: 'orders' }, when)]).toEqual([
+      '–',
+      '12 of 1,040, each to the queue it came from, since 2027-01-02',
+      '12 of 1,040, to orders, since 2027-01-02',
+    ]);
+  });
+
+  it("says a topic's subscriptions, what each sends to, and what waits for an address", () => {
+    const when = (at: string) => at.slice(0, 10);
+    expect([subscriptionsLabel([]), subscriptionsLabel([{ confirmed: true }, { confirmed: false }])]).toEqual(['0 confirmed', '1 confirmed, 1 waiting for their address']);
+    expect((['sqs', 'lambda', 'https'] as const).map((protocol) => subscriptionLabel({ protocol, endpoint: 'x' }))).toEqual(['The queue x', 'The function x', 'The address x']);
+    expect([
+      waitingLabel({ waiting: null, waitingSince: null }, when),
+      waitingLabel({ waiting: 0, waitingSince: null }, when),
+      waitingLabel({ waiting: 1_200, waitingSince: '2027-01-02T10:00:00Z' }, when),
+    ]).toEqual(['–', 'nothing', '1,200, the oldest since 2027-01-02']);
   });
 
   it("says how full the buckets are together against the plan's storage, full being when uploads wait", () => {

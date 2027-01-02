@@ -40,6 +40,8 @@ import { AdminSupportService } from './admin-support.service';
 import { PlatformSettingsModule } from './platform-settings.module';
 import { StorageModule } from '../storage/storage.module';
 import { QueuesModule } from '../queues/queues.module';
+import { TopicsModule } from '../topics/topics.module';
+import { AccountMessaging } from './account-messaging';
 
 /** The admin dashboard's routes, under /admin, for FF's operators only (P-70, D12). */
 @Module({
@@ -64,6 +66,8 @@ import { QueuesModule } from '../queues/queues.module';
     StorageModule,
     // Its queues, their messages counted.
     QueuesModule,
+    // Its topics, with what waits for their addresses.
+    TopicsModule,
   ],
   controllers: [
     AdminSettingsController,
@@ -77,7 +81,7 @@ import { QueuesModule } from '../queues/queues.module';
     AdminSupportController,
     AdminStatsController,
   ],
-  providers: [AdminAccountsService, AdminCreditsService, AdminEmailService, AdminPricesService, AdminSupportService, AdminStatsService],
+  providers: [AccountMessaging, AdminAccountsService, AdminCreditsService, AdminEmailService, AdminPricesService, AdminSupportService, AdminStatsService],
 })
 export class AdminModule implements NestModule {
   /** A withholding certificate comes as the request's body (P-35). */

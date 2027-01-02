@@ -13,9 +13,7 @@ import { CachesService } from '../caches/caches.service';
 import { DatabasesService } from '../databases/databases.service';
 import { BucketsService } from '../storage/buckets.service';
 import { StorageKeysService } from '../storage/storage-keys.service';
-import { CustomerQueues } from '../queues/customer-queues';
 import { QueueStore } from '../queues/queue-store';
-import { parseQueueArn } from '../queues/sqs-attributes';
 import { frenchTime } from '../common/french';
 import { likeLiteral } from '../common/like';
 import { Function, FunctionStatus } from '../functions/entities/function.entity';
@@ -25,6 +23,7 @@ import { ORCHESTRATOR, Orchestrator } from '../orchestrator/orchestrator.types';
 import { PackagesService } from '../packages/packages.service';
 import { PlansService, tenantLimits } from '../plans/plans.service';
 import { UsageService } from '../usage/usage.service';
+import { AccountMessaging } from './account-messaging';
 import { AdminCreditsService } from './admin-credits.service';
 import { PlatformSettingsService } from './platform-settings.service';
 import { STATUS_CHANGES, StatusChange, statusChangeProblem, stopsFunctions } from './account-status-changes';
@@ -34,7 +33,6 @@ import {
   AdminAccountPageView,
   AdminAccountSummaryView,
   AdminAccountView,
-  AdminQueueView,
   AdminStatusEventView,
 } from './admin-accounts.dto';
 
@@ -216,7 +214,7 @@ export class AdminAccountsService {
     private readonly settings: PlatformSettingsService,
     private readonly databases: DatabasesService,
     private readonly buckets: BucketsService,
-    private readonly customerQueues: CustomerQueues,
+    private readonly messaging: AccountMessaging,
     private readonly queueStore: QueueStore,
     private readonly caches: CachesService,
     private readonly packages: PackagesService,
@@ -309,7 +307,8 @@ export class AdminAccountsService {
         createdAt,
       })),
       buckets: await this.buckets.measured(id),
-      queues: await this.queuesOf(id),
+      queues: await this.messaging.queuesOf(id),
+      topics: await this.messaging.topicsOf(id),
       accessKeys: await this.storageKeys.list(id),
       queueStorage: { bytes: await this.queueStore.accountBytes(id), limitMb: limits.queueStorageMb },
       codeStorage: { bytes: await this.packages.namedBytes(id), limitMb: limits.codeStorageMb },
@@ -318,23 +317,6 @@ export class AdminAccountsService {
       credit: await this.credits.view(id),
       statusHistory: (await this.audit.statusHistory(id)).map(statusEvent),
     };
-  }
-
-  /** The account's queues by name, each with its messages counted now, what they hold, and its dead-letter queue. */
-  private async queuesOf(accountId: string): Promise<AdminQueueView[]> {
-    const { queues } = await this.customerQueues.list(accountId, '', 1000);
-    const [counts, bytes] = await Promise.all([this.customerQueues.countsOf(accountId, new Date()), this.customerQueues.bytesOf(accountId)]);
-    return queues.map(({ id, name, fifo, redrivePolicy, createdAt }) => {
-      const count = counts.get(id) ?? { visible: 0, notVisible: 0, delayed: 0 };
-      return {
-        name,
-        fifo,
-        messages: { available: count.visible, inFlight: count.notVisible, delayed: count.delayed },
-        sizeBytes: bytes.get(id) ?? 0,
-        deadLetterQueue: redrivePolicy ? (parseQueueArn(redrivePolicy.deadLetterTargetArn)?.name ?? null) : null,
-        createdAt,
-      };
-    });
   }
 
   /** GET /admin/accounts/:id/audit-log: everything in the account's log, operators named. */

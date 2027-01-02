@@ -39,6 +39,6 @@ import { TopicsService } from './topics.service';
   imports: [TypeOrmModule.forFeature([Topic, TopicSubscription, TopicDeduplication, TopicRequestCount, TopicSigningKey]), EncryptionModule, StorageModule, PlansModule, BillingModule, QueuesModule, AuditModule, TagsModule],
   controllers: [TopicsController, SubscriptionsController],
   providers: [CustomerTopics, SubscriptionConfirmations, TopicQueues, FifoTopics, TopicPublisher, TopicDestinations, AddressDeliveries, TopicRequestCounts, TopicSigningKeys, SnsOperations, SnsFrontDoor, TopicsService],
-  exports: [SnsFrontDoor, FifoTopics, TopicDestinations],
+  exports: [SnsFrontDoor, CustomerTopics, FifoTopics, TopicDestinations],
 })
 export class TopicsModule {}

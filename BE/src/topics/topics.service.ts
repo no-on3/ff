@@ -7,16 +7,13 @@ import { isFifoName } from '../queues/sqs-attributes';
 import { MessageAttributeDto } from '../queues/dto/queue.dto';
 import { StorageDirectory } from '../storage/storage-directory.service';
 import { ResourceTagsService, taggedTopic } from '../tags/resource-tags.service';
-import { CustomerTopics, ListedSubscription, Page, SubscriptionCounts } from './customer-topics';
+import { CustomerTopics, ListedSubscription, SubscriptionCounts } from './customer-topics';
 import { CreateSubscriptionDto, CreateTopicDto, PublishMessageDto, PublishedMessageView, SubscriptionView, TopicView, UpdateSubscriptionDto, UpdateTopicDto } from './dto/topic.dto';
 import { SnsOperation } from './sns-api';
 import { DEFAULT_MESSAGE_BYTES, redrivePolicy, subscriptionArn } from './sns-attributes';
 import { SnsError, refusalOf } from './sns-error';
 import { SnsCaller, SnsOperations } from './sns-operations';
 import { Topic } from './topic.entity';
-
-/** How many a list reads at once, of those it gives whole. */
-const PAGE = 1000;
 
 /** A document as SNS's attribute holds one, its text; an empty one takes it off. */
 const textOf = (document: Record<string, unknown> | null): string => (document === null ? '' : JSON.stringify(document));
@@ -50,18 +47,6 @@ function subscriptionAttributesOf({ rawMessageDelivery, filterPolicy, filterPoli
 
 /** A map as SNS's form writes one. */
 const entries = (values: ReadonlyMap<string, string>): QueryValue => ({ entry: [...values].map(([key, value]) => ({ key, value })) });
-
-/** Every page of a list, one after the other. */
-async function whole<T>(page: (after?: string) => Promise<Page<T>>): Promise<T[]> {
-  const all: T[] = [];
-  let next: string | undefined;
-  do {
-    const read = await page(next);
-    all.push(...read.entries);
-    next = read.next;
-  } while (next !== undefined);
-  return all;
-}
 
 /** SNS's refusal as HTTP's. */
 function asHttp(error: SnsError): HttpException | SnsError {
@@ -101,7 +86,7 @@ export class TopicsService {
 
   /** The account's topics, by name, each with its subscriptions counted. */
   async list(accountId: string): Promise<TopicView[]> {
-    const [topics, counts] = await Promise.all([whole((after) => this.topics.list(accountId, null, PAGE, after)), this.topics.subscriptionCounts({ accountId })]);
+    const [topics, counts] = await Promise.all([this.topics.all(accountId), this.topics.subscriptionCounts({ accountId })]);
     return topics.map((topic) => this.view(topic, counts.get(topic.id)));
   }
 
@@ -164,7 +149,7 @@ export class TopicsService {
   /** The topic's subscriptions. */
   async subscriptions(accountId: string, name: string): Promise<SubscriptionView[]> {
     const topic = await this.find(accountId, name);
-    const subscriptions = await whole((after) => this.topics.listSubscriptions({ topicId: topic.id }, PAGE, after));
+    const subscriptions = await this.topics.allSubscriptions({ topicId: topic.id });
     return subscriptions.map((subscription) => this.subscriptionView(subscription));
   }
 

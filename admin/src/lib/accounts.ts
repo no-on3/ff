@@ -163,12 +163,40 @@ export interface AccountQueue {
   sizeBytes: number;
   /** The queue its messages go to after too many receives; null for none. */
   deadLetterQueue: string | null;
+  /** The move of its messages that runs now, for a dead-letter queue, back to where they came from or to one queue. */
+  move: { to: string | null; moved: number; toMove: number; startedAt: string } | null;
   createdAt: string;
 }
 
-/** The fields the API gives for each of them, and for their messages. */
-export const QUEUE_FIELDS = ['name', 'fifo', 'messages', 'sizeBytes', 'deadLetterQueue', 'createdAt'] as const;
+/** The fields the API gives for each of them, for their messages, and for a move. */
+export const QUEUE_FIELDS = ['name', 'fifo', 'messages', 'sizeBytes', 'deadLetterQueue', 'move', 'createdAt'] as const;
 export const QUEUE_MESSAGES_FIELDS = ['available', 'inFlight', 'delayed'] as const;
+export const MOVE_FIELDS = ['to', 'moved', 'toMove', 'startedAt'] as const;
+
+/** One subscription to a topic: what gets the topic's messages, by its name or its host, and what waits for an address. */
+export interface AccountSubscription {
+  protocol: 'sqs' | 'lambda' | 'https';
+  endpoint: string;
+  confirmed: boolean;
+  filtered: boolean;
+  deadLetterQueue: string | null;
+  /** The messages that wait for its address; null for a queue or a function, which wait for none. */
+  waiting: number | null;
+  waitingSince: string | null;
+  createdAt: string;
+}
+
+/** One of the account's topics, with its subscriptions. */
+export interface AccountTopic {
+  name: string;
+  fifo: boolean;
+  subscriptions: AccountSubscription[];
+  createdAt: string;
+}
+
+/** The fields the API gives for each of them. */
+export const TOPIC_FIELDS = ['name', 'fifo', 'subscriptions', 'createdAt'] as const;
+export const SUBSCRIPTION_FIELDS = ['protocol', 'endpoint', 'confirmed', 'filtered', 'deadLetterQueue', 'waiting', 'waitingSince', 'createdAt'] as const;
 
 /** One of the account's access keys, as its owners see it: never its secret. */
 export interface AccountAccessKey {
@@ -217,6 +245,31 @@ export function queueMessagesLabel(messages: AccountQueue['messages']): string {
   if (messages.inFlight) parts.push(`${messages.inFlight.toLocaleString('en-US')} in flight`);
   if (messages.delayed) parts.push(`${messages.delayed.toLocaleString('en-US')} delayed`);
   return parts.join(', ');
+}
+
+/** A move of a dead-letter queue's messages, in a few words; a dash while none runs. */
+export function moveLabel(move: AccountQueue['move'], when: (at: string) => string): string {
+  if (!move) return '–';
+  const where = move.to ? `to ${move.to}` : 'each to the queue it came from';
+  return `${move.moved.toLocaleString('en-US')} of ${move.toMove.toLocaleString('en-US')}, ${where}, since ${when(move.startedAt)}`;
+}
+
+const TARGETS = { sqs: 'The queue', lambda: 'The function', https: 'The address' } as const;
+
+/** What a subscription sends to, in words. */
+export const subscriptionLabel = ({ protocol, endpoint }: Pick<AccountSubscription, 'protocol' | 'endpoint'>): string => `${TARGETS[protocol]} ${endpoint}`;
+
+/** What waits for a subscription's address, and since when the oldest does; a dash for what waits for nothing. */
+export function waitingLabel({ waiting, waitingSince }: Pick<AccountSubscription, 'waiting' | 'waitingSince'>, when: (at: string) => string): string {
+  if (waiting === null) return '–';
+  return waitingSince ? `${waiting.toLocaleString('en-US')}, the oldest since ${when(waitingSince)}` : 'nothing';
+}
+
+/** A topic's subscriptions, counted: those that wait for their address to confirm them apart. */
+export function subscriptionsLabel(subscriptions: ReadonlyArray<Pick<AccountSubscription, 'confirmed'>>): string {
+  const pending = subscriptions.filter(({ confirmed }) => !confirmed).length;
+  const confirmed = `${(subscriptions.length - pending).toLocaleString('en-US')} confirmed`;
+  return pending ? `${confirmed}, ${pending.toLocaleString('en-US')} waiting for their address` : confirmed;
 }
 
 /** What the page says of the queues' room: what they hold with the calls that don't wait, of the plan's. */
@@ -283,6 +336,8 @@ export interface AccountView {
   buckets: AccountBucket[];
   /** Its queues, by name. */
   queues: AccountQueue[];
+  /** Its topics, by name. */
+  topics: AccountTopic[];
   /** Its access keys, oldest first: neither a function's own key nor a site deploy's. */
   accessKeys: AccountAccessKey[];
   /** Its queues' messages with its functions' calls that don't wait. */

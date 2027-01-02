@@ -125,7 +125,7 @@ run('support, for operators (L2)', () => {
       settings,
       {} as never, // no status change here: the databases are never told anything
       {} as never, // nor the buckets
-      {} as never, // nor the queues
+      {} as never, // nor the queues and the topics
       {} as never,
       {} as never, // nor the caches
       {} as never, // and the page of an account, which counts its packages and lists its keys, isn't read here

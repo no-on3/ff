@@ -73,6 +73,6 @@ import { SqsOperations } from './sqs-operations';
     SqsFrontDoor,
     QueuesService,
   ],
-  exports: [QueueStore, FifoStore, QueueEvents, CustomerQueues, QueueRequestCounts, AsyncEventCounts, SqsFrontDoor],
+  exports: [QueueStore, FifoStore, QueueEvents, CustomerQueues, QueueMoveTasks, QueueRequestCounts, AsyncEventCounts, SqsFrontDoor],
 })
 export class QueuesModule {}

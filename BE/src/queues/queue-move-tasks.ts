@@ -150,6 +150,12 @@ export class QueueMoveTasks implements OnModuleInit, OnModuleDestroy {
     return this.dataSource.getRepository(QueueMoveTask).find({ where: { queueId: queue.id }, order: { startedAt: 'DESC' }, take: max });
   }
 
+  /** The moves that run now of the account's queues, by the dead-letter queue's ID. */
+  async running(accountId: string): Promise<Map<string, QueueMoveTask>> {
+    const tasks = await this.dataSource.getRepository(QueueMoveTask).find({ where: { status: 'RUNNING', queue: { accountId } } });
+    return new Map(tasks.map((task) => [task.queueId, task]));
+  }
+
   find(queue: Queue, id: string): Promise<QueueMoveTask | null> {
     return this.dataSource.getRepository(QueueMoveTask).findOneBy({ id, queueId: queue.id });
   }

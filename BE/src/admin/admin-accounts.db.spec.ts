@@ -34,6 +34,7 @@ import { PackagesService } from '../packages/packages.service';
 import { PlansService } from '../plans/plans.service';
 import { UsageRecord } from '../usage/usage-record.entity';
 import { UsageService, monthPartitions } from '../usage/usage.service';
+import { AccountMessaging } from './account-messaging';
 import { AdminAccountsService, utcMinute } from './admin-accounts.service';
 import { AdminCreditsService } from './admin-credits.service';
 import { PlatformSetting } from './platform-setting.entity';
@@ -47,6 +48,10 @@ import { StorageKey } from '../storage/storage-key.entity';
 import { StorageKeysService } from '../storage/storage-keys.service';
 import { QueueStore } from '../queues/queue-store';
 import { customerQueuesOf, noReaders } from '../queues/test-fixtures';
+import { QueueMoveTasks } from '../queues/queue-move-tasks';
+import { CustomerTopics } from '../topics/customer-topics';
+import { TopicSubscription } from '../topics/topic-subscription.entity';
+import { Topic } from '../topics/topic.entity';
 
 const DAY_MS = 86_400_000;
 
@@ -140,6 +145,7 @@ run('accounts, for operators (L2, P-71)', () => {
     ledger = new LedgerService(ds);
     settings = new PlatformSettingsService(ds.getRepository(PlatformSetting), audit);
     const credits = new AdminCreditsService(ds, ledger, new CreditService(ds, settings, new LedgerEvents(ds)), settings, audit, mail, config);
+    const queues = customerQueuesOf(ds);
     service = new AdminAccountsService(
       ds.getRepository(Account),
       ds.getRepository(Membership),
@@ -164,7 +170,12 @@ run('accounts, for operators (L2, P-71)', () => {
       } as never,
       // Its buckets' rows and samples are read from the database itself; nothing here makes or empties a bucket in the store.
       new BucketsService(ds.getRepository(Bucket), {} as StoreBuckets, plans, audit, new ConfigService({ storage: { base: 'https://s3.example.tn', region: 'tn-tunis-1' }, website: { base: 'https://site.example.tn' } }), {} as ResourceTagsService),
-      customerQueuesOf(ds),
+      new AccountMessaging(
+        queues,
+        // Only reads the moves that run and the topics there are: nothing here moves, publishes or confirms.
+        new QueueMoveTasks(ds, queues, {} as never, noReaders(), {} as never),
+        new CustomerTopics(ds, ds.getRepository(Topic), ds.getRepository(TopicSubscription), {} as ResourceTagsService, {} as never),
+      ),
       new QueueStore(ds, { count: () => undefined } as never, noReaders()),
       {
         suspendAccount: async (accountId: string) => void databaseChanges.push(`caches suspend ${accountId}`),
@@ -561,7 +572,7 @@ run('accounts, for operators (L2, P-71)', () => {
     expect(page.account.bucketStorageNotice).toBe(80);
   });
 
-  it("shows the account's queues on its page, their messages counted now, what they hold, their dead-letter queue, and the plan's room for them all", async () => {
+  it("shows the account's queues on its page, their messages counted now, what they hold, their dead-letter queue, the move that runs, and the plan's room for them all", async () => {
     const id = await account({ status: AccountStatus.ACTIVE });
     await query(`INSERT INTO queues (account_id, name, kind, created_at) VALUES ($1, 'orders-dlq', 'customer', '2026-10-21T10:00:00Z')`, [id]);
     const [{ id: orders }] = await query<Array<{ id: string }>>(
@@ -569,6 +580,14 @@ run('accounts, for operators (L2, P-71)', () => {
       [id, { deadLetterTargetArn: `arn:aws:sqs:tn-tunis-1:${id}:orders-dlq`, maxReceiveCount: 3 }],
     );
     await query(`INSERT INTO queues (account_id, name, kind, fifo, created_at) VALUES ($1, 'payments.fifo', 'customer', true, '2026-10-22T10:00:00Z')`, [id]);
+    // A move that runs of the dead-letter queue's messages, each to where it came from, and one that ended.
+    await query(
+      `INSERT INTO queue_move_tasks (id, queue_id, destination_arn, status, to_move, moved, started_at, ended_at, held_until)
+       SELECT gen_random_uuid(), id, t.to_arn, t.status, 40, t.moved, t.started_at::timestamptz, t.ended_at::timestamptz, now() FROM queues,
+              (VALUES (NULL, 'RUNNING', 12, '2026-10-23T10:00:00Z', NULL), ($2, 'COMPLETED', 40, '2026-10-22T10:00:00Z', '2026-10-22T10:01:00Z')) AS t (to_arn, status, moved, started_at, ended_at)
+        WHERE account_id = $1 AND name = 'orders-dlq'`,
+      [id, `arn:aws:sqs:tn-tunis-1:${id}:orders`],
+    );
     // One waiting, one received and hidden, one delayed; and one expired, which no count has, but whose bytes are held until retention's sweep deletes it.
     for (const [visibleAt, receives, expiresAt] of [
       ['-1 minute', 0, '+1 day'],
@@ -585,11 +604,59 @@ run('accounts, for operators (L2, P-71)', () => {
     const page = await service.detail(id);
 
     expect(page.queues).toEqual([
-      { name: 'orders', fifo: false, messages: { available: 1, inFlight: 1, delayed: 1 }, sizeBytes: 400, deadLetterQueue: 'orders-dlq', createdAt: new Date('2026-10-20T10:00:00Z') },
-      { name: 'orders-dlq', fifo: false, messages: { available: 0, inFlight: 0, delayed: 0 }, sizeBytes: 0, deadLetterQueue: null, createdAt: new Date('2026-10-21T10:00:00Z') },
-      { name: 'payments.fifo', fifo: true, messages: { available: 0, inFlight: 0, delayed: 0 }, sizeBytes: 0, deadLetterQueue: null, createdAt: new Date('2026-10-22T10:00:00Z') },
+      { name: 'orders', fifo: false, messages: { available: 1, inFlight: 1, delayed: 1 }, sizeBytes: 400, deadLetterQueue: 'orders-dlq', move: null, createdAt: new Date('2026-10-20T10:00:00Z') },
+      { name: 'orders-dlq', fifo: false, messages: { available: 0, inFlight: 0, delayed: 0 }, sizeBytes: 0, deadLetterQueue: null, move: { to: null, moved: 12, toMove: 40, startedAt: new Date('2026-10-23T10:00:00Z') }, createdAt: new Date('2026-10-21T10:00:00Z') },
+      { name: 'payments.fifo', fifo: true, messages: { available: 0, inFlight: 0, delayed: 0 }, sizeBytes: 0, deadLetterQueue: null, move: null, createdAt: new Date('2026-10-22T10:00:00Z') },
     ]);
     expect(page.queueStorage).toEqual({ bytes: 400, limitMb: DEFAULT_LIMITS.queueStorageMb });
+  });
+
+  it("shows the account's topics on its page, each subscription's target by its name, an address by its host alone, and what waits for the address", async () => {
+    const id = await account({ status: AccountStatus.ACTIVE });
+    const made = new Date('2026-10-20T10:00:00Z');
+    const topic = async (name: string) =>
+      (await query<Array<{ id: string }>>(`INSERT INTO topics (account_id, name, fifo, created_at) VALUES ($1, $2, $3, $4) RETURNING id`, [id, name, name.endsWith('.fifo'), made]))[0].id;
+    const orders = await topic('orders');
+    await topic('accounts.fifo');
+    const subscribe = async (place: number, columns: Record<string, unknown>) => {
+      const row = { id: `00000000-0000-4000-8000-00000000000${place}`, topic_id: orders, account_id: id, confirmed_at: made, created_at: made, ...columns };
+      const names = Object.keys(row);
+      await query(`INSERT INTO topic_subscriptions (${names.join(', ')}) VALUES (${names.map((_, i) => `$${i + 1}`).join(', ')})`, Object.values(row));
+      return row.id;
+    };
+    await subscribe(1, { protocol: 'sqs', endpoint: `arn:aws:sqs:tn-tunis-1:${id}:stock`, filter_policy: '{"city": ["Tunis"]}', dead_letter_queue_arn: `arn:aws:sqs:tn-tunis-1:${id}:lost` });
+    await subscribe(2, { protocol: 'lambda', endpoint: `arn:aws:lambda:tn-tunis-1:${id}:function:bill:live` });
+    const hook = await subscribe(3, { protocol: 'https', endpoint: 'https://user:word@hooks.example/services/T0/secret?key=1' });
+    await subscribe(4, { protocol: 'https', endpoint: 'https://late.example:8443/', confirmed_at: null, confirmation_token: id, confirmable_until: new Date('2026-10-22T10:00:00Z') });
+    // Two wait for the first address; a third is past its retention, and waits no more.
+    const [{ id: queue }] = await query<Array<{ id: string }>>(`INSERT INTO queues (account_id, name, kind, subscription_id) VALUES ($1, $2, 'subscription', $3) RETURNING id`, [id, hook, hook]);
+    for (const [sentAt, expires] of [
+      ['2026-10-21T09:00:00Z', '-1 second'],
+      ['2026-10-21T10:00:00Z', '1 day'],
+      ['2026-10-21T11:00:00Z', '1 day'],
+    ]) {
+      await query(`INSERT INTO queue_messages (queue_id, message_id, body, size_bytes, sent_at, expires_at) VALUES ($1, gen_random_uuid(), 'x', 1, $2, now() + $3::interval)`, [queue, sentAt, expires]);
+    }
+
+    const page = await service.detail(id);
+
+    const plain = { confirmed: true, filtered: false, deadLetterQueue: null, waiting: null, waitingSince: null, createdAt: made };
+    expect(page.topics).toEqual([
+      { name: 'accounts.fifo', fifo: true, subscriptions: [], createdAt: made },
+      {
+        name: 'orders',
+        fifo: false,
+        subscriptions: [
+          { ...plain, protocol: 'sqs', endpoint: 'stock', filtered: true, deadLetterQueue: 'lost' },
+          { ...plain, protocol: 'lambda', endpoint: 'bill:live' },
+          { ...plain, protocol: 'https', endpoint: 'https://hooks.example', waiting: 2, waitingSince: new Date('2026-10-21T10:00:00Z') },
+          { ...plain, protocol: 'https', endpoint: 'https://late.example:8443', confirmed: false, waiting: 0 },
+        ],
+        createdAt: made,
+      },
+    ]);
+    // The queue where an address's messages wait is none of the customer's.
+    expect(page.queues).toEqual([]);
   });
 
   it("shows the code its functions and their versions name on its page, each package once, against the plan's code storage", async () => {

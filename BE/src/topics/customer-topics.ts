@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, IsNull, MoreThan, Not, Repository } from 'typeorm';
 import { PlanView } from '../plans/plan-limits';
+import { QueueKind } from '../queues/queue.entity';
 import { isFifoName } from '../queues/sqs-attributes';
 import { ResourceTagsService, taggedTopic } from '../tags/resource-tags.service';
 import { DEFAULT_MESSAGE_BYTES, SubscriptionSettings, TopicSettings, hasSettings, hasSubscriptionSettings } from './sns-attributes';
@@ -24,6 +25,15 @@ export interface SubscriptionCounts {
   confirmed: number;
   pending: number;
 }
+
+/** What waits for a subscription's address: how many messages, and since when the oldest of them does. */
+export interface Waiting {
+  messages: number;
+  since: Date;
+}
+
+/** How many a list reads at once, of those given whole. */
+const PAGE = 1000;
 
 /** Which subscriptions a list is of: one topic's, or the account's, to the topics of those names when a key names some. */
 type SubscriptionsOf = { topicId: string } | { accountId: string; topics: string[] | null };
@@ -107,6 +117,11 @@ export class CustomerTopics {
     return pageOf(found, max, ({ name }) => name);
   }
 
+  /** Every topic of the account, by name. */
+  all(accountId: string): Promise<Topic[]> {
+    return whole((after) => this.list(accountId, null, PAGE, after));
+  }
+
   /** Subscriptions with their topics, by ID, `max` at most, after the one of ID `after`. */
   async listSubscriptions(of: SubscriptionsOf, max: number, after = '00000000-0000-0000-0000-000000000000'): Promise<Page<ListedSubscription>> {
     const query = this.subscriptions.createQueryBuilder('subscription').innerJoinAndSelect('subscription.topic', 'topic').where('subscription.id > :after', { after });
@@ -118,6 +133,23 @@ export class CustomerTopics {
       .limit(max + 1)
       .getMany();
     return pageOf(found as ListedSubscription[], max, ({ id }) => id);
+  }
+
+  /** Every subscription of these, by ID, with its topic. */
+  allSubscriptions(of: SubscriptionsOf): Promise<ListedSubscription[]> {
+    return whole((after) => this.listSubscriptions(of, PAGE, after));
+  }
+
+  /** What waits for each address subscribed to the account's topics, by the subscription's ID: FF's own request to confirm it among them. */
+  async waiting(accountId: string, now: Date): Promise<Map<string, Waiting>> {
+    const rows = await this.dataSource.query<Array<{ subscription_id: string; messages: number; since: Date }>>(
+      `SELECT q."subscription_id", count(*)::int AS "messages", min(m."sent_at") AS "since"
+         FROM "queues" q JOIN "queue_messages" m ON m."queue_id" = q."id"
+        WHERE q."account_id" = $1 AND q."kind" = $2 AND m."expires_at" > $3
+        GROUP BY q."subscription_id"`,
+      [accountId, QueueKind.SUBSCRIPTION, now],
+    );
+    return new Map(rows.map(({ subscription_id: id, messages, since }) => [id, { messages, since }]));
   }
 
   /** How many subscriptions each topic has, the account's or that one alone, by the topic's ID; one that has none isn't there. */
@@ -269,4 +301,16 @@ export class CustomerTopics {
 function pageOf<T>(found: T[], max: number, keyOf: (entry: T) => string): Page<T> {
   const entries = found.slice(0, max);
   return found.length > max ? { entries, next: keyOf(entries[entries.length - 1]) } : { entries };
+}
+
+/** Every page of a list, one after the other. */
+async function whole<T>(page: (after?: string) => Promise<Page<T>>): Promise<T[]> {
+  const all: T[] = [];
+  let next: string | undefined;
+  do {
+    const read = await page(next);
+    all.push(...read.entries);
+    next = read.next;
+  } while (next !== undefined);
+  return all;
 }

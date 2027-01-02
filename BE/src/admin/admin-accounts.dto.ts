@@ -11,6 +11,7 @@ import type { Role } from '../auth/principal';
 import { CreditStateView } from '../billing/billing.dto';
 import { UsageAmountsView } from '../usage/usage.dto';
 import { AdminChange } from './admin.dto';
+import { SubscriptionProtocol } from '../topics/topic-subscription.entity';
 
 export const MAX_ADMIN_ACCOUNTS_PAGE = 100;
 
@@ -175,6 +176,14 @@ export class AdminBucketView {
   @ApiProperty() createdAt: Date;
 }
 
+/** A move that runs of a dead-letter queue's messages, back to where they came from or to one queue. */
+export class AdminMoveView {
+  @ApiProperty({ nullable: true, type: String, example: 'orders', description: 'The queue they go to; null: each to the queue it came from' }) to: string | null;
+  @ApiProperty({ example: 12, description: 'The messages moved so far' }) moved: number;
+  @ApiProperty({ example: 40, description: 'The messages the queue held when the move started' }) toMove: number;
+  @ApiProperty() startedAt: Date;
+}
+
 /** One of the account's queues (ADR 0010): its messages counted now, and what they hold. */
 export class AdminQueueView {
   @ApiProperty({ example: 'orders' }) name: string;
@@ -182,6 +191,29 @@ export class AdminQueueView {
   @ApiProperty({ type: QueueMessagesView }) messages: QueueMessagesView;
   @ApiProperty({ example: 2_048, description: 'What its messages hold together, in bytes, as the plan counts them' }) sizeBytes: number;
   @ApiProperty({ nullable: true, type: String, example: 'orders-dlq', description: "The queue its messages go to after too many receives; null for none" }) deadLetterQueue: string | null;
+  @ApiProperty({ nullable: true, type: AdminMoveView, description: 'The move of its messages that runs now, for a dead-letter queue; null for none' }) move: AdminMoveView | null;
+  @ApiProperty() createdAt: Date;
+}
+
+/** One subscription to a topic of the account's (ADR 0021): what gets the topic's messages, and what waits for it. */
+export class AdminSubscriptionView {
+  @ApiProperty({ enum: ['sqs', 'lambda', 'https'] }) protocol: SubscriptionProtocol;
+  @ApiProperty({ example: 'https://shop.example', description: "The queue's or the function's name; an address's scheme and host alone, as the rest of it may hold a secret of the customer's" })
+  endpoint: string;
+  @ApiProperty({ description: 'Whether its address has confirmed it; a queue and a function are at once' }) confirmed: boolean;
+  @ApiProperty({ description: 'Whether a filter policy says which messages it gets' }) filtered: boolean;
+  @ApiProperty({ nullable: true, type: String, example: 'lost', description: "The queue that gets what can't be delivered; null for none" }) deadLetterQueue: string | null;
+  @ApiProperty({ nullable: true, type: Number, example: 3, description: "The messages that wait for its address, FF's request to confirm it among them; null for a queue or a function, which wait for none" })
+  waiting: number | null;
+  @ApiProperty({ nullable: true, type: Date, description: 'When the oldest of them was published; null while none waits' }) waitingSince: Date | null;
+  @ApiProperty() createdAt: Date;
+}
+
+/** One of the account's topics, with its subscriptions. */
+export class AdminTopicView {
+  @ApiProperty({ example: 'orders' }) name: string;
+  @ApiProperty({ description: 'Whether it is a FIFO topic, its name ending with .fifo' }) fifo: boolean;
+  @ApiProperty({ type: [AdminSubscriptionView] }) subscriptions: AdminSubscriptionView[];
   @ApiProperty() createdAt: Date;
 }
 
@@ -234,6 +266,7 @@ export class AdminAccountView {
   @ApiProperty({ type: [AdminCacheView], description: 'Its caches, by name' }) caches: AdminCacheView[];
   @ApiProperty({ type: [AdminBucketView], description: 'Its buckets, by name' }) buckets: AdminBucketView[];
   @ApiProperty({ type: [AdminQueueView], description: 'Its queues, by name' }) queues: AdminQueueView[];
+  @ApiProperty({ type: [AdminTopicView], description: 'Its topics, by name' }) topics: AdminTopicView[];
   @ApiProperty({ type: [StorageKeyView], description: "Its access keys, oldest first, as its owners see them: never a secret; neither a function's own key nor a site deploy's" })
   accessKeys: StorageKeyView[];
   @ApiProperty({ type: AdminStorageView, description: "Its queues' messages and its functions' calls that don't wait, against the plan's queueStorageMb" })

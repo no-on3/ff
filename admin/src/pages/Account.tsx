@@ -21,10 +21,14 @@ import {
   formatMegabytes,
   isAccountId,
   keyReach,
+  moveLabel,
   ownersSee,
   queueMessagesLabel,
   queueStorageLabel,
   storageLabel,
+  subscriptionLabel,
+  subscriptionsLabel,
+  waitingLabel,
 } from '../lib/accounts';
 import { actionLabel, describeAction } from '../lib/audit';
 import { GrantRequest, chargesLabel, creditStateLabel, grantNotice } from '../lib/credits';
@@ -344,6 +348,7 @@ const Account: React.FC<{ email: string | undefined }> = ({ email }) => {
     }
   };
   const { totals } = view.usage;
+  const subscriptions = view.topics.flatMap((topic) => topic.subscriptions.map((subscription) => ({ topic: topic.name, ...subscription })));
   const { credit } = view;
   const otherWallets = view.balances.filter(({ currency }) => currency !== credit.currency);
 
@@ -537,9 +542,46 @@ const Account: React.FC<{ email: string | undefined }> = ({ email }) => {
           <EmptyState>No queue.</EmptyState>
         ) : (
           <Table
-            head={['Name', 'Type', 'Messages', 'Holding', 'Dead letters to', 'Created']}
-            rows={view.queues.map((q) => [q.name, q.fifo ? 'FIFO' : 'Standard', queueMessagesLabel(q.messages), formatBytes(q.sizeBytes), q.deadLetterQueue ?? '–', whenUtc(q.createdAt)])}
+            head={['Name', 'Type', 'Messages', 'Holding', 'Dead letters to', 'Messages moving back', 'Created']}
+            rows={view.queues.map((q) => [
+              q.name,
+              q.fifo ? 'FIFO' : 'Standard',
+              queueMessagesLabel(q.messages),
+              formatBytes(q.sizeBytes),
+              q.deadLetterQueue ?? '–',
+              moveLabel(q.move, whenUtc),
+              whenUtc(q.createdAt),
+            ])}
           />
+        )}
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="text-lg font-semibold">Topics</h2>
+        {view.topics.length === 0 ? (
+          <EmptyState>No topic.</EmptyState>
+        ) : (
+          <Table
+            head={['Name', 'Type', 'Subscriptions', 'Created']}
+            rows={view.topics.map((t) => [t.name, t.fifo ? 'FIFO' : 'Standard', subscriptionsLabel(t.subscriptions), whenUtc(t.createdAt)])}
+          />
+        )}
+        {subscriptions.length > 0 && (
+          <>
+            <p className="text-sm text-slate-600">Their subscriptions. An address shows its host alone, as the rest of it may hold a secret of the customer's.</p>
+            <Table
+              head={['Topic', 'Sends to', 'State', 'Gets', 'Dead letters to', 'Waiting for the address', 'Created']}
+              rows={subscriptions.map(({ topic, ...s }) => [
+                topic,
+                subscriptionLabel(s),
+                s.confirmed ? 'Confirmed' : 'Waiting for its address',
+                s.filtered ? 'What its filter lets through' : 'Every message',
+                s.deadLetterQueue ?? '–',
+                waitingLabel(s, whenUtc),
+                whenUtc(s.createdAt),
+              ])}
+            />
+          </>
         )}
       </section>
 
