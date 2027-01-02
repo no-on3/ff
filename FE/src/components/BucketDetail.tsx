@@ -1,70 +1,25 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { formatWhen } from '../lib/accounts';
 import { addresses, listCommand, measuredHours, storageNotice, total } from '../lib/buckets';
 import { formatSize } from '../lib/databases';
 import { apiErrorMessage } from '../lib/functions';
 import { can } from '../lib/session';
-import { Alarm, Bucket, BucketMetrics, alarmsApi, bucketsApi } from '../services/api';
+import { Bucket, BucketMetrics, bucketsApi } from '../services/api';
 import { useSession } from '../session/session';
-import { StateBadge } from './Alarms';
 import Copyable from './Copyable';
+import { Fact } from './Facts';
+import { HoursTable } from './HoursTable';
 import { KeyNumber, KeyNumbers } from './KeyNumbers';
 import { Page, PageHeader } from './Page';
 import { Callout, Panel } from './Panel';
 import StatusPill from './StatusPill';
 import { BucketNotifications } from './BucketNotifications';
 import { BucketSite } from './BucketSite';
+import { WatchedAlarms } from './WatchedAlarms';
 
 /** The hours the page reads: the last day's, a point an hour. */
 const HOURS = 24;
-
-/** A fact of how to reach it: its name, and its value in code. */
-const Fact: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
-  <div className="grid gap-1 sm:grid-cols-[10rem_1fr]">
-    <dt className="text-[13px] text-gray-600">{label}</dt>
-    <dd className="m-0 min-w-0 break-all font-mono text-[13px] text-ink">{children}</dd>
-  </div>
-);
-
-/** A bucket's alarms: each one's state and name, and where to set them. */
-const BucketAlarms: React.FC<{ bucketName: string; mayChange: boolean }> = ({ bucketName, mayChange }) => {
-  const [alarms, setAlarms] = useState<Alarm[] | null>(null);
-  useEffect(() => {
-    alarmsApi
-      .list()
-      .then(({ data }) => setAlarms(data.filter((alarm) => alarm.bucketName === bucketName)))
-      .catch(() => setAlarms(null));
-  }, [bucketName]);
-  if (alarms === null) return null;
-  return (
-    <Panel
-      aria-label="Alarms"
-      title="Alarms"
-      className="self-start"
-      description="On what it holds, or its requests, errors and bytes, as CloudWatch has S3's."
-      actions={
-        mayChange && (
-          <Link to={`/alarms?bucket=${encodeURIComponent(bucketName)}`} className="text-[13px]">
-            Add one
-          </Link>
-        )
-      }
-    >
-      {alarms.length === 0 ? (
-        <p className="text-[13px] text-gray-600">None watches this bucket.</p>
-      ) : (
-        <ul className="space-y-2.5">
-          {alarms.map((alarm) => (
-            <li key={alarm.id} data-alarm={alarm.id} className="flex items-center gap-2 text-[13px]">
-              <StateBadge state={alarm.state} /> <span className="min-w-0 truncate text-gray-800">{alarm.name}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Panel>
-  );
-};
 
 /**
  * A bucket's page (ADR 0009): where AWS's SDKs and CLI reach it, what it holds
@@ -228,37 +183,27 @@ const BucketDetail: React.FC = () => {
             {hours.length === 0 ? (
               <p className="px-5 py-4 text-[13px] text-gray-600">No hour measured yet: the first measure comes within a minute of its creation.</p>
             ) : (
-              <div className="overflow-x-auto">
-                {/* On a phone the table is wider than the panel: it scrolls, rather than lose its last columns. */}
-                <table className="w-full text-left text-[13px]">
-                  <thead className="bg-gray-50/70 text-xs text-gray-500">
-                    <tr className="border-b border-line">
-                      <th scope="col" className="px-5 py-2 font-medium">Hour</th>
-                      <th scope="col" className="px-5 py-2 text-right font-medium">Storage</th>
-                      <th scope="col" className="px-5 py-2 text-right font-medium">Objects</th>
-                      <th scope="col" className="px-5 py-2 text-right font-medium">Requests</th>
-                      <th scope="col" className="px-5 py-2 text-right font-medium">Failed</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100">
-                    {hours.map((hour) => (
-                      <tr key={hour.at}>
-                        <td className="px-5 py-2 whitespace-nowrap">{formatWhen(hour.at)}</td>
-                        <td className="px-5 py-2 text-right tabular-nums">{formatSize(hour.sizeBytes)}</td>
-                        <td className="px-5 py-2 text-right tabular-nums">{hour.objects.toLocaleString('en-US')}</td>
-                        <td className="px-5 py-2 text-right tabular-nums">{hour.requests.toLocaleString('en-US')}</td>
-                        <td className="px-5 py-2 text-right tabular-nums">{hour.errors.toLocaleString('en-US')}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <HoursTable
+                hours={hours}
+                columns={[
+                  { label: 'Storage', cell: (hour) => formatSize(hour.sizeBytes) },
+                  { label: 'Objects', cell: (hour) => hour.objects.toLocaleString('en-US') },
+                  { label: 'Requests', cell: (hour) => hour.requests.toLocaleString('en-US') },
+                  { label: 'Failed', cell: (hour) => hour.errors.toLocaleString('en-US') },
+                ]}
+              />
             )}
           </Panel>
           <BucketSite bucket={bucket} mayChange={writer && account.status === 'active'} onChange={() => void load()} />
           <BucketNotifications bucketName={bucket.name} mayChange={writer && account.status === 'active'} />
         </div>
-        <BucketAlarms bucketName={bucket.name} mayChange={writer && account.status === 'active'} />
+        <WatchedAlarms
+          kind="bucket"
+          named={bucket.name}
+          description="On what it holds, or its requests, errors and bytes, as CloudWatch has S3's."
+          mayChange={writer && account.status === 'active'}
+          className="self-start"
+        />
       </div>
     </Page>
   );

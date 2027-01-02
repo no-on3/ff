@@ -36,13 +36,13 @@ import { FunctionAsyncSettings } from './FunctionAsyncSettings';
 import { FunctionAwsCli } from './FunctionAwsCli';
 import { FunctionEventSources } from './FunctionEventSources';
 import { FunctionLogs } from './FunctionLogs';
-import FunctionAlarms from './FunctionAlarms';
 import Icon from './Icon';
 import { MetricsDashboard } from './MetricsDashboard';
 import { Page, PageHeader } from './Page';
 import { Callout, Panel } from './Panel';
 import { ScalingConfiguration } from './ScalingConfiguration';
 import StatusPill from './StatusPill';
+import { WatchedAlarms } from './WatchedAlarms';
 
 /** How many invocations the history shows, newest first. */
 const HISTORY_PAGE = 20;
@@ -384,7 +384,11 @@ const FunctionDetail: React.FC = () => {
                   </div>
                 </dl>
               </Panel>
-              <FunctionAlarms functionId={func.id} mayChange={mayChange} />
+              <WatchedAlarms kind="function" named={func.id} mayChange={mayChange}>
+                <Link to="/alarms" className="mt-3 inline-block text-[13px]">
+                  All alarms
+                </Link>
+              </WatchedAlarms>
             </div>
           </div>
 

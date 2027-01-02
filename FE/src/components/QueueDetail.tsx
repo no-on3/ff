@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { formatWhen } from '../lib/accounts';
 import { apiErrorMessage } from '../lib/functions';
 import {
   QUEUE_ATTRIBUTES,
   QueueForm,
+  type QueueHour,
   ageText,
   bytesText,
   cliCommands,
@@ -19,24 +20,18 @@ import {
   usedByText,
 } from '../lib/queues';
 import { can } from '../lib/session';
-import { Alarm, Queue, QueueMetrics, ReceivedMessage, alarmsApi, queuesApi } from '../services/api';
+import { Queue, QueueMetrics, ReceivedMessage, queuesApi } from '../services/api';
 import { useSession } from '../session/session';
-import { StateBadge } from './Alarms';
 import Copyable from './Copyable';
+import { Attribute, Fact } from './Facts';
+import { HoursTable } from './HoursTable';
 import { KeyNumber, KeyNumbers } from './KeyNumbers';
 import { Page, PageHeader } from './Page';
 import { Callout, Panel } from './Panel';
 import { QueueDeadLetters } from './QueueDeadLetters';
 import { QueueReaders } from './QueueReaders';
 import StatusPill from './StatusPill';
-
-/** A fact of how to reach it: its name, and its value in code. */
-const Fact: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
-  <div className="grid gap-1 sm:grid-cols-[10rem_1fr]">
-    <dt className="text-[13px] text-gray-600">{label}</dt>
-    <dd className="m-0 min-w-0 break-all font-mono text-[13px] text-ink">{children}</dd>
-  </div>
-);
+import { WatchedAlarms } from './WatchedAlarms';
 
 /** The hours the page shows: half a day. */
 const HOURS = 12;
@@ -69,89 +64,23 @@ const QueueHours: React.FC<{ name: string; fifo: boolean }> = ({ name, fifo }) =
       ) : hours.length === 0 ? (
         <p className="px-5 py-4 text-[13px] text-gray-600">Nothing in the last {HOURS} hours: no message held, sent or received.</p>
       ) : (
-        <div className="overflow-x-auto">
-          {/* On a phone the table is wider than the panel: it scrolls, rather than lose its last columns. */}
-          <table className="w-full text-left text-[13px]">
-            <thead className="bg-gray-50/70 text-xs text-gray-500">
-              <tr className="border-b border-line">
-                <th scope="col" className="px-5 py-2 font-medium">Hour</th>
-                <th scope="col" className="px-5 py-2 text-right font-medium whitespace-nowrap">Waiting</th>
-                <th scope="col" className="px-5 py-2 text-right font-medium whitespace-nowrap">In flight</th>
-                <th scope="col" className="px-5 py-2 text-right font-medium whitespace-nowrap">Oldest</th>
-                <th scope="col" className="px-5 py-2 text-right font-medium whitespace-nowrap">Sent</th>
-                <th scope="col" className="px-5 py-2 text-right font-medium whitespace-nowrap">Received</th>
-                <th scope="col" className="px-5 py-2 text-right font-medium whitespace-nowrap">Deleted</th>
-                {fifo && (
-                  <>
-                    <th scope="col" className="px-5 py-2 text-right font-medium whitespace-nowrap">Groups in flight</th>
-                    <th scope="col" className="px-5 py-2 text-right font-medium whitespace-nowrap">Repeats</th>
-                  </>
-                )}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {hours.map((hour) => (
-                <tr key={hour.at}>
-                  <td className="px-5 py-2 whitespace-nowrap">{formatWhen(hour.at)}</td>
-                  <td className="px-5 py-2 text-right tabular-nums">{hour.waiting.toLocaleString('en-US')}</td>
-                  <td className="px-5 py-2 text-right tabular-nums">{hour.inFlight.toLocaleString('en-US')}</td>
-                  <td className="px-5 py-2 text-right whitespace-nowrap">{hour.oldestSeconds ? ageText(hour.oldestSeconds) : '–'}</td>
-                  <td className="px-5 py-2 text-right tabular-nums">{hour.sent.toLocaleString('en-US')}</td>
-                  <td className="px-5 py-2 text-right tabular-nums">{hour.received.toLocaleString('en-US')}</td>
-                  <td className="px-5 py-2 text-right tabular-nums">{hour.deleted.toLocaleString('en-US')}</td>
-                  {fifo && (
-                    <>
-                      <td className="px-5 py-2 text-right tabular-nums">{hour.groupsInFlight.toLocaleString('en-US')}</td>
-                      <td className="px-5 py-2 text-right tabular-nums">{hour.repeated.toLocaleString('en-US')}</td>
-                    </>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </Panel>
-  );
-};
-
-/** A queue's alarms: each one's state and name, and where to set them. */
-const QueueAlarms: React.FC<{ queueName: string; mayChange: boolean }> = ({ queueName, mayChange }) => {
-  const [alarms, setAlarms] = useState<Alarm[] | null>(null);
-  useEffect(() => {
-    let current = true;
-    alarmsApi
-      .list()
-      .then(({ data }) => current && setAlarms(data.filter((alarm) => alarm.queueName === queueName)))
-      .catch(() => current && setAlarms(null));
-    return () => {
-      current = false;
-    };
-  }, [queueName]);
-  if (alarms === null) return null;
-  return (
-    <Panel
-      aria-label="Alarms"
-      title="Alarms"
-      description="On its messages waiting, their age and size, or its requests, as CloudWatch has SQS's; a dead-letter queue's waiting messages are the ones to watch."
-      actions={
-        mayChange && (
-          <Link to={`/alarms?queue=${encodeURIComponent(queueName)}`} className="text-[13px]">
-            Add one
-          </Link>
-        )
-      }
-    >
-      {alarms.length === 0 ? (
-        <p className="text-[13px] text-gray-600">None watches this queue.</p>
-      ) : (
-        <ul className="space-y-2.5">
-          {alarms.map((alarm) => (
-            <li key={alarm.id} data-alarm={alarm.id} className="flex items-center gap-2 text-[13px]">
-              <StateBadge state={alarm.state} /> <span className="min-w-0 truncate text-gray-800">{alarm.name}</span>
-            </li>
-          ))}
-        </ul>
+        <HoursTable
+          hours={hours}
+          columns={[
+            { label: 'Waiting', cell: (hour) => hour.waiting.toLocaleString('en-US') },
+            { label: 'In flight', cell: (hour) => hour.inFlight.toLocaleString('en-US') },
+            { label: 'Oldest', cell: (hour) => (hour.oldestSeconds ? ageText(hour.oldestSeconds) : '–') },
+            { label: 'Sent', cell: (hour) => hour.sent.toLocaleString('en-US') },
+            { label: 'Received', cell: (hour) => hour.received.toLocaleString('en-US') },
+            { label: 'Deleted', cell: (hour) => hour.deleted.toLocaleString('en-US') },
+            ...(fifo
+              ? [
+                  { label: 'Groups in flight', cell: (hour: QueueHour) => hour.groupsInFlight.toLocaleString('en-US') },
+                  { label: 'Repeats', cell: (hour: QueueHour) => hour.repeated.toLocaleString('en-US') },
+                ]
+              : []),
+          ]}
+        />
       )}
     </Panel>
   );
@@ -168,14 +97,6 @@ const FIFO_TEXT = {
   deduplicationScope: { queue: 'In the whole queue', messageGroup: 'In its group' },
   fifoThroughputLimit: { perQueue: 'The whole queue', perMessageGroupId: 'Each group' },
 } as const;
-
-/** An attribute as the page gives it: its name, and its value. */
-const Attribute: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
-  <div className="grid gap-1 sm:grid-cols-[10rem_1fr]">
-    <dt className="text-[13px] text-gray-600">{label}</dt>
-    <dd className="m-0 text-[13px] text-ink">{children}</dd>
-  </div>
-);
 
 /** The part of the attributes' form a FIFO queue has more: how a repeat is known, and where; and its throughput limit, kept for AWS. */
 const FifoFields: React.FC<{ form: QueueForm; onChange(form: QueueForm): void }> = ({ form, onChange }) => (
@@ -674,7 +595,12 @@ const QueueDetail: React.FC = () => {
         <div className="min-w-0 space-y-6">
           <Attributes queue={queue} others={others} mayChange={writer} onSaved={setQueue} />
           <QueueReaders queue={queue} />
-          <QueueAlarms queueName={queue.name} mayChange={writer && account.status === 'active'} />
+          <WatchedAlarms
+            kind="queue"
+            named={queue.name}
+            description="On its messages waiting, their age and size, or its requests, as CloudWatch has SQS's; a dead-letter queue's waiting messages are the ones to watch."
+            mayChange={writer && account.status === 'active'}
+          />
           <p className="text-[13px] text-gray-500">Created {formatWhen(queue.createdAt)}; changed {formatWhen(queue.updatedAt)}.</p>
         </div>
       </div>

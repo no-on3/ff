@@ -1,9 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import type { Alarm } from '../services/api';
-import { STATE_INFO, conditionText, emptyForm, firingCount, formFromAlarm, formProblem, metricsFor, metricsOf, scopeOf, toBody, withCalls, withMetric, withScope } from './alarms';
+import { STATE_INFO, alarmsOn, conditionText, emptyForm, firingCount, formFromAlarm, formProblem, metricsFor, metricsOf, scopeOf, toBody, withCalls, withMetric, withScope } from './alarms';
 
 const FN = '3f9c2a1e-8b7d-4c6a-9e5f-1a2b3c4d5e6f';
 const DB = '7c1d9e2a-4b3f-4e8d-9a6c-5b4a3c2d1e0f';
+
+describe('the alarms on what a page shows', () => {
+  it('are those that name it, each kind by its own field', () => {
+    const on = (id: string, form: ReturnType<typeof emptyForm>) => ({ ...toBody(form), id }) as Alarm;
+    const all = [on('function', emptyForm(FN)), on('database', emptyForm(`database:${DB}`)), on('queue', emptyForm('queue:orders')), on('bucket', emptyForm('bucket:orders')), on('topic', emptyForm('topic:orders')), on('account', emptyForm())];
+    const ids = (...[kind, named]: [Parameters<typeof alarmsOn>[1], string]) => alarmsOn(all, kind, named).map(({ id }) => id);
+
+    expect([ids('function', FN), ids('database', DB), ids('bucket', 'orders'), ids('queue', 'orders'), ids('topic', 'orders'), ids('cache', 'orders')]).toEqual([
+      ['function'],
+      ['database'],
+      ['bucket'],
+      ['queue'],
+      ['topic'],
+      [],
+    ]);
+  });
+});
 
 describe('the alarm form', () => {
   it('starts on a function\'s errors as soon as there is one, or the account\'s calls, told to the owners', () => {

@@ -1,64 +1,19 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { formatWhen } from '../lib/accounts';
 import { STATUS_INFO, formatSize, measuredHours, storageShare } from '../lib/databases';
 import { apiErrorMessage } from '../lib/functions';
 import { can } from '../lib/session';
-import { Alarm, Database, DatabaseMetrics, DatabaseWithPassword, alarmsApi, databasesApi } from '../services/api';
+import { Database, DatabaseMetrics, DatabaseWithPassword, databasesApi } from '../services/api';
 import { useSession } from '../session/session';
-import { StateBadge } from './Alarms';
 import { ConnectionOnce } from './Databases';
+import { Fact } from './Facts';
+import { HoursTable } from './HoursTable';
 import { KeyNumber, KeyNumbers } from './KeyNumbers';
 import { Page, PageHeader } from './Page';
 import { Callout, Panel } from './Panel';
 import StatusPill from './StatusPill';
-
-/** A fact of how to connect: its name, and its value in code. */
-const Fact: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
-  <div className="grid gap-1 sm:grid-cols-[10rem_1fr]">
-    <dt className="text-[13px] text-gray-600">{label}</dt>
-    <dd className="m-0 min-w-0 break-all font-mono text-[13px] text-ink">{children}</dd>
-  </div>
-);
-
-/** A database's alarms: each one's state and name, and where to set them. */
-const DatabaseAlarms: React.FC<{ databaseId: string; mayChange: boolean }> = ({ databaseId, mayChange }) => {
-  const [alarms, setAlarms] = useState<Alarm[] | null>(null);
-  useEffect(() => {
-    alarmsApi
-      .list()
-      .then(({ data }) => setAlarms(data.filter((alarm) => alarm.databaseId === databaseId)))
-      .catch(() => setAlarms(null));
-  }, [databaseId]);
-  if (alarms === null) return null;
-  return (
-    <Panel
-      aria-label="Alarms"
-      title="Alarms"
-      className="self-start"
-      description="On its sessions or its storage, judged hour by hour."
-      actions={
-        mayChange && (
-          <Link to={`/alarms?database=${databaseId}`} className="text-[13px]">
-            Add one
-          </Link>
-        )
-      }
-    >
-      {alarms.length === 0 ? (
-        <p className="text-[13px] text-gray-600">None watches this database.</p>
-      ) : (
-        <ul className="space-y-2.5">
-          {alarms.map((alarm) => (
-            <li key={alarm.id} data-alarm={alarm.id} className="flex items-center gap-2 text-[13px]">
-              <StateBadge state={alarm.state} /> <span className="min-w-0 truncate text-gray-800">{alarm.name}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Panel>
-  );
-};
+import { WatchedAlarms } from './WatchedAlarms';
 
 /**
  * A database's page (ADR 0008): how to reach it, its storage and sessions now
@@ -221,28 +176,23 @@ const DatabaseDetail: React.FC = () => {
             {hours.length === 0 ? (
               <p className="px-5 py-4 text-[13px] text-gray-600">No hour measured yet: the first measure comes within a minute of its creation.</p>
             ) : (
-              <table className="w-full text-left text-[13px]">
-                <thead className="bg-gray-50/70 text-xs text-gray-500">
-                  <tr className="border-b border-line">
-                    <th scope="col" className="px-5 py-2 font-medium">Hour</th>
-                    <th scope="col" className="px-5 py-2 text-right font-medium">Storage</th>
-                    <th scope="col" className="px-5 py-2 text-right font-medium">Sessions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {hours.map((hour) => (
-                    <tr key={hour.at}>
-                      <td className="px-5 py-2 whitespace-nowrap">{formatWhen(hour.at)}</td>
-                      <td className="px-5 py-2 text-right tabular-nums">{formatSize(hour.sizeBytes)}</td>
-                      <td className="px-5 py-2 text-right tabular-nums">{hour.connections}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <HoursTable
+                hours={hours}
+                columns={[
+                  { label: 'Storage', cell: (hour) => formatSize(hour.sizeBytes) },
+                  { label: 'Sessions', cell: (hour) => hour.connections },
+                ]}
+              />
             )}
           </Panel>
         </div>
-        <DatabaseAlarms databaseId={database.id} mayChange={writer && account.status === 'active'} />
+        <WatchedAlarms
+          kind="database"
+          named={database.id}
+          description="On its sessions or its storage, judged hour by hour."
+          mayChange={writer && account.status === 'active'}
+          className="self-start"
+        />
       </div>
     </Page>
   );

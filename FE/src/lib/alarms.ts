@@ -129,6 +129,13 @@ export const WATCHED = [
   { kind: 'cache', field: 'cacheName', metrics: CACHE_METRICS, hourly: true, starts: { metric: 'BytesUsedForCache', statistic: 'Maximum', period: 3600 } },
   { kind: 'topic', field: 'topicName', metrics: TOPIC_METRICS, hourly: false, starts: { metric: 'NumberOfNotificationsFailed', statistic: 'Sum', period: 60 } },
 ] as const satisfies ReadonlyArray<{ kind: string; field: keyof AlarmForm; metrics: readonly Metric[]; hourly: boolean; starts: Pick<AlarmForm, 'metric' | 'statistic' | 'period'> }>;
+/** What a page shows that alarms watch: a function, or one of those kinds. */
+export type AlarmKind = 'function' | (typeof WATCHED)[number]['kind'];
+/** Those of the alarms that watch one function, database, bucket, queue, cache or topic, by what they name it by. */
+export function alarmsOn(alarms: Alarm[], kind: AlarmKind, named: string): Alarm[] {
+  const field = WATCHED.find((each) => each.kind === kind)?.field ?? 'functionId';
+  return alarms.filter((alarm) => alarm[field] === named);
+}
 /** The kind whose metric it is; none for a function's, the account's money and its mail's. */
 const kindOf = (metric: Metric) => WATCHED.find(({ metrics }) => metrics.includes(metric));
 /** Whose metric has a point an hour, as a sentence starts with it, or null: "A database's", "Mail's". */
