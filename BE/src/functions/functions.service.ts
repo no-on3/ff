@@ -131,7 +131,7 @@ export type FunctionView = Function & { environment: Record<string, string> };
 
 /**
  * What Lambda's operations give a function beside FF's fields: its description, the role it names, kept with no
- * effect, and its dead-letter queue's ARN, null for none.
+ * effect, and its dead-letter queue's or topic's ARN, null for none.
  */
 export interface LambdaFields {
   description?: string;

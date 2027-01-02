@@ -2,6 +2,7 @@
  * Asynchronous calls, as AWS Lambda makes them (ADR 0010): what is kept of an
  * event's attempts, and when its next attempt comes, or why it has none.
  */
+import { asXmlText } from '../common/xml';
 import { MessageAttribute } from '../queues/sqs-messages';
 import type { InvocationTrigger } from './entities/function-invocation.entity';
 import { LATEST, storedQualifier } from './qualifier';
@@ -238,7 +239,8 @@ export function deadLetterAttributes(requestId: string, response: AttemptRespons
   if (!response) return attributes;
   const payload = response.payload as { errorType?: unknown; errorMessage?: unknown } | null;
   const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : undefined);
-  const message = text(payload?.errorMessage) ?? text(payload?.errorType) ?? 'Error';
+  // An error's text may colour itself, by characters that SQS and SNS take in no attribute.
+  const message = asXmlText(text(payload?.errorMessage) ?? text(payload?.errorType) ?? 'Error');
   return {
     ...attributes,
     ErrorCode: { DataType: 'Number', StringValue: String(response.statusCode) },

@@ -256,14 +256,16 @@ pub fn run(command: Command, context: &Context) -> Result<(), Error> {
         Command::Buckets(BucketsCommand::Get { name }) => buckets::get(&name, context),
         Command::Buckets(BucketsCommand::Delete { name, force, yes }) => buckets::delete(&name, force, yes, context),
         Command::Keys(command) | Command::Buckets(BucketsCommand::Keys(command)) => keys::run(command, context),
-        Command::Buckets(BucketsCommand::Notify { bucket, function, queue, events, prefix, suffix, id }) => {
-            let destination = match (&function, &queue) {
-                (_, Some(queue)) => bucket_notifications::Destination::Queue(queue),
-                (Some(function), None) => bucket_notifications::Destination::Function(function),
-                (None, None) => unreachable!("clap requires a function or --queue"),
+        Command::Buckets(BucketsCommand::Notify { bucket, function, queue, topic, events, prefix, suffix, id }) => {
+            let (target, to) = match (&function, &queue, &topic) {
+                (Some(function), ..) => (bucket_notifications::Target::Function, function),
+                (_, Some(queue), _) => (bucket_notifications::Target::Queue, queue),
+                (.., Some(topic)) => (bucket_notifications::Target::Topic, topic),
+                _ => unreachable!("clap requires a function, --queue or --topic"),
             };
             let new = bucket_notifications::NewConfiguration {
-                destination,
+                target,
+                to,
                 events: &events,
                 prefix: prefix.as_deref(),
                 suffix: suffix.as_deref(),

@@ -44,6 +44,7 @@ import { ResourceTagsService } from '../tags/resource-tags.service';
 import { AddressDeliveries } from './address-deliveries';
 import { CustomerTopics } from './customer-topics';
 import { FifoTopics } from './fifo-topics';
+import { TopicDestinations } from './topic-destinations';
 import { SnsOperation } from './sns-api';
 import { SnsError, refusalOf } from './sns-error';
 import { SnsCaller, SnsOperations } from './sns-operations';
@@ -139,6 +140,7 @@ run("customers' topics, in the database (L2)", () => {
   let queues: CustomerQueues;
   let operations: SnsOperations;
   let publisher: TopicPublisher;
+  let topics: CustomerTopics;
   let api: TopicsService;
   /** A backend that posts to addresses; private ones too, unless told otherwise. */
   let backend: (allowPrivate?: boolean) => AddressDeliveries;
@@ -151,6 +153,7 @@ run("customers' topics, in the database (L2)", () => {
   const audited: AuditEvent[] = [];
   const queueUses: QueueUse[] = [];
   const topicUses: TopicUse[] = [];
+  const counts = { count: (use: TopicUse) => void topicUses.push(use) } as unknown as TopicRequestCounts;
   const callUses: AsyncEventUse[] = [];
   const account: { storageDisabledAt: Date | null; storageDisabledReason: string } = { storageDisabledAt: null, storageDisabledReason: 'a test' };
   const roomy = plan({ topics: 300, subscriptionsPerTopic: 300, queueStorageMb: 100 });
@@ -188,7 +191,6 @@ run("customers' topics, in the database (L2)", () => {
     const audit = { record: async (entry: AuditEvent) => void audited.push(entry) } as unknown as AuditService;
     const tags = new ResourceTagsService(dataSource.getRepository(ResourceTag), audit);
     const config = new ConfigService({ sns: { base: BASE, region: REGION } });
-    const counts = { count: (use: TopicUse) => void topicUses.push(use) } as unknown as TopicRequestCounts;
     const store = new QueueStore(dataSource, { count: (use: AsyncEventUse) => void callUses.push(use) } as unknown as AsyncEventCounts, noReaders());
     const encryption = new EncryptionService({ getOrThrow: () => [{ id: 'test', key: randomBytes(32) }] } as unknown as ConfigService);
     otherKeys = () => new TopicSigningKeys(dataSource, encryption, config);
@@ -197,7 +199,7 @@ run("customers' topics, in the database (L2)", () => {
     fifoTopics = new FifoTopics(dataSource);
     publisher = new TopicPublisher(dataSource, topicQueues, store, counts, signingKeys, fifoTopics, config);
     const confirmations = new SubscriptionConfirmations(queues, signingKeys, config);
-    const topics = new CustomerTopics(dataSource, dataSource.getRepository(Topic), dataSource.getRepository(TopicSubscription), tags, confirmations);
+    topics = new CustomerTopics(dataSource, dataSource.getRepository(Topic), dataSource.getRepository(TopicSubscription), tags, confirmations);
     backend = (allowPrivate = true) =>
       new AddressDeliveries(dataSource, store, noReaders(), topics, topicQueues, counts, new ConfigService({ sns: { base: BASE, region: REGION }, notifications: { allowPrivate } }));
     operations = new SnsOperations(topics, publisher, tags, audit, counts, config);
@@ -321,12 +323,14 @@ run("customers' topics, in the database (L2)", () => {
     it('has its functions called once it commits, and not before, each in the trace it came with, or in one of its own', async () => {
       await subscribeFunction('resize');
       const topic = await db.dataSource.getRepository(Topic).findOneByOrFail({ name: 'orders' });
-      const publish = (Message: string, context: { trace?: string } = {}) =>
-        db.dataSource.transaction(async (manager) => {
-          await publisher.publish(topic, [publicationOf(QueryInput.of({ Message }), topic)], { plan: roomy, manager, ...context });
+      const publish = async (Message: string, context: { trace?: string } = {}) => {
+        const write = await publisher.writer(topic, [publicationOf(QueryInput.of({ Message }), topic)], { plan: roomy, ...context });
+        await db.dataSource.transaction(async (manager) => {
+          await write(manager);
           // Read on another connection, which the transaction isn't on.
           expect([await held(), callUses]).toEqual([0, []]);
         });
+      };
 
       const trace = '1-67891233-abcdef012345678912345678';
       await publish('hello', { trace });
@@ -801,6 +805,71 @@ run("customers' topics, in the database (L2)", () => {
       await expect(api.publish(principal, 'events.fifo', { message: 'hello' })).rejects.toThrow('The MessageGroupId parameter is required for FIFO topics');
       expect(await api.create(principal, { name: 'events' })).toMatchObject({ fifoTopic: false });
       await expect(api.update(principal, 'events', { contentBasedDeduplication: true })).rejects.toThrow('Content-based deduplication can only be set for FIFO topics');
+    });
+  });
+
+  describe('a topic that FF itself publishes to, for a bucket or a function', () => {
+    let destinations: TopicDestinations;
+    let topic: Topic;
+    let allowed: typeof roomy;
+    const refused = jest.fn<undefined, [string]>();
+
+    beforeEach(async () => {
+      allowed = roomy;
+      destinations = new TopicDestinations(db.dataSource, topics, publisher, { forAccount: async () => allowed } as never, counts, { getOrThrow: () => ({ region: REGION }) } as never);
+      await call('CreateTopic', { Name: 'orders' });
+      await call('Subscribe', { TopicArn: TOPIC, Protocol: 'sqs', Endpoint: queueArnOf('mail') });
+      await call('Subscribe', { TopicArn: TOPIC, Protocol: 'sqs', Endpoint: queueArnOf('stock'), Attributes: { entry: [{ key: 'RawMessageDelivery', value: 'true' }] } });
+      topic = (await destinations.find(ACCOUNT, TOPIC)) as Topic;
+      refused.mockClear();
+      for (const list of [queueUses, topicUses]) list.length = 0;
+    });
+
+    it("is the account's alone, in FF's region", async () => {
+      expect(topic.name).toBe('orders');
+      expect(await Promise.all([destinations.find('000000000002', TOPIC), destinations.find(ACCOUNT, TOPIC.replace(REGION, 'eu-west-3')), destinations.find(ACCOUNT, `${TOPIC}-gone`), destinations.find(ACCOUNT, queueArnOf('mail'))])).toEqual(Array(4).fill(undefined));
+    });
+
+    it('has its subscribers get the message, its subject and its attributes, in the trace it came with, counted as a publish', async () => {
+      const trace = '1-67891233-abcdef012345678912345678';
+      await destinations.publish(topic, { message: '{"order":42}', subject: 'Amazon S3 Notification', attributes: { RequestID: { DataType: 'String', StringValue: 'req-1' } }, trace }, refused);
+
+      const [mail] = await queues.receive(byName.mail, 10, 30, new Date());
+      expect(JSON.parse(mail.body)).toMatchObject({ TopicArn: TOPIC, Subject: 'Amazon S3 Notification', Message: '{"order":42}', MessageAttributes: { RequestID: { Type: 'String', Value: 'req-1' } } });
+      const [stock] = await queues.receive(byName.stock, 10, 30, new Date());
+      expect([stock.body, stock.meta]).toEqual([
+        '{"order":42}',
+        { senderId: TOPIC, messageAttributes: { RequestID: { DataType: 'String', StringValue: 'req-1' } }, systemAttributes: { AWSTraceHeader: { DataType: 'String', StringValue: `Root=${trace}` } } },
+      ]);
+      expect(topicUses.reduce((sum, { requests = 0 }) => sum + requests, 0)).toBe(1);
+      expect(topicUses.flatMap(({ publishedSizes = [] }) => publishedSizes)).toHaveLength(1);
+      expect(refused).not.toHaveBeenCalled();
+    });
+
+    it('takes none over its largest message, which is said before the transaction it would be part of', async () => {
+      expect(await destinations.writer(topic, { message: 'x'.repeat(262_145) }, refused)).toBeUndefined();
+      expect(refused.mock.calls).toEqual([['Invalid parameter: Message too long']]);
+    });
+
+    it("leaves the rest of its transaction standing when the account's messages have no room for it, which is said once that commits; and is written with the rest, or not at all", async () => {
+      allowed = plan({ topics: 1, queueStorageMb: 0 });
+      const full = await destinations.writer(topic, { message: 'hello' }, refused);
+      await db.dataSource.transaction(async (manager) => {
+        await manager.query(`UPDATE topics SET display_name = 'kept' WHERE id = $1`, [topic.id]);
+        await full?.(manager);
+        expect(refused).not.toHaveBeenCalled();
+      });
+      expect(refused.mock.calls).toEqual([[expect.stringContaining("The account's messages would hold more than the 0 MB together")]]);
+      expect([(await topics.find(ACCOUNT, 'orders'))?.displayName, await held(), topicUses]).toEqual(['kept', 0, []]);
+
+      allowed = roomy;
+      const write = await destinations.writer(topic, { message: 'hello' }, refused);
+      const undone = db.dataSource.transaction(async (manager) => {
+        await write?.(manager);
+        throw new Error('the event came back');
+      });
+      await expect(undone).rejects.toThrow('the event came back');
+      expect([await held(), topicUses, queueUses]).toEqual([0, [], []]);
     });
   });
 

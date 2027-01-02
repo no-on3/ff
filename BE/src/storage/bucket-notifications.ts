@@ -4,14 +4,21 @@ import { XML_DECLARATION, escapeXml } from '../common/xml';
 import { S3_NAMESPACE } from './xml';
 import { childText, childrenNamed, readS3Document } from './xml-reader';
 
-/** Where a rule's events go: a function of the account, called without waiting, as S3 calls Lambda; or a queue of it, a message each. */
-export type NotificationTarget = 'function' | 'queue';
+/** Where a rule's events go: a function of the account, called without waiting, as S3 calls Lambda; a queue of it, a message each; or a topic of it, each published there. */
+export type NotificationTarget = 'function' | 'queue' | 'topic';
+
+/** Each target's configuration and its destination, by their names in S3's document, in the order S3 answers them. */
+const ELEMENTS: ReadonlyArray<{ target: NotificationTarget; configuration: string; destination: string }> = [
+  { target: 'topic', configuration: 'TopicConfiguration', destination: 'Topic' },
+  { target: 'queue', configuration: 'QueueConfiguration', destination: 'Queue' },
+  { target: 'function', configuration: 'CloudFunctionConfiguration', destination: 'CloudFunction' },
+];
 
 /** One of a bucket's notification configurations, as S3 keeps them: its ID, its destination, its events, and its key's filter. */
 export interface NotificationRule {
   id: string;
   target: NotificationTarget;
-  /** The destination's ARN: a function's (arn:aws:lambda:…) or a queue's (arn:aws:sqs:…). */
+  /** The destination's ARN: a function's (arn:aws:lambda:…), a queue's (arn:aws:sqs:…) or a topic's (arn:aws:sns:…). */
   arn: string;
   /** S3's event types, as given: s3:ObjectCreated:* or one of its kinds, s3:ObjectRemoved:* or one of its. */
   events: string[];
@@ -97,25 +104,23 @@ function filterOf(rules: Array<{ name: string; value: string }>): { prefix: stri
 
 /**
  * The rules of PutBucketNotificationConfiguration's document: its
- * QueueConfiguration and CloudFunctionConfiguration elements, S3's XML names
- * for queues and Lambda functions. SNS topics and EventBridge are refused,
- * saying so; an empty configuration removes every rule.
+ * TopicConfiguration, QueueConfiguration and CloudFunctionConfiguration
+ * elements, S3's XML names for topics, queues and Lambda functions.
+ * EventBridge is refused, saying so; an empty configuration removes every rule.
  */
 export function rulesFromXml(xml: string): NotificationRule[] {
   const root = readS3Document(xml, 'NotificationConfiguration');
   return root.children.map((element) => {
-    if (element.name === 'TopicConfiguration') throw invalidArgument("FF's buckets notify functions and queues: SNS topics come later");
-    if (element.name === 'EventBridgeConfiguration') throw invalidArgument("FF's buckets notify functions and queues: EventBridge comes later");
-    const target = element.name === 'QueueConfiguration' ? 'queue' : element.name === 'CloudFunctionConfiguration' ? 'function' : undefined;
-    if (!target) throw malformedXml();
-    const arn = childText(element, target === 'queue' ? 'Queue' : 'CloudFunction');
+    if (element.name === 'EventBridgeConfiguration') throw invalidArgument("FF's buckets notify functions, queues and topics: EventBridge comes later");
+    const named = ELEMENTS.find(({ configuration }) => configuration === element.name);
+    const arn = named && childText(element, named.destination);
     if (!arn) throw malformedXml();
     const [filter] = childrenNamed(element, 'Filter');
     const [key] = filter ? childrenNamed(filter, 'S3Key') : [];
     const filterRules = (key ? childrenNamed(key, 'FilterRule') : []).map((rule) => ({ name: childText(rule, 'Name') ?? '', value: childText(rule, 'Value') ?? '' }));
     return {
       id: childText(element, 'Id') || newId(),
-      target,
+      target: named.target,
       arn,
       events: childrenNamed(element, 'Event').map((event) => event.text.trim()),
       ...filterOf(filterRules),
@@ -131,15 +136,17 @@ const filterXml = (rule: NotificationRule): string => {
   return parts.length ? `<Filter><S3Key>${parts.join('')}</S3Key></Filter>` : '';
 };
 
-/** GetBucketNotificationConfiguration's answer: the queues' configurations, then the functions', in S3's XML. */
+/** GetBucketNotificationConfiguration's answer: the topics' configurations, the queues', then the functions', in S3's XML. */
 export function rulesXml(rules: NotificationRule[]): string {
-  const element = (rule: NotificationRule) => {
-    const [name, arn] = rule.target === 'queue' ? ['QueueConfiguration', 'Queue'] : ['CloudFunctionConfiguration', 'CloudFunction'];
-    const events = rule.events.map((event) => `<Event>${escapeXml(event)}</Event>`).join('');
-    return `<${name}><Id>${escapeXml(rule.id)}</Id><${arn}>${escapeXml(rule.arn)}</${arn}>${events}${filterXml(rule)}</${name}>`;
-  };
-  const ordered = [...rules.filter((rule) => rule.target === 'queue'), ...rules.filter((rule) => rule.target === 'function')];
-  return `${XML_DECLARATION}<NotificationConfiguration xmlns="${S3_NAMESPACE}">${ordered.map(element).join('')}</NotificationConfiguration>`;
+  const elements = ELEMENTS.flatMap(({ target, configuration, destination }) =>
+    rules
+      .filter((rule) => rule.target === target)
+      .map((rule) => {
+        const events = rule.events.map((event) => `<Event>${escapeXml(event)}</Event>`).join('');
+        return `<${configuration}><Id>${escapeXml(rule.id)}</Id><${destination}>${escapeXml(rule.arn)}</${destination}>${events}${filterXml(rule)}</${configuration}>`;
+      }),
+  );
+  return `${XML_DECLARATION}<NotificationConfiguration xmlns="${S3_NAMESPACE}">${elements.join('')}</NotificationConfiguration>`;
 }
 
 /** A configuration's key filter, as S3's API names it in JSON. */
@@ -149,22 +156,24 @@ export interface KeyFilterJson {
 
 /** A bucket's notification configuration, as S3's API names it in JSON, which FF's API answers and takes. */
 export interface NotificationConfigurationJson {
-  lambdaFunctionConfigurations: Array<{ id?: string; lambdaFunctionArn: string; events: string[]; filter?: KeyFilterJson }>;
-  queueConfigurations: Array<{ id?: string; queueArn: string; events: string[]; filter?: KeyFilterJson }>;
+  lambdaFunctionConfigurations: Array<ConfigurationJson & { lambdaFunctionArn: string }>;
+  queueConfigurations: Array<ConfigurationJson & { queueArn: string }>;
+  topicConfigurations: Array<ConfigurationJson & { topicArn: string }>;
+}
+
+interface ConfigurationJson {
+  id?: string;
+  events: string[];
+  filter?: KeyFilterJson;
 }
 
 /** The rules of FF's API's body, as of S3's document. */
 export function rulesFromJson(json: Partial<NotificationConfigurationJson>): NotificationRule[] {
-  const filter = (given?: KeyFilterJson) => filterOf(given?.key?.filterRules ?? []);
+  const rule = (target: NotificationTarget, arn: string, { id, events, filter }: ConfigurationJson) => ({ id: id || newId(), target, arn, events, ...filterOf(filter?.key?.filterRules ?? []) });
   return [
-    ...(json.queueConfigurations ?? []).map((rule) => ({ id: rule.id || newId(), target: 'queue' as const, arn: rule.queueArn, events: rule.events, ...filter(rule.filter) })),
-    ...(json.lambdaFunctionConfigurations ?? []).map((rule) => ({
-      id: rule.id || newId(),
-      target: 'function' as const,
-      arn: rule.lambdaFunctionArn,
-      events: rule.events,
-      ...filter(rule.filter),
-    })),
+    ...(json.topicConfigurations ?? []).map((given) => rule('topic', given.topicArn, given)),
+    ...(json.queueConfigurations ?? []).map((given) => rule('queue', given.queueArn, given)),
+    ...(json.lambdaFunctionConfigurations ?? []).map((given) => rule('function', given.lambdaFunctionArn, given)),
   ];
 }
 
@@ -177,11 +186,11 @@ export function rulesJson(rules: NotificationRule[]): NotificationConfigurationJ
     ];
     return filterRules.length ? { filter: { key: { filterRules } } } : {};
   };
+  const of = (target: NotificationTarget) => rules.filter((rule) => rule.target === target);
   return {
-    lambdaFunctionConfigurations: rules
-      .filter((rule) => rule.target === 'function')
-      .map((rule) => ({ id: rule.id, lambdaFunctionArn: rule.arn, events: rule.events, ...filter(rule) })),
-    queueConfigurations: rules.filter((rule) => rule.target === 'queue').map((rule) => ({ id: rule.id, queueArn: rule.arn, events: rule.events, ...filter(rule) })),
+    lambdaFunctionConfigurations: of('function').map((rule) => ({ id: rule.id, lambdaFunctionArn: rule.arn, events: rule.events, ...filter(rule) })),
+    queueConfigurations: of('queue').map((rule) => ({ id: rule.id, queueArn: rule.arn, events: rule.events, ...filter(rule) })),
+    topicConfigurations: of('topic').map((rule) => ({ id: rule.id, topicArn: rule.arn, events: rule.events, ...filter(rule) })),
   };
 }
 
@@ -224,7 +233,7 @@ export interface S3EventFacts {
   sequencer: string;
 }
 
-/** One record of S3's event, as S3 sends it to Lambda and SQS (its version 2.1). */
+/** One record of S3's event, as S3 sends it to Lambda, SQS and SNS (its version 2.1). */
 export function s3EventRecord(facts: S3EventFacts): Record<string, unknown> {
   return {
     eventVersion: '2.1',
@@ -249,7 +258,7 @@ export function s3EventRecord(facts: S3EventFacts): Record<string, unknown> {
   };
 }
 
-/** The message S3 sends a queue when a configuration names it, so that its readers may see it works. */
+/** The message S3 sends a queue or a topic when a configuration names it, so that its readers may see it works. */
 export function testEvent(bucket: string, requestId: string, time: Date): Record<string, string> {
   return { Service: 'Amazon S3', Event: 's3:TestEvent', Time: time.toISOString(), Bucket: bucket, RequestId: requestId, HostId: requestId };
 }

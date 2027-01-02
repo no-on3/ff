@@ -627,7 +627,7 @@ export class S3FrontDoor extends PortServer {
           configurationId: rule.id,
           sequencer: nextSequencer(),
         });
-        await this.bucketEvents.publish({ kind: 'record', accountId: bucket.accountId, bucket: bucket.name, rule, record });
+        await this.bucketEvents.publish({ accountId: bucket.accountId, bucket: bucket.name, destination: rule, event: { Records: [record] } });
       } catch (error) {
         this.logger.error(`The event ${eventName} of ${bucket.name}/${objectKey} was not sent: ${describeError(error)}`);
       }

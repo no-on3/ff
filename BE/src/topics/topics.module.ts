@@ -14,6 +14,7 @@ import { SnsFrontDoor } from './sns-front-door';
 import { SnsOperations } from './sns-operations';
 import { SubscriptionConfirmations } from './subscription-confirmations';
 import { TopicDeduplication } from './topic-deduplication.entity';
+import { TopicDestinations } from './topic-destinations';
 import { TopicPublisher } from './topic-publisher';
 import { TopicQueues } from './topic-queues';
 import { TopicRequestCount } from './topic-request-count.entity';
@@ -31,12 +32,13 @@ import { TopicsService } from './topics.service';
  * worker that posts those of the addresses, the keys that sign them, and their
  * two ways in, the SNS endpoint that answers AWS's SDKs, CLI and Terraform's
  * provider on a port of its own, with the keys that reach the account's
- * buckets and queues, and FF's API, both running SNS's operations.
+ * buckets and queues, and FF's API, both running SNS's operations; and what FF
+ * itself publishes to them, for buckets and functions.
  */
 @Module({
   imports: [TypeOrmModule.forFeature([Topic, TopicSubscription, TopicDeduplication, TopicRequestCount, TopicSigningKey]), EncryptionModule, StorageModule, PlansModule, BillingModule, QueuesModule, AuditModule, TagsModule],
   controllers: [TopicsController, SubscriptionsController],
-  providers: [CustomerTopics, SubscriptionConfirmations, TopicQueues, FifoTopics, TopicPublisher, AddressDeliveries, TopicRequestCounts, TopicSigningKeys, SnsOperations, SnsFrontDoor, TopicsService],
-  exports: [SnsFrontDoor, FifoTopics],
+  providers: [CustomerTopics, SubscriptionConfirmations, TopicQueues, FifoTopics, TopicPublisher, TopicDestinations, AddressDeliveries, TopicRequestCounts, TopicSigningKeys, SnsOperations, SnsFrontDoor, TopicsService],
+  exports: [SnsFrontDoor, FifoTopics, TopicDestinations],
 })
 export class TopicsModule {}

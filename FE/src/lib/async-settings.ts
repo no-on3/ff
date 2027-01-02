@@ -15,13 +15,13 @@ export interface AsyncSettingsForm {
   onFailure: string;
 }
 
-/** A destination as the form holds it: a function by its name, with the version or the alias that qualifies it (failed-orders:live), which the API takes as its ARN; a queue by its ARN, as it is; '' for none. */
+/** A destination as the form holds it: a function by its name, with the version or the alias that qualifies it (failed-orders:live), which the API takes as its ARN; a queue or a topic by its ARN, as it is; '' for none. */
 export const destinationName = (arn: string | undefined): string => (!arn ? '' : arn.startsWith('arn:aws:lambda:') ? nameOfArn(arn) : arn);
 
-/** A destination as people read it: a function by its name, qualified or not, a queue's ARN (arn:aws:sqs:<region>:<account>:<name>) as "the queue <name>". */
+/** A destination as people read it: a function by its name, qualified or not, a queue's ARN (arn:aws:sqs:<region>:<account>:<name>) as "the queue <name>", a topic's (arn:aws:sns:…) as "the topic <name>". */
 export function destinationText(destination: string): string {
-  const queue = /^arn:aws:sqs:[^:]+:\d{12}:(.+)$/.exec(destination);
-  return queue ? `the queue ${queue[1]}` : destinationName(destination);
+  const [, service, name] = /^arn:aws:(sqs|sns):[^:]+:\d{12}:(.+)$/.exec(destination) ?? [];
+  return service ? `the ${service === 'sqs' ? 'queue' : 'topic'} ${name}` : destinationName(destination);
 }
 
 /** The form for the settings there are, or for Lambda's defaults when there are none. */
@@ -34,7 +34,7 @@ export function asyncSettingsForm(config: EventInvokeConfig | null): AsyncSettin
   };
 }
 
-/** The body of PUT /functions/:id/event-invoke-config, the destinations by their functions' names, which the API takes as their ARNs, a queue by its ARN; or what is wrong in the form. */
+/** The body of PUT /functions/:id/event-invoke-config, the destinations by their functions' names, which the API takes as their ARNs, a queue or a topic by its ARN; or what is wrong in the form. */
 export function asyncSettingsBody(form: AsyncSettingsForm): { body: Record<string, unknown> } | { problem: string } {
   const minutes = Number(form.keptMinutes);
   if (!Number.isInteger(minutes) || minutes < KEPT_MINUTES.min || minutes > KEPT_MINUTES.max) {

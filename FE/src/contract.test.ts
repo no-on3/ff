@@ -611,9 +611,10 @@ describe('a function reading a queue (ADR 0010)', () => {
 
 describe("a bucket's notifications (ADR 0010)", () => {
   it("has the API's names, S3's in JSON, and the events the API takes", () => {
-    expect(dtoFields(bucketNotificationsDtoSource, 'export class NotificationConfigurationView {')).toEqual(['lambdaFunctionConfigurations', 'queueConfigurations']);
+    expect(dtoFields(bucketNotificationsDtoSource, 'export class NotificationConfigurationView {')).toEqual(['lambdaFunctionConfigurations', 'queueConfigurations', 'topicConfigurations']);
     expect(dtoFields(bucketNotificationsDtoSource, 'export class LambdaFunctionConfigurationDto extends ConfigurationDto {')).toEqual(['lambdaFunctionArn']);
     expect(dtoFields(bucketNotificationsDtoSource, 'export class QueueConfigurationDto extends ConfigurationDto {')).toEqual(['queueArn']);
+    expect(dtoFields(bucketNotificationsDtoSource, 'export class TopicConfigurationDto extends ConfigurationDto {')).toEqual(['topicArn']);
     // Its other fields are optional, name?: type, which dtoFields doesn't read.
     const shared = bucketNotificationsDtoSource.slice(bucketNotificationsDtoSource.indexOf('class ConfigurationDto {'));
     expect([...shared.slice(0, shared.indexOf('\n}')).matchAll(/^ {2}(\w+)\??: /gm)].map((match) => match[1])).toEqual(['id', 'events', 'filter']);

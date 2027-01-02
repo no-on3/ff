@@ -137,8 +137,8 @@ export class CreateFunctionDto {
 
   @ApiPropertyOptional({
     description:
-      "Where an asynchronous call that failed every try goes, as Lambda's DeadLetterConfig: a queue of the account, by its ARN, which gets the " +
-      "call's event as a message's body; null for none. A function's destinations, PUT /functions/{id}/event-invoke-config, do as much",
+      "Where an asynchronous call that failed every try goes, as Lambda's DeadLetterConfig: a queue or a topic of the account, by its ARN, which gets " +
+      "the call's event as a message; null for none. A function's destinations, PUT /functions/{id}/event-invoke-config, do as much",
     type: String,
     nullable: true,
     maxLength: 256,

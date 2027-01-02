@@ -91,7 +91,7 @@ export class BucketsController {
       'Two configurations that could take one event are refused, as S3 refuses them. An empty body removes them all.',
   })
   @ApiResponse({ status: 200, type: NotificationConfigurationView })
-  @ApiResponse({ status: 400, description: "An event S3's buckets don't send, a filter or an ID refused, two configurations that overlap, or a destination that is no function or queue of the account" })
+  @ApiResponse({ status: 400, description: "An event S3's buckets don't send, a filter or an ID refused, two configurations that overlap, or a destination that is no function, queue or topic of the account" })
   @ApiResponse({ status: 404, description: 'No such bucket in the account' })
   putNotifications(@Param('name') name: string, @Body() dto: NotificationConfigurationDto, @Principal() principal: Principal): Promise<NotificationConfigurationView> {
     return this.notifications.put(principal.accountId, name, dto);

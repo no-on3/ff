@@ -947,7 +947,22 @@ dead_request="$(first_from e2e-async-failed '.body | fromjson | .requestPayload.
 check "  ... a call that throws: its event in the dead-letter queue as it was sent, its record's RequestID beside it, Lambda's ErrorCode and ErrorMessage" \
   '{"order":8} true Number 200 no stock for order 8' \
   "$(jq -r --arg id "$dead_request" '"\(.body | fromjson | tojson) \(.attributes.RequestID.stringValue == $id) \(.attributes.ErrorCode.dataType) \(.attributes.ErrorCode.stringValue) \(.attributes.ErrorMessage.stringValue)"' <<<"$dead_letter")"
-check "refused: a dead-letter queue the account lacks, an SNS topic, another account's queue; an empty TargetArn removes it, as on Lambda" \
+# One topic for both, which the dead-letter queue subscribes: what FF publishes there is a customer's own publish.
+async_topic="$(as_ver POST /topics '{"name": "e2e-async-news"}' | jq -r .arn)"
+as_ver POST /topics/e2e-async-news/subscriptions "{\"protocol\": \"sqs\", \"endpoint\": \"$async_dead\"}" >/dev/null
+check "a topic of the account is taken in both places" "$async_topic $async_topic" \
+  "$(as_maker aws_lambda update-function-configuration --function-name e2e-async-set --dead-letter-config "TargetArn=$async_topic" | jq -r .DeadLetterConfig.TargetArn) \
+$(as_maker aws_lambda update-function-event-invoke-config --function-name e2e-async-set --destination-config "OnFailure={Destination=$async_topic}" | jq -r .DestinationConfig.OnFailure.Destination)"
+as_maker aws_lambda invoke --function-name e2e-async-set --invocation-type Event --cli-binary-format raw-in-base64-out --payload '{"order": 9}' /dev/null >/dev/null
+told_record="$(first_from e2e-async-dead '.body | fromjson | .Type == "Notification" and (.Message | fromjson | .requestPayload.order == 9)' | jq -c '.body | fromjson')"
+told_event="$(first_from e2e-async-dead '.body | fromjson | .Type == "Notification" and (.Message | fromjson | .order == 9)' | jq -c '.body | fromjson')"
+check "  ... a call that throws: its record is published to the topic, and its event with the three attributes of a dead letter" \
+  "$async_topic RetriesExhausted {\"order\":9} true 200 no stock for order 9" \
+  "$(jq -r '"\(.TopicArn) \(.Message | fromjson | .requestContext.condition)"' <<<"$told_record") \
+$(jq -r --arg id "$(jq -r '.Message | fromjson | .requestContext.requestId' <<<"$told_record")" \
+    '"\(.Message | fromjson | tojson) \(.MessageAttributes.RequestID.Value == $id) \(.MessageAttributes.ErrorCode.Value) \(.MessageAttributes.ErrorMessage.Value)"' <<<"$told_event")"
+as_maker aws_lambda update-function-event-invoke-config --function-name e2e-async-set --destination-config "OnFailure={Destination=$async_failed}" >/dev/null
+check "refused: a dead-letter queue or a topic the account lacks, another account's queue; an empty TargetArn removes it, as on Lambda" \
   "refused InvalidParameterValueException refused InvalidParameterValueException refused InvalidParameterValueException none" \
   "$(outcome as_maker aws_lambda update-function-configuration --function-name e2e-async-set --dead-letter-config "TargetArn=arn:aws:sqs:tn-tunis-1:$ver:e2e-no-such-queue") \
 $(outcome as_maker aws_lambda update-function-configuration --function-name e2e-async-set --dead-letter-config "TargetArn=arn:aws:sns:tn-tunis-1:$ver:failed") \
@@ -972,6 +987,7 @@ $(as_reader list-function-event-invoke-configs --function-name e2e-async-set | j
 as_maker aws_lambda delete-function --function-name e2e-async-set >/dev/null
 as_ver DELETE /queues/e2e-async-failed >/dev/null
 as_ver DELETE /queues/e2e-async-dead >/dev/null
+as_ver DELETE /topics/e2e-async-news >/dev/null
 }
 section_def lambda_async section_lambda_async lambda_changes budget=30
 
@@ -2768,7 +2784,7 @@ http DELETE /queues/e2e-fifo-reader.fifo >/dev/null
 section_def mappings section_mappings queues budget=120
 
 section_notifications() {
-section "buckets' notifications, as S3's: an upload runs a function with S3's event, a deletion puts S3's event in a queue"
+section "buckets' notifications, as S3's: an upload runs a function with S3's event or is published to a topic, a deletion puts S3's event in a queue"
 # The AWS CLI on buckets with the queues' key, which reaches all the account's buckets and queues.
 s3n() { AWS_KEY="$queue_key_id" AWS_SECRET="$queue_key_secret" aws_ff "$@"; }
 http POST /buckets '{"name": "e2e-notify"}' >/dev/null
@@ -2806,6 +2822,26 @@ s3n s3 rm "s3://e2e-notify/uploads/red cat.jpg" --only-show-errors
 aws_sqs receive-message --queue-url "$removals_url" --wait-time-seconds 10 --attribute-names SenderId >"$work/s3-removed.json"
 check "a deletion puts S3's event in the queue, as S3 sends it to SQS, from the bucket" "ObjectRemoved:Delete uploads%2Fred+cat.jpg removals arn:aws:s3:::e2e-notify" \
   "$(jq -r '.Messages[0].Body | fromjson | .Records[0] | "\(.eventName) \(.s3.object.key) \(.s3.configurationId)"' "$work/s3-removed.json") $(jq -r '.Messages[0].Attributes.SenderId' "$work/s3-removed.json")"
+# A topic in the place of the two: its subscriber, the queue, gets S3's test event, then the upload's, in SNS's JSON.
+told_arn="$(http POST /topics '{"name": "e2e-uploads"}' | jq -r .arn)"
+http POST /topics/e2e-uploads/subscriptions "{\"protocol\": \"sqs\", \"endpoint\": \"arn:aws:sqs:tn-tunis-1:$tenant:e2e-removals\"}" >/dev/null
+aws_sqs delete-message --queue-url "$removals_url" --receipt-handle "$(jq -r '.Messages[0].ReceiptHandle' "$work/s3-removed.json")"
+s3n s3api put-bucket-notification-configuration --bucket e2e-notify --notification-configuration "$(jq -cn --arg topic "$told_arn" '{TopicConfigurations: [{Id: "news", TopicArn: $topic, Events: ["s3:ObjectCreated:*"]}]}')"
+check "a topic is set as a destination in S3's XML, and both interfaces read it back" "news $told_arn news $told_arn" \
+  "$(s3n s3api get-bucket-notification-configuration --bucket e2e-notify | jq -r '.TopicConfigurations[0] | "\(.Id) \(.TopicArn)"') \
+$(http GET /buckets/e2e-notify/notifications | jq -r '.topicConfigurations[0] | "\(.id) \(.topicArn)"')"
+# next_told: the next message of the queue as SNS's JSON, taken from it.
+next_told() {
+  aws_sqs receive-message --queue-url "$removals_url" --wait-time-seconds 10 >"$work/s3-told.json"
+  aws_sqs delete-message --queue-url "$removals_url" --receipt-handle "$(jq -r '.Messages[0].ReceiptHandle' "$work/s3-told.json")"
+  jq -c '.Messages[0].Body | fromjson' "$work/s3-told.json"
+}
+check "  ... S3's test event is published there when it is set, with S3's subject" "Amazon S3 Notification s3:TestEvent" \
+  "$(next_told | jq -r '"\(.Subject) \(.Message | fromjson | .Event)"')"
+s3n s3 cp "$work/cat.jpg" s3://e2e-notify/cat.jpg --only-show-errors
+check "  ... and an upload's event, which the topic's subscriber gets" "$told_arn Amazon S3 Notification ObjectCreated:Put cat.jpg news" \
+  "$(next_told | jq -r '"\(.TopicArn) \(.Subject) \(.Message | fromjson | .Records[0] | "\(.eventName) \(.s3.object.key) \(.s3.configurationId)")"')"
+http DELETE /topics/e2e-uploads >/dev/null
 for missing in nowhere e2e-on-upload:gone; do
   check "  ... a destination the account doesn't have refused, as S3 refuses one it can't validate: $missing" "refused InvalidArgument" \
     "$(outcome s3n s3api put-bucket-notification-configuration --bucket e2e-notify --notification-configuration "$(jq -cn --arg fn "arn:aws:lambda:tn-tunis-1:$tenant:function:$missing" '{LambdaFunctionConfigurations: [{LambdaFunctionArn: $fn, Events: ["s3:ObjectCreated:*"]}]}')")"

@@ -2,20 +2,20 @@ import { Logger } from '@nestjs/common';
 import { DEFAULT_PLAN_NAME, onePlan, plan } from '../plans/test-fixtures';
 import { BucketEvent, BucketEvents } from '../storage/bucket-events';
 import { BucketEventDelivery } from './bucket-event-delivery';
-import { Queue } from './queue.entity';
+import { Queue } from '../queues/queue.entity';
 
 const ACCOUNT = '000000000001';
 const QUEUE_ARN = `arn:aws:sqs:tn-tunis-1:${ACCOUNT}:uploads`;
+const TOPIC_ARN = `arn:aws:sns:tn-tunis-1:${ACCOUNT}:uploads`;
 const FUNCTION_ARN = `arn:aws:lambda:tn-tunis-1:${ACCOUNT}:function:thumbnails`;
 /** A trace the notification started, as S3's do. */
 const NEW_TRACE = expect.stringMatching(/^1-[0-9a-f]{8}-[0-9a-f]{24}$/);
 const uploads = { id: 'q-1', accountId: ACCOUNT, name: 'uploads', maximumMessageSize: 1_048_576, delaySeconds: 0 } as Queue;
-const record = (target: 'queue' | 'function', arn: string): BucketEvent => ({
-  kind: 'record',
+const record = (target: BucketEvent['destination']['target'], arn: string): BucketEvent => ({
   accountId: ACCOUNT,
   bucket: 'photos',
-  rule: { id: 'r', target, arn, events: ['s3:ObjectCreated:*'], prefix: null, suffix: null },
-  record: { eventName: 'ObjectCreated:Put', s3: { object: { key: 'cat.jpg' } } },
+  destination: { target, arn },
+  event: { Records: [{ eventName: 'ObjectCreated:Put', s3: { object: { key: 'cat.jpg' } } }] },
 });
 
 describe("the delivery of buckets' events", () => {
@@ -23,6 +23,7 @@ describe("the delivery of buckets' events", () => {
   let store: { accountBytes: jest.Mock; sendEvent: jest.Mock };
   let functions: { findOne: jest.Mock; manager: { existsBy: jest.Mock } };
   let counts: { count: jest.Mock };
+  let topics: { find: jest.Mock; publish: jest.Mock };
   let events: BucketEvents;
   let delivery: BucketEventDelivery;
   let warnings: jest.SpyInstance;
@@ -33,8 +34,9 @@ describe("the delivery of buckets' events", () => {
     // thumbnails has the alias live, and no other.
     functions = { findOne: jest.fn(async () => ({ id: 'fn-1', accountId: ACCOUNT })), manager: { existsBy: jest.fn(async (_entity, where: { name?: string }) => where.name === 'live') } };
     counts = { count: jest.fn() };
+    topics = { find: jest.fn(async () => ({ name: 'uploads' })), publish: jest.fn(async () => undefined) };
     events = new BucketEvents();
-    delivery = new BucketEventDelivery(events, queues as never, store as never, onePlan(plan()), functions as never, counts as never);
+    delivery = new BucketEventDelivery(events, queues as never, store as never, topics as never, onePlan(plan()), functions as never, counts as never);
     delivery.onModuleInit();
     warnings = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
   });
@@ -75,9 +77,29 @@ describe("the delivery of buckets' events", () => {
   });
 
   it("sends S3's test event to a queue a configuration names, as its body alone", async () => {
-    await events.publish({ kind: 'test', accountId: ACCOUNT, bucket: 'photos', queueArn: QUEUE_ARN, body: { Service: 'Amazon S3', Event: 's3:TestEvent' } });
+    await events.publish({ accountId: ACCOUNT, bucket: 'photos', destination: { target: 'queue', arn: QUEUE_ARN }, event: { Service: 'Amazon S3', Event: 's3:TestEvent' } });
 
     expect(JSON.parse((queues.send.mock.calls[0] as [Queue, Array<{ body: string }>])[1][0].body)).toEqual({ Service: 'Amazon S3', Event: 's3:TestEvent' });
+  });
+
+  it("publishes S3's event to a topic, under S3's subject, whatever room the account's messages have: its subscribers' are what takes some; drops it once the topic is gone or refuses it", async () => {
+    store.accountBytes.mockResolvedValue(plan().limits.queueStorageMb * 1024 * 1024);
+    await events.publish(record('topic', TOPIC_ARN));
+
+    expect(topics.find).toHaveBeenCalledWith(ACCOUNT, TOPIC_ARN);
+    expect(topics.publish.mock.calls).toEqual([
+      [{ name: 'uploads' }, { message: '{"Records":[{"eventName":"ObjectCreated:Put","s3":{"object":{"key":"cat.jpg"}}}]}', subject: 'Amazon S3 Notification' }, expect.any(Function)],
+    ]);
+    expect(warnings).not.toHaveBeenCalled();
+
+    topics.find.mockResolvedValueOnce(undefined);
+    await events.publish(record('topic', TOPIC_ARN));
+    topics.publish.mockImplementationOnce(async (_topic, _sent, refused: (why: string) => void) => refused('Invalid parameter: Message too long'));
+    await events.publish(record('topic', TOPIC_ARN));
+    expect(warnings.mock.calls.map(([message]) => message)).toEqual([
+      `An event of bucket photos was not delivered to ${TOPIC_ARN}: it is no topic of the account any more`,
+      `An event of bucket photos was not delivered to ${TOPIC_ARN}: Invalid parameter: Message too long`,
+    ]);
   });
 
   it("drops what can't go, saying why: a destination gone, another account's, the plan's room for messages full, a message over the queue's largest", async () => {

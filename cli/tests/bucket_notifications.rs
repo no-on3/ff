@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 const FUNCTION_ARN: &str = "arn:aws:lambda:tn-tunis-1:000000000001:function:thumbnails";
 const QUEUE_ARN: &str = "arn:aws:sqs:tn-tunis-1:000000000001:removals";
+const TOPIC_ARN: &str = "arn:aws:sns:tn-tunis-1:000000000001:news";
 
 fn removals() -> Value {
     json!({ "id": "removals", "queueArn": QUEUE_ARN, "events": ["s3:ObjectRemoved:*"] })
@@ -80,6 +81,38 @@ fn notify_sends_to_a_queue_the_events_it_names() {
 }
 
 #[test]
+fn notify_publishes_to_a_topic_which_another_change_keeps_and_its_id_removes() {
+    let news = json!({ "id": "news", "topicArn": TOPIC_ARN, "events": ["s3:ObjectCreated:*"] });
+    let told = json!({ "lambdaFunctionConfigurations": [], "queueConfigurations": [], "topicConfigurations": [news] });
+    let none = json!({ "lambdaFunctionConfigurations": [], "queueConfigurations": [], "topicConfigurations": [] });
+    let api = Server::start(vec![
+        Reply::json(200, none.clone()),
+        Reply::json(200, told.clone()),
+        Reply::json(200, told.clone()),
+        Reply::json(200, told.clone()),
+        Reply::json(200, told.clone()),
+        Reply::json(200, none.clone()),
+    ]);
+    let dir = with_key(&api.url);
+
+    ff(&dir)
+        .args(["buckets", "notify", "photos", "--topic", "news"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("news  s3:ObjectCreated:*  every key  topic news"));
+    ff(&dir)
+        .args(["buckets", "notify", "photos", "--queue", "removals", "--event", "s3:ObjectRemoved:*"])
+        .assert()
+        .success();
+    ff(&dir).args(["buckets", "notifications", "photos", "--remove", "news"]).assert().success();
+
+    let sent = |place: usize| serde_json::from_str::<Value>(&api.requests()[place].body).unwrap();
+    assert_eq!(sent(1)["topicConfigurations"], json!([{ "topicArn": "news", "events": ["s3:ObjectCreated:*"] }]));
+    assert_eq!(sent(3)["topicConfigurations"], told["topicConfigurations"]);
+    assert_eq!(sent(5), none);
+}
+
+#[test]
 fn an_event_s3_doesnt_send_a_bucket_name_or_no_destination_are_refused_before_any_call() {
     let api = Server::start(vec![]);
     let dir = with_key(&api.url);
@@ -92,6 +125,7 @@ fn an_event_s3_doesnt_send_a_bucket_name_or_no_destination_are_refused_before_an
     ff(&dir).args(["buckets", "notify", "My.Photos", "thumbnails"]).assert().code(2);
     ff(&dir).args(["buckets", "notify", "photos"]).assert().code(2);
     ff(&dir).args(["buckets", "notify", "photos", "thumbnails", "--queue", "removals"]).assert().code(2);
+    ff(&dir).args(["buckets", "notify", "photos", "--topic", "news", "--queue", "removals"]).assert().code(2);
     assert!(api.requests().is_empty());
 }
 

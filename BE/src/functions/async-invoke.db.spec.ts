@@ -88,6 +88,8 @@ run('asynchronous calls, in the database (L2)', () => {
       db.dataSource.getRepository(Schedule),
       events,
       customerQueues,
+      // No call here goes to a topic: topics.db.spec.ts publishes in such a transaction.
+      {} as never,
       onePlan(),
       { count: () => undefined } as never,
       asyncCounts,
@@ -161,7 +163,7 @@ run('asynchronous calls, in the database (L2)', () => {
       noFunctionKeys(),
     );
     customerQueues = customerQueuesOf(db.dataSource, events);
-    configs = new EventInvokeConfigService(db.dataSource.getRepository(FunctionEventInvokeConfig), functions, customerQueues, { record: async () => undefined } as never, {
+    configs = new EventInvokeConfigService(db.dataSource.getRepository(FunctionEventInvokeConfig), functions, customerQueues, {} as never, { record: async () => undefined } as never, {
       getOrThrow: () => 'tn-tunis-1',
     } as unknown as ConfigService);
     await events.onModuleInit();

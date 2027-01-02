@@ -1049,6 +1049,12 @@ check "  ... nor as its function's dead-letter queue, a SAM template's DeadLette
 as_b PUT "/functions/$own" "$(jq -cn --arg arn "arn:aws:sqs:tn-tunis-1:$account_b:l5-records" '{deadLetterTargetArn: $arn}')" >/dev/null
 check "  ... under its own account's ARN either" '400 deadLetterTargetArn: the account has no queue named "l5-records"' "$(status) $(message)"
 sql "DELETE FROM queues WHERE account_id = '$account_a' AND name = 'l5-records'"
+# A's topic, l5-news-a, which a subscriber of A's reads.
+as_b PUT "/functions/$own/event-invoke-config" "$(jq -cn --arg arn "arn:aws:sns:tn-tunis-1:$account_a:l5-news-a" '{destinationConfig: {onFailure: {destination: $arn}}}')" >/dev/null
+check "  ... nor A's topic" \
+  "400 destinationConfig.onFailure.destination must be a topic of this account, in tn-tunis-1: arn:aws:sns:tn-tunis-1:$account_b:l5-news-a" "$(status) $(message)"
+as_b PUT "/functions/$own" "$(jq -cn --arg arn "arn:aws:sns:tn-tunis-1:$account_b:l5-news-a" '{deadLetterTargetArn: $arn}')" >/dev/null
+check "  ... which, under its own account's ARN, is no topic of B's" '400 deadLetterTargetArn: the account has no topic named "l5-news-a"' "$(status) $(message)"
 as_b POST "/functions/$own/event-sources" "$(jq -cn --arg arn "arn:aws:sqs:tn-tunis-1:$account_a:l5-orders-a" '{eventSourceArn: $arn}')" >/dev/null
 check "B can't have its own function read A's queue" \
   "400 eventSourceArn must be a queue of this account, in tn-tunis-1: arn:aws:sqs:tn-tunis-1:$account_b:l5-orders-a" "$(status) $(message)"
@@ -1061,6 +1067,9 @@ check "B's bucket can't send its events to A's queue" \
 as_b PUT /buckets/l5-photos-b/notifications "$(jq -cn --arg arn "arn:aws:lambda:tn-tunis-1:$account_a:function:l5-a:live" '{lambdaFunctionConfigurations: [{lambdaFunctionArn: $arn, events: ["s3:ObjectCreated:*"]}]}')" >/dev/null
 check "  ... nor run A's alias live, by its qualified ARN" \
   "400 InvalidArgument: A destination must be a function of the bucket's account, in tn-tunis-1: arn:aws:lambda:tn-tunis-1:$account_a:function:l5-a:live" "$(status) $(message)"
+as_b PUT /buckets/l5-photos-b/notifications "$(jq -cn --arg arn "arn:aws:sns:tn-tunis-1:$account_a:l5-news-a" '{topicConfigurations: [{topicArn: $arn, events: ["s3:ObjectCreated:*"]}]}')" >/dev/null
+check "  ... nor publish to A's topic" \
+  "400 InvalidArgument: A destination must be a topic of the bucket's account, in tn-tunis-1: arn:aws:sns:tn-tunis-1:$account_a:l5-news-a" "$(status) $(message)"
 check "A's function, history and limits are unchanged" "$before" "$(snapshot as_a "$id")"
 as_b DELETE "/functions/$own" >/dev/null
 check "B deletes its own function" 200 "$(status)"

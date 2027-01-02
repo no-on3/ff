@@ -33,8 +33,6 @@ const MB = 1024 * 1024;
 export interface PublishContext {
   plan: PlanView;
   trace?: string;
-  /** The transaction it is part of; one of its own without it. */
-  manager?: EntityManager;
 }
 
 /** A message published, as its publish answers: in a FIFO topic the first one's ID and number when it repeats it. */
@@ -146,9 +144,14 @@ export class TopicPublisher {
   /** Answers what each message was published as, in the order given. */
   async publish(topic: Topic, publications: Publication[], context: PublishContext): Promise<PublishedMessage[]> {
     if (publications.length === 0) return [];
-    // Before the transaction, whose connection a first key would wait for another one beside. A FIFO topic's messages are not signed, as SNS's.
+    return transactionPastDeadlocks(this.dataSource, await this.writer(topic, publications, context));
+  }
+
+  /** What publishes them in the transaction it is given, which waits for no other connection: a first key is read here. Refused, it has written nothing. */
+  async writer(topic: Topic, publications: Publication[], context: PublishContext): Promise<(manager: EntityManager) => Promise<PublishedMessage[]>> {
+    // A FIFO topic's messages are not signed, as SNS's.
     const key = topic.fifo ? null : await this.signingKeys.current();
-    const write = async (manager: EntityManager): Promise<PublishedMessage[]> => {
+    return async (manager) => {
       const now = new Date();
       if (!topic.fifo) {
         await this.write(topic, publications, key, now, context, manager);
@@ -159,7 +162,6 @@ export class TopicPublisher {
       if (firsts.length > 0) await this.write(topic, firsts, key, now, context, manager);
       return taken;
     };
-    return context.manager ? write(context.manager) : transactionPastDeadlocks(this.dataSource, write);
   }
 
   private async write(topic: Topic, publications: Publication[], key: SigningKey | null, now: Date, { plan, trace }: PublishContext, manager: EntityManager): Promise<void> {

@@ -20,6 +20,7 @@ import { QueueRequestCounts } from '../queues/queue-request-counts.service';
 import { ClaimedEvent, QueueStore } from '../queues/queue-store';
 import { billedRequests } from '../queues/queue-use';
 import { messageSize } from '../queues/sqs-messages';
+import { SentToTopic, TopicDestinations } from '../topics/topic-destinations';
 import {
   AttemptOutcome,
   AttemptResponse,
@@ -86,6 +87,9 @@ function traced(event: ClaimedEvent): TracedEvent {
 /** A megabyte, as the plans count what messages hold. */
 const MB = 1024 * 1024;
 
+/** Why nothing goes to a queue or a topic of an account whose storage FF turned off. */
+const STORAGE_OFF = "FF turned the account's databases, buckets, queues and topics off";
+
 /** What an event that ended hands on: a write of the transaction that deletes it. */
 type HandOver = (manager: EntityManager) => Promise<void>;
 
@@ -104,9 +108,9 @@ type HandOver = (manager: EntityManager) => Promise<void>;
  * or put back for its next attempt as Lambda retries, by the function's own
  * settings, else Lambda's defaults (async-invoke.ts, EventInvokeConfigService).
  * An event that ends hands its record, Lambda's, to the destination its
- * function names for how it ended, a function or a queue, and one that
- * failed goes to the function's dead-letter queue too, in the transaction
- * that deletes it. An event whose version or alias was deleted since is
+ * function names for how it ended, a function, a queue or a topic, and one
+ * that failed goes to the function's dead-letter queue or topic too, in the
+ * transaction that deletes it. An event whose version or alias was deleted since is
  * dropped, as one whose function was, without a record. A schedule's run is
  * the schedule's call, its source `schedule`, and each attempt's outcome
  * goes on the schedule, unless a later run has replaced it.
@@ -142,6 +146,7 @@ export class AsyncInvokeWorker implements OnModuleInit, OnModuleDestroy {
     @InjectRepository(Schedule) private readonly schedules: Repository<Schedule>,
     private readonly events: QueueEvents,
     private readonly customerQueues: CustomerQueues,
+    private readonly topics: TopicDestinations,
     private readonly plans: PlansService,
     private readonly counts: QueueRequestCounts,
     private readonly asyncCounts: AsyncEventCounts,
@@ -329,15 +334,15 @@ export class AsyncInvokeWorker implements OnModuleInit, OnModuleDestroy {
    * The event deleted, and what it hands on written in the same transaction,
    * so that all stand or none does: its record, to the destination its
    * function names for how it ended, and, when it failed, the event itself to
-   * the function's dead-letter queue, as Lambda sends both. One that can't be
+   * the function's dead-letter queue or topic, as Lambda sends both. One that can't be
    * handed on is said, and the event deleted all the same.
    */
   private async handOver(event: TracedEvent, end: RecordedEnd, context: { fn: Function; settings: AsyncSettings; response?: AttemptResponse; at: Date }): Promise<boolean> {
     const destination = end === EventEnd.SUCCEEDED ? context.settings.onSuccess : context.settings.onFailure;
-    const deadLetterQueue = end === EventEnd.SUCCEEDED ? null : context.fn.deadLetterTargetArn;
+    const deadLetterTarget = end === EventEnd.SUCCEEDED ? null : context.fn.deadLetterTargetArn;
     const handOvers = [
       destination ? await this.recordFor(event, end, destination, context) : undefined,
-      deadLetterQueue ? await this.deadLetterFor(event, deadLetterQueue, context) : undefined,
+      deadLetterTarget ? await this.deadLetterFor(event, deadLetterTarget, context) : undefined,
     ].filter((handOver) => handOver !== undefined);
     if (handOvers.length === 0) return this.queues.deleteEvent(event);
     return this.queues.deleteEventAnd(event, async (manager) => {
@@ -347,10 +352,11 @@ export class AsyncInvokeWorker implements OnModuleInit, OnModuleDestroy {
 
   /**
    * The event's record for its destination: as an asynchronous call of a
-   * function's, or as a message of a queue's, its body, as Lambda sends one to
-   * SQS. A record that can't be delivered (its destination gone, over what the
-   * destination takes, the account's messages at the plan's limit, or a queue
-   * while FF has the account's queues off) is said and counted; none then.
+   * function's, or as a message of a queue's or a topic's, its body, as Lambda
+   * sends one to SQS and SNS. A record that can't be delivered (its destination
+   * gone, over what the destination takes, the account's messages at the plan's
+   * limit, or a queue or a topic while FF has the account's off) is said and
+   * counted; none then.
    */
   private async recordFor(
     event: TracedEvent,
@@ -379,6 +385,9 @@ export class AsyncInvokeWorker implements OnModuleInit, OnModuleDestroy {
       const meta: MessageMeta = { senderId: functionArn, systemAttributes: traceSystemAttributes(event.traceId) };
       return this.toQueue(event.accountId, { arn: destination, said: `its destination ${destination}` }, { body, meta, what: 'record' }, context.at, undelivered);
     }
+    if (destination.startsWith('arn:aws:sns:')) {
+      return this.toTopic(event.accountId, { arn: destination, said: `its destination ${destination}` }, { message: body, trace: event.traceId }, undelivered);
+    }
     const room = await this.roomFor(event.accountId, size);
     if (room) return undelivered(room);
     const target = await this.configs.destinationFunction(event.accountId, destination);
@@ -391,21 +400,20 @@ export class AsyncInvokeWorker implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * The event for the function's dead-letter queue, as Lambda sends one to SQS:
-   * its body as it was sent, with its request ID beside it, and the last
+   * The event for the function's dead-letter queue or topic, as Lambda sends one to SQS
+   * and SNS: its body as it was sent, with its request ID beside it, and the last
    * attempt's status and error when one ran. One that can't be sent is said,
    * and counted nowhere: FF has no DeadLetterErrors metric.
    */
   private deadLetterFor(event: TracedEvent, arn: string, context: { fn: Function; response?: AttemptResponse; at: Date }): Promise<HandOver | undefined> {
-    const meta: MessageMeta = {
-      messageAttributes: deadLetterAttributes(event.requestId, context.response),
-      systemAttributes: traceSystemAttributes(event.traceId),
-      senderId: this.configs.arnOf(context.fn),
+    const isTopic = arn.startsWith('arn:aws:sns:');
+    const messageAttributes = deadLetterAttributes(event.requestId, context.response);
+    const undelivered = (reason: string): undefined => {
+      this.logger.warn(`Asynchronous call ${event.requestId} of function ${event.functionId} was not sent to its dead-letter ${isTopic ? 'topic' : 'queue'}: ${reason}`);
     };
-    return this.toQueue(event.accountId, { arn, said: arn }, { body: event.body, meta, what: 'event' }, context.at, (reason) => {
-      this.logger.warn(`Asynchronous call ${event.requestId} of function ${event.functionId} was not sent to its dead-letter queue: ${reason}`);
-      return undefined;
-    });
+    if (isTopic) return this.toTopic(event.accountId, { arn, said: arn }, { message: event.body, attributes: messageAttributes, trace: event.traceId }, undelivered);
+    const meta: MessageMeta = { messageAttributes, systemAttributes: traceSystemAttributes(event.traceId), senderId: this.configs.arnOf(context.fn) };
+    return this.toQueue(event.accountId, { arn, said: arn }, { body: event.body, meta, what: 'event' }, context.at, undelivered);
   }
 
   /**
@@ -425,8 +433,7 @@ export class AsyncInvokeWorker implements OnModuleInit, OnModuleDestroy {
     const size = messageSize(message.body, message.meta.messageAttributes ?? {});
     const room = await this.roomFor(accountId, size);
     if (room) return refused(room);
-    const account = await this.accounts.findOne({ where: { id: accountId }, select: { id: true, storageDisabledAt: true } });
-    if (account?.storageDisabledAt) return refused("FF turned the account's databases, buckets and queues off");
+    if (await this.isStorageOff(accountId)) return refused(STORAGE_OFF);
     const queue = await this.configs.destinationQueue(accountId, queueNamed.arn);
     if (!queue) return refused(`${queueNamed.said} is no queue of the account any more`);
     if (size > queue.maximumMessageSize) return refused(`its ${message.what} is ${size} bytes, over the queue's maximum message size of ${queue.maximumMessageSize}`);
@@ -435,6 +442,23 @@ export class AsyncInvokeWorker implements OnModuleInit, OnModuleDestroy {
       await this.customerQueues.send(queue, [outgoing], at, manager);
       afterCommit(manager, () => this.counts.count({ queueId: queue.id, accountId: queue.accountId, queueName: queue.name, requests: billedRequests(size), sentSizes: [size] }));
     };
+  }
+
+  /**
+   * A message for a topic of the account, published in the transaction that
+   * deletes the event, as Lambda publishes it to SNS; `refused` says why it
+   * can't be, as for a queue.
+   */
+  private async toTopic(accountId: string, topicNamed: { arn: string; said: string }, message: SentToTopic, refused: (reason: string) => undefined): Promise<HandOver | undefined> {
+    if (await this.isStorageOff(accountId)) return refused(STORAGE_OFF);
+    const topic = await this.configs.destinationTopic(accountId, topicNamed.arn);
+    if (!topic) return refused(`${topicNamed.said} is no topic of the account any more`);
+    return this.topics.writer(topic, message, refused);
+  }
+
+  private async isStorageOff(accountId: string): Promise<boolean> {
+    const account = await this.accounts.findOne({ where: { id: accountId }, select: { id: true, storageDisabledAt: true } });
+    return Boolean(account?.storageDisabledAt);
   }
 
   /** Why the account's messages have no room for one more of this size, as the plan limits what they hold together; undefined when they have. */

@@ -8,6 +8,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { PlansModule } from '../plans/plans.module';
 import { Function } from '../functions/entities/function.entity';
 import { Queue } from '../queues/queue.entity';
+import { Topic } from '../topics/topic.entity';
 import { BucketEvents } from './bucket-events';
 import { BucketNotificationsService } from './bucket-notifications.service';
 import { BucketSamplesService } from './bucket-samples.service';
@@ -38,13 +39,13 @@ import { TagsModule } from '../tags/tags.module';
  * each key uses, which the S3 front door, the SQS endpoint and the SES
  * endpoint note; the S3 front door that answers AWS's SDKs and CLI on a port
  * of its own, counting their requests, and their hourly measures; their notifications, which the
- * front door publishes for the queues' side to deliver; and their website
+ * front door publishes for BucketEventsModule to deliver; and their website
  * configurations, which make a bucket a site, and the server that answers sites
  * to browsers on a port of its own, counting what they send.
  */
 @Module({
-  // A notification's destinations are the account's functions and queues, looked up by their rows.
-  imports: [TypeOrmModule.forFeature([Bucket, StorageKey, StorageRequestCount, KeyUse, Account, Function, Queue]), EncryptionModule, AuditModule, PlansModule, BillingModule, NotificationsModule, TagsModule],
+  // A notification's destinations are the account's functions, queues and topics, looked up by their rows.
+  imports: [TypeOrmModule.forFeature([Bucket, StorageKey, StorageRequestCount, KeyUse, Account, Function, Queue, Topic]), EncryptionModule, AuditModule, PlansModule, BillingModule, NotificationsModule, TagsModule],
   controllers: [BucketsController, StorageKeysController, DeployKeysController],
   providers: [StorageDirectory, StorageRequestCountsService, KeyUses, S3FrontDoor, StoreBuckets, BucketsService, StorageKeysService, FunctionKeys, BucketSamplesService, BucketEvents, BucketNotificationsService, BucketWebsitesService, BucketAccessService, SiteTransfer, WebsiteServer],
   exports: [StorageDirectory, KeyUses, S3FrontDoor, StoreBuckets, BucketsService, StorageKeysService, FunctionKeys, BucketEvents, WebsiteServer],

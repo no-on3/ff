@@ -116,27 +116,32 @@ describe("CreateFunction's request, checked (L1)", () => {
     expect(refused({ CapacityProviderConfig: {} })).toBe("FF doesn't take CapacityProviderConfig in CreateFunction.");
   });
 
-  it("takes DeadLetterConfig's queue of the account, in its region, which the operation finds there; an empty one is none", () => {
+  it("takes DeadLetterConfig's queue or topic of the account, in its region, which the operation finds there; an empty one is none", () => {
     const queue = `arn:aws:sqs:${REGION}:${ACCOUNT}:failed-orders`;
-    expect(createFunctionRequest({ ...CLI, DeadLetterConfig: { TargetArn: queue } }, CALLER)).toMatchObject({ deadLetterTargetArn: queue });
+    for (const target of [queue, `arn:aws:sns:${REGION}:${ACCOUNT}:failures`]) {
+      expect(createFunctionRequest({ ...CLI, DeadLetterConfig: { TargetArn: target } }, CALLER)).toMatchObject({ deadLetterTargetArn: target });
+    }
     for (const DeadLetterConfig of [{}, { TargetArn: '' }, { TargetArn: null }, null]) {
       expect(createFunctionRequest({ ...CLI, DeadLetterConfig }, CALLER)).not.toHaveProperty('deadLetterTargetArn');
     }
   });
 
-  it("refuses a dead-letter queue that isn't a queue of the account's: an SNS topic, another account's or region's, no ARN, other fields", () => {
+  it("refuses a dead-letter target that is no queue or topic of the account's: another account's or region's, a FIFO one, no ARN, other fields", () => {
     const refused = (DeadLetterConfig: unknown) => refusal(() => createFunctionRequest({ ...CLI, DeadLetterConfig }, CALLER));
-    const example = `arn:aws:sqs:${REGION}:${ACCOUNT}:<name>`;
-    expect(refused({ TargetArn: `arn:aws:sns:${REGION}:${ACCOUNT}:failed` })).toBe(`FF has no SNS topics: a dead-letter queue is a queue of the account, ${example}.`);
+    const example = `arn:aws:sqs:${REGION}:${ACCOUNT}:<name> or arn:aws:sns:${REGION}:${ACCOUNT}:<name>`;
+    expect(refused({ TargetArn: `arn:aws:sns:${REGION}:000000000002:failed` })).toBe(
+      `DeadLetterConfig's TargetArn must be a topic of this account, in ${REGION}: arn:aws:sns:${REGION}:${ACCOUNT}:failed.`,
+    );
+    expect(refused({ TargetArn: `arn:aws:sns:${REGION}:${ACCOUNT}:failed.fifo` })).toBe("DeadLetterConfig's TargetArn must be a standard topic, as Lambda's: failed.fifo is a FIFO topic.");
     expect(refused({ TargetArn: `arn:aws:sqs:${REGION}:000000000002:failed` })).toBe(
       `DeadLetterConfig's TargetArn must be a queue of this account, in ${REGION}: arn:aws:sqs:${REGION}:${ACCOUNT}:failed.`,
     );
     expect(refused({ TargetArn: `arn:aws:sqs:eu-west-1:${ACCOUNT}:failed` })).toMatch(/^DeadLetterConfig's TargetArn must be a queue of this account/);
     expect(refused({ TargetArn: `arn:aws:sqs:${REGION}:${ACCOUNT}:failed.fifo` })).toBe("DeadLetterConfig's TargetArn must be a standard queue, as Lambda's: failed.fifo is a FIFO queue.");
-    expect(refused({ TargetArn: 'failed' })).toBe(`DeadLetterConfig's TargetArn must be a queue's ARN, ${example}, not failed.`);
-    expect(refused({ TargetArn: 7 })).toBe(`DeadLetterConfig's TargetArn must be a queue's ARN, ${example}, not 7.`);
-    expect(refused({ TargetArn: 'x', Queue: 'failed' })).toBe(`DeadLetterConfig takes TargetArn alone, a queue's ARN: ${example}.`);
-    expect(refused('failed')).toBe(`DeadLetterConfig takes TargetArn alone, a queue's ARN: ${example}.`);
+    expect(refused({ TargetArn: 'failed' })).toBe(`DeadLetterConfig's TargetArn must be a queue's ARN or a topic's, ${example}, not failed.`);
+    expect(refused({ TargetArn: 7 })).toBe(`DeadLetterConfig's TargetArn must be a queue's ARN or a topic's, ${example}, not 7.`);
+    expect(refused({ TargetArn: 'x', Queue: 'failed' })).toBe(`DeadLetterConfig takes TargetArn alone, a queue's ARN or a topic's: ${example}.`);
+    expect(refused('failed')).toBe(`DeadLetterConfig takes TargetArn alone, a queue's ARN or a topic's: ${example}.`);
   });
 
   it("refuses a name qualified or of another account, variables and tags that FF's rules refuse", () => {

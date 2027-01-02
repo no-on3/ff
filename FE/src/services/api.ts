@@ -1701,16 +1701,26 @@ export interface QueueNotification {
   filter?: NotificationFilter;
 }
 
+/** A bucket's configuration that publishes S3's event to a topic of the account. */
+export interface TopicNotification {
+  id: string;
+  topicArn: string;
+  events: string[];
+  filter?: NotificationFilter;
+}
+
 /** A bucket's notifications, as GET /buckets/:name/notifications answers them: contract.test.ts checks the names. */
 export interface NotificationConfiguration {
   lambdaFunctionConfigurations: FunctionNotification[];
   queueConfigurations: QueueNotification[];
+  topicConfigurations: TopicNotification[];
 }
 
 /** What PUT takes: each configuration's ID made when it has none. */
 export interface NotificationConfigurationBody {
   lambdaFunctionConfigurations: Array<Omit<FunctionNotification, 'id'> & { id?: string }>;
   queueConfigurations: Array<Omit<QueueNotification, 'id'> & { id?: string }>;
+  topicConfigurations: Array<Omit<TopicNotification, 'id'> & { id?: string }>;
 }
 
 /** The account's access keys to its buckets: its owners alone see, make and revoke them. */
@@ -1933,9 +1943,9 @@ export const queuesApi = {
   cancelMove: (name: string, id: string) => api.delete<QueueMove>(`/queues/${name}/redrive/${id}`),
 };
 
-/** The account's topics, as a new key's form names them. */
+/** The account's topics, as the forms that name one offer them. */
 export const topicsApi = {
-  list: () => api.get<Array<{ name: string }>>('/topics'),
+  list: () => api.get<Array<{ name: string; arn: string; fifoTopic: boolean }>>('/topics'),
 };
 
 /** A queue's metrics series, as the API's DTO names them after CloudWatch's SQS metrics: contract.test.ts checks them. */

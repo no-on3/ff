@@ -1,19 +1,20 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { EVENT_WORDS, FORM_EVENTS, NotificationEntry, NotificationForm, configurationBody, emptyNotificationForm, entriesOf, entryOf, notificationText } from '../lib/bucket-notifications';
 import { apiErrorMessage } from '../lib/functions';
-import { bucketsApi, functionsApi, queuesApi } from '../services/api';
+import { bucketsApi, functionsApi, queuesApi, topicsApi } from '../services/api';
 import { Callout, Panel } from './Panel';
 
 /**
  * A bucket's notifications, as S3's: each configuration's events, the keys it
- * names, and the function it runs without waiting or the queue it sends to.
- * Every member reads them; owners and developers add one, the account's
- * functions and queues offered, or remove one. The API keeps the list whole,
+ * names, and the function it runs without waiting, the queue it sends to or
+ * the topic it publishes to. Every member reads them; owners and developers
+ * add one, the account's functions and its standard queues and topics offered,
+ * or remove one. The API keeps the list whole,
  * as S3 does: the panel puts it back with each change.
  */
 export const BucketNotifications: React.FC<{ bucketName: string; mayChange: boolean }> = ({ bucketName, mayChange }) => {
   const [entries, setEntries] = useState<NotificationEntry[] | undefined>(undefined);
-  const [destinations, setDestinations] = useState<{ functions: string[]; queues: string[] }>({ functions: [], queues: [] });
+  const [destinations, setDestinations] = useState<{ functions: string[]; queues: string[]; topics: string[] }>({ functions: [], queues: [], topics: [] });
   const [form, setForm] = useState<NotificationForm | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -33,8 +34,14 @@ export const BucketNotifications: React.FC<{ bucketName: string; mayChange: bool
     setForm(emptyNotificationForm());
     setError(null);
     try {
-      const [functions, queues] = await Promise.all([functionsApi.getAllFunctions(), queuesApi.list()]);
-      setDestinations({ functions: functions.data.map((fn) => fn.name).sort(), queues: queues.data.map((queue) => queue.name).sort() });
+      const [functions, queues, topics] = await Promise.all([functionsApi.getAllFunctions(), queuesApi.list(), topicsApi.list()]);
+      // S3 sends to no FIFO queue or topic, which the API refuses.
+      const names = (found: Array<{ name: string }>) => found.map(({ name }) => name).sort();
+      setDestinations({
+        functions: names(functions.data),
+        queues: names(queues.data.filter((queue) => !queue.fifoQueue)),
+        topics: names(topics.data.filter((topic) => !topic.fifoTopic)),
+      });
     } catch (err) {
       setError(apiErrorMessage(err));
     }
@@ -68,7 +75,7 @@ export const BucketNotifications: React.FC<{ bucketName: string; mayChange: bool
   return (
     <Panel
       title="Notifications"
-      description="Events of its objects, as S3 sends them: an upload or a deletion runs a function of the account without waiting, S3's event its input, or goes to a queue as a message."
+      description="Events of its objects, as S3 sends them: an upload or a deletion runs a function of the account without waiting, S3's event its input, goes to a queue as a message, or is published to a topic."
       actions={
         mayChange && entries !== undefined && form === null ? (
           <button type="button" className="btn btn-secondary" onClick={() => void open()}>
@@ -120,6 +127,15 @@ export const BucketNotifications: React.FC<{ bucketName: string; mayChange: bool
                     </option>
                   ))}
                 </optgroup>
+                {destinations.topics.length > 0 && (
+                  <optgroup label="A topic, for its subscribers">
+                    {destinations.topics.map((name) => (
+                      <option key={`topic:${name}`} value={`topic:${name}`}>
+                        {name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
             </label>
             <fieldset className="flex flex-col gap-1 text-[13px] text-gray-700">

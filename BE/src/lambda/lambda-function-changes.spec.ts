@@ -68,9 +68,10 @@ describe("Lambda's changes of functions (L1)", () => {
   const tags = { tag: jest.fn() };
   const directory = { bucket: jest.fn(), account: jest.fn() };
   const store = { object: jest.fn() };
-  const configs = { destinationQueue: jest.fn() };
+  const configs = { destinationQueue: jest.fn(), destinationTopic: jest.fn() };
+  const TOPIC = `arn:aws:sns:${REGION}:${ACCOUNT}:failures`;
   const QUEUE = `arn:aws:sqs:${REGION}:${ACCOUNT}:failed-orders`;
-  const NO_QUEUE = [400, 'InvalidParameterValueException', "The account has no queue named failed-orders-gone: DeadLetterConfig's TargetArn names one of its queues."];
+  const NO_QUEUE = [400, 'InvalidParameterValueException', "The account has no queue named failed-orders-gone: DeadLetterConfig's TargetArn names one of its queues or topics."];
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -83,6 +84,7 @@ describe("Lambda's changes of functions (L1)", () => {
     directory.bucket.mockResolvedValue({ name: 'builds', accountId: ACCOUNT, storeName: 'b-1234' });
     directory.account.mockResolvedValue({ id: ACCOUNT, storageDisabledAt: null });
     store.object.mockImplementation(async () => ({ body: Readable.from([ZIP]), length: ZIP.length }));
+    configs.destinationTopic.mockImplementation(async (_account: string, arn: string) => (arn === TOPIC ? { name: 'failures' } : undefined));
     configs.destinationQueue.mockImplementation(async (_account: string, arn: string) => (arn === QUEUE ? { name: 'failed-orders' } : undefined));
     changes = new LambdaFunctionChanges(
       functions as unknown as FunctionsService,
@@ -179,6 +181,16 @@ describe("Lambda's changes of functions (L1)", () => {
     await create({ ...CLI, DeadLetterConfig: { TargetArn: QUEUE } });
     expect(configs.destinationQueue).toHaveBeenLastCalledWith(ACCOUNT, QUEUE);
     expect(functions.startCreate).toHaveBeenCalledWith(ACCOUNT, expect.anything(), { description: '', role: ROLE, deadLetterTargetArn: QUEUE });
+  });
+
+  it("takes a topic of the account's as its dead-letter target too, there before anything is made", async () => {
+    await create({ ...CLI, DeadLetterConfig: { TargetArn: TOPIC } });
+    expect(functions.startCreate).toHaveBeenCalledWith(ACCOUNT, expect.anything(), { description: '', role: ROLE, deadLetterTargetArn: TOPIC });
+    expect(await refused(create({ ...CLI, DeadLetterConfig: { TargetArn: `${TOPIC}-gone` } }))).toEqual([
+      400,
+      'InvalidParameterValueException',
+      "The account has no topic named failures-gone: DeadLetterConfig's TargetArn names one of its queues or topics.",
+    ]);
   });
 
   it("refuses text with a NUL character, which FF's database can't keep", async () => {

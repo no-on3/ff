@@ -819,10 +819,11 @@ describe('the S3 front door, as AWS\'s SDK for JavaScript calls it', () => {
   describe("a bucket's notifications, as S3's", () => {
     const FUNCTION_ARN = `arn:aws:lambda:tn-tunis-1:${KEY.accountId}:function:thumbnails`;
     const QUEUE_ARN = `arn:aws:sqs:tn-tunis-1:${KEY.accountId}:uploads`;
+    const TOPIC_ARN = `arn:aws:sns:tn-tunis-1:${KEY.accountId}:news`;
     const photos = BUCKETS[0];
     const records = () =>
-      published.map((event) => {
-        const { eventName, s3 } = (event as unknown as { record: { eventName: string; s3: { configurationId: string; object: Record<string, unknown> } } }).record;
+      published.map(({ event }) => {
+        const [{ eventName, s3 }] = (event as unknown as { Records: Array<{ eventName: string; s3: { configurationId: string; object: Record<string, unknown> } }> }).Records;
         return [eventName, s3.configurationId, s3.object.key, s3.object.size];
       });
 
@@ -834,6 +835,7 @@ describe('the S3 front door, as AWS\'s SDK for JavaScript calls it', () => {
       photos.notifications = [
         { id: 'thumbs', target: 'function', arn: FUNCTION_ARN, events: ['s3:ObjectCreated:*'], prefix: 'images/', suffix: '.jpg' },
         { id: 'removals', target: 'queue', arn: QUEUE_ARN, events: ['s3:ObjectRemoved:*'], prefix: null, suffix: null },
+        { id: 'news', target: 'topic', arn: TOPIC_ARN, events: ['s3:ObjectCreated:Copy'], prefix: 'news/', suffix: null },
       ];
 
       const got = await client().send(new GetBucketNotificationConfigurationCommand({ Bucket: 'photos' }));
@@ -847,6 +849,7 @@ describe('the S3 front door, as AWS\'s SDK for JavaScript calls it', () => {
         },
       ]);
       expect(got.QueueConfigurations).toEqual([{ Id: 'removals', QueueArn: QUEUE_ARN, Events: ['s3:ObjectRemoved:*'] }]);
+      expect(got.TopicConfigurations).toEqual([{ Id: 'news', TopicArn: TOPIC_ARN, Events: ['s3:ObjectCreated:Copy'], Filter: { Key: { FilterRules: [{ Name: 'prefix', Value: 'news/' }] } } }]);
       expect(seen).toEqual([]);
     });
 
@@ -857,6 +860,7 @@ describe('the S3 front door, as AWS\'s SDK for JavaScript calls it', () => {
           NotificationConfiguration: {
             LambdaFunctionConfigurations: [{ Id: 'thumbs', LambdaFunctionArn: FUNCTION_ARN, Events: ['s3:ObjectCreated:*'], Filter: { Key: { FilterRules: [{ Name: 'prefix', Value: 'images/' }] } } }],
             QueueConfigurations: [{ QueueArn: QUEUE_ARN, Events: ['s3:ObjectRemoved:Delete'] }],
+            TopicConfigurations: [{ Id: 'news', TopicArn: TOPIC_ARN, Events: ['s3:ObjectCreated:*'], Filter: { Key: { FilterRules: [{ Name: 'prefix', Value: 'news/' }] } } }],
           },
           SkipDestinationValidation: true,
         }),
@@ -864,11 +868,12 @@ describe('the S3 front door, as AWS\'s SDK for JavaScript calls it', () => {
 
       expect(kept).toHaveLength(1);
       const [bucket, rules, options] = kept[0];
-      expect([bucket.name, rules.length]).toEqual(['photos', 2]);
+      expect([bucket.name, rules.length]).toEqual(['photos', 3]);
       expect(rules).toEqual(
         expect.arrayContaining([
           { id: 'thumbs', target: 'function', arn: FUNCTION_ARN, events: ['s3:ObjectCreated:*'], prefix: 'images/', suffix: null },
           { id: expect.stringMatching(/^[A-Za-z0-9+/=]+$/), target: 'queue', arn: QUEUE_ARN, events: ['s3:ObjectRemoved:Delete'], prefix: null, suffix: null },
+          { id: 'news', target: 'topic', arn: TOPIC_ARN, events: ['s3:ObjectCreated:*'], prefix: 'news/', suffix: null },
         ]),
       );
       expect(options).toEqual({
@@ -878,14 +883,7 @@ describe('the S3 front door, as AWS\'s SDK for JavaScript calls it', () => {
       expect(seen).toEqual([]);
       expect(await refused(client(READ_ONLY).send(new PutBucketNotificationConfigurationCommand({ Bucket: 'photos', NotificationConfiguration: {} })))).toBe('403 AccessDenied');
       expect(
-        await refused(
-          client().send(
-            new PutBucketNotificationConfigurationCommand({
-              Bucket: 'photos',
-              NotificationConfiguration: { TopicConfigurations: [{ TopicArn: 'arn:aws:sns:tn-tunis-1:000000000001:t', Events: ['s3:ObjectCreated:*'] }] },
-            }),
-          ),
-        ),
+        await refused(client().send(new PutBucketNotificationConfigurationCommand({ Bucket: 'photos', NotificationConfiguration: { EventBridgeConfiguration: {} } }))),
       ).toBe('400 InvalidArgument');
       expect(kept).toHaveLength(1);
     });
@@ -898,8 +896,10 @@ describe('the S3 front door, as AWS\'s SDK for JavaScript calls it', () => {
       await frontDoor.notified();
 
       expect(published).toHaveLength(1);
-      expect(published[0]).toMatchObject({ kind: 'record', accountId: KEY.accountId, bucket: 'photos', rule: { id: 'thumbs' } });
-      expect((published[0] as { record: unknown }).record).toEqual({
+      expect(published[0]).toMatchObject({ accountId: KEY.accountId, bucket: 'photos', destination: { target: 'function', arn: FUNCTION_ARN } });
+      const { Records: records } = published[0].event as { Records: unknown[] };
+      expect(records).toHaveLength(1);
+      expect(records[0]).toEqual({
         eventVersion: '2.1',
         eventSource: 'aws:s3',
         awsRegion: 'tn-tunis-1',

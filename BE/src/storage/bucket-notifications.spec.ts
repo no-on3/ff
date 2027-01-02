@@ -33,6 +33,7 @@ const table = JSON.parse(readFileSync(join(__dirname, 'bucket-event-examples.jso
 
 const FUNCTION_ARN = 'arn:aws:lambda:tn-tunis-1:000000000001:function:thumbnails';
 const QUEUE_ARN = 'arn:aws:sqs:tn-tunis-1:000000000001:uploads';
+const TOPIC_ARN = 'arn:aws:sns:tn-tunis-1:000000000001:uploads';
 const rule = (values: Partial<NotificationRule> = {}): NotificationRule => ({
   id: 'thumbs',
   target: 'function',
@@ -86,9 +87,20 @@ describe("a bucket's notification configuration, as S3's XML", () => {
     expect(table.documents.map((document) => rulesFromXml(document.xml).length)).toEqual([2, 0]);
   });
 
+  it("writes a topic's first, as S3's document has them in order, and reads it back", () => {
+    const rules = [rule(), rule({ id: 'q', target: 'queue', arn: QUEUE_ARN, events: ['s3:ObjectRemoved:*'] }), rule({ id: 't', target: 'topic', arn: TOPIC_ARN, prefix: 'in/' })];
+    const xml = rulesXml(rules);
+
+    expect(xml).toContain(
+      `<NotificationConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><TopicConfiguration><Id>t</Id><Topic>${TOPIC_ARN}</Topic><Event>s3:ObjectCreated:*</Event>` +
+        '<Filter><S3Key><FilterRule><Name>prefix</Name><Value>in/</Value></FilterRule></S3Key></Filter></TopicConfiguration><QueueConfiguration><Id>q</Id>',
+    );
+    expect(rulesFromXml(xml)).toEqual([rules[2], rules[1], rules[0]]);
+  });
+
   it.each([
-    ['<NotificationConfiguration><TopicConfiguration><Topic>t</Topic><Event>s3:ObjectCreated:*</Event></TopicConfiguration></NotificationConfiguration>', "400 InvalidArgument: FF's buckets notify functions and queues: SNS topics come later"],
-    ['<NotificationConfiguration><EventBridgeConfiguration/></NotificationConfiguration>', "400 InvalidArgument: FF's buckets notify functions and queues: EventBridge comes later"],
+    ['<NotificationConfiguration><EventBridgeConfiguration/></NotificationConfiguration>', "400 InvalidArgument: FF's buckets notify functions, queues and topics: EventBridge comes later"],
+    ['<NotificationConfiguration><TopicConfiguration><Queue>t</Queue><Event>s3:ObjectCreated:*</Event></TopicConfiguration></NotificationConfiguration>', '400 MalformedXML: The XML you provided was not well-formed or did not validate against our published schema'],
     ['<NotificationConfiguration><QueueConfiguration><Event>s3:ObjectCreated:*</Event></QueueConfiguration></NotificationConfiguration>', '400 MalformedXML: The XML you provided was not well-formed or did not validate against our published schema'],
     ['<NotificationConfiguration><Other/></NotificationConfiguration>', '400 MalformedXML: The XML you provided was not well-formed or did not validate against our published schema'],
     ['<Configuration/>', '400 MalformedXML: The XML you provided was not well-formed or did not validate against our published schema'],
@@ -108,15 +120,20 @@ describe("a bucket's notification configuration, as S3's XML", () => {
 
 describe("a bucket's notification configuration, in FF's API's JSON, S3's names", () => {
   it('reads and writes the same rules, in camelCase, an ID made for one given none', () => {
-    const rules = [rule({ prefix: 'images/' }), rule({ id: 'q', target: 'queue', arn: QUEUE_ARN, events: ['s3:ObjectRemoved:*'] })];
+    const rules = [
+      rule({ prefix: 'images/' }),
+      rule({ id: 'q', target: 'queue', arn: QUEUE_ARN, events: ['s3:ObjectRemoved:*'] }),
+      rule({ id: 't', target: 'topic', arn: TOPIC_ARN, events: ['s3:ObjectCreated:Put'] }),
+    ];
 
     const json = rulesJson(rules);
 
     expect(json).toEqual({
       lambdaFunctionConfigurations: [{ id: 'thumbs', lambdaFunctionArn: FUNCTION_ARN, events: ['s3:ObjectCreated:*'], filter: { key: { filterRules: [{ name: 'prefix', value: 'images/' }] } } }],
       queueConfigurations: [{ id: 'q', queueArn: QUEUE_ARN, events: ['s3:ObjectRemoved:*'] }],
+      topicConfigurations: [{ id: 't', topicArn: TOPIC_ARN, events: ['s3:ObjectCreated:Put'] }],
     });
-    expect(rulesFromJson(json)).toEqual([rules[1], rules[0]]);
+    expect(rulesFromJson(json)).toEqual([rules[2], rules[1], rules[0]]);
     expect(rulesFromJson({ queueConfigurations: [{ queueArn: QUEUE_ARN, events: ['s3:ObjectCreated:*'] }] })[0].id).toMatch(/^[A-Za-z0-9+/=]{40,}$/);
     expect(rulesFromJson({})).toEqual([]);
   });

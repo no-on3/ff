@@ -12,6 +12,7 @@ import { PackagesModule } from '../packages/packages.module';
 import { StacksModule } from '../stacks/stacks.module';
 import { StorageModule } from '../storage/storage.module';
 import { TagsModule } from '../tags/tags.module';
+import { TopicsModule } from '../topics/topics.module';
 import { QueuesModule } from '../queues/queues.module';
 import { Account } from '../accounts/entities/account.entity';
 import { AsyncInvocationsService } from './async-invocations.service';
@@ -54,8 +55,9 @@ import { TracesService } from './traces.service';
     PackagesModule,
     // A function's pods get a key of its own to its account's buckets.
     StorageModule,
-    // Its asynchronous calls wait in a queue of its own.
+    // Its asynchronous calls wait in a queue of its own, and what comes of them may go to a topic.
     QueuesModule,
+    TopicsModule,
     // Its answers say which stack it is in, and its tags.
     StacksModule,
     TagsModule,

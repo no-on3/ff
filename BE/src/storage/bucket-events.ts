@@ -1,17 +1,20 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { describeError } from '../common/describe-error';
-import { NotificationRule } from './bucket-notifications';
+import { NotificationRule, testEvent } from './bucket-notifications';
 
-/** What a bucket's notifications send: S3's event, a record, to a rule's destination; or S3's test event to a queue a configuration names. */
-export type BucketEvent =
-  | { kind: 'record'; accountId: string; bucket: string; rule: NotificationRule; record: Record<string, unknown> }
-  | { kind: 'test'; accountId: string; bucket: string; queueArn: string; body: Record<string, string> };
+/** What a bucket's notifications send to a rule's destination: S3's event of an object, its records; or S3's test event, to a queue or a topic a configuration names. */
+export interface BucketEvent {
+  accountId: string;
+  bucket: string;
+  destination: Pick<NotificationRule, 'target' | 'arn'>;
+  event: { Records: Array<Record<string, unknown>> } | ReturnType<typeof testEvent>;
+}
 
 /**
  * The events of customers' buckets, as the S3 front door sees them happen:
- * published here once the store answered, and delivered by whoever listens,
- * the queues' side of the backend, which writes a function's asynchronous
- * calls and a queue's messages. A listener's failure is logged, and its
+ * published here once the store answered, and delivered by whoever listens
+ * (BucketEventDelivery), which writes a function's asynchronous calls, a
+ * queue's messages and a topic's. A listener's failure is logged, and its
  * event is lost, as an event is when a backend stops before it is written.
  */
 @Injectable()

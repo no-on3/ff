@@ -67,6 +67,13 @@ export class QueueConfigurationDto extends ConfigurationDto {
   queueArn: string;
 }
 
+export class TopicConfigurationDto extends ConfigurationDto {
+  @ApiProperty({ example: 'arn:aws:sns:tn-tunis-1:000000000001:uploads', description: "A topic of the account, by its ARN, or its name, kept as its ARN: S3's event is published there" })
+  @IsString()
+  @MaxLength(256)
+  topicArn: string;
+}
+
 /** PUT /buckets/:name/notifications, as S3's PutBucketNotificationConfiguration in its JSON names: replaced whole; empty, none. */
 export class NotificationConfigurationDto {
   @ApiPropertyOptional({ type: [LambdaFunctionConfigurationDto] })
@@ -84,6 +91,14 @@ export class NotificationConfigurationDto {
   @ValidateNested({ each: true })
   @Type(() => QueueConfigurationDto)
   queueConfigurations?: QueueConfigurationDto[];
+
+  @ApiPropertyOptional({ type: [TopicConfigurationDto] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_RULES)
+  @ValidateNested({ each: true })
+  @Type(() => TopicConfigurationDto)
+  topicConfigurations?: TopicConfigurationDto[];
 }
 
 /** A bucket's notification configuration, as S3 answers it in its JSON names; each configuration with its ID. */
@@ -93,4 +108,7 @@ export class NotificationConfigurationView {
 
   @ApiProperty({ type: [QueueConfigurationDto] })
   queueConfigurations: QueueConfigurationDto[];
+
+  @ApiProperty({ type: [TopicConfigurationDto] })
+  topicConfigurations: TopicConfigurationDto[];
 }

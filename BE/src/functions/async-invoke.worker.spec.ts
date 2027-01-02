@@ -24,6 +24,10 @@ describe('AsyncInvokeWorker: the attempts of asynchronous calls (L1)', () => {
   const records = { id: 'fn-2', name: 'records', accountId: ACCOUNT, status: FunctionStatus.ACTIVE };
   const RECORDS_ARN = `arn:aws:lambda:tn-tunis-1:${ACCOUNT}:function:records`;
   const QUEUE_ARN = `arn:aws:sqs:tn-tunis-1:${ACCOUNT}:failed-orders`;
+  const TOPIC_ARN = `arn:aws:sns:tn-tunis-1:${ACCOUNT}:failures`;
+  const failures = { id: 'topic-1', accountId: ACCOUNT, name: 'failures' };
+  /** What publishes to a topic in the transaction it is given. */
+  const published = jest.fn(async (_manager: unknown) => undefined);
   const failedOrders = { id: 'queue-1', accountId: ACCOUNT, name: 'failed-orders', maximumMessageSize: 1_048_576, delaySeconds: 0 };
   let queues: {
     claimEvents: jest.Mock;
@@ -33,11 +37,12 @@ describe('AsyncInvokeWorker: the attempts of asynchronous calls (L1)', () => {
     sendEvent: jest.Mock;
     accountBytes: jest.Mock;
   };
-  let configs: { settingsFor: jest.Mock; arnOf: (f: { accountId: string; name: string }) => string; destinationFunction: jest.Mock; destinationQueue: jest.Mock };
+  let configs: { settingsFor: jest.Mock; arnOf: (f: { accountId: string; name: string }) => string; destinationFunction: jest.Mock; destinationQueue: jest.Mock; destinationTopic: jest.Mock };
   /** PostgreSQL's word that a call was kept, as the worker listens for it. */
   let told: (() => void) | undefined;
   let events: { onAsyncCall: jest.Mock };
   let customerQueues: { send: jest.Mock };
+  let topics: { writer: jest.Mock };
   let plans: { forAccount: jest.Mock };
   let counts: { count: jest.Mock };
   let asyncCounts: { count: jest.Mock };
@@ -80,6 +85,7 @@ describe('AsyncInvokeWorker: the attempts of asynchronous calls (L1)', () => {
       schedules as never,
       events as never,
       customerQueues as never,
+      topics as never,
       plans as never,
       counts as never,
       asyncCounts as never,
@@ -105,6 +111,7 @@ describe('AsyncInvokeWorker: the attempts of asynchronous calls (L1)', () => {
       arnOf: (f) => `arn:aws:lambda:tn-tunis-1:${f.accountId}:function:${f.name}`,
       destinationFunction: jest.fn(async () => ({ function_: records })),
       destinationQueue: jest.fn(async () => failedOrders),
+      destinationTopic: jest.fn(async () => failures),
     };
     told = undefined;
     events = {
@@ -114,6 +121,8 @@ describe('AsyncInvokeWorker: the attempts of asynchronous calls (L1)', () => {
       }),
     };
     customerQueues = { send: jest.fn(async () => undefined) };
+    topics = { writer: jest.fn(async () => published) };
+    published.mockReset();
     plans = { forAccount: jest.fn(async () => plan()) };
     counts = { count: jest.fn() };
     asyncCounts = { count: jest.fn() };
@@ -576,7 +585,52 @@ describe('AsyncInvokeWorker: the attempts of asynchronous calls (L1)', () => {
     await tick(event());
 
     expect([customerQueues.send.mock.calls.length, queues.deleteEvent.mock.calls.length, configs.destinationQueue.mock.calls.length]).toEqual([0, 1, 0]);
-    expect(warnings).toHaveBeenCalledWith("The record of asynchronous call req-1 of function fn-1 was not delivered: FF turned the account's databases, buckets and queues off");
+    expect(warnings).toHaveBeenCalledWith("The record of asynchronous call req-1 of function fn-1 was not delivered: FF turned the account's databases, buckets, queues and topics off");
+  });
+
+  describe('a topic', () => {
+    const undelivered = 'The record of asynchronous call req-1 of function fn-1 was not delivered: ';
+
+    it("gets the record of a call that names it as its destination, as Lambda's Message, and a call that failed for good as it was sent, Lambda's attributes beside it, both in the transaction that deletes the event", async () => {
+      functions.findOne.mockResolvedValue({ ...fn, deadLetterTargetArn: TOPIC_ARN });
+      configs.settingsFor.mockResolvedValueOnce({ policy: LAMBDA_RETRY_POLICY, onSuccess: null, onFailure: TOPIC_ARN });
+      functions.call.mockResolvedValueOnce({ ok: false, error: new FunctionRuntimeError('Error', '\u001b[31mno stock\u001b[0m'), invocation: {} });
+
+      await tick(event({ receiveCount: 3, attributes: { trace: TRACE, failures: 2, throttles: 0, settled: 2 } }));
+
+      const [[, record], [, deadLetter]] = topics.writer.mock.calls as Array<[unknown, { message: string; trace: string }]>;
+      expect([JSON.parse(record.message), record.trace, Object.keys(record)]).toEqual([expect.objectContaining({ version: '1.0', requestPayload: { order: 42 } }), TRACE, ['message', 'trace']]);
+      expect(deadLetter).toEqual({
+        message: '{"order":42}',
+        attributes: {
+          RequestID: { DataType: 'String', StringValue: 'req-1' },
+          ErrorCode: { DataType: 'Number', StringValue: '200' },
+          // What no attribute takes, here a colour's escape, replaced.
+          ErrorMessage: { DataType: 'String', StringValue: '\uFFFD[31mno stock\uFFFD[0m' },
+        },
+        trace: TRACE,
+      });
+      expect(topics.writer.mock.calls.map(([topic]) => topic)).toEqual([failures, failures]);
+      expect([published.mock.calls, queues.deleteEvent.mock.calls]).toEqual([[['the transaction'], ['the transaction']], []]);
+    });
+
+    it('that is gone, that refuses the record, or that FF has off gets none, which is said and counted, and the event is deleted all the same', async () => {
+      configs.settingsFor.mockResolvedValue({ policy: LAMBDA_RETRY_POLICY, onSuccess: TOPIC_ARN, onFailure: null });
+      configs.destinationTopic.mockResolvedValueOnce(undefined);
+      await tick(event());
+      topics.writer.mockImplementationOnce(async (_topic, _sent, refused: (why: string) => void) => refused('Invalid parameter: Message too long'));
+      await tick(event());
+      accounts.findOne.mockResolvedValueOnce({ id: ACCOUNT, status: AccountStatus.ACTIVE }).mockResolvedValueOnce({ id: ACCOUNT, storageDisabledAt: new Date() });
+      await tick(event());
+
+      expect([published.mock.calls.length, queues.deleteEvent.mock.calls.length]).toEqual([0, 3]);
+      expect(warnings.mock.calls.map(([message]) => message as string).filter((message) => message.startsWith(undelivered))).toEqual([
+        `${undelivered}its destination ${TOPIC_ARN} is no topic of the account any more`,
+        `${undelivered}Invalid parameter: Message too long`,
+        `${undelivered}FF turned the account's databases, buckets, queues and topics off`,
+      ]);
+      expect(asyncCounts.count.mock.calls.filter(([use]) => (use as { destinationFailures?: number }).destinationFailures)).toHaveLength(3);
+    });
   });
 
   describe("a function's dead-letter queue", () => {

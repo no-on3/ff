@@ -35,7 +35,8 @@ import { EncryptionService } from '../encryption/encryption.service';
 import { FunctionAlias } from '../functions/entities/function-alias.entity';
 import { Function, FunctionStatus, Runtime } from '../functions/entities/function.entity';
 import { DEFAULT_PLAN_NAME, onePlan } from '../plans/test-fixtures';
-import { BucketEventDelivery } from '../queues/bucket-event-delivery';
+import { BucketEventDelivery } from '../bucket-events/bucket-event-delivery';
+import { Topic } from '../topics/topic.entity';
 import { Queue } from '../queues/queue.entity';
 import { QueueRequestCount } from '../queues/queue-request-count.entity';
 import { QueueRequestCounts } from '../queues/queue-request-counts.service';
@@ -76,6 +77,9 @@ run("buckets' notifications, as S3's, through the S3 front door and FF's API (L2
   const key = { id: newAccessKeyId(), secret: newSecretAccessKey() };
   const FUNCTION_ARN = `arn:aws:lambda:${REGION}:${ACCOUNT}:function:thumbnails`;
   const QUEUE_ARN = `arn:aws:sqs:${REGION}:${ACCOUNT}:uploads`;
+  const TOPIC_ARN = `arn:aws:sns:${REGION}:${ACCOUNT}:uploads`;
+  /** What was published to a topic, which topics.db.spec.ts follows to its subscribers. */
+  const topics = { find: jest.fn(async (_account: string, arn: string) => ({ arn })), publish: jest.fn(async (..._published: unknown[]) => undefined) };
   /** AWS's SDK with the account's key, at the front door. */
   let client: S3Client;
   /** S3's error for a refused call: its name and message. */
@@ -137,10 +141,11 @@ run("buckets' notifications, as S3's, through the S3 front door and FF's API (L2
     const customerQueues = customerQueuesOf(ds);
     await customerQueues.create(ACCOUNT, 'uploads', {}, { limit: 10, name: DEFAULT_PLAN_NAME }, REGION);
     await customerQueues.create(OTHER, 'uploads', {}, { limit: 10, name: DEFAULT_PLAN_NAME }, REGION);
+    await ds.getRepository(Topic).save([{ accountId: ACCOUNT, name: 'uploads' }, { accountId: OTHER, name: 'theirs' }]);
     const config = new ConfigService({ storage: { base: 'http://s3.localhost:3002', region: REGION }, objectStore });
     const events = new BucketEvents();
-    notifications = new BucketNotificationsService(buckets, ds.getRepository(Function), ds.getRepository(Queue), new AuditService(ds.getRepository(AuditEntry)), events, config);
-    delivery = new BucketEventDelivery(events, customerQueues, new QueueStore(ds, { count: () => undefined } as never, noReaders()), onePlan(), ds.getRepository(Function), new QueueRequestCounts(ds.getRepository(QueueRequestCount)));
+    notifications = new BucketNotificationsService(buckets, ds.getRepository(Function), ds.getRepository(Queue), ds.getRepository(Topic), new AuditService(ds.getRepository(AuditEntry)), events, config);
+    delivery = new BucketEventDelivery(events, customerQueues, new QueueStore(ds, { count: () => undefined } as never, noReaders()), topics as never, onePlan(), ds.getRepository(Function), new QueueRequestCounts(ds.getRepository(QueueRequestCount)));
     delivery.onModuleInit();
     frontDoor = new S3FrontDoor(
       config,
@@ -201,20 +206,44 @@ run("buckets' notifications, as S3's, through the S3 front door and FF's API (L2
       client.send(
         new PutBucketNotificationConfigurationCommand({
           Bucket: photos.name,
-          NotificationConfiguration: arn.startsWith('arn:aws:sqs:')
+          NotificationConfiguration: arn.startsWith('arn:aws:sns:')
+            ? { TopicConfigurations: [{ TopicArn: arn, Events: ['s3:ObjectCreated:*'] }] }
+            : arn.startsWith('arn:aws:sqs:')
             ? { QueueConfigurations: [{ QueueArn: arn, Events: ['s3:ObjectCreated:*'] }] }
             : { LambdaFunctionConfigurations: [{ LambdaFunctionArn: arn, Events: ['s3:ObjectCreated:*'] }] },
           ...(skip ? { SkipDestinationValidation: true } : {}),
         }),
       );
 
-    expect(await refused(put(missing))).toBe(`InvalidArgument: Unable to validate the following destination configurations: ${missing}: the account has no such function, version, alias or queue`);
+    expect(await refused(put(missing))).toBe(`InvalidArgument: Unable to validate the following destination configurations: ${missing}: the account has no such function, version, alias, queue or topic`);
     expect(await refused(put(missing, true))).toBe('accepted');
     const fifo = `arn:aws:sqs:${REGION}:${ACCOUNT}:orders.fifo`;
     expect(await refused(put(fifo, true))).toBe(`InvalidArgument: A bucket's events go to a standard queue, as S3's: ${fifo} is a FIFO queue.`);
     expect(await refused(put(`arn:aws:lambda:${REGION}:${OTHER}:function:thumbnails`, true))).toBe(
       `InvalidArgument: A destination must be a function of the bucket's account, in ${REGION}: arn:aws:lambda:${REGION}:${OTHER}:function:thumbnails`,
     );
+    const theirs = `arn:aws:sns:${REGION}:${OTHER}:theirs`;
+    expect(await refused(put(theirs, true))).toBe(`InvalidArgument: A destination must be a topic of the bucket's account, in ${REGION}: ${theirs}`);
+    expect(await refused(put(`arn:aws:sns:${REGION}:${ACCOUNT}:theirs`))).toMatch(/^InvalidArgument: Unable to validate the following destination configurations: arn:aws:sns:/);
+    expect(await refused(put(`${TOPIC_ARN}.fifo`, true))).toBe(`InvalidArgument: A bucket's events go to a standard topic, as S3's: ${TOPIC_ARN}.fifo is a FIFO topic.`);
+    expect(await refused(put('arn:aws:sns:uploads', true))).toBe('InvalidArgument: The ARN is not well formed: arn:aws:sns:uploads');
+  });
+
+  it("publishes S3's test event to a topic a configuration names, then S3's event of each upload, under S3's subject", async () => {
+    await client.send(
+      new PutBucketNotificationConfigurationCommand({ Bucket: photos.name, NotificationConfiguration: { TopicConfigurations: [{ Id: 'all', TopicArn: TOPIC_ARN, Events: ['s3:ObjectCreated:*'] }] } }),
+    );
+    const got = await client.send(new GetBucketNotificationConfigurationCommand({ Bucket: photos.name }));
+    expect([got.TopicConfigurations, got.QueueConfigurations]).toEqual([[{ Id: 'all', TopicArn: TOPIC_ARN, Events: ['s3:ObjectCreated:*'] }], undefined]);
+
+    await client.send(new PutObjectCommand({ Bucket: photos.name, Key: 'images/cat.jpg', Body: 'hello' }));
+    await frontDoor.notified();
+
+    const published = topics.publish.mock.calls.map(([topic, sent]) => ({ topic, ...(sent as { message: string; subject: string }) }));
+    expect(published.map(({ topic, subject }) => [topic, subject])).toEqual(Array(2).fill([{ arn: TOPIC_ARN }, 'Amazon S3 Notification']));
+    expect(JSON.parse(published[0].message)).toMatchObject({ Service: 'Amazon S3', Event: 's3:TestEvent', Bucket: photos.name });
+    expect(JSON.parse(published[1].message)).toMatchObject({ Records: [{ eventName: 'ObjectCreated:Put', s3: { configurationId: 'all', object: { key: 'images%2Fcat.jpg', size: 5 } } }] });
+    await notifications.put(ACCOUNT, photos.name, {});
   });
 
   it("calls the function with S3's event for an upload its rule names, puts S3's event in the queue for each deletion, DeleteObjects' one per key", async () => {
@@ -251,7 +280,12 @@ run("buckets' notifications, as S3's, through the S3 front door and FF's API (L2
   it("sets the same configuration through FF's API, in S3's JSON names, its refusals as 400", async () => {
     const answer = await notifications.put(ACCOUNT, photos.name, { queueConfigurations: [{ id: 'all', queueArn: QUEUE_ARN, events: ['s3:ObjectCreated:*', 's3:ObjectRemoved:*'] }] });
 
-    expect(answer).toEqual({ lambdaFunctionConfigurations: [], queueConfigurations: [{ id: 'all', queueArn: QUEUE_ARN, events: ['s3:ObjectCreated:*', 's3:ObjectRemoved:*'] }] });
+    expect(answer).toEqual({ lambdaFunctionConfigurations: [], queueConfigurations: [{ id: 'all', queueArn: QUEUE_ARN, events: ['s3:ObjectCreated:*', 's3:ObjectRemoved:*'] }], topicConfigurations: [] });
+    // A topic by its name too, kept as its ARN.
+    expect((await notifications.put(ACCOUNT, photos.name, { topicConfigurations: [{ id: 't', topicArn: 'uploads', events: ['s3:ObjectRemoved:*'] }] })).topicConfigurations).toEqual([
+      { id: 't', topicArn: TOPIC_ARN, events: ['s3:ObjectRemoved:*'] },
+    ]);
+    await notifications.put(ACCOUNT, photos.name, answer);
     expect(await notifications.get(ACCOUNT, photos.name)).toEqual(answer);
     await expect(
       notifications.put(ACCOUNT, photos.name, {
@@ -266,15 +300,15 @@ run("buckets' notifications, as S3's, through the S3 front door and FF's API (L2
       ),
     );
     await expect(notifications.get(OTHER, photos.name)).rejects.toThrow(`The account has no bucket named "${photos.name}"`);
-    expect(await notifications.put(ACCOUNT, photos.name, {})).toEqual({ lambdaFunctionConfigurations: [], queueConfigurations: [] });
+    expect(await notifications.put(ACCOUNT, photos.name, {})).toEqual({ lambdaFunctionConfigurations: [], queueConfigurations: [], topicConfigurations: [] });
   });
 
   it("calls the alias a function's ARN names, kept beside the event for its worker, and refuses an alias the function hasn't", async () => {
     await db.dataSource.getRepository(FunctionAlias).insert({ functionId: thumbnails.id, accountId: ACCOUNT, name: 'live', version: null });
     const put = (arn: string) => notifications.put(ACCOUNT, photos.name, { lambdaFunctionConfigurations: [{ id: 'live', lambdaFunctionArn: arn, events: ['s3:ObjectCreated:*'] }] });
 
-    await expect(put(`${FUNCTION_ARN}:canary`)).rejects.toThrow(`${FUNCTION_ARN}:canary: the account has no such function, version, alias or queue`);
-    await expect(put(`${FUNCTION_ARN}:3`)).rejects.toThrow(`${FUNCTION_ARN}:3: the account has no such function, version, alias or queue`);
+    await expect(put(`${FUNCTION_ARN}:canary`)).rejects.toThrow(`${FUNCTION_ARN}:canary: the account has no such function, version, alias, queue or topic`);
+    await expect(put(`${FUNCTION_ARN}:3`)).rejects.toThrow(`${FUNCTION_ARN}:3: the account has no such function, version, alias, queue or topic`);
     // By its name too, the alias after a colon, kept as its ARN.
     expect((await put('thumbnails:live')).lambdaFunctionConfigurations[0].lambdaFunctionArn).toBe(`${FUNCTION_ARN}:live`);
     await clear();

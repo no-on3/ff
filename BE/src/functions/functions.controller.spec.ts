@@ -473,7 +473,7 @@ describe("a function's description, dead-letter queue and tags, as Lambda's, thr
   const orders = { id: ID, accountId: ACCOUNT, name: 'orders', environment: {} };
   const rollingOut = (answer: Promise<object>) => async () => ({ rollOut: () => answer });
   const functions = { startCreate: jest.fn(rollingOut(Promise.resolve(orders))), startUpdate: jest.fn(rollingOut(Promise.resolve(orders))) };
-  const configs = { checkedQueue: jest.fn(async (_accountId: string, _field: string, arn: string) => arn) };
+  const configs = { checkedTarget: jest.fn(async (_accountId: string, _field: string, arn: string) => arn) };
   const tags = { of: jest.fn(async () => ({ team: 'orders' })), replace: jest.fn(async () => undefined) };
   let app: INestApplication;
   let baseUrl: string;
@@ -492,7 +492,7 @@ describe("a function's description, dead-letter queue and tags, as Lambda's, thr
     const res = await send('POST', { ...created, description: 'Takes orders', deadLetterTargetArn: QUEUE, tags: { team: 'orders' } });
 
     expect([res.status, (await res.json()).tags]).toEqual([201, { team: 'orders' }]);
-    expect(configs.checkedQueue.mock.calls).toEqual([[ACCOUNT, 'deadLetterTargetArn', QUEUE]]);
+    expect(configs.checkedTarget.mock.calls).toEqual([[ACCOUNT, 'deadLetterTargetArn', QUEUE]]);
     expect(functions.startCreate.mock.calls).toEqual([[ACCOUNT, created, { description: 'Takes orders', deadLetterTargetArn: QUEUE }]]);
     expect(tags.replace.mock.calls).toEqual([[ACCOUNT, { kind: 'function', id: ID, resource: `function:${ID}` }, { team: 'orders' }]]);
   });
@@ -506,12 +506,12 @@ describe("a function's description, dead-letter queue and tags, as Lambda's, thr
       [ACCOUNT, ID, {}, { description: undefined, deadLetterTargetArn: undefined }],
       [ACCOUNT, ID, { memory: 256 }, { description: undefined, deadLetterTargetArn: null }],
     ]);
-    expect(configs.checkedQueue).not.toHaveBeenCalled();
+    expect(configs.checkedTarget).not.toHaveBeenCalled();
   });
 
   it("leaves the tags as they were when the change fails, as it leaves the rest; a queue the account hasn't stops it before it starts", async () => {
     functions.startUpdate.mockImplementationOnce(rollingOut(Promise.reject(new NotFoundException('gone meanwhile'))));
-    configs.checkedQueue.mockRejectedValueOnce(new BadRequestException('deadLetterTargetArn: the account has no queue named "orders-failed"'));
+    configs.checkedTarget.mockRejectedValueOnce(new BadRequestException('deadLetterTargetArn: the account has no queue named "orders-failed"'));
 
     expect((await send('PUT', { tags: { team: 'orders' } })).status).toBe(404);
     const refused = await send('PUT', { deadLetterTargetArn: QUEUE });
@@ -530,7 +530,7 @@ describe("a function's description, dead-letter queue and tags, as Lambda's, thr
     expect(await refusal({ tags: { 'aws:team': 'orders' } })).toEqual([400, ['The key aws:team starts with aws:, which AWS keeps for its own tags.']]);
     expect(await refusal({ tags: ['team'] })).toEqual([400, ["Tags are an object, each tag's value by its key."]]);
     expect(await refusal({ deadLetterTargetArn: 42 })).toEqual([400, ['deadLetterTargetArn must be shorter than or equal to 256 characters', 'deadLetterTargetArn must be a string']]);
-    expect([functions.startCreate, configs.checkedQueue].map((mock) => mock.mock.calls.length)).toEqual([0, 0]);
+    expect([functions.startCreate, configs.checkedTarget].map((mock) => mock.mock.calls.length)).toEqual([0, 0]);
   });
 });
 

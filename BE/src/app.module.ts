@@ -10,6 +10,7 @@ import { AuditModule } from './audit/audit.module';
 import { AuthGuard } from './auth/auth.guard';
 import { LoginController } from './auth/login.controller';
 import { TokenVerifier } from './auth/token-verifier';
+import { BucketEventsModule } from './bucket-events/bucket-events.module';
 import { ApiExceptionFilter } from './common/api-exception.filter';
 import { RequestIdInterceptor } from './common/request-context';
 import configuration, { DatabaseSettings, LogFormat } from './config/configuration';
@@ -59,6 +60,7 @@ import { TopicsModule } from './topics/topics.module';
     AdminModule,
     ApiKeysModule,
     AuditModule,
+    BucketEventsModule,
     CachesModule,
     DatabasesModule,
     EmailModule,

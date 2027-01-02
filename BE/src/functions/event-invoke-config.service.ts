@@ -6,6 +6,9 @@ import { AuditService } from '../audit/audit.service';
 import { CustomerQueues } from '../queues/customer-queues';
 import { Queue } from '../queues/queue.entity';
 import { isFifoName, parseQueueArn, queueArn } from '../queues/sqs-attributes';
+import { parseTopicArn, topicArn } from '../topics/sns-attributes';
+import { TopicDestinations } from '../topics/topic-destinations';
+import { Topic } from '../topics/topic.entity';
 import { QUALIFIED_NAME, functionArn, parseFunctionArn, qualifiedFunctionArn } from './arns';
 import { LAMBDA_RETRY_POLICY, RetryPolicy } from './async-invoke';
 import { EventInvokeConfigView, PutEventInvokeConfigDto } from './dto/event-invoke-config.dto';
@@ -26,9 +29,10 @@ export interface AsyncSettings {
  * EventInvokeConfig (ADR 0010): put whole, read, deleted, each change in the
  * audit log. A destination is another function of the account, in FF's
  * region, named by its ARN as on Lambda, a version or an alias of it by its
- * qualified ARN, or by its name, and kept as its ARN; or a queue of the
- * account, by its ARN, as SQS names it. It must exist when it is set. One gone
- * since is a record not delivered, as Lambda's DestinationDeliveryFailures.
+ * qualified ARN, or by its name, and kept as its ARN; or a queue or a topic
+ * of the account, by its ARN, as SQS and SNS name it. It must exist when it is
+ * set. One gone since is a record not delivered, as Lambda's
+ * DestinationDeliveryFailures.
  */
 @Injectable()
 export class EventInvokeConfigService {
@@ -38,6 +42,7 @@ export class EventInvokeConfigService {
     @InjectRepository(FunctionEventInvokeConfig) private readonly configs: Repository<FunctionEventInvokeConfig>,
     private readonly functions: FunctionsService,
     private readonly queues: CustomerQueues,
+    private readonly topics: TopicDestinations,
     private readonly audit: AuditService,
     config: ConfigService,
   ) {
@@ -113,18 +118,23 @@ export class EventInvokeConfigService {
     return (await this.queues.find(accountId, named.name)) ?? undefined;
   }
 
-  /** A destination's ARN, as kept: another function of the account, or a queue of it, in FF's region, there now; null for none. */
+  /** The account's topic a destination's ARN names, if it is there still. */
+  destinationTopic(accountId: string, arn: string): Promise<Topic | undefined> {
+    return this.topics.find(accountId, arn);
+  }
+
+  /** A destination's ARN, as kept: another function of the account, or a queue or a topic of it, in FF's region, there now; null for none. */
   private async destination(fn: Function, which: 'onSuccess' | 'onFailure', given: string | undefined): Promise<string | null> {
     if (given === undefined) return null;
     const field = `destinationConfig.${which}.destination`;
-    if (given.startsWith('arn:aws:sqs:')) return this.checkedQueue(fn.accountId, field, given);
+    if (/^arn:aws:(sqs|sns):/.test(given)) return this.checkedTarget(fn.accountId, field, given);
     // By its name, a version or an alias of it after a colon: the account's function of that name.
     const arn = QUALIFIED_NAME.test(given) ? this.arnOf({ accountId: fn.accountId, name: given }) : given;
     const named = parseFunctionArn(arn);
     if (!named) {
       throw new BadRequestException(
         `${field} must be another function of the account, by its name or its ARN, as Lambda's (${this.arnOf({ accountId: fn.accountId, name: '<name>' })}), ` +
-          `or a queue of the account, by its ARN (${queueArn(this.region, fn.accountId, '<name>')})`,
+          `or a queue or a topic of the account, by its ARN (${queueArn(this.region, fn.accountId, '<name>')}, ${topicArn(this.region, fn.accountId, '<name>')})`,
       );
     }
     if (named.region !== this.region || named.accountId !== fn.accountId) {
@@ -142,15 +152,16 @@ export class EventInvokeConfigService {
     return qualifiedFunctionArn(this.region, fn.accountId, named.name, named.qualifier);
   }
 
-  /** A queue's ARN as a destination, or a function's dead-letter queue: the account's, in FF's region, there now. */
-  async checkedQueue(accountId: string, field: string, arn: string): Promise<string> {
-    const named = parseQueueArn(arn);
-    if (!named) throw new BadRequestException(`${field} is no queue's ARN, which SQS writes ${queueArn(this.region, accountId, '<name>')}`);
-    if (named.region !== this.region || named.accountId !== accountId) {
-      throw new BadRequestException(`${field} must be a queue of this account, in ${this.region}: ${queueArn(this.region, accountId, named.name)}`);
-    }
-    if (isFifoName(named.name)) throw new BadRequestException(`${field} must be a standard queue, as Lambda's: "${named.name}" is a FIFO queue`);
-    if (!(await this.destinationQueue(accountId, arn))) throw new BadRequestException(`${field}: the account has no queue named "${named.name}"`);
+  /** A queue's or a topic's ARN as a destination, or where a function's failed calls go: the account's, in FF's region, there now. */
+  async checkedTarget(accountId: string, field: string, arn: string): Promise<string> {
+    const isTopic = arn.startsWith('arn:aws:sns:');
+    const kind = isTopic ? 'topic' : 'queue';
+    const arnOf = (name: string) => (isTopic ? topicArn : queueArn)(this.region, accountId, name);
+    const named = (isTopic ? parseTopicArn : parseQueueArn)(arn);
+    if (!named) throw new BadRequestException(isTopic ? `${field} is no topic's ARN, which SNS writes ${arnOf('<name>')}` : `${field} is no queue's ARN, which SQS writes ${arnOf('<name>')}`);
+    if (named.region !== this.region || named.accountId !== accountId) throw new BadRequestException(`${field} must be a ${kind} of this account, in ${this.region}: ${arnOf(named.name)}`);
+    if (isFifoName(named.name)) throw new BadRequestException(`${field} must be a standard ${kind}, as Lambda's: "${named.name}" is a FIFO ${kind}`);
+    if (!(await (isTopic ? this.destinationTopic(accountId, arn) : this.destinationQueue(accountId, arn)))) throw new BadRequestException(`${field}: the account has no ${kind} named "${named.name}"`);
     return arn;
   }
 

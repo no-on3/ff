@@ -4,6 +4,7 @@ import { asyncCallsText, asyncSettingsBody, asyncSettingsForm, asyncSettingsText
 
 const ARN = 'arn:aws:lambda:tn-tunis-1:000000000001:function:failed-orders';
 const QUEUE_ARN = 'arn:aws:sqs:tn-tunis-1:000000000001:failed-orders';
+const TOPIC_ARN = 'arn:aws:sns:tn-tunis-1:000000000001:failures';
 const config = (values: Partial<EventInvokeConfig> = {}): EventInvokeConfig => ({
   functionArn: 'arn:aws:lambda:tn-tunis-1:000000000001:function:orders:$LATEST',
   maximumRetryAttempts: null,
@@ -56,11 +57,12 @@ describe("a function's settings for its calls that don't wait", () => {
       QUEUE_ARN,
       '',
     ]);
-    expect([destinationText(ARN), destinationText('failed-orders'), destinationText(`${ARN}:live`), destinationText(QUEUE_ARN)]).toEqual([
+    expect([destinationText(ARN), destinationText('failed-orders'), destinationText(`${ARN}:live`), destinationText(QUEUE_ARN), destinationText(TOPIC_ARN)]).toEqual([
       'failed-orders',
       'failed-orders',
       'failed-orders:live',
       'the queue failed-orders',
+      'the topic failures',
     ]);
   });
 
@@ -70,6 +72,12 @@ describe("a function's settings for its calls that don't wait", () => {
     const form = asyncSettingsForm(queued);
     expect(form.onFailure).toBe(QUEUE_ARN);
     expect(asyncSettingsBody(form)).toEqual({ body: { maximumRetryAttempts: 2, maximumEventAgeInSeconds: 21600, destinationConfig: { onFailure: { destination: QUEUE_ARN } } } });
+  });
+
+  it('say a topic as a destination, and keep it in the form by its ARN too', () => {
+    const told = config({ destinationConfig: { onSuccess: {}, onFailure: { destination: TOPIC_ARN } } });
+    expect(asyncSettingsText(told)).toMatch(/; one that fails for good to the topic failures\.$/);
+    expect(asyncSettingsBody(asyncSettingsForm(told))).toMatchObject({ body: { destinationConfig: { onFailure: { destination: TOPIC_ARN } } } });
   });
 
   it("keep an alias of a function in the form, and send it back so, which the API takes as its qualified ARN: a change of retries keeps it", () => {

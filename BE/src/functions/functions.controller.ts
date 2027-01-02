@@ -79,9 +79,9 @@ export class FunctionsController {
     return { ...inStack, tags: await this.tags.of(taggedFunction(function_.id)) };
   }
 
-  /** The fields of Lambda's that FF's API takes too, its dead-letter queue the account's. */
+  /** The fields of Lambda's that FF's API takes too, its dead-letter queue or topic the account's. */
   private async lambdaFields(accountId: string, { description, deadLetterTargetArn }: LambdaFields): Promise<LambdaFields> {
-    if (deadLetterTargetArn) await this.configs.checkedQueue(accountId, 'deadLetterTargetArn', deadLetterTargetArn);
+    if (deadLetterTargetArn) await this.configs.checkedTarget(accountId, 'deadLetterTargetArn', deadLetterTargetArn);
     return { description, deadLetterTargetArn };
   }
 

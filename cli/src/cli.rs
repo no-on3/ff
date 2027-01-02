@@ -1111,19 +1111,23 @@ pub enum BucketsCommand {
     #[command(subcommand)]
     Keys(KeysCommand),
 
-    /// Send a bucket's events to a function of the account, called without waiting with S3's event, or to a queue,
-    /// as S3's notifications
+    /// Send a bucket's events to a function of the account, called without waiting with S3's event, to a queue, or to
+    /// a topic, as S3's notifications
     Notify {
         /// The bucket's name
         bucket: String,
 
         /// The function its events run, by name, an alias or a version of it after a colon (thumbnails:live)
-        #[arg(required_unless_present = "queue", conflicts_with = "queue")]
+        #[arg(required_unless_present_any = ["queue", "topic"], conflicts_with_all = ["queue", "topic"])]
         function: Option<String>,
 
         /// A queue of the account its events go to, as messages, by name
-        #[arg(long, value_name = "NAME")]
+        #[arg(long, value_name = "NAME", conflicts_with = "topic")]
         queue: Option<String>,
+
+        /// A topic of the account its events are published to, by name
+        #[arg(long, value_name = "NAME")]
+        topic: Option<String>,
 
         /// One of S3's event types, s3:ObjectCreated:* and its kinds, s3:ObjectRemoved:* and its; again for each
         /// [default: s3:ObjectCreated:*]

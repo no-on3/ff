@@ -66,7 +66,7 @@ interface Settings {
   description: string;
   /** The role CreateFunction was given, none for a function made through FF's API. */
   role?: string | null;
-  /** The function's dead-letter queue, which its versions follow too. */
+  /** The function's dead-letter queue or topic, which its versions follow too. */
   deadLetterTargetArn?: string | null;
   variables?: Record<string, string>;
 }
@@ -107,7 +107,7 @@ export function latestConfiguration(function_: Function, region: string, variabl
   };
 }
 
-/** A version's configuration: what was published, which never changes, so always Active; the role and the dead-letter queue are its function's. */
+/** A version's configuration: what was published, which never changes, so always Active; the role and where its failed calls go are its function's. */
 export function versionConfiguration(function_: Pick<Function, 'name' | 'role' | 'deadLetterTargetArn'>, version: FunctionVersionView): Record<string, unknown> {
   return {
     FunctionName: function_.name,

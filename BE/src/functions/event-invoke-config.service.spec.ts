@@ -6,6 +6,7 @@ import { EventInvokeConfigService } from './event-invoke-config.service';
 
 const ACCOUNT = '000000000001';
 const arn = (name: string, account = ACCOUNT, region = 'tn-tunis-1') => `arn:aws:lambda:${region}:${account}:function:${name}`;
+const topicArn = (name: string, account = ACCOUNT, region = 'tn-tunis-1') => `arn:aws:sns:${region}:${account}:${name}`;
 const queueArn = (name: string, account = ACCOUNT, region = 'tn-tunis-1') => `arn:aws:sqs:${region}:${account}:${name}`;
 
 describe('EventInvokeConfigService: a function\'s settings for its asynchronous calls, as Lambda\'s EventInvokeConfig (L1)', () => {
@@ -15,6 +16,7 @@ describe('EventInvokeConfigService: a function\'s settings for its asynchronous 
   let configs: { findOneBy: jest.Mock; save: jest.Mock; delete: jest.Mock; manager: { existsBy: jest.Mock } };
   let functions: { findOne: jest.Mock; findAll: jest.Mock };
   let queues: { find: jest.Mock };
+  let topics: { find: jest.Mock };
   let audit: { record: jest.Mock };
   let service: EventInvokeConfigService;
 
@@ -36,8 +38,9 @@ describe('EventInvokeConfigService: a function\'s settings for its asynchronous 
       findAll: jest.fn(async (_account: string, name: string) => [orders, failed].filter((fn) => fn.name === name)),
     };
     queues = { find: jest.fn(async (accountId: string, name: string) => (accountId === ACCOUNT && name === 'failed-orders' ? { id: 'queue-1', accountId, name } : null)) };
+    topics = { find: jest.fn(async (accountId: string, given: string) => (accountId === ACCOUNT && given === topicArn('failures') ? { id: 'topic-1' } : undefined)) };
     audit = { record: jest.fn(async () => undefined) };
-    service = new EventInvokeConfigService(configs as never, functions as never, queues as never, audit as never, {
+    service = new EventInvokeConfigService(configs as never, functions as never, queues as never, topics as never, audit as never, {
       getOrThrow: () => 'tn-tunis-1',
     } as unknown as ConfigService);
   });
@@ -90,7 +93,7 @@ describe('EventInvokeConfigService: a function\'s settings for its asynchronous 
 
   it("refuses a destination that is no function of the account, saying what it must be", async () => {
     expect(await refusal('failed orders')).toBe(
-      `destinationConfig.onFailure.destination must be another function of the account, by its name or its ARN, as Lambda's (${arn('<name>')}), or a queue of the account, by its ARN (${queueArn('<name>')})`,
+      `destinationConfig.onFailure.destination must be another function of the account, by its name or its ARN, as Lambda's (${arn('<name>')}), or a queue or a topic of the account, by its ARN (${queueArn('<name>')}, ${topicArn('<name>')})`,
     );
     expect(await refusal(arn('failed-orders', '000000000002'))).toBe(`destinationConfig.onFailure.destination must be a function of this account, in tn-tunis-1: ${arn('failed-orders')}`);
     expect(await refusal(`${arn('failed-orders', '000000000002')}:live`)).toBe(`destinationConfig.onFailure.destination must be a function of this account, in tn-tunis-1: ${arn('failed-orders')}:live`);
@@ -144,6 +147,18 @@ describe('EventInvokeConfigService: a function\'s settings for its asynchronous 
     expect(await refusal(queueArn('missing'))).toBe('destinationConfig.onFailure.destination: the account has no queue named "missing"');
     expect(await refusal('arn:aws:sqs:tn-tunis-1:failed-orders')).toBe(`destinationConfig.onFailure.destination is no queue's ARN, which SQS writes ${queueArn('<name>')}`);
     expect([configs.save.mock.calls.length, audit.record.mock.calls.length]).toEqual([0, 0]);
+  });
+
+  it("takes a standard topic of the account as a destination, by its ARN as SNS writes it, and keeps it; and refuses any other", async () => {
+    const view = await service.put(ACCOUNT, 'fn-1', { destinationConfig: { onSuccess: { destination: topicArn('failures') } } });
+    expect(view.destinationConfig).toEqual({ onSuccess: { destination: topicArn('failures') }, onFailure: {} });
+
+    const field = 'destinationConfig.onFailure.destination';
+    expect(await refusal(topicArn('failures', '000000000002'))).toBe(`${field} must be a topic of this account, in tn-tunis-1: ${topicArn('failures')}`);
+    expect(await refusal(topicArn('failures.fifo'))).toBe(`${field} must be a standard topic, as Lambda's: "failures.fifo" is a FIFO topic`);
+    expect(await refusal(topicArn('missing'))).toBe(`${field}: the account has no topic named "missing"`);
+    expect(await refusal('arn:aws:sns:tn-tunis-1:failures')).toBe(`${field} is no topic's ARN, which SNS writes ${topicArn('<name>')}`);
+    expect(configs.save).toHaveBeenCalledTimes(1);
   });
 
   it("finds a destination's queue in the account and its region only", async () => {

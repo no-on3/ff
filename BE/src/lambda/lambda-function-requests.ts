@@ -7,6 +7,7 @@ import { environmentProblems } from '../functions/environment';
 import { LambdaUpdateFields } from '../functions/functions.service';
 import { PLATFORM_LIMITS, PlanView } from '../plans/plan-limits';
 import { isFifoName, parseQueueArn, queueArn } from '../queues/sqs-attributes';
+import { parseTopicArn, topicArn } from '../topics/sns-attributes';
 import { tagsProblem } from '../tags/tag-rules';
 import { invalidParameterValue } from './lambda-error';
 import { defined, isEmpty, isObject, refuseUnknownFields, said } from './lambda-fields';
@@ -95,7 +96,7 @@ export interface CreateFunctionRequest {
   code: CodeSource;
   description: string;
   role: string;
-  /** The dead-letter queue's ARN, a queue of the account, which the operation finds there before it creates anything. */
+  /** The dead-letter queue's ARN, or topic's, of the account, which the operation finds there before it creates anything. */
   deadLetterTargetArn?: string;
   tags?: Record<string, string>;
   publish: boolean;
@@ -217,22 +218,24 @@ interface Settings {
 }
 
 /**
- * DeadLetterConfig's TargetArn: a queue's ARN, of the account, in its region, as FF keeps it; null for none, as an
- * empty TargetArn removes it on Lambda. Its queue is found by the operation, which reads the account's queues.
+ * DeadLetterConfig's TargetArn: a queue's ARN or a topic's, of the account, in its region, as FF keeps it; null for
+ * none, as an empty TargetArn removes it on Lambda. The operation finds it, which reads the account's queues and topics.
  */
 function deadLetterOf(sent: unknown, caller: Pick<LambdaCaller, 'accountId' | 'region'>): string | null {
-  const example = queueArn(caller.region, caller.accountId, '<name>');
+  const example = `${queueArn(caller.region, caller.accountId, '<name>')} or ${topicArn(caller.region, caller.accountId, '<name>')}`;
   if (sent === null) return null;
-  if (!isObject(sent) || Object.keys(sent).some((field) => field !== 'TargetArn')) throw invalidParameterValue(`DeadLetterConfig takes TargetArn alone, a queue's ARN: ${example}.`);
+  if (!isObject(sent) || Object.keys(sent).some((field) => field !== 'TargetArn')) throw invalidParameterValue(`DeadLetterConfig takes TargetArn alone, a queue's ARN or a topic's: ${example}.`);
   const arn = sent.TargetArn;
   if (arn === undefined || arn === null || arn === '') return null;
-  if (typeof arn === 'string' && arn.startsWith('arn:aws:sns:')) throw invalidParameterValue(`FF has no SNS topics: a dead-letter queue is a queue of the account, ${example}.`);
-  const named = typeof arn === 'string' ? parseQueueArn(arn) : undefined;
-  if (!named) throw invalidParameterValue(`DeadLetterConfig's TargetArn must be a queue's ARN, ${example}, not ${said(arn)}.`);
+  const isTopic = typeof arn === 'string' && arn.startsWith('arn:aws:sns:');
+  const kind = isTopic ? 'topic' : 'queue';
+  const named = typeof arn === 'string' ? (isTopic ? parseTopicArn : parseQueueArn)(arn) : undefined;
+  if (!named) throw invalidParameterValue(`DeadLetterConfig's TargetArn must be a queue's ARN or a topic's, ${example}, not ${said(arn)}.`);
   if (named.accountId !== caller.accountId || named.region !== caller.region) {
-    throw invalidParameterValue(`DeadLetterConfig's TargetArn must be a queue of this account, in ${caller.region}: ${queueArn(caller.region, caller.accountId, named.name)}.`);
+    const own = (isTopic ? topicArn : queueArn)(caller.region, caller.accountId, named.name);
+    throw invalidParameterValue(`DeadLetterConfig's TargetArn must be a ${kind} of this account, in ${caller.region}: ${own}.`);
   }
-  if (isFifoName(named.name)) throw invalidParameterValue(`DeadLetterConfig's TargetArn must be a standard queue, as Lambda's: ${named.name} is a FIFO queue.`);
+  if (isFifoName(named.name)) throw invalidParameterValue(`DeadLetterConfig's TargetArn must be a standard ${kind}, as Lambda's: ${named.name} is a FIFO ${kind}.`);
   return arn as string;
 }
 
