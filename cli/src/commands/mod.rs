@@ -31,6 +31,7 @@ mod secrets;
 mod sites;
 mod stack;
 mod template;
+mod topics;
 mod trace;
 mod url;
 mod version;
@@ -42,7 +43,7 @@ use std::io;
 use crate::cli::{
     AliasCommand, BucketsCommand, CachesCommand, Command, ConnectionArgs, DbCommand, DomainsCommand, EmailCommand,
     EnvCommand, EventSourcesCommand, LocalCommand, QueuesCommand, ScheduleCommand, SecretsCommand, SiteDomainsCommand,
-    SitesCommand, UrlCommand,
+    SitesCommand, TopicsCommand, UrlCommand,
 };
 use crate::config::Settings;
 use crate::error::Error;
@@ -306,6 +307,57 @@ pub fn run(command: Command, context: &Context) -> Result<(), Error> {
         },
         Command::Queues(QueuesCommand::Purge { name, yes }) => queues::purge(&name, yes, context),
         Command::Queues(QueuesCommand::Delete { name, yes }) => queues::delete(&name, yes, context),
+        Command::Topics(TopicsCommand::Create { name, fifo, attributes }) => {
+            topics::create(&name, fifo, &attributes, context)
+        }
+        Command::Topics(TopicsCommand::List) => topics::list(context),
+        Command::Topics(TopicsCommand::Get { name }) => topics::get(&name, context),
+        Command::Topics(TopicsCommand::Metrics { name, period, since }) => {
+            topics::metrics(&name, period, &since, context)
+        }
+        Command::Topics(TopicsCommand::Set { name, attributes, no_delivery_policy }) => {
+            topics::set(&name, &attributes, no_delivery_policy, context)
+        }
+        Command::Topics(TopicsCommand::Publish {
+            name,
+            message,
+            subject,
+            attributes,
+            per_protocol,
+            group,
+            deduplication_id,
+        }) => {
+            let new = topics::NewMessage {
+                message: &message,
+                subject: subject.as_deref(),
+                attributes: &attributes,
+                per_protocol,
+                place: queues::Place { group: group.as_deref(), deduplication_id: deduplication_id.as_deref() },
+            };
+            topics::publish(&name, &new, context)
+        }
+        Command::Topics(TopicsCommand::Subscribe { name, to, attributes }) => {
+            topics::subscribe(&name, &to, &attributes, context)
+        }
+        Command::Topics(TopicsCommand::Subscriptions { name }) => topics::subscriptions(&name, context),
+        Command::Topics(TopicsCommand::SetSubscription {
+            subscription,
+            attributes,
+            no_filter,
+            no_delivery_policy,
+            no_dead_letter_queue,
+        }) => {
+            let removed = topics::Removed {
+                filter: no_filter,
+                delivery_policy: no_delivery_policy,
+                dead_letter_queue: no_dead_letter_queue,
+            };
+            topics::set_subscription(&subscription, &attributes, &removed, context)
+        }
+        Command::Topics(TopicsCommand::Unsubscribe { subscription, yes }) => {
+            topics::unsubscribe(&subscription, yes, context)
+        }
+        Command::Topics(TopicsCommand::Delete { name, yes }) => topics::delete(&name, yes, context),
         Command::EventSources(EventSourcesCommand::Add {
             queue,
             function,

@@ -43,6 +43,17 @@ pub fn is_fifo_queue_name(text: &str) -> bool {
     text.strip_suffix(".fifo").is_some_and(|stem| is_word(stem, 75))
 }
 
+/// SNS's rule for a topic's name, as the API's: 1 to 256 letters, digits, hyphens and underscores, a FIFO topic's
+/// ending with .fifo, 256 in all.
+pub fn is_topic_name(text: &str) -> bool {
+    is_word(text, 256) || is_fifo_topic_name(text)
+}
+
+/// A FIFO topic's name: another topic's has no .fifo ending.
+pub fn is_fifo_topic_name(text: &str) -> bool {
+    text.strip_suffix(".fifo").is_some_and(|stem| is_word(stem, 251))
+}
+
 /// AWS's prefixes and suffixes that no bucket of AWS's may have, and so no bucket of FF's.
 const RESERVED_PREFIXES: [&str; 3] = ["xn--", "sthree-", "amzn-s3-demo-"];
 const RESERVED_SUFFIXES: [&str; 4] = ["-s3alias", "--ol-s3", "--x-s3", "--table-s3"];

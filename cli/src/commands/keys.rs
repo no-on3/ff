@@ -151,11 +151,6 @@ fn functions_column(key: &StorageKey) -> String {
     }
 }
 
-/// A topic's name, as SNS has it.
-fn is_topic_name(name: &str) -> bool {
-    (1..=256).contains(&name.len()) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
-}
-
 /// Things in a row, as a sentence lists them: "a", "a and b", "a, b and c".
 fn listed_in_words(things: &[String]) -> String {
     match things {
@@ -251,10 +246,8 @@ fn request(args: &NewKeyArgs) -> Result<Value, Error> {
     for queue in &args.queues {
         super::queues::checked_name(queue)?;
     }
-    if let Some(topic) = args.topics.iter().find(|name| !is_topic_name(name)) {
-        return Err(Error::usage(format!(
-            "\"{topic}\" can't be a topic's name: 1 to 256 letters, digits, hyphens or underscores"
-        )));
+    for topic in &args.topics {
+        super::topics::checked_name(topic)?;
     }
     if let Some(function) = args.functions.iter().find(|name| *name != ALL_FUNCTIONS && !is_function_name(name)) {
         return Err(Error::usage(format!(
@@ -409,7 +402,6 @@ mod tests {
             ["the topic news, read-only", "the bucket photos, the queue orders and the topic news"]
         );
         assert!(news(key(None, None, false)).reaches_storage());
-        assert!(is_topic_name("news_2027-a") && !is_topic_name("my news") && !is_topic_name(&"a".repeat(257)));
     }
 
     #[test]

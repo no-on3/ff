@@ -266,7 +266,7 @@ pub enum Command {
     Buckets(BucketsCommand),
 
     /// The account's access keys, as an IAM user's, for AWS's SDKs and CLI: each with its name and what it reaches,
-    /// buckets, queues, the mail and functions
+    /// buckets, queues, topics, the mail and functions
     #[command(subcommand)]
     Keys(KeysCommand),
 
@@ -278,6 +278,11 @@ pub enum Command {
     /// `ff keys create`
     #[command(subcommand)]
     Queues(QueuesCommand),
+
+    /// The account's topics, as Amazon SNS's: a message published to one goes to every queue, function and address
+    /// subscribed to it; AWS's SDKs and CLI reach them with a key of `ff keys create`
+    #[command(subcommand)]
+    Topics(TopicsCommand),
 
     /// Functions reading queues of the account in batches, as AWS Lambda's event source mappings for SQS
     #[command(subcommand)]
@@ -1469,8 +1474,8 @@ pub enum QueuesCommand {
         #[arg(long)]
         delay: Option<String>,
 
-        /// A message attribute, NAME=VALUE, a string; again for each
-        #[arg(long = "attribute", value_name = "NAME=VALUE")]
+        /// A message attribute, NAME=VALUE, a string, or NAME:Number=VALUE, a number; again for each
+        #[arg(long = "attribute", value_name = "NAME[:TYPE]=VALUE")]
         attributes: Vec<String>,
 
         /// The message's group, as SQS's MessageGroupId: a FIFO queue's message has one, and its group's are received in
@@ -1558,6 +1563,260 @@ pub enum QueuesCommand {
         #[arg(long, short)]
         yes: bool,
     },
+}
+
+#[derive(Subcommand)]
+pub enum TopicsCommand {
+    /// Make a topic: SNS's defaults for the attributes not given
+    Create {
+        /// Its name: 1 to 256 letters, digits, hyphens and underscores; one ending with .fifo makes a FIFO topic
+        name: String,
+
+        /// A FIFO topic, whose FIFO queues each get a group's messages in the order they were published: its name gets
+        /// its .fifo ending
+        #[arg(long)]
+        fifo: bool,
+
+        #[command(flatten)]
+        attributes: TopicAttributeArgs,
+    },
+
+    /// List the account's topics, with their subscriptions counted
+    List,
+
+    /// Show a topic: its ARN, its subscriptions counted and its attributes
+    Get {
+        /// The topic's name
+        name: String,
+    },
+
+    /// Show a topic's metrics, as CloudWatch names SNS's: the messages published, and their copies delivered, failed,
+    /// left out by a filter and sent to a dead-letter queue, a row per period
+    Metrics {
+        /// The topic's name
+        name: String,
+
+        /// Seconds per row
+        #[arg(long, default_value_t = 60, value_parser = period)]
+        period: u32,
+
+        /// How far back: 30m, 6h, 2d
+        #[arg(long, default_value = "1h")]
+        since: String,
+    },
+
+    /// Change a topic's attributes, as SNS's SetTopicAttributes: those given change, the others stay
+    Set {
+        /// The topic's name
+        name: String,
+
+        #[command(flatten)]
+        attributes: TopicAttributeArgs,
+
+        /// SNS's own delivery policy again: three more tries at an address, twenty seconds apart
+        #[arg(long, conflicts_with = "delivery_policy")]
+        no_delivery_policy: bool,
+    },
+
+    /// Publish a message to a topic, as SNS's Publish: every subscription whose filter takes it gets a copy
+    Publish {
+        /// The topic's name
+        name: String,
+
+        /// The message: text, such as JSON; @file for a file's, - for stdin's
+        message: String,
+
+        /// A line of text beside the message, 100 characters at most, in the JSON a queue, a function or an address gets
+        #[arg(long)]
+        subject: Option<String>,
+
+        /// A message attribute, which a subscription's filter reads, NAME=VALUE for a string, NAME:Number=VALUE for a
+        /// number, NAME:String.Array='["a","b"]' for a list; again for each
+        #[arg(long = "attribute", value_name = "NAME[:TYPE]=VALUE")]
+        attributes: Vec<String>,
+
+        /// The message is a JSON object with a text for each protocol, sqs, lambda or https, and a default one, as SNS's
+        /// MessageStructure json
+        #[arg(long)]
+        per_protocol: bool,
+
+        /// The message's group, as SNS's MessageGroupId: a FIFO topic's message has one, and its group's arrive in order
+        #[arg(long)]
+        group: Option<String>,
+
+        /// On a FIFO topic, what a repeat of the message is known by for five minutes, as SNS's MessageDeduplicationId;
+        /// its text's SHA-256 without it, on a topic with --content-based-deduplication
+        #[arg(long, value_name = "ID")]
+        deduplication_id: Option<String>,
+    },
+
+    /// Subscribe a queue, a function or an address to a topic, as SNS's Subscribe: it gets each message published from
+    /// then on
+    Subscribe {
+        /// The topic's name
+        name: String,
+
+        #[command(flatten)]
+        to: SubscriberArgs,
+
+        #[command(flatten)]
+        attributes: SubscriptionAttributeArgs,
+    },
+
+    /// List a topic's subscriptions: what gets its messages, and how
+    Subscriptions {
+        /// The topic's name
+        name: String,
+    },
+
+    /// Change a subscription, as SNS's SetSubscriptionAttributes: what is given changes, the rest stays
+    SetSubscription {
+        /// The subscription's ID, as `ff topics subscriptions` shows it, or its ARN
+        subscription: String,
+
+        #[command(flatten)]
+        attributes: SubscriptionAttributeArgs,
+
+        /// No filter: it gets every message
+        #[arg(long, conflicts_with = "filter")]
+        no_filter: bool,
+
+        /// Its topic's delivery policy again
+        #[arg(long, conflicts_with = "delivery_policy")]
+        no_delivery_policy: bool,
+
+        /// No dead-letter queue: a message that can't be delivered is lost
+        #[arg(long, conflicts_with = "dead_letter_queue")]
+        no_dead_letter_queue: bool,
+    },
+
+    /// Delete a subscription, as SNS's Unsubscribe: no message published from then on goes to it
+    Unsubscribe {
+        /// The subscription's ID, as `ff topics subscriptions` shows it, or its ARN
+        subscription: String,
+
+        /// Don't ask first: a script must say it
+        #[arg(long, short)]
+        yes: bool,
+    },
+
+    /// Delete a topic, with its subscriptions: what its queues have already stays there
+    Delete {
+        /// The topic's name
+        name: String,
+
+        /// Don't ask first: a script must say it
+        #[arg(long, short)]
+        yes: bool,
+    },
+}
+
+/// What a topic's messages go to: one of the three.
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+pub struct SubscriberArgs {
+    /// A queue of the account, by name; a FIFO one for a FIFO topic alone
+    #[arg(long, value_name = "QUEUE")]
+    pub queue: Option<String>,
+
+    /// A function of the account, by name, with a version or an alias after a colon (orders:live): called with SNS's
+    /// event, without waiting
+    #[arg(long, value_name = "FUNCTION")]
+    pub function: Option<String>,
+
+    /// An https:// address, which gets a request to confirm the subscription first, and its messages once it has
+    #[arg(long, value_name = "URL")]
+    pub https: Option<String>,
+}
+
+/// SNS's attributes of a subscription, each by its own flag.
+#[derive(Args)]
+pub struct SubscriptionAttributeArgs {
+    /// The message alone, with its attributes, rather than SNS's JSON around it (RawMessageDelivery; false); =false
+    /// turns it off
+    #[arg(long, value_name = "true|false", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    pub raw: Option<bool>,
+
+    /// Which messages it gets, SNS's filter policy: a JSON object such as '{"store": ["tunis"]}', or @file (FilterPolicy)
+    #[arg(long, value_name = "JSON")]
+    pub filter: Option<String>,
+
+    /// What the filter reads: the messages' attributes, or their body, a JSON object (FilterPolicyScope; attributes)
+    #[arg(long, value_enum, value_name = "SCOPE")]
+    pub filter_scope: Option<FilterScope>,
+
+    /// How an address is tried again, and how fast messages go there, in place of its topic's: a JSON object, or @file
+    /// (DeliveryPolicy)
+    #[arg(long, value_name = "JSON")]
+    pub delivery_policy: Option<String>,
+
+    /// A queue of the account, by name, which gets each message that can't be delivered (RedrivePolicy)
+    #[arg(long, value_name = "QUEUE")]
+    pub dead_letter_queue: Option<String>,
+}
+
+/// SNS's FilterPolicyScope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum FilterScope {
+    Attributes,
+    Body,
+}
+
+impl FilterScope {
+    /// As SNS and the API name it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FilterScope::Attributes => "MessageAttributes",
+            FilterScope::Body => "MessageBody",
+        }
+    }
+}
+
+/// SNS's attributes of a topic, each by its own flag.
+#[derive(Args)]
+pub struct TopicAttributeArgs {
+    /// A name to show, 100 characters at most; "" for none (SNS's DisplayName)
+    #[arg(long)]
+    pub display_name: Option<String>,
+
+    /// How its messages are signed: 1 with SHA1, 2 with SHA256 (SignatureVersion; 1)
+    #[arg(long, value_name = "1|2", value_parser = ["1", "2"])]
+    pub signature_version: Option<String>,
+
+    /// The largest message, its text and attributes together, from 1024 to 1048576 bytes (MaximumMessageSize; 262144)
+    #[arg(long, value_name = "BYTES", value_parser = clap::value_parser!(u32).range(1024..=1_048_576))]
+    pub max_message_size: Option<u32>,
+
+    /// How its https addresses are tried again, and how fast messages go there: a JSON object, or @file (DeliveryPolicy)
+    #[arg(long, value_name = "JSON")]
+    pub delivery_policy: Option<String>,
+
+    /// On a FIFO topic, whether a message published without a deduplication ID is known by its text's SHA-256
+    /// (ContentBasedDeduplication; false); =false turns it off
+    #[arg(long, value_name = "true|false", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    pub content_based_deduplication: Option<bool>,
+
+    /// On a FIFO topic, where one deduplication ID is one message: in the whole topic, or in each group
+    /// (FifoThroughputScope; topic)
+    #[arg(long, value_enum, value_name = "SCOPE")]
+    pub deduplication_scope: Option<TopicDeduplicationScope>,
+}
+
+/// SNS's FifoThroughputScope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum TopicDeduplicationScope {
+    Topic,
+    MessageGroup,
+}
+
+impl TopicDeduplicationScope {
+    /// As SNS and the API name it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TopicDeduplicationScope::Topic => "Topic",
+            TopicDeduplicationScope::MessageGroup => "MessageGroup",
+        }
+    }
 }
 
 #[derive(Subcommand)]

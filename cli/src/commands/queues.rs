@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::Context;
+use crate::api::types::name_in_arn;
 use crate::api::{Call, Client};
 use crate::cli::{DeduplicationScope, QueueAttributeArgs};
 use crate::config::{is_fifo_queue_name, is_queue_name};
@@ -211,7 +212,7 @@ pub fn seconds(flag: &str, text: &str, min: u64, max: u64) -> Result<u64, Error>
 }
 
 /// What a queue's messages hold, as people read it: bytes, KB under a megabyte, then MB as `ff db` says sizes.
-fn bytes(size: u64) -> String {
+pub(super) fn bytes(size: u64) -> String {
     match size {
         1 => "1 byte".to_owned(),
         s if s < 1024 => format!("{s} bytes"),
@@ -221,11 +222,6 @@ fn bytes(size: u64) -> String {
         }
         s => super::db::size(Some(s)),
     }
-}
-
-/// The name an ARN ends with: arn:aws:sqs:<region>:<account>:<name>.
-fn name_of(arn: &str) -> &str {
-    arn.rsplit(':').next().unwrap_or(arn)
 }
 
 /// The SQS endpoint a queue's URL is under, which AWS_ENDPOINT_URL_SQS names: its scheme and host.
@@ -265,7 +261,7 @@ fn attributes_text(queue: &Queue) -> String {
     let dead_letters = match &queue.redrive_policy {
         Some(policy) => format!(
             "to {} after {} receive{}",
-            name_of(&policy.dead_letter_target_arn),
+            name_in_arn(&policy.dead_letter_target_arn),
             policy.max_receive_count,
             if policy.max_receive_count == 1 { "" } else { "s" }
         ),
@@ -312,7 +308,7 @@ impl Queue {
     pub(super) fn redrive_allowed(&self) -> Option<(&str, Vec<&str>)> {
         let policy = self.redrive_allow_policy.as_ref()?;
         let arns = policy["sourceQueueArns"].as_array().into_iter().flatten().filter_map(Value::as_str);
-        Some((policy["redrivePermission"].as_str()?, arns.map(name_of).collect()))
+        Some((policy["redrivePermission"].as_str()?, arns.map(name_in_arn).collect()))
     }
 }
 
@@ -372,8 +368,8 @@ fn redrive_policy(client: &Client, args: &QueueAttributeArgs) -> Result<Option<V
 }
 
 /// The ARN of a queue of the account's, as the API answers it, which says so when there is none of that name.
-fn arn_of(client: &Client, name: &str) -> Result<String, Error> {
-    let queue: Queue = client.json(&Call::get(format!("/queues/{name}")))?;
+pub(super) fn arn_of(client: &Client, name: &str) -> Result<String, Error> {
+    let queue: Queue = client.json(&Call::get(format!("/queues/{}", checked_name(name)?)))?;
     Ok(queue.arn)
 }
 
@@ -422,7 +418,7 @@ pub fn list(context: &Context) -> Result<(), Error> {
                     queue
                         .redrive_policy
                         .as_ref()
-                        .map(|policy| name_of(&policy.dead_letter_target_arn))
+                        .map(|policy| name_in_arn(&policy.dead_letter_target_arn))
                         .unwrap_or("-")
                         .to_owned(),
                     time(&queue.created_at),
@@ -462,11 +458,18 @@ struct Most {
     maximum: Vec<u64>,
 }
 
-/// A queue's metric that is counted: each period's total.
+/// A metric that is counted, a queue's or a topic's: each period's total.
 #[derive(Deserialize)]
-struct Total {
+pub(super) struct Total {
     #[serde(rename = "Sum")]
-    sum: Vec<u64>,
+    pub(super) sum: Vec<u64>,
+}
+
+impl Total {
+    /// Every period's together.
+    pub(super) fn whole(&self) -> u64 {
+        self.sum.iter().sum()
+    }
 }
 
 /// The queue's metrics a table shows, as CloudWatch names SQS's.
@@ -531,16 +534,15 @@ pub fn metrics(name: &str, period: u32, since: &str, context: &Context) -> Resul
             row
         })
         .collect();
-    let total = |values: &[u64]| values.iter().sum::<u64>();
-    let repeats = fifo.map(|(_, repeats)| format!(", repeats {}", total(&repeats.sum))).unwrap_or_default();
+    let repeats = fifo.map(|(_, repeats)| format!(", repeats {}", repeats.whole())).unwrap_or_default();
     let summary = format!(
         "{name} for {}, a point each {}: sent {}, received {}, deleted {}, empty receives {}{repeats}; at most {} waiting",
         humantime::format_duration(Duration::from_secs(u64::from(period) * metrics.timestamps.len() as u64)),
         humantime::format_duration(Duration::from_secs(metrics.period)),
-        total(&series.number_of_messages_sent.sum),
-        total(&series.number_of_messages_received.sum),
-        total(&series.number_of_messages_deleted.sum),
-        total(&series.number_of_empty_receives.sum),
+        series.number_of_messages_sent.whole(),
+        series.number_of_messages_received.whole(),
+        series.number_of_messages_deleted.whole(),
+        series.number_of_empty_receives.whole(),
         series.approximate_number_of_messages_visible.maximum.iter().max().copied().unwrap_or(0)
     );
     let mut head = vec!["TIME (UTC)", "WAITING", "IN FLIGHT", "OLDEST", "SENT", "RECEIVED", "DELETED", "EMPTY"];
@@ -571,19 +573,32 @@ pub fn set(name: &str, args: &QueueAttributeArgs, no_dead_letter_queue: bool, co
     context.out.result(&queue, || format!("{} changed\n{}", queue.name, attributes_text(&queue)))
 }
 
-/// `--attribute NAME=VALUE`, as SQS's String message attributes.
-fn message_attributes(attributes: &[String]) -> Result<Map<String, Value>, Error> {
+/// `--attribute NAME=VALUE`, as SQS's and SNS's message attributes: a String, or of the type given after the name, as
+/// in `price:Number=12`, which a topic's numeric filters need. A name has no colon.
+pub(super) fn message_attributes(attributes: &[String]) -> Result<Map<String, Value>, Error> {
     let mut map = Map::new();
     for attribute in attributes {
-        let Some((key, value)) = attribute.split_once('=').filter(|(key, _)| !key.is_empty()) else {
-            return Err(Error::usage(format!("--attribute takes NAME=VALUE: \"{attribute}\" has no name, or no =")));
+        let given =
+            attribute.split_once('=').map(|(key, value)| (key.split_once(':').unwrap_or((key, "String")), value));
+        let Some(((name, kind), value)) = given.filter(|((name, kind), _)| !name.is_empty() && !kind.is_empty()) else {
+            return Err(Error::usage(format!(
+                "--attribute takes NAME=VALUE, or NAME:TYPE=VALUE: \"{attribute}\" has no name, no type after its colon, \
+                 or no ="
+            )));
         };
-        map.insert(key.to_owned(), json!({ "dataType": "String", "stringValue": value }));
+        map.insert(name.to_owned(), json!({ "dataType": kind, "stringValue": value }));
     }
     Ok(map)
 }
 
-/// Where a message goes in a queue: its group, and what a repeat of it is known by, on a FIFO queue.
+/// A message's text, as given, a file's or stdin's.
+pub(super) fn text_of(body: &str) -> Result<String, Error> {
+    String::from_utf8(super::invoke::raw_data(body)?)
+        .map_err(|_| Error::usage("A message's body is text, and this one isn't UTF-8: base64 it first"))
+}
+
+/// Where a message goes in a queue, or a topic's queues: its group, and what a repeat of it is known by, when they
+/// are FIFO ones.
 pub struct Place<'a> {
     pub group: Option<&'a str>,
     pub deduplication_id: Option<&'a str>,
@@ -600,8 +615,7 @@ pub fn send(
     let name = checked_name(name)?;
     let delay = delay.map(|text| seconds("delay", text, 0, 900)).transpose()?;
     let attributes = message_attributes(attributes)?;
-    let text = String::from_utf8(super::invoke::raw_data(body)?)
-        .map_err(|_| Error::usage("A message's body is text, and this one isn't UTF-8: base64 it first"))?;
+    let text = text_of(body)?;
     let client = Client::new(&context.settings()?)?;
     let mut request = json!({ "body": text });
     if let Some(delay) = delay {
@@ -651,7 +665,7 @@ fn received_text(name: &str, messages: &[Received]) -> String {
             lines.extend(message.message_group_id.iter().map(|group| format!("group {group}")));
             lines.extend(message.sequence_number.iter().map(|number| format!("number {number}")));
             lines.extend(message.message_deduplication_id.iter().map(|id| format!("deduplication ID {id}")));
-            lines.extend(message.source_queue_arn.iter().map(|arn| format!("a dead letter of {}", name_of(arn))));
+            lines.extend(message.source_queue_arn.iter().map(|arn| format!("a dead letter of {}", name_in_arn(arn))));
             lines.extend(
                 message
                     .attributes
@@ -736,7 +750,7 @@ fn move_state(task: &Move) -> String {
 
 /// Where a move's messages go, in words.
 fn move_destination(task: &Move) -> &str {
-    task.destination_arn.as_deref().map(name_of).unwrap_or("where each came from")
+    task.destination_arn.as_deref().map(name_in_arn).unwrap_or("where each came from")
 }
 
 pub fn redrive(name: &str, to: Option<&str>, rate: Option<u16>, context: &Context) -> Result<(), Error> {
@@ -1147,7 +1161,14 @@ mod tests {
                 "empty": { "dataType": "String", "stringValue": "" }
             })
         );
-        for refused in ["item", "=harissa"] {
+        assert_eq!(
+            Value::Object(message_attributes(&["price:Number=12".into(), "note=a:b".into()]).unwrap()),
+            json!({
+                "price": { "dataType": "Number", "stringValue": "12" },
+                "note": { "dataType": "String", "stringValue": "a:b" }
+            })
+        );
+        for refused in ["item", "=harissa", "price:=12", ":Number=12"] {
             assert_eq!(message_attributes(&[refused.into()]).unwrap_err().exit_code(), 2, "{refused}");
         }
         assert!(is_receipt_handle("MTo6MTo3ZTRk_-"));

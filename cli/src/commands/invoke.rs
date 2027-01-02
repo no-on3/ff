@@ -30,7 +30,7 @@ pub fn raw_data(data: &str) -> Result<Vec<u8>, Error> {
 
 /// What an argument gives, itself, from `@file`, or from `-`, stdin; and where it came from, for a message. Under
 /// `ff mcp`, stdin is the protocol's, so `-` is refused there.
-fn given(data: &str, what: &str) -> Result<(Vec<u8>, String), Error> {
+pub(super) fn given(data: &str, what: &str) -> Result<(Vec<u8>, String), Error> {
     if data != "-" {
         return match data.strip_prefix('@') {
             Some(path) => std::fs::read(path)
