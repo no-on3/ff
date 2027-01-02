@@ -270,11 +270,11 @@ export class SqsOperations {
     ReceiveMessage: (input, caller, usage) => this.receiveMessage(input, caller, usage),
     DeleteMessage: async (input, caller, usage) => {
       const queue = await this.queueOf(input, caller, usage);
-      return this.deleteMessage(queue, input, usage);
+      return (await this.deleteMessages(queue, [input], usage))(input);
     },
     DeleteMessageBatch: async (input, caller, usage) => {
       const queue = await this.queueOf(input, caller, usage);
-      return this.batch(input, (entry) => this.deleteMessage(queue, entry, usage));
+      return this.batch(input, await this.deleteMessages(queue, this.entries(input), usage));
     },
     ChangeMessageVisibility: async (input, caller, usage) => {
       const queue = await this.queueOf(input, caller, usage);
@@ -539,7 +539,7 @@ export class SqsOperations {
   }
 
   /** Each entry of a batch, its failure SQS's failed entry rather than the batch's. */
-  private async batch(input: Input, each: (entry: Input) => Promise<Output>): Promise<Output> {
+  private async batch(input: Input, each: (entry: Input) => Output | Promise<Output>): Promise<Output> {
     const successful: Output[] = [];
     const failed: Output[] = [];
     for (const entry of this.entries(input)) {
@@ -561,15 +561,25 @@ export class SqsOperations {
   }
 
   /**
-   * Deletes the message its receipt handle names. A valid one counts as a
-   * message deleted, as CloudWatch counts one, an older one too, which deletes
+   * Deletes the messages these receipt handles name, together: one by one, a
+   * batch of ten would hold its groups, and commit, ten times. What it gives
+   * answers each entry, or refuses it. A valid handle counts as a message
+   * deleted, as CloudWatch counts one, an older one too, which deletes
    * nothing; on a FIFO queue, one whose time has passed is refused.
    */
-  private async deleteMessage(queue: Queue, input: Input, usage: Usage): Promise<Output> {
-    const expired = await this.queues.deleteMessages(queue, [this.receipt(input.ReceiptHandle)], new Date());
-    if (expired.length > 0) throw invalidValue(input.ReceiptHandle, 'ReceiptHandle', 'The receipt handle has expired.');
-    usage.deleted += 1;
-    return {};
+  private async deleteMessages(queue: Queue, entries: Input[], usage: Usage): Promise<(entry: Input) => Output> {
+    const receipts = new Map<Input, Receipt>();
+    for (const entry of entries) {
+      const receipt = parseReceiptHandle(entry.ReceiptHandle);
+      if (receipt) receipts.set(entry, receipt);
+    }
+    const expired = new Set(await this.queues.deleteMessages(queue, [...receipts.values()], new Date()));
+    return (entry) => {
+      const receipt = receipts.get(entry) ?? this.receipt(entry.ReceiptHandle);
+      if (expired.has(receipt)) throw invalidValue(entry.ReceiptHandle, 'ReceiptHandle', 'The receipt handle has expired.');
+      usage.deleted += 1;
+      return {};
+    };
   }
 
   private async changeVisibility(queue: Queue, input: Input): Promise<void> {

@@ -753,6 +753,18 @@ describe("SQS's operations on an account's queues", () => {
       expect(counts.count.mock.calls).toEqual([[counted({ deleted: 1 })], [counted({ deleted: 1 })]]);
     });
 
+    it("deletes a batch's messages together, each entry answered apart: deleted, its time passed, or no receipt handle", async () => {
+      const { operations, counts, queues } = setup({ queue: { name: 'orders.fifo', fifo: true } });
+      queues.deleteMessages.mockImplementationOnce(async (_queue, receipts) => [receipts[1]]);
+      const handles = [1, 2, 3].map((n) => receiptHandle({ id: `${100 + n}`, receiveCount: 1, messageId: received(n).messageId }));
+      const entries = [...handles, 'not one'].map((ReceiptHandle, n) => ({ Id: 'abcd'[n], ReceiptHandle }));
+      const answer = await operations.run('DeleteMessageBatch', { QueueUrl: `${URL_}.fifo`, Entries: entries }, caller());
+
+      expect(queues.deleteMessages.mock.calls.map(([, receipts]) => receipts)).toEqual([handles.map(parseReceiptHandle)]);
+      expect(answer).toMatchObject({ Successful: [{ Id: 'a' }, { Id: 'c' }], Failed: [{ Id: 'b', Code: 'InvalidParameterValue' }, { Id: 'd', Code: 'ReceiptHandleIsInvalid' }] });
+      expect(counts.count.mock.calls).toEqual([[counted({ queueName: 'orders.fifo', deleted: 2 })]]);
+    });
+
     it('bills a request refused once its queue is found, and counts nothing of one that names no queue there, of ListQueues, or of a read-only key refused', async () => {
       const { operations, counts } = setup();
       await refusal(operations.run('SendMessage', { QueueUrl: URL_, MessageBody: '' }, caller()));
