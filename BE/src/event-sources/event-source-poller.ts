@@ -23,6 +23,7 @@ import { billedRequests } from '../queues/queue-use';
 import { queueArn } from '../queues/sqs-attributes';
 import { Receipt } from '../queues/sqs-messages';
 import { EventSourceMapping } from './event-source-mapping.entity';
+import { messageFilter } from './filter-criteria';
 import { EVENT_ENVELOPE_BYTES, SqsRecord, failedMessages, recordBytes, sqsRecord } from './sqs-event';
 
 /** SQS's most messages one receive gives. */
@@ -43,9 +44,17 @@ interface Item {
 /** The receipt of the receive that has the item's message. */
 const receiptOf = ({ message }: Item): Receipt => ({ id: message.id, receiveCount: message.receiveCount, messageId: message.messageId });
 
+/** What a reader received for its next call: the batch, and the messages that its mapping's filters left out of it. */
+interface Gathered {
+  batch: Item[];
+  leftOut: Item[];
+}
+
 /** A mapping being read: its settings and queue as last loaded, its batches in calls, and what waits for room. */
 interface Reader {
   mapping: EventSourceMapping & { queue: Queue };
+  /** Whether the function gets a message, by the mapping's filters as last loaded; read from them at the next receive. */
+  takes?: (record: SqsRecord) => boolean;
   abort: AbortController;
   inFlight: number;
   room?: () => void;
@@ -80,6 +89,8 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
  * ReportBatchItemFailures, the messages its answer doesn't name; one that
  * fails deletes nothing, and its messages come back after the queue's
  * visibility timeout, counted towards its dead-letter queue as any receive.
+ * A message that none of the mapping's filters takes is deleted as it is
+ * received, and never in a batch.
  * A FIFO queue's batches keep each group's order: the queue gives no other
  * reader, on any backend, a group whose messages are in a call.
  * Batches in calls at once: the mapping's maximum concurrency, within the
@@ -89,8 +100,9 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
  * FF_EVENT_SOURCE_REFRESH_SECONDS, and as soon as this backend changes one;
  * 0 reads none. Every backend reads every mapping: the batches of each can
  * be twice as many with two backends. Each batch counts as the request that
- * would have received it, each 64 KB of its messages a request; the receives
- * that find nothing, and the deletes after a call, aren't billed.
+ * would have received it, with what the filters left out of it, each 64 KB of
+ * their messages a request; the receives that find nothing, and the deletes,
+ * aren't billed.
  */
 @Injectable()
 export class EventSourcePoller implements OnModuleInit, OnModuleDestroy {
@@ -165,7 +177,7 @@ export class EventSourcePoller implements OnModuleInit, OnModuleDestroy {
     }
     for (const row of rows) {
       const reader = this.readers.get(row.id);
-      if (reader) reader.mapping = row;
+      if (reader) Object.assign(reader, { mapping: row, takes: undefined });
       else this.start(row);
     }
   }
@@ -198,11 +210,12 @@ export class EventSourcePoller implements OnModuleInit, OnModuleDestroy {
           });
           continue;
         }
-        const batch = await this.gather(reader);
-        if (batch.length > 0) {
+        const { batch, leftOut } = await this.gather(reader);
+        const received = [...batch, ...leftOut];
+        if (received.length > 0) {
           const { queue } = reader.mapping;
-          const bytes = batch.reduce((sum, item) => sum + item.message.sizeBytes, 0);
-          this.counts.count({ queueId: queue.id, accountId: queue.accountId, queueName: queue.name, requests: billedRequests(bytes), received: batch.length });
+          const bytes = received.reduce((sum, item) => sum + item.message.sizeBytes, 0);
+          this.counts.count({ queueId: queue.id, accountId: queue.accountId, queueName: queue.name, requests: billedRequests(bytes), received: received.length });
         }
         if (batch.length === 0 || signal.aborted) continue;
         reader.inFlight += 1;
@@ -259,10 +272,11 @@ export class EventSourcePoller implements OnModuleInit, OnModuleDestroy {
    * window, receives until it is full; a message that would take the event
    * past 6 MB begins the next batch instead, and a FIFO queue's goes back to
    * the queue with every one after it, as another batch may take them in their
-   * order once what came before is handled. Empty when the long poll ends with
-   * none.
+   * order once what came before is handled. What the mapping's filters leave
+   * out is deleted as it is received. Empty when the long poll ends with none,
+   * or its messages were all left out.
    */
-  private async gather(reader: Reader): Promise<Item[]> {
+  private async gather(reader: Reader): Promise<Gathered> {
     const { mapping } = reader;
     const { signal } = reader.abort;
     const { queue } = mapping;
@@ -271,6 +285,7 @@ export class EventSourcePoller implements OnModuleInit, OnModuleDestroy {
     let bytes = EVENT_ENVELOPE_BYTES;
     let full = false;
     const left: Item[] = [];
+    const leftOut: Item[] = [];
     const take = (items: Item[]) => {
       for (const item of items) {
         const size = recordBytes(item.record);
@@ -285,7 +300,13 @@ export class EventSourcePoller implements OnModuleInit, OnModuleDestroy {
     };
     const receive = async () => {
       const messages = await this.queues.receive(queue, Math.min(RECEIVE_MAX, mapping.batchSize - batch.length), queue.visibilityTimeout, new Date());
-      take(messages.map((message) => ({ message, record: sqsRecord(message, arn, this.region) })));
+      const items = messages.map((message) => ({ message, record: sqsRecord(message, arn, this.region) }));
+      // The filters as they are now: what one removed during the long poll left out is not deleted any more.
+      const takes = (reader.takes ??= messageFilter(reader.mapping.filterPatterns));
+      const unwanted = new Set(items.filter(({ record }) => !takes(record)));
+      if (unwanted.size > 0) await this.delete(queue, [...unwanted]);
+      leftOut.push(...unwanted);
+      take(items.filter((item) => !unwanted.has(item)));
       return messages.length;
     };
     take(reader.pending.splice(0));
@@ -299,7 +320,14 @@ export class EventSourcePoller implements OnModuleInit, OnModuleDestroy {
     }
     if (queue.fifo && left.length > 0) await this.queues.giveBack(queue, left.map(receiptOf), new Date());
     else reader.pending.push(...left);
-    return batch;
+    return { batch, leftOut };
+  }
+
+  /** Deletes messages received, and counts them; how many were not deleted, back in the queue since. */
+  private async delete(queue: Queue, items: Item[]): Promise<number> {
+    const late = (await this.queues.deleteMessages(queue, items.map(receiptOf), new Date())).length;
+    this.counts.count({ queueId: queue.id, accountId: queue.accountId, queueName: queue.name, requests: 0, deleted: items.length - late });
+    return late;
   }
 
   /** The batch's call, and the messages it handled deleted; a failure here leaves them to come back after their visibility timeout. */
@@ -339,11 +367,8 @@ export class EventSourcePoller implements OnModuleInit, OnModuleDestroy {
         }
       }
       if (handled.length === 0) return;
-      const late = await this.queues.deleteMessages(queue, handled.map(receiptOf), new Date());
-      if (late.length > 0) {
-        this.logger.warn(`Function ${fn.name} took longer than the visibility timeout of the queue ${queue.name}: ${late.length} of the ${some} it handled come back`);
-      }
-      this.counts.count({ queueId: queue.id, accountId: queue.accountId, queueName: queue.name, requests: 0, deleted: handled.length - late.length });
+      const late = await this.delete(queue, handled);
+      if (late > 0) this.logger.warn(`Function ${fn.name} took longer than the visibility timeout of the queue ${queue.name}: ${late} of the ${some} it handled come back`);
     } catch (error) {
       this.logger.error(`The batch of ${some} for function ${mapping.functionId} failed; its messages come back after the queue's visibility timeout: ${describeError(error)}`);
     }

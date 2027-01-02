@@ -7,9 +7,10 @@ import type { EventSource, EventSourceSettings } from '../services/api';
 export const BATCH_SIZE = { min: 1, max: 10_000, withoutWindow: 10, fifo: 10, byDefault: 10 } as const;
 export const BATCHING_WINDOW = { min: 0, max: 300 } as const;
 export const MAXIMUM_CONCURRENCY = { min: 2, max: 1000 } as const;
+export const MAX_FILTERS = 5;
 export const REPORT_BATCH_ITEM_FAILURES = 'ReportBatchItemFailures';
 
-/** The form for a mapping: the queue by its name, '' until one is chosen; what reads it, '' for $LATEST; the numbers as typed, the concurrency '' for none. */
+/** The form for a mapping: the queue by its name, '' until one is chosen; what reads it, '' for $LATEST; the numbers as typed, the concurrency '' for none; the filters in JSON, '' for none. */
 export interface EventSourceForm {
   queue: string;
   qualifier: string;
@@ -17,7 +18,29 @@ export interface EventSourceForm {
   window: string;
   reportFailures: boolean;
   maximumConcurrency: string;
+  filters: string;
   enabled: boolean;
+}
+
+/** A mapping's filters as the form has them, each as it was written: the pattern alone when there is one, a list with one a line when there are more. */
+function filtersText(criteria: EventSource['filterCriteria']): string {
+  const patterns = (criteria?.filters ?? []).map(({ pattern }) => pattern);
+  return patterns.length > 1 ? `[\n  ${patterns.join(',\n  ')}\n]` : (patterns[0] ?? '');
+}
+
+/** The filters a form's text says: null for none, undefined when it says none the API would take. */
+function filtersFrom(text: string): EventSourceSettings['filterCriteria'] {
+  if (text.trim() === '') return null;
+  let given: unknown;
+  try {
+    given = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const patterns: unknown[] = Array.isArray(given) ? given : [given];
+  const areObjects = patterns.every((pattern) => typeof pattern === 'object' && pattern !== null && !Array.isArray(pattern));
+  if (patterns.length === 0 || patterns.length > MAX_FILTERS || !areObjects) return undefined;
+  return { filters: patterns.map((pattern) => ({ pattern: JSON.stringify(pattern) })) };
 }
 
 /** The form for a mapping there is, or for a new one with Lambda's defaults. */
@@ -29,6 +52,7 @@ export function eventSourceForm(mapping?: EventSource): EventSourceForm {
     window: String(mapping?.maximumBatchingWindowInSeconds ?? 0),
     reportFailures: mapping?.functionResponseTypes.includes(REPORT_BATCH_ITEM_FAILURES) ?? false,
     maximumConcurrency: mapping?.scalingConfig ? String(mapping.scalingConfig.maximumConcurrency) : '',
+    filters: filtersText(mapping?.filterCriteria ?? null),
     enabled: mapping ? mapping.state === 'Enabled' : true,
   };
 }
@@ -41,9 +65,11 @@ const whole = (text: string, min: number, max: number): number | undefined => {
 /**
  * The settings the form gives, by Lambda's names, as POST and PATCH take
  * them; or what is wrong in it, before anything is sent. A mapping's queue is
- * set when it is made, as the API's route names its function.
+ * set when it is made, as the API's route names its function; its filters are
+ * sent when they changed from what the form began with, `before`, as the API
+ * keeps their text as it was written.
  */
-export function eventSourceBody(form: EventSourceForm): { body: EventSourceSettings } | { problem: string } {
+export function eventSourceBody(form: EventSourceForm, before: EventSourceForm = eventSourceForm()): { body: EventSourceSettings } | { problem: string } {
   const batchSize = whole(form.batchSize, BATCH_SIZE.min, BATCH_SIZE.max);
   if (batchSize === undefined) return { problem: `A batch: from ${BATCH_SIZE.min} to ${BATCH_SIZE.max.toLocaleString('en-US')} messages` };
   const window = whole(form.window, BATCHING_WINDOW.min, BATCHING_WINDOW.max);
@@ -58,6 +84,8 @@ export function eventSourceBody(form: EventSourceForm): { body: EventSourceSetti
     if (maximum === undefined) return { problem: `Batches at once: from ${MAXIMUM_CONCURRENCY.min} to ${MAXIMUM_CONCURRENCY.max.toLocaleString('en-US')}, or none for as many as the function's instances` };
     scalingConfig = { maximumConcurrency: maximum };
   }
+  const filterCriteria = filtersFrom(form.filters);
+  if (filterCriteria === undefined) return { problem: `Filter: a pattern in JSON, such as {"body": {"status": ["paid"]}}, or a list of up to ${MAX_FILTERS}; empty for every message` };
   return {
     body: {
       qualifier: form.qualifier || LATEST,
@@ -65,6 +93,7 @@ export function eventSourceBody(form: EventSourceForm): { body: EventSourceSetti
       maximumBatchingWindowInSeconds: window,
       functionResponseTypes: form.reportFailures ? [REPORT_BATCH_ITEM_FAILURES] : [],
       scalingConfig,
+      ...(form.filters === before.filters ? {} : { filterCriteria }),
       enabled: form.enabled,
     },
   };
@@ -79,5 +108,6 @@ export function eventSourceText(mapping: EventSource): string {
     mapping.functionResponseTypes.includes(REPORT_BATCH_ITEM_FAILURES) ? 'its answer naming the messages that failed' : 'a failed call keeping its whole batch',
   ];
   if (mapping.scalingConfig) parts.push(`${mapping.scalingConfig.maximumConcurrency} at once at most`);
+  if (mapping.filterCriteria) parts.push(`only the messages ${mapping.filterCriteria.filters.length === 1 ? 'its filter takes' : 'one of its filters takes'}, the others deleted`);
   return parts.join(', ');
 }

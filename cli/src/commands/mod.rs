@@ -372,6 +372,7 @@ pub fn run(command: Command, context: &Context) -> Result<(), Error> {
                 batching_window: batches.batching_window.as_deref(),
                 report_batch_item_failures: report_batch_item_failures.then_some(true),
                 max_concurrency: batches.max_concurrency.map(Some),
+                filters: (!batches.filter.is_empty()).then_some(batches.filter.as_slice()),
                 enabled: disabled.then_some(false),
             };
             event_sources::add(&queue, &function, &settings, context)
@@ -387,6 +388,7 @@ pub fn run(command: Command, context: &Context) -> Result<(), Error> {
             report_batch_item_failures,
             no_report_batch_item_failures,
             no_max_concurrency,
+            no_filter,
             enable,
             disable,
         }) => {
@@ -400,6 +402,7 @@ pub fn run(command: Command, context: &Context) -> Result<(), Error> {
                     no_report_batch_item_failures.then_some(false)
                 },
                 max_concurrency: if no_max_concurrency { Some(None) } else { batches.max_concurrency.map(Some) },
+                filters: (no_filter || !batches.filter.is_empty()).then_some(batches.filter.as_slice()),
                 enabled: if enable { Some(true) } else { disable.then_some(false) },
             };
             event_sources::update(&uuid, &settings, context)

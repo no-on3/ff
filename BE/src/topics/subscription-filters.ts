@@ -1,4 +1,4 @@
-import { Filter, FilterWork, Verdict, attributesAsRead, bodyAsRead, filterOf, verdictOf } from './filter-policy';
+import { Filter, FilterWork, Verdict, attributesAsRead, bodyAsRead, filterOf, verdictOf } from '../common/filter-policy';
 import { Publication, textFor } from './sns-messages';
 import { TopicSubscription } from './topic-subscription.entity';
 

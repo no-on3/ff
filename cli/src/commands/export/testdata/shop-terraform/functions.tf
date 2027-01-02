@@ -223,6 +223,25 @@ resource "aws_lambda_event_source_mapping" "send_receipts_orders" {
   scaling_config {
     maximum_concurrency = 5
   }
+  filter_criteria {
+    filter {
+      pattern = jsonencode({
+        body = {
+          kind = ["order"]
+          total = [
+            {
+              numeric = [">", 0]
+            },
+          ]
+        }
+      })
+    }
+    filter {
+      pattern = jsonencode({
+        body = ["hello"]
+      })
+    }
+  }
 }
 
 resource "aws_lambda_function_event_invoke_config" "send_receipts" {

@@ -12,6 +12,7 @@ use crate::api::types::{
 };
 use crate::api::{Call, Client};
 use crate::error::Error;
+use crate::filter_criteria::MAX_FILTERS;
 use crate::table::{table, time};
 
 /// Lambda's ScalingConfig.
@@ -19,6 +20,18 @@ use crate::table::{table, time};
 #[serde(rename_all = "camelCase")]
 pub(super) struct ScalingConfig {
     pub(super) maximum_concurrency: u32,
+}
+
+/// Lambda's FilterCriteria: the messages the function gets, those that one of these patterns takes.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct FilterCriteria {
+    filters: Vec<Filter>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct Filter {
+    /// One of EventBridge's patterns, as it was sent.
+    pattern: String,
 }
 
 /// A mapping, as the API answers it, in Lambda's names.
@@ -32,6 +45,7 @@ pub(super) struct EventSource {
     pub(super) maximum_batching_window_in_seconds: u32,
     pub(super) function_response_types: Vec<String>,
     pub(super) scaling_config: Option<ScalingConfig>,
+    pub(super) filter_criteria: Option<FilterCriteria>,
     pub(super) state: String,
     state_transition_reason: String,
     last_modified: String,
@@ -42,11 +56,22 @@ impl EventSource {
     pub(super) fn reports_failures(&self) -> bool {
         self.function_response_types.iter().any(|kind| kind == REPORT_BATCH_ITEM_FAILURES)
     }
+
+    /// The patterns of its filters, none when the function gets every message.
+    pub(super) fn patterns(&self) -> impl Iterator<Item = &str> {
+        self.filter_criteria.iter().flat_map(|criteria| &criteria.filters).map(|filter| filter.pattern.as_str())
+    }
 }
 
 /// FunctionResponseTypes as Lambda's API takes them: ReportBatchItemFailures, or none.
 pub(super) fn response_types(report: bool) -> Value {
     if report { json!([REPORT_BATCH_ITEM_FAILURES]) } else { json!([]) }
+}
+
+/// FilterCriteria as Lambda's API takes them: these patterns, null for none.
+pub(super) fn filter_criteria(patterns: &[String]) -> Value {
+    let filters: Vec<Value> = patterns.iter().map(|pattern| json!({ "pattern": pattern })).collect();
+    if filters.is_empty() { Value::Null } else { json!({ "filters": filters }) }
 }
 
 /// What `add` and `update` set, as their flags give them.
@@ -59,6 +84,8 @@ pub struct Settings<'a> {
     pub report_batch_item_failures: Option<bool>,
     /// Some(Some(n)) for a maximum, Some(None) for none, None to leave it.
     pub max_concurrency: Option<Option<u32>>,
+    /// The filters' patterns, each itself or as `@file`; Some(none) to remove them, None to leave them.
+    pub filters: Option<&'a [String]>,
     pub enabled: Option<bool>,
 }
 
@@ -83,6 +110,17 @@ fn body_of(settings: &Settings) -> Result<Map<String, Value>, Error> {
     if let Some(maximum) = settings.max_concurrency {
         body.insert("scalingConfig".into(), maximum.map(|n| json!({ "maximumConcurrency": n })).unwrap_or(Value::Null));
     }
+    if let Some(filters) = settings.filters {
+        if filters.len() > MAX_FILTERS {
+            return Err(Error::usage(format!("{} --filter: a mapping has {MAX_FILTERS} at most", filters.len())));
+        }
+        let pattern =
+            |text: &String| super::invoke::object_given("filter", text, "pattern").map(|(written, _)| written);
+        body.insert(
+            "filterCriteria".into(),
+            filter_criteria(&filters.iter().map(pattern).collect::<Result<Vec<_>, _>>()?),
+        );
+    }
     if let Some(enabled) = settings.enabled {
         body.insert("enabled".into(), json!(enabled));
     }
@@ -105,9 +143,13 @@ fn text(mapping: &EventSource) -> String {
         Some(config) => format!("{} batches at once at most", config.maximum_concurrency),
         None => "as many batches at once as the function's instances".to_owned(),
     };
+    let filters = match mapping.patterns().collect::<Vec<_>>().join(" or ") {
+        none if none.is_empty() => none,
+        patterns => format!(", only the messages {patterns} takes, the others deleted"),
+    };
     let state = if mapping.state == "Enabled" { "reading" } else { "disabled: nothing read" };
     format!(
-        "{} reads the queue {}: batches of {} at most, {window}, {failures}, {concurrency}; {state} ({})",
+        "{} reads the queue {}: batches of {} at most, {window}, {failures}, {concurrency}{filters}; {state} ({})",
         qualified_name_in_arn(&mapping.function_arn),
         name_in_arn(&mapping.event_source_arn),
         mapping.batch_size,
@@ -131,12 +173,28 @@ fn rows(mappings: &[EventSource]) -> String {
                     .as_ref()
                     .map(|config| config.maximum_concurrency.to_string())
                     .unwrap_or_else(|| "-".to_owned()),
+                match mapping.patterns().count() {
+                    0 => "-".to_owned(),
+                    some => some.to_string(),
+                },
                 mapping.state.clone(),
                 time(&mapping.last_modified),
             ]
         })
         .collect();
-    table(&["UUID", "QUEUE", "FUNCTION", "BATCH", "WINDOW", "FAILURES", "CONCURRENCY", "STATE", "CHANGED (UTC)"], &rows)
+    let columns = [
+        "UUID",
+        "QUEUE",
+        "FUNCTION",
+        "BATCH",
+        "WINDOW",
+        "FAILURES",
+        "CONCURRENCY",
+        "FILTERS",
+        "STATE",
+        "CHANGED (UTC)",
+    ];
+    table(&columns, &rows)
 }
 
 /// A mapping's ID as the API gives them: a UUID.
@@ -225,7 +283,7 @@ pub fn update(uuid: &str, settings: &Settings, context: &Context) -> Result<(), 
     if body.is_empty() {
         return Err(Error::usage(
             "Say what changes: --qualifier, --batch-size, --batching-window, --report-batch-item-failures or \
-             --no-report-batch-item-failures, --max-concurrency or --no-max-concurrency, --enable or --disable",
+             --no-report-batch-item-failures, --max-concurrency or --no-max-concurrency, --filter or --no-filter, --enable or --disable",
         ));
     }
     let client = Client::new(&context.settings()?)?;
@@ -261,6 +319,7 @@ mod tests {
             batching_window: None,
             report_batch_item_failures: None,
             max_concurrency: None,
+            filters: None,
             enabled: None,
         }
     }
@@ -274,6 +333,7 @@ mod tests {
             "maximumBatchingWindowInSeconds": 0,
             "functionResponseTypes": [],
             "scalingConfig": null,
+            "filterCriteria": null,
             "state": "Enabled",
             "stateTransitionReason": "USER_INITIATED",
             "lastModified": "2026-10-24T08:00:00.000Z"
@@ -289,16 +349,23 @@ mod tests {
             batching_window: Some("5s"),
             report_batch_item_failures: Some(true),
             max_concurrency: Some(Some(2)),
+            filters: Some(&[r#" {"body": {"kind": ["order"]}} "#.to_owned()]),
             enabled: Some(false),
         };
         assert_eq!(
             Value::Object(body_of(&given).unwrap()),
-            json!({ "qualifier": "$LATEST", "batchSize": 100, "maximumBatchingWindowInSeconds": 5, "functionResponseTypes": ["ReportBatchItemFailures"], "scalingConfig": { "maximumConcurrency": 2 }, "enabled": false })
+            json!({ "qualifier": "$LATEST", "batchSize": 100, "maximumBatchingWindowInSeconds": 5, "functionResponseTypes": ["ReportBatchItemFailures"], "scalingConfig": { "maximumConcurrency": 2 },
+                    "filterCriteria": { "filters": [{ "pattern": r#"{"body": {"kind": ["order"]}}"# }] }, "enabled": false })
         );
-        let removing = Settings { report_batch_item_failures: Some(false), max_concurrency: Some(None), ..settings() };
+        let removing = Settings {
+            report_batch_item_failures: Some(false),
+            max_concurrency: Some(None),
+            filters: Some(&[]),
+            ..settings()
+        };
         assert_eq!(
             Value::Object(body_of(&removing).unwrap()),
-            json!({ "functionResponseTypes": [], "scalingConfig": null })
+            json!({ "functionResponseTypes": [], "scalingConfig": null, "filterCriteria": null })
         );
         let too_long = Settings { batching_window: Some("6m"), ..settings() };
         assert_eq!(
@@ -306,6 +373,15 @@ mod tests {
             "--batching-window takes whole seconds from 0s to 5m, such as 30s, 15m or 4d"
         );
         assert!(body_of(&settings()).unwrap().is_empty());
+        let filtered = |filters: &[String]| {
+            let filters: &[String] = filters;
+            body_of(&Settings { filters: Some(filters), ..settings() }).unwrap_err().message
+        };
+        assert_eq!(filtered(&vec!["{}".to_owned(); 6]), "6 --filter: a mapping has 5 at most");
+        assert_eq!(
+            filtered(&["[]".to_owned()]),
+            "--filter takes a JSON object, or @file with one: this is JSON, and no object"
+        );
     }
 
     #[test]
@@ -333,12 +409,21 @@ mod tests {
         tuned.maximum_batching_window_in_seconds = 5;
         tuned.function_response_types = vec!["ReportBatchItemFailures".into()];
         tuned.scaling_config = Some(ScalingConfig { maximum_concurrency: 2 });
+        tuned.filter_criteria = Some(FilterCriteria {
+            filters: [r#"{"body":{"kind":["order"]}}"#, r#"{"body":["hello"]}"#]
+                .map(|pattern| Filter { pattern: pattern.into() })
+                .into(),
+        });
         tuned.state = "Disabled".into();
         assert_eq!(
             text(&tuned),
             "orders-worker reads the queue orders: batches of 100 at most, a window of 5 seconds, the answer naming the messages that failed, \
-             2 batches at once at most; disabled: nothing read (6c2a1e8b-7d4c-4a9e-8f1a-2b3c4d5e6f70)"
+             2 batches at once at most, only the messages {\"body\":{\"kind\":[\"order\"]}} or {\"body\":[\"hello\"]} takes, the others deleted; \
+             disabled: nothing read (6c2a1e8b-7d4c-4a9e-8f1a-2b3c4d5e6f70)"
         );
+        let listed = rows(&[mapping(), tuned]);
+        let filters: Vec<&str> = listed.lines().filter_map(|line| line.split_whitespace().nth(7)).collect();
+        assert_eq!(filters, ["FILTERS", "-", "2"]);
     }
 
     #[test]

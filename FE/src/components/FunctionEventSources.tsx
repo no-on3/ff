@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { functionOfArn, nameOfArn } from '../lib/arns';
-import { BATCH_SIZE, BATCHING_WINDOW, EventSourceForm, MAXIMUM_CONCURRENCY, eventSourceBody, eventSourceForm, eventSourceText } from '../lib/event-sources';
+import { BATCH_SIZE, BATCHING_WINDOW, EventSourceForm, MAXIMUM_CONCURRENCY, MAX_FILTERS, eventSourceBody, eventSourceForm, eventSourceText } from '../lib/event-sources';
 import { apiErrorMessage } from '../lib/functions';
 import { isFifoName } from '../lib/queues';
 import { runsText } from '../lib/versions';
@@ -13,7 +13,8 @@ import { useQualifierChoices } from './useFunctionRoutes';
 /**
  * The queues a function reads, as AWS Lambda's event source mappings for
  * SQS: FF calls it with batches of each one's messages, SQS's event, and
- * deletes what each call handled. Every member reads them; owners and
+ * deletes what each call handled, and without a call what the mapping's
+ * filters leave out. Every member reads them; owners and
  * developers have it read a queue of the account, change how, disable a
  * mapping, or remove it, the messages staying in the queue.
  */
@@ -70,7 +71,7 @@ export const FunctionEventSources: React.FC<{ func: Function; mayChange: boolean
 
   const save = (event: React.FormEvent) => {
     event.preventDefault();
-    const built = eventSourceBody(form);
+    const built = eventSourceBody(form, eventSourceForm(editing === 'new' || editing === null ? undefined : editing));
     if ('problem' in built) return setError(built.problem);
     if (editing === 'new') {
       const queue = queues.find((candidate) => candidate.name === form.queue);
@@ -123,6 +124,9 @@ export const FunctionEventSources: React.FC<{ func: Function; mayChange: boolean
                 <StatusPill tone={mapping.state === 'Enabled' ? 'ok' : 'idle'} label={mapping.state === 'Enabled' ? 'Reading' : 'Disabled'} />
                 {runs && <span className="text-[13px] font-medium text-gray-700">{runs}</span>}
                 <span className="text-[13px] text-gray-600">{eventSourceText(mapping)}</span>
+                {mapping.filterCriteria && (
+                  <code className="w-full font-mono text-xs break-all text-gray-600">{mapping.filterCriteria.filters.map(({ pattern }) => pattern).join(' or ')}</code>
+                )}
                 {mayChange && editing === null && (
                   <span className="ml-auto flex flex-wrap gap-2">
                     {removing === mapping.uuid ? (
@@ -208,6 +212,14 @@ export const FunctionEventSources: React.FC<{ func: Function; mayChange: boolean
               A FIFO queue: while a batch is in a call, no other batch has messages of its groups. When one fails, stop there, and name it and every one after it in the answer, so that each group&apos;s order holds.
             </p>
           )}
+          <label className="flex flex-col gap-1 text-[13px] text-gray-700">
+            Filter: the messages it gets
+            <textarea className="input min-h-20 w-full font-mono" spellCheck={false} placeholder='{"body": {"status": ["paid"]}}' value={form.filters} onChange={(e) => setForm({ ...form, filters: e.target.value })} />
+            <span className="text-xs text-gray-500">
+              Lambda&apos;s FilterCriteria, an EventBridge pattern in JSON held against the message&apos;s record, or a list of up to {MAX_FILTERS}, any of which may take it. A message that none takes is deleted from
+              the queue without a call. Empty for every message.
+            </span>
+          </label>
           <label className="flex items-start gap-2 text-[13px] text-gray-700">
             <input type="checkbox" className="mt-0.5" checked={form.reportFailures} onChange={(e) => setForm({ ...form, reportFailures: e.target.checked })} />
             <span>

@@ -334,6 +334,7 @@ fn mapping_as_wanted(existing: &EventSource, wanted: &plan::Mapping, alias: Opti
         && existing.maximum_batching_window_in_seconds == wanted.batching_window
         && existing.reports_failures() == wanted.report_batch_item_failures
         && existing.scaling_config.as_ref().map(|config| config.maximum_concurrency) == wanted.max_concurrency
+        && existing.patterns().eq(wanted.filters.iter().map(String::as_str))
         && (existing.state == "Enabled") == wanted.enabled
         // A qualified function's ARN has its version or alias after the name.
         && existing.function_arn.split(':').nth(7) == alias
@@ -358,6 +359,7 @@ fn ensure_mappings(
             "maximumBatchingWindowInSeconds": mapping.batching_window,
             "functionResponseTypes": event_sources::response_types(mapping.report_batch_item_failures),
             "scalingConfig": mapping.max_concurrency.map(|most| json!({ "maximumConcurrency": most })),
+            "filterCriteria": event_sources::filter_criteria(&mapping.filters),
             "enabled": mapping.enabled,
             "qualifier": runs(alias),
         });
@@ -1207,6 +1209,7 @@ mod tests {
 
     #[test]
     fn a_mapping_is_as_wanted_by_its_settings_its_state_and_the_alias_its_functions_arn_names() {
+        const PATTERN: &str = r#"{"body": {"kind": ["order"]}}"#;
         let mapping = |function_arn: &str, state: &str, scaling: Value| -> EventSource {
             serde_json::from_value(json!({
                 "uuid": "6c2a1e8b-7d4c-4a9e-8f1a-2b3c4d5e6f70",
@@ -1216,6 +1219,7 @@ mod tests {
                 "maximumBatchingWindowInSeconds": 5,
                 "functionResponseTypes": ["ReportBatchItemFailures"],
                 "scalingConfig": scaling,
+                "filterCriteria": { "filters": [{ "pattern": PATTERN }] },
                 "state": state,
                 "stateTransitionReason": "USER_INITIATED",
                 "lastModified": "2026-11-03T10:00:00Z",
@@ -1232,6 +1236,7 @@ mod tests {
             batching_window: 5,
             report_batch_item_failures: true,
             max_concurrency: Some(2),
+            filters: vec![PATTERN.into()],
             enabled: true,
         };
         let most = json!({ "maximumConcurrency": 2 });
@@ -1243,6 +1248,8 @@ mod tests {
         assert!(!mapping_as_wanted(&mapping(&format!("{arn}:live"), "Enabled", Value::Null), &wanted, Some("live")));
         let unlimited = plan::Mapping { max_concurrency: None, ..wanted };
         assert!(mapping_as_wanted(&mapping(arn, "Enabled", Value::Null), &unlimited, None));
+        let unfiltered = plan::Mapping { filters: Vec::new(), ..unlimited };
+        assert!(!mapping_as_wanted(&mapping(arn, "Enabled", Value::Null), &unfiltered, None));
     }
 
     #[test]

@@ -113,6 +113,14 @@ export const handler = async (event) => {
 
 With `--report-batch-item-failures`, only the messages the answer names come back, after the queue's visibility timeout; received too often, they move to its dead-letter queue. The queue's visibility timeout must be at least the function's timeout, as Lambda requires.
 
+To call the function for some messages only, give the mapping a filter, Lambda's `FilterCriteria`:
+
+```bash
+ff event-sources add orders send-receipt --filter '{"body": {"status": ["paid"]}}'
+```
+
+**The messages it doesn't take are deleted** from the queue without a call, as on Lambda. A filter is one of EventBridge's patterns, held against the message's record: `{"body": {…}}` reads the keys of a JSON body, `{"body": ["hello"]}` a plain text. Give `--filter` up to five times: a message needs to satisfy one of them.
+
 From a FIFO queue, a batch has 10 messages at most and there is no batching window, as on Lambda. Stop at the first message that fails, and name it with every one after it: FF deletes what you don't name, and a message deleted before its elder is out of order. Powertools for AWS Lambda does it for you, with `SqsFifoPartialProcessor`.
 
 ## Its life

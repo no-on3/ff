@@ -646,6 +646,11 @@ impl<'a> Builder<'a> {
                     Yaml::map([("MaximumConcurrency", Yaml::from(scaling.maximum_concurrency))]),
                 ));
             }
+            let filters: Vec<Yaml> =
+                mapping.patterns().map(|pattern| Yaml::map([("Pattern", Yaml::from(pattern))])).collect();
+            if !filters.is_empty() {
+                properties.push(("FilterCriteria".to_owned(), Yaml::map([("Filters", Yaml::list(filters))])));
+            }
             if matches!(mapping.state.as_str(), "Disabled" | "Disabling") {
                 properties.push(("Enabled".to_owned(), Yaml::from(false)));
             }

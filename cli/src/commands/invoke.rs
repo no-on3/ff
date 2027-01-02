@@ -51,6 +51,17 @@ pub(super) fn given(data: &str, what: &str) -> Result<(Vec<u8>, String), Error> 
     Ok((bytes, "stdin".to_owned()))
 }
 
+/// A JSON object that the flag `--<flag>` gives, itself or from `@file`: as it is written, and as it reads.
+pub(super) fn object_given(flag: &str, text: &str, what: &str) -> Result<(String, Value), Error> {
+    let (given, _) = given(text, what)?;
+    let refused = |why: String| Error::usage(format!("--{flag} takes a JSON object, or @file with one: {why}"));
+    match serde_json::from_slice(&given) {
+        Ok(Value::Object(object)) => Ok((String::from_utf8_lossy(&given).trim().to_owned(), Value::Object(object))),
+        Ok(_) => Err(refused("this is JSON, and no object".to_owned())),
+        Err(error) => Err(refused(error.to_string())),
+    }
+}
+
 /// How long the answer may take: a wait for a free instance and the call, each up to the
 /// function's timeout, as the API waits; a cold start; and a margin.
 pub fn timeout_for(function_timeout: u32) -> Duration {

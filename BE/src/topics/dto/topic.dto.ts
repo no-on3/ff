@@ -3,7 +3,7 @@ import { IsBoolean, IsIn, IsInt, IsObject, IsOptional, IsString, Length, Matches
 import { MessageAttributeDto } from '../../queues/dto/queue.dto';
 import { IsTags, TAG_LIMITS } from '../../tags/tag-rules';
 import { MAX_MESSAGE_BYTES, MIN_MESSAGE_BYTES, TOPIC_NAME } from '../sns-attributes';
-import { FILTER_SCOPES, FilterScope } from '../filter-policy';
+import { FILTER_SCOPES, FilterScope } from '../../common/filter-policy';
 import { SubscriptionProtocol } from '../topic-subscription.entity';
 import { FIFO_SCOPES, FifoThroughputScope } from '../topic.entity';
 

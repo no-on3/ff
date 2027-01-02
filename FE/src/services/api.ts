@@ -2142,6 +2142,8 @@ export interface EventSource {
   functionResponseTypes: string[];
   /** Null: as many batches at once as the function's instances. */
   scalingConfig: { maximumConcurrency: number } | null;
+  /** Null: the function gets each message. Else those that one of the patterns takes, each a JSON text, and the others are deleted without a call. */
+  filterCriteria: { filters: Array<{ pattern: string }> } | null;
   state: 'Enabled' | 'Disabled';
   stateTransitionReason: string;
   lastModified: string;
@@ -2156,12 +2158,13 @@ export const EVENT_SOURCE_FIELDS = [
   'maximumBatchingWindowInSeconds',
   'functionResponseTypes',
   'scalingConfig',
+  'filterCriteria',
   'state',
   'stateTransitionReason',
   'lastModified',
 ] as const satisfies ReadonlyArray<keyof EventSource>;
 
-/** What a mapping is made or changed with, by Lambda's names: each left as it is when not given; a scalingConfig of null removes the maximum. */
+/** What a mapping is made or changed with, by Lambda's names: each left as it is when not given; a scalingConfig of null removes the maximum, a filterCriteria of null the filters. */
 export interface EventSourceSettings {
   /** The version or the alias that reads the queue; $LATEST: the function as it is. */
   qualifier?: string;
@@ -2169,6 +2172,7 @@ export interface EventSourceSettings {
   maximumBatchingWindowInSeconds?: number;
   functionResponseTypes?: string[];
   scalingConfig?: { maximumConcurrency: number } | null;
+  filterCriteria?: { filters: Array<{ pattern: string }> } | null;
   enabled?: boolean;
 }
 

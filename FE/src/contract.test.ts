@@ -53,6 +53,7 @@ import topicDtoSource from '../../BE/src/topics/dto/topic.dto.ts?raw';
 import snsAttributesSource from '../../BE/src/topics/sns-attributes.ts?raw';
 import queueAttributesSource from '../../BE/src/queues/sqs-attributes.ts?raw';
 import eventSourceDtoSource from '../../BE/src/event-sources/dto/event-source.dto.ts?raw';
+import filterCriteriaSource from '../../BE/src/event-sources/filter-criteria.ts?raw';
 import bucketNotificationsDtoSource from '../../BE/src/storage/dto/notifications.dto.ts?raw';
 import bucketNotificationsSource from '../../BE/src/storage/bucket-notifications.ts?raw';
 import websiteDtoSource from '../../BE/src/storage/dto/website.dto.ts?raw';
@@ -72,7 +73,7 @@ import { DATABASE_NAME } from './lib/databases';
 import { KEY_NAME } from './lib/access-keys';
 import { BUCKET_NAME } from './lib/buckets';
 import { QUEUE_ATTRIBUTES, QUEUE_NAME } from './lib/queues';
-import { BATCHING_WINDOW, BATCH_SIZE, MAXIMUM_CONCURRENCY, REPORT_BATCH_ITEM_FAILURES, eventSourceBody, eventSourceForm } from './lib/event-sources';
+import { BATCHING_WINDOW, BATCH_SIZE, MAXIMUM_CONCURRENCY, MAX_FILTERS, REPORT_BATCH_ITEM_FAILURES, eventSourceBody, eventSourceForm } from './lib/event-sources';
 import { EVENT_TYPES as NOTIFICATION_EVENTS } from './lib/bucket-notifications';
 import { SITE_DOMAIN_FIELDS, SITE_METRICS, WEBSITE_FIELDS } from './lib/sites';
 import { LARGEST_MESSAGE, NEW_SUBSCRIPTION, TOPIC_NAME, topicForm } from './lib/topics';
@@ -639,6 +640,7 @@ describe('a function reading a queue (ADR 0010)', () => {
       [BATCHING_WINDOW.min, BATCHING_WINDOW.max],
       [MAXIMUM_CONCURRENCY.min, MAXIMUM_CONCURRENCY.max],
     ]);
+    expect(filterCriteriaSource).toContain(`export const MAX_FILTERS = ${MAX_FILTERS};`);
   });
 });
 

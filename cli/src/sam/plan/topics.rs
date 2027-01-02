@@ -396,6 +396,7 @@ fn event_queue(reading: &mut Reading, event: &str, at: &str, place: &Place) -> O
         batching_window: 0,
         report_batch_item_failures: false,
         max_concurrency: None,
+        filters: Vec::new(),
         // SAM enables it whatever the event's Enabled says.
         enabled: true,
     })

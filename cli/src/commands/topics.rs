@@ -101,13 +101,7 @@ fn subscription_id(given: &str) -> Result<&str, Error> {
 
 /// A policy given to a flag: a JSON object, as text or `@file`.
 fn policy(flag: &str, text: &str) -> Result<Value, Error> {
-    let (given, _) = super::invoke::given(text, "policy")?;
-    let refused = |why: String| Error::usage(format!("--{flag} takes a JSON object, or @file with one: {why}"));
-    match serde_json::from_slice(&given) {
-        Ok(Value::Object(policy)) => Ok(Value::Object(policy)),
-        Ok(_) => Err(refused("this is JSON, and no object".to_owned())),
-        Err(error) => Err(refused(error.to_string())),
-    }
+    super::invoke::object_given(flag, text, "policy").map(|(_, policy)| policy)
 }
 
 /// The attributes a topic's flags give, as the API names them, checked before any call.
@@ -717,7 +711,7 @@ mod tests {
         let scopes = FilterScope::value_variants().iter().map(|scope| scope.as_str().to_owned());
         assert_eq!(
             scopes.collect::<Vec<_>>(),
-            listed(include_str!("../../../BE/src/topics/filter-policy.ts"), "FILTER_SCOPES")
+            listed(include_str!("../../../BE/src/common/filter-policy.ts"), "FILTER_SCOPES")
         );
     }
 

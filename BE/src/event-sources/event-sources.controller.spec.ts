@@ -78,14 +78,15 @@ describe('/functions/:id/event-sources and /event-sources (L1)', () => {
       maximumBatchingWindowInSeconds: 5,
       functionResponseTypes: ['ReportBatchItemFailures'],
       scalingConfig: { maximumConcurrency: 2 },
+      filterCriteria: { filters: [{ pattern: '{"body": {"kind": ["order"]}}' }] },
       enabled: false,
       qualifier: 'live',
     };
 
     expect((await call('POST', `/functions/${FUNCTION}/event-sources`, body)).status).toBe(201);
     expect(eventSources.create).toHaveBeenCalledWith(ACCOUNT, FUNCTION, body);
-    expect((await call('PATCH', `/event-sources/${MAPPING}`, { scalingConfig: null, functionResponseTypes: [] })).status).toBe(200);
-    expect(eventSources.update).toHaveBeenCalledWith(ACCOUNT, MAPPING, { scalingConfig: null, functionResponseTypes: [] });
+    expect((await call('PATCH', `/event-sources/${MAPPING}`, { scalingConfig: null, filterCriteria: null, functionResponseTypes: [] })).status).toBe(200);
+    expect(eventSources.update).toHaveBeenCalledWith(ACCOUNT, MAPPING, { scalingConfig: null, filterCriteria: null, functionResponseTypes: [] });
     expect((await call('GET', `/event-sources?eventSourceArn=${encodeURIComponent(ARN)}`)).status).toBe(200);
     expect(eventSources.list).toHaveBeenCalledWith(ACCOUNT, ARN);
     expect((await call('GET', `/functions/${FUNCTION}/event-sources`)).status).toBe(200);
@@ -107,7 +108,10 @@ describe('/functions/:id/event-sources and /event-sources (L1)', () => {
     [{ eventSourceArn: ARN, scalingConfig: { maximumConcurrency: 1001 } }, 'scalingConfig.maximumConcurrency must not be greater than 1000'],
     [{ eventSourceArn: ARN, enabled: 'yes' }, 'enabled must be a boolean value'],
     [{ batchSize: 5 }, 'eventSourceArn must be a string'],
-    [{ eventSourceArn: ARN, filterCriteria: {} }, 'property filterCriteria should not exist'],
+    [{ eventSourceArn: ARN, filterCriteria: { filters: Array(6).fill({ pattern: '{}' }) } }, 'filterCriteria.filters must contain no more than 5 elements'],
+    [{ eventSourceArn: ARN, filterCriteria: { filters: [{ pattern: 'x'.repeat(4097) }] } }, 'filterCriteria.filters.0.pattern must be shorter than or equal to 4096 characters'],
+    [{ eventSourceArn: ARN, filterCriteria: { filters: [{ pattern: { body: ['a'] } }] } }, 'filterCriteria.filters.0.pattern must be a string'],
+    [{ eventSourceArn: ARN, filterCriteria: { Filters: [] } }, 'filterCriteria.property Filters should not exist'],
     [{ eventSourceArn: ARN, qualifier: 'live:2' }, "qualifier is $LATEST, a version's number or an alias's name, as Lambda's"],
   ])('refuses %j before the service is called', async (body, problem) => {
     const [status, messages] = await refusal(await call('POST', `/functions/${FUNCTION}/event-sources`, body));

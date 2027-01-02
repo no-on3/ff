@@ -1,11 +1,12 @@
 /**
- * L1: SNS's filter policies (ADR 0021): which messages each wants, and which
- * policies are refused, as the table says (filter-policy-examples.json); and
- * that no policy nor message takes the backend more than its share of work.
+ * L1: SNS's filter policies (ADR 0021) and EventBridge's patterns (ADR 0010):
+ * which messages each wants, and which are refused, as the tables say
+ * (filter-policy-examples.json, event-pattern-examples.json); and that neither
+ * one nor a message takes the backend more than its share of work.
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Filter, FilterPolicyError, FilterScope, FilterWork, Verdict, attributesAsRead, bodyAsRead, filterOf, verdictOf } from './filter-policy';
+import { EVENTBRIDGE_RULES, Filter, FilterPolicyError, FilterScope, FilterWork, Verdict, attributesAsRead, bodyAsRead, filterOf, verdictOf } from './filter-policy';
 
 interface Entry {
   source?: string;
@@ -82,6 +83,61 @@ describe("a subscription's filter policy (L1)", () => {
     expect([deep(400), deep(100_000), deep(1)].map((body) => verdictOf(filter, body, work))).toEqual(['wanted', 'unread', 'wanted']);
     expect(says(filter, 'MessageBody', long, work)).toBe('unread');
     expect(says(filter, 'MessageBody', { key: 'value1' }, work)).toBe('unread');
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+});
+
+/** An entry of the table of EventBridge's patterns: what a pattern says of an event, or why it is refused. */
+interface PatternEntry {
+  name: string;
+  pattern: unknown;
+}
+
+const patterns = JSON.parse(readFileSync(join(__dirname, 'event-pattern-examples.json'), 'utf8')) as Record<'recorded' | 'own', Array<PatternEntry & { event: unknown; says: Verdict }>> & {
+  refused: Array<PatternEntry & { reason: string; says?: string }>;
+};
+
+const pattern = (value: unknown): Filter => filterOf(JSON.stringify(value), 'MessageBody', EVENTBRIDGE_RULES) as Filter;
+const reasonOf = (value: unknown): string | undefined => {
+  try {
+    pattern(value);
+  } catch (error) {
+    if (error instanceof FilterPolicyError) return error.reason;
+    throw error;
+  }
+  return undefined;
+};
+
+describe("one of EventBridge's patterns (L1)", () => {
+  it.each(['recorded', 'own'] as const)('says of an event what the table says: %s', (kind) => {
+    const said = patterns[kind].map(({ name, pattern: value, event }) => [name, verdictOf(pattern(value), event, new FilterWork())]);
+    expect(said).toEqual(patterns[kind].map(({ name, says: verdict }) => [name, verdict]));
+  });
+
+  it('is refused for what the table says', () => {
+    expect(patterns.refused.map(({ name, pattern: value }) => [name, reasonOf(value)])).toEqual(patterns.refused.map(({ name, reason, says: own }) => [name, own ?? reason]));
+  });
+
+  it('holds up to 30 keys that go together, and a thousand combinations of its "or"s', () => {
+    const keys = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, n) => [`k${n}`, [n]]));
+    const ors = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, n) => [`o${n}`, { $or: Array.from({ length: 10 }, (__, branch) => ({ [`b${branch}`]: [1] })) }]));
+    expect([30, 31].map((count) => reasonOf(keys(count)))).toEqual([undefined, 'Filter policy can not have more than 30 keys']);
+    expect([3, 4].map((count) => reasonOf(ors(count)))).toEqual([undefined, 'Filter policy is too complex']);
+    const values = Object.fromEntries(Array.from({ length: 30 }, (_, n) => [`k${n}`, [n + 1, n]]));
+    expect(verdictOf(pattern(keys(30)), values, new FilterWork())).toBe('wanted');
+    expect(verdictOf(pattern(keys(30)), { ...values, k29: [1] }, new FilterWork())).toBe('unwanted');
+  });
+
+  it('goes through no more than its share of a message whose arrays satisfy its keys in every way, nor of a long text', () => {
+    const started = performance.now();
+    const arrays = Array.from({ length: 10 }, (_, n) => `a${n}`);
+    const every = pattern(Object.fromEntries(arrays.map((name) => [name, { x: [1], y: [1], z: [1] }])));
+    const pairs = [{ x: 1, y: 1 }, { y: 1, z: 1 }, { x: 1, z: 1 }];
+    expect(verdictOf(every, Object.fromEntries(arrays.map((name) => [name, pairs])), new FilterWork())).toBe('unwanted');
+    expect(verdictOf(every, Object.fromEntries(arrays.map((name) => [name, [...pairs, { x: 1, y: 1, z: 1 }]])), new FilterWork())).toBe('wanted');
+    const long = { text: 'a'.repeat(1_000_000) };
+    expect(verdictOf(pattern({ text: [{ wildcard: '*b*' }] }), long, new FilterWork())).toBe('unwanted');
+    expect(verdictOf(pattern({ text: Array.from({ length: 200 }, (_, n) => ({ wildcard: `*b${n}*` })) }), long, new FilterWork())).toBe('unread');
     expect(performance.now() - started).toBeLessThan(2000);
   });
 });

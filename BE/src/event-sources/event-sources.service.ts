@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -15,14 +16,15 @@ import { parseQueueArn, queueArn } from '../queues/sqs-attributes';
 import { CreateEventSourceDto, EventSourceSettingsDto, EventSourceView, REPORT_BATCH_ITEM_FAILURES, UpdateEventSourceDto } from './dto/event-source.dto';
 import { EventSourceMapping } from './event-source-mapping.entity';
 import { EventSourcePoller } from './event-source-poller';
+import { patternsProblem } from './filter-criteria';
 
 /** The settings a mapping keeps, as its columns name them. */
-type Settings = Pick<EventSourceMapping, 'qualifier' | 'batchSize' | 'maximumBatchingWindowInSeconds' | 'reportBatchItemFailures' | 'maximumConcurrency' | 'enabled'>;
+type Settings = Pick<EventSourceMapping, 'qualifier' | 'batchSize' | 'maximumBatchingWindowInSeconds' | 'reportBatchItemFailures' | 'maximumConcurrency' | 'filterPatterns' | 'enabled'>;
 
 /** Lambda's defaults for a new mapping of an SQS queue. */
-const DEFAULTS: Settings = { qualifier: null, batchSize: 10, maximumBatchingWindowInSeconds: 0, reportBatchItemFailures: false, maximumConcurrency: null, enabled: true };
+const DEFAULTS: Settings = { qualifier: null, batchSize: 10, maximumBatchingWindowInSeconds: 0, reportBatchItemFailures: false, maximumConcurrency: null, filterPatterns: [], enabled: true };
 
-/** The settings a body gives over `current`: what it leaves out stays; a null or empty scalingConfig removes the maximum; $LATEST is kept as no qualifier. */
+/** The settings a body gives over `current`: what it leaves out stays; a null or empty scalingConfig removes the maximum, a null or empty filterCriteria the filters; $LATEST is kept as no qualifier. */
 function settingsOf(dto: EventSourceSettingsDto, current: Settings): Settings {
   return {
     qualifier: dto.qualifier === undefined ? current.qualifier : storedQualifier(dto.qualifier),
@@ -30,23 +32,29 @@ function settingsOf(dto: EventSourceSettingsDto, current: Settings): Settings {
     maximumBatchingWindowInSeconds: dto.maximumBatchingWindowInSeconds ?? current.maximumBatchingWindowInSeconds,
     reportBatchItemFailures: dto.functionResponseTypes ? dto.functionResponseTypes.includes(REPORT_BATCH_ITEM_FAILURES) : current.reportBatchItemFailures,
     maximumConcurrency: dto.scalingConfig === undefined ? current.maximumConcurrency : (dto.scalingConfig?.maximumConcurrency ?? null),
+    filterPatterns: dto.filterCriteria === undefined ? current.filterPatterns : (dto.filterCriteria?.filters ?? []).map(({ pattern }) => pattern),
     enabled: dto.enabled ?? current.enabled,
   };
 }
 
-/** Over 10 messages a batch, Lambda needs a window to gather them, and says so in these words; from a FIFO queue it takes 10 at most and no window, in its guide's. */
-function checkBatch(settings: Settings, queue: Pick<Queue, 'fifo'>): void {
+/**
+ * What Lambda refuses of a mapping's settings, in its words: over 10 messages a batch without a window to gather them;
+ * from a FIFO queue, in its guide's words, over 10 at all, and a window; and a filter that is no pattern.
+ */
+function checkSettings(settings: Settings, queue: Pick<Queue, 'fifo'>): void {
   if (queue.fifo && settings.batchSize > 10) throw new BadRequestException('Maximum batch size is 10 for FIFO queues');
   if (queue.fifo && settings.maximumBatchingWindowInSeconds > 0) throw new BadRequestException('Batching window is not supported for FIFO queues');
   if (settings.batchSize > 10 && settings.maximumBatchingWindowInSeconds === 0) {
     throw new BadRequestException('Maximum batch window in seconds must be greater than 0 if maximum batch size is greater than 10');
   }
+  const problem = patternsProblem(settings.filterPatterns);
+  if (problem) throw new BadRequestException(problem);
 }
 
 /** A mapping's settings and what they were, for the audit log: those that changed. */
 function changesOf(before: Settings, after: Settings): Record<string, { from: unknown; to: unknown }> {
   const changes: Record<string, { from: unknown; to: unknown }> = {};
-  for (const key of Object.keys(after) as Array<keyof Settings>) if (before[key] !== after[key]) changes[key] = { from: before[key], to: after[key] };
+  for (const key of Object.keys(after) as Array<keyof Settings>) if (!isDeepStrictEqual(before[key], after[key])) changes[key] = { from: before[key], to: after[key] };
   return changes;
 }
 
@@ -120,7 +128,7 @@ export class EventSourcesService {
     const fn = await this.functions.findOne(accountId, functionId);
     const queue = await this.queueOf(accountId, dto.eventSourceArn, 'eventSourceArn');
     const settings = settingsOf(dto, DEFAULTS);
-    checkBatch(settings, queue);
+    checkSettings(settings, queue);
     await this.checkReader(fn, settings.qualifier, queue);
     const plan = await this.plans.forAccount(accountId);
     const row = await this.mappings.manager.transaction(async (manager) => {
@@ -138,13 +146,13 @@ export class EventSourcesService {
       }
       return manager.save(EventSourceMapping, manager.create(EventSourceMapping, { accountId, functionId: fn.id, queueId: queue.id, ...settings }));
     });
-    // The qualifier named only when there is one, as a schedule's.
-    const { qualifier, ...others } = settings;
+    // The qualifier and the filters named only when there are some, as a schedule's qualifier.
+    const { qualifier, filterPatterns, ...others } = settings;
     await this.audit.record({
       accountId,
       action: 'event_source.create',
       resource: `event_source:${row.id}`,
-      details: { function: fn.name, queue: queue.name, ...others, ...qualifierDetail(qualifier) },
+      details: { function: fn.name, queue: queue.name, ...others, ...qualifierDetail(qualifier), ...(filterPatterns.length > 0 ? { filterPatterns } : {}) },
     });
     await this.poller.changed();
     return this.view(row, fn, queue);
@@ -155,7 +163,7 @@ export class EventSourcesService {
     const row = await this.find(accountId, uuid);
     const before: Settings = { ...DEFAULTS, ...pickSettings(row) };
     const after = settingsOf(dto, before);
-    checkBatch(after, row.queue as Queue);
+    checkSettings(after, row.queue as Queue);
     if (after.qualifier !== before.qualifier) await this.checkReader(await this.functions.findOne(accountId, row.functionId), after.qualifier, row.queue as Queue);
     const changes = changesOf(before, after);
     if (Object.keys(changes).length > 0) {
@@ -226,6 +234,7 @@ export class EventSourcesService {
       maximumBatchingWindowInSeconds: row.maximumBatchingWindowInSeconds,
       functionResponseTypes: row.reportBatchItemFailures ? [REPORT_BATCH_ITEM_FAILURES] : [],
       scalingConfig: row.maximumConcurrency === null ? null : { maximumConcurrency: row.maximumConcurrency },
+      filterCriteria: row.filterPatterns.length === 0 ? null : { filters: row.filterPatterns.map((pattern) => ({ pattern })) },
       state: row.enabled ? 'Enabled' : 'Disabled',
       stateTransitionReason: 'USER_INITIATED',
       lastModified: row.updatedAt,
@@ -235,6 +244,6 @@ export class EventSourcesService {
 
 /** A mapping's settings alone, as the audit log compares them. */
 function pickSettings(row: EventSourceMapping): Settings {
-  const { qualifier, batchSize, maximumBatchingWindowInSeconds, reportBatchItemFailures, maximumConcurrency, enabled } = row;
-  return { qualifier, batchSize, maximumBatchingWindowInSeconds, reportBatchItemFailures, maximumConcurrency, enabled };
+  const { qualifier, batchSize, maximumBatchingWindowInSeconds, reportBatchItemFailures, maximumConcurrency, filterPatterns, enabled } = row;
+  return { qualifier, batchSize, maximumBatchingWindowInSeconds, reportBatchItemFailures, maximumConcurrency, filterPatterns, enabled };
 }

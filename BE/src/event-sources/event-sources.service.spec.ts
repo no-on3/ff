@@ -61,6 +61,7 @@ describe('event source mappings, before anything is written', () => {
     [{ eventSourceArn: 'arn:aws:sqs:tn-tunis-1:000000000002:orders' }, 'eventSourceArn must be a queue of this account, in tn-tunis-1: arn:aws:sqs:tn-tunis-1:000000000001:orders'],
     [{ eventSourceArn: 'arn:aws:sqs:eu-west-3:000000000001:orders' }, 'eventSourceArn must be a queue of this account, in tn-tunis-1: arn:aws:sqs:tn-tunis-1:000000000001:orders'],
     [{ batchSize: 11 }, 'Maximum batch window in seconds must be greater than 0 if maximum batch size is greater than 10'],
+    [{ filterCriteria: { filters: [{ pattern: '{"body": {"kind": ["order"]}}' }, { pattern: '{"body": {"kind": "order"}}' }] } }, 'Invalid filter pattern definition. "kind" must be an object or an array'],
   ])('refuses %j, saying why', async (body, problem) => {
     await expect(create(body)).rejects.toEqual(new BadRequestException(problem));
     expect(transaction).not.toHaveBeenCalled();
@@ -76,7 +77,7 @@ describe('event source mappings, before anything is written', () => {
     await expect(create({ maximumBatchingWindowInSeconds: 1 })).rejects.toEqual(window);
     expect(transaction).not.toHaveBeenCalled();
 
-    mappings.findOne.mockResolvedValue({ id: 'm-1', accountId: ACCOUNT, functionId: FUNCTION.id, queue: fifo, qualifier: null, batchSize: 10, maximumBatchingWindowInSeconds: 0 });
+    mappings.findOne.mockResolvedValue({ id: 'm-1', accountId: ACCOUNT, functionId: FUNCTION.id, queue: fifo, qualifier: null, batchSize: 10, maximumBatchingWindowInSeconds: 0, filterPatterns: [] });
     await expect(service.update(ACCOUNT, 'm-1', { batchSize: 100 })).rejects.toEqual(tooMany);
     await expect(service.update(ACCOUNT, 'm-1', { maximumBatchingWindowInSeconds: 1 })).rejects.toEqual(window);
   });
@@ -98,7 +99,7 @@ describe('event source mappings, before anything is written', () => {
     expect(transaction).not.toHaveBeenCalled();
 
     // A change naming another is checked the same; one that keeps it, not.
-    mappings.findOne.mockResolvedValue({ id: 'm-1', accountId: ACCOUNT, functionId: FUNCTION.id, queue: QUEUE, qualifier: 'live', batchSize: 10, maximumBatchingWindowInSeconds: 0 });
+    mappings.findOne.mockResolvedValue({ id: 'm-1', accountId: ACCOUNT, functionId: FUNCTION.id, queue: QUEUE, qualifier: 'live', batchSize: 10, maximumBatchingWindowInSeconds: 0, filterPatterns: [] });
     await expect(service.update(ACCOUNT, 'm-1', { qualifier: 'canary' })).rejects.toEqual(
       new BadRequestException('Invalid parameter: Queue visibility timeout: 30 seconds is less than Function timeout: 60 seconds'),
     );
@@ -122,6 +123,7 @@ describe('event source mappings, before anything is written', () => {
       maximumBatchingWindowInSeconds: 5,
       reportBatchItemFailures: true,
       maximumConcurrency: 2,
+      filterPatterns: ['{"body": {"kind": ["order"]}}'],
       enabled: false,
       qualifier: null,
       updatedAt: new Date('2026-10-24T08:00:00Z'),
@@ -138,6 +140,7 @@ describe('event source mappings, before anything is written', () => {
       maximumBatchingWindowInSeconds: 5,
       functionResponseTypes: ['ReportBatchItemFailures'],
       scalingConfig: { maximumConcurrency: 2 },
+      filterCriteria: { filters: [{ pattern: '{"body": {"kind": ["order"]}}' }] },
       state: 'Disabled',
       stateTransitionReason: 'USER_INITIATED',
       lastModified: new Date('2026-10-24T08:00:00Z'),

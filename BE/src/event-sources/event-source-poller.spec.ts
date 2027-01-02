@@ -42,6 +42,7 @@ const mapping = (values: Partial<EventSourceMapping> = {}): EventSourceMapping &
   maximumBatchingWindowInSeconds: 0,
   reportBatchItemFailures: false,
   maximumConcurrency: null,
+  filterPatterns: [],
   enabled: true,
   createdAt: new Date(),
   updatedAt: new Date(),
@@ -151,6 +152,39 @@ describe('the event source poller, which reads the queues functions are mapped t
 
     const named = { queueId: 'q-1', accountId: ACCOUNT, queueName: 'orders' };
     expect(counts.count.mock.calls).toEqual([[{ ...named, requests: 2, received: 2 }], [{ ...named, requests: 0, deleted: 2 }]]);
+  });
+
+  it("deletes at once the messages that the mapping's filters leave out, which the function never gets, and counts them with the batch they came with", async () => {
+    mappings.find.mockResolvedValue([mapping({ filterPatterns: ['{"body": {"kind": ["order"]}}'] })]);
+    const [first, second] = [message('{"kind": "order", "n": 1}'), message('{"kind": "order", "n": 2}')];
+    waiting.push(first, message('{"kind": "refund"}'), message('no JSON'), second);
+
+    await poller.refresh();
+    await until(() => deleted().length === 4);
+
+    expect(functions.call).toHaveBeenCalledTimes(1);
+    expect(records(0).map(({ body }) => body)).toEqual([first.body, second.body]);
+    expect(deleted()).toEqual(['3', '4', '1', '2']);
+    expect(counts.count.mock.calls.map(([{ requests, received = 0, deleted: gone = 0 }]: [{ requests: number; received?: number; deleted?: number }]) => [requests, received, gone])).toEqual([
+      [0, 0, 2],
+      [1, 4, 0],
+      [0, 0, 2],
+    ]);
+  });
+
+  it("makes no call when the filters leave out every message received, and counts the receive; filters changed during the long poll are those of its next receive", async () => {
+    mappings.find.mockResolvedValue([mapping({ filterPatterns: ['{"body": {"kind": ["order"]}}'] })]);
+    waiting.push(message('{"kind": "refund"}'));
+    await poller.refresh();
+    await until(() => deleted().length === 1);
+    expect(counts.count).toHaveBeenLastCalledWith(expect.objectContaining({ requests: 1, received: 1 }));
+    expect(functions.call).not.toHaveBeenCalled();
+
+    mappings.find.mockResolvedValue([mapping({ filterPatterns: ['{"body": {"kind": ["refund"]}}'] })]);
+    await poller.refresh();
+    waiting.push(message('{"kind": "refund"}'), message('{"kind": "order"}'));
+    await until(() => deleted().length === 3);
+    expect(records(0).map(({ body }) => body)).toEqual(['{"kind": "refund"}']);
   });
 
   it("deletes nothing of a call that failed: its messages come back after the queue's visibility timeout", async () => {

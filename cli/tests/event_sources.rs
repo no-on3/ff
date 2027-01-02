@@ -30,6 +30,7 @@ fn mapping(state: &str) -> Value {
         "maximumBatchingWindowInSeconds": 2,
         "functionResponseTypes": ["ReportBatchItemFailures"],
         "scalingConfig": { "maximumConcurrency": 2 },
+        "filterCriteria": null,
         "state": state,
         "stateTransitionReason": "USER_INITIATED",
         "lastModified": "2026-10-24T08:00:00.000Z"
@@ -131,10 +132,43 @@ fn settings_out_of_lambdas_ranges_and_a_mapping_id_that_isnt_one_are_refused_bef
         vec!["event-sources", "add", "orders", "orders-worker", "--max-concurrency", "1"],
         vec!["event-sources", "update", UUID, "--enable", "--disable"],
         vec!["event-sources", "update", UUID, "--max-concurrency", "3", "--no-max-concurrency"],
+        vec!["event-sources", "update", UUID, "--filter", "{}", "--no-filter"],
     ] {
         ff(&dir).args(&args).assert().code(2);
     }
     assert!(api.requests().is_empty());
+}
+
+#[test]
+fn filters_are_sent_as_they_are_written_from_the_command_or_a_file_and_removed_together() {
+    const PATTERN: &str = r#"{"body": {"status": ["paid"]}}"#;
+    let mut filtered = mapping("Enabled");
+    filtered["filterCriteria"] =
+        json!({ "filters": [{ "pattern": PATTERN }, { "pattern": "{\"body\":[\"hello\"]}" }] });
+    let api = Server::start(vec![
+        Reply::json(200, json!([function()])),
+        Reply::json(200, queue()),
+        Reply::json(201, filtered.clone()),
+        Reply::json(200, mapping("Enabled")),
+    ]);
+    let dir = with_key(&api.url);
+    std::fs::write(dir.path().join("hello.json"), "{\"body\":[\"hello\"]}\n").unwrap();
+
+    ff(&dir)
+        .current_dir(dir.path())
+        .args(["event-sources", "add", "orders", "orders-worker", "--filter", PATTERN, "--filter", "@hello.json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(format!(
+            "only the messages {PATTERN} or {{\"body\":[\"hello\"]}} takes, the others deleted; reading"
+        )));
+    assert_eq!(body(&api, 2)["filterCriteria"], filtered["filterCriteria"]);
+    ff(&dir)
+        .args(["event-sources", "update", UUID, "--no-filter"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("the others deleted").not());
+    assert_eq!(body(&api, 3), json!({ "filterCriteria": null }));
 }
 
 #[test]
@@ -148,8 +182,8 @@ fn list_shows_the_accounts_mappings_or_a_functions_or_a_queues() {
     let dir = with_key(&api.url);
 
     ff(&dir).args(["event-sources", "list"]).assert().success().stdout(format!(
-        "UUID                                  QUEUE   FUNCTION       BATCH  WINDOW  FAILURES  CONCURRENCY  STATE    CHANGED (UTC)\n\
-         {UUID}  orders  orders-worker  100    2s      item      2            Enabled  2026-10-24 08:00:00\n"
+        "UUID                                  QUEUE   FUNCTION       BATCH  WINDOW  FAILURES  CONCURRENCY  FILTERS  STATE    CHANGED (UTC)\n\
+         {UUID}  orders  orders-worker  100    2s      item      2            -        Enabled  2026-10-24 08:00:00\n"
     ));
     ff(&dir)
         .args(["event-sources", "list", "--function", "orders-worker"])

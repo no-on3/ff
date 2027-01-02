@@ -983,6 +983,9 @@ Resources:
           Properties:
             Queue: !GetAtt Steps.Arn
             FunctionResponseTypes: [ReportBatchItemFailures]
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"body": {"step": [{"prefix": "st"}]}}'
 EOF
 sed -e 's/BatchItemFailures\]/&\n            MaximumBatchingWindowInSeconds: 5/' "$steps/template.yaml" >"$steps/windowed.yaml"
 in_folder "$steps" deploy windowed.yaml --stack-name cli-steps
@@ -997,6 +1000,16 @@ $(ff event-sources list --function cli-steps-worker --output json; out | jq -r '
 ff queues get cli-steps.fifo --output json
 check "  ... with the template's settings, and SQS's defaults" "true false messageGroup perMessageGroupId" \
   "$(out | jq -r '"\(.fifoQueue) \(.contentBasedDeduplication) \(.deduplicationScope) \(.fifoThroughputLimit)"')"
+for step in start end stop; do ff queues send cli-steps.fifo "{\"step\": \"$step\"}" --group shop --deduplication-id "$step"; done
+steps_read() { "$ff_bin" history cli-steps-worker --output json | jq -r '[.invocations[] | select(.source == "sqs")] | reverse | [.[].input.Records[].body | fromjson | .step] | join(",")'; }
+for _ in $(seq 1 30); do
+  [ "$(steps_read)" = start,stop ] && [ "$("$ff_bin" queues get cli-steps.fifo --output json | jq '.messages.available + .messages.inFlight')" = 0 ] && break
+  sleep 1
+done
+check "  ... its event's filter: the function gets the messages it takes, in their order, and the one between them is deleted" \
+  '{"body": {"step": [{"prefix": "st"}]}} start,stop 0' \
+  "$("$ff_bin" event-sources list --function cli-steps-worker --output json | jq -r '.[0].filterCriteria.filters[].pattern') $(steps_read) \
+$("$ff_bin" queues get cli-steps.fifo --output json | jq '.messages.available + .messages.inFlight')"
 sed -i 's/^      DeduplicationScope: messageGroup$/      ContentBasedDeduplication: true\n&/' "$steps/template.yaml"
 in_folder "$steps" deploy template.yaml --stack-name cli-steps --output json
 check "  ... a setting changed in the template is changed on FF, and nothing else" "0 unchanged StepsFailed , updated Steps contentBasedDeduplication" \
@@ -1005,8 +1018,9 @@ rm -rf "$work/steps-to-aws"
 ff export "$work/steps-to-aws" --functions cli-steps-worker
 code=0
 SAM_CLI_TELEMETRY=0 "$FF_REPO_ROOT/hack/bin/sam" validate --lint --region eu-west-3 --template "$work/steps-to-aws/template.yaml" >"$work/sam.out" 2>&1 || code=$?
-check "ff export writes them as AWS's FIFO queues, in a template sam validate --lint takes, and for Terraform" "0 0 2 2" \
-  "$(code) $code $(grep -c '^      FifoQueue: true$' "$work/steps-to-aws/template.yaml") $(grep -cE '^  fifo_queue +' "$work/steps-to-aws/terraform/queues.tf")"
+check "ff export writes them as AWS's FIFO queues, and the event's filter, in a template sam validate --lint takes, and for Terraform" "0 0 2 1 2 1" \
+  "$(code) $code $(grep -c '^      FifoQueue: true$' "$work/steps-to-aws/template.yaml") $(grep -c '^                - Pattern: ' "$work/steps-to-aws/template.yaml") \
+$(grep -cE '^  fifo_queue +' "$work/steps-to-aws/terraform/queues.tf") $(grep -c '^    filter {$' "$work/steps-to-aws/terraform/functions.tf")"
 in_folder "$steps" delete-stack cli-steps --yes
 check "  ... and ff delete-stack deletes them" "0 0" "$(code) $(ff queues list --output json; out | jq '[.[] | select(.name | startswith("cli-steps"))] | length')"
 }
@@ -2259,7 +2273,16 @@ check "the function called with the queue's batches, its history's source sqs, t
   "$([ "$(reader_calls)" -ge 1 ] && echo true || echo false) $("$ff_bin" queues get cli-work --output json | jq '.messages.available + .messages.inFlight')"
 ff event-sources list --queue cli-work
 check "ff event-sources list shows it, by the queue's and the function's names" "0 $mapping_id cli-work cli-reader Enabled" \
-  "$(code) $(out | sed -n 2p | awk '{ print $1, $2, $3, $8 }')"
+  "$(code) $(out | sed -n 2p | awk '{ print $1, $2, $3, $9 }')"
+printf '{"body": ["fail"]}\n' >"$work/filter.json"
+ff event-sources update "$mapping_id" --filter '{"body": {"kind": ["order"]}}' --filter "@$work/filter.json" --output json
+check "ff event-sources update --filter gives it filters, in the text and from a file, as Lambda's FilterCriteria" '0 {"body": {"kind": ["order"]}} or {"body": ["fail"]}' \
+  "$(code) $(out | jq -r '.filterCriteria.filters | map(.pattern) | join(" or ")')"
+ff event-sources update "$mapping_id" --filter '{"body": "order"}'
+check "  ... one Lambda refuses is refused in its words, and why, exit 3" '3 true' \
+  "$(code) $(err | grep -F 'Invalid filter pattern definition. "body" must be an object or an array' >/dev/null && echo true || echo false)"
+ff event-sources update "$mapping_id" --no-filter --output json
+check "  ... and --no-filter takes them off: the function gets every message" "0 null" "$(code) $(out | jq -c .filterCriteria)"
 ff event-sources update "$mapping_id" --disable
 check "ff event-sources update --disable stops its reads" "0 true" "$(code) $(out | grep 'disabled: nothing read' >/dev/null && echo true || echo false)"
 ff queues receive cli-work --wait 15s --output json
@@ -2966,7 +2989,7 @@ check "  ... shop-receipts's alias live, its AutoPublishAlias, B's naming the ve
 $("$ff_bin" --profile b alias list shop-receipts --output json | jq -r '.[0].functionVersion') $(aliases_of shop-api) $(aliases_of shop-api --profile b)"
 mapping_facts() { "$ff_bin" "$@" event-sources list --function shop-receipts --output json | jq -c '[.[] | {
   queue: (.eventSourceArn | split(":") | last), function: (.functionArn | split(":")[6]), batchSize,
-  maximumBatchingWindowInSeconds, functionResponseTypes, scalingConfig, state }]'; }
+  maximumBatchingWindowInSeconds, functionResponseTypes, scalingConfig, filterCriteria, state }]'; }
 queue_facts() { "$ff_bin" "$@" queues get shop-new-orders --output json | jq -c '{ visibilityTimeout, messageRetentionPeriod,
   delaySeconds, maximumMessageSize, receiveMessageWaitTimeSeconds, redrivePolicy, tags }'; }
 bucket_facts() { "$ff_bin" "${@:2}" buckets get "$1" --output json | jq -c '{ tags }'
@@ -3536,6 +3559,9 @@ Resources:
             MaximumBatchingWindowInSeconds: 1
             FunctionResponseTypes:
               - ReportBatchItemFailures
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"body": [{"anything-but": "not for it"}]}'
   Dead:
     Type: AWS::SQS::Queue
   Records:
@@ -3684,14 +3710,15 @@ check "an asynchronous call that failed: its record in its OnFailure queue, sent
 check "  ... and its event in its dead-letter queue, with its request ID, the status and the error, as Lambda sends it" \
   '1 200 no luck true' \
   "$(jq -r '.Messages[0] | "\(.Body | fromjson | .n) \(.MessageAttributes.ErrorCode.StringValue) \(.MessageAttributes.ErrorMessage.StringValue) \(.MessageAttributes.RequestID.StringValue | test("^[0-9a-f-]{36}$"))"' "$work/dead.json")"
-check "the start lists a function's SQS event: its queue, its batches and window, its failures reported" "true true" \
+check "the start lists a function's SQS event: its queue, its batches and window, its failures reported, its filter" "true true" \
   "$(grep -F "Its SQS events, each reading its queue while it runs, as FF's event source mappings:" "$work/queues.out" >/dev/null && echo true || echo false) \
-$(grep -E '^  Reader/Work +Jobs: batches of 10 within 1 s, ReportBatchItemFailures$' "$work/queues.out" >/dev/null && echo true || echo false)"
+$(grep -E '^  Reader/Work +Jobs: batches of 10 within 1 s, ReportBatchItemFailures, what its filters want, the others deleted$' "$work/queues.out" >/dev/null && echo true || echo false)"
 cat >"$work/jobs.json" <<'JSON'
 [
   {"Id": "one", "MessageBody": "ok-1", "MessageAttributes": {"source": {"DataType": "String", "StringValue": "aws-cli"}},
    "MessageSystemAttributes": {"AWSTraceHeader": {"DataType": "String", "StringValue": "Root=1-5759e988-bd862e3fe1be46a994272793"}}},
   {"Id": "two", "MessageBody": "fail"},
+  {"Id": "left-out", "MessageBody": "not for it"},
   {"Id": "three", "MessageBody": "ok-2"}
 ]
 JSON
@@ -3699,7 +3726,7 @@ sqs_cli send-message-batch --queue-url "$url/Jobs" --entries "file://$work/jobs.
 # Its message named as failed comes back after the queue's 3 s, fails again, and goes to JobsDead at the next receive.
 received JobsDead --wait-time-seconds 20 >"$work/jobs-dead.json"
 records() { sed -n 's/^.*record //p' "$app/.ff/local/logs/Reader.log"; }
-check "a function's SQS event reads its queue: the three messages in one batch, as Lambda's SQS event gives them" \
+check "a function's SQS event reads its queue: the three messages its filter takes in one batch, as Lambda's SQS event gives them" \
   "batch of 3|ok-1 fail ok-2|aws:sqs arn:aws:sqs:tn-tunis-1:000000000000:Jobs tn-tunis-1 1|aws-cli String Root=1-5759e988-bd862e3fe1be46a994272793 true" \
   "$(grep -m1 -o 'batch of [0-9]*' "$app/.ff/local/logs/Reader.log")|$(records | head -3 | jq -r .body | paste -sd' ')|\
 $(records | head -1 | jq -r '"\(.eventSource) \(.eventSourceARN) \(.awsRegion) \(.attributes.ApproximateReceiveCount)"')|\

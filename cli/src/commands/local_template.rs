@@ -405,6 +405,7 @@ fn settings(
                 batch_size: usize::try_from(mapping.batch_size).unwrap_or(usize::MAX),
                 batching_window: Duration::from_secs(u64::from(mapping.batching_window)),
                 report_batch_item_failures: mapping.report_batch_item_failures,
+                filters: mapping.filters.clone(),
                 enabled: mapping.enabled,
             });
         }
@@ -738,6 +739,8 @@ struct StartedMapping {
     /// How long a batch waits for more messages, in seconds.
     batching_window: u64,
     report_batch_item_failures: bool,
+    /// Whether it has filters: the messages that one of them takes reach the function, the others are deleted.
+    filtered: bool,
     enabled: bool,
 }
 
@@ -988,6 +991,7 @@ pub fn start(args: &LocalArgs, options: &Options, context: &Context) -> Result<(
             batch_size: mapping.batch_size,
             batching_window: mapping.batching_window.as_secs(),
             report_batch_item_failures: mapping.report_batch_item_failures,
+            filtered: !mapping.filters.is_empty(),
             enabled: mapping.enabled,
         })
         .collect();
@@ -1158,6 +1162,9 @@ pub fn start(args: &LocalArgs, options: &Options, context: &Context) -> Result<(
                 }
                 if mapping.report_batch_item_failures {
                     line.push_str(", ReportBatchItemFailures");
+                }
+                if mapping.filtered {
+                    line.push_str(", what its filters want, the others deleted");
                 }
                 if !mapping.enabled {
                     line.push_str(", disabled");
@@ -1688,7 +1695,7 @@ Resources:
     /// within 2 s, its failures reported; and a queue of the account the template hasn't, through a literal ARN.
     fn with_mappings(timeout: u32) -> String {
         let events = format!(
-            "      Timeout: {timeout}\n      Events:\n        Work:\n          Type: SQS\n          Properties:\n            Queue: !GetAtt Jobs.Arn\n            BatchSize: 5\n            MaximumBatchingWindowInSeconds: 2\n            FunctionResponseTypes:\n              - ReportBatchItemFailures\n        Elsewhere:\n          Type: SQS\n          Properties:\n            Queue: arn:aws:sqs:tn-tunis-1:000000000000:elsewhere\n            Enabled: false\n"
+            "      Timeout: {timeout}\n      Events:\n        Work:\n          Type: SQS\n          Properties:\n            Queue: !GetAtt Jobs.Arn\n            BatchSize: 5\n            MaximumBatchingWindowInSeconds: 2\n            FunctionResponseTypes:\n              - ReportBatchItemFailures\n            FilterCriteria:\n              Filters:\n                - Pattern: '{{\"body\": {{\"kind\": [\"order\"]}}}}'\n        Elsewhere:\n          Type: SQS\n          Properties:\n            Queue: arn:aws:sqs:tn-tunis-1:000000000000:elsewhere\n            Enabled: false\n"
         );
         TEMPLATE.replace("      CodeUri: orders/\n", &format!("      CodeUri: orders/\n{events}"))
     }
@@ -1706,6 +1713,7 @@ Resources:
             batch_size: 5,
             batching_window: Duration::from_secs(2),
             report_batch_item_failures: true,
+            filters: vec![r#"{"body": {"kind": ["order"]}}"#.into()],
             enabled: true,
         };
         assert_eq!(read_here.settings["Orders"].mappings, [work]);

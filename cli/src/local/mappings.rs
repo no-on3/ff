@@ -7,7 +7,8 @@
 //! back after the queue's visibility timeout, each receive counted towards its dead-letter queue. A mapping's batches
 //! are called one at a time, as a function here has one instance, where FF calls as many at once as the mapping's
 //! maximum concurrency and the function's instances allow. A FIFO queue's batches keep each group's order: a message
-//! that doesn't fit goes back to the queue at once with those after it, and begins the next batch from there.
+//! that doesn't fit goes back to the queue at once with those after it, and begins the next batch from there. A message
+//! that none of the mapping's filters takes is deleted as it is received, and never in a batch.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -22,6 +23,7 @@ use super::http::{PAYLOAD_LIMIT, request_id};
 use super::instances::Runner;
 use super::sqs_event::{EVENT_ENVELOPE_BYTES, Failed, failed_messages, record_bytes};
 use crate::config::is_fifo_queue_name;
+use crate::filter_criteria::MessageFilter;
 
 /// SQS's most messages one receive gives.
 const RECEIVE_MAX: usize = 10;
@@ -40,6 +42,8 @@ pub struct LocalMapping {
     pub batch_size: usize,
     pub batching_window: Duration,
     pub report_batch_item_failures: bool,
+    /// The patterns of its filters, none when the function gets every message.
+    pub filters: Vec<String>,
     pub enabled: bool,
 }
 
@@ -87,9 +91,10 @@ impl<R: Runner> FrontDoor<R> {
 
     /// A mapping's reader: a batch, then its call, until it is stopped.
     fn read(&self, function: &str, mapping: &LocalMapping, stop: &AtomicBool) {
+        let filter = MessageFilter::of(&mapping.filters);
         let mut pending = Vec::new();
         while !stop.load(Ordering::SeqCst) {
-            let batch = self.gather(mapping, &mut pending, stop);
+            let batch = self.gather(mapping, &filter, &mut pending, stop);
             if !batch.is_empty() && !stop.load(Ordering::SeqCst) {
                 self.handle(function, mapping, batch);
             }
@@ -97,14 +102,25 @@ impl<R: Runner> FrontDoor<R> {
     }
 
     /// A batch: the records that didn't fit in the last one first, else a long poll for its first message; then, in
-    /// the batching window, receives until it is full. Empty when the long poll ends with none.
-    fn gather(&self, mapping: &LocalMapping, pending: &mut Vec<Value>, stop: &AtomicBool) -> Vec<Value> {
+    /// the batching window, receives until it is full. What the mapping's filters leave out is deleted as it is
+    /// received. Empty when the long poll ends with none.
+    fn gather(
+        &self,
+        mapping: &LocalMapping,
+        filter: &MessageFilter,
+        pending: &mut Vec<Value>,
+        stop: &AtomicBool,
+    ) -> Vec<Value> {
         let earlier = std::mem::take(pending);
         let mut batch = Batch { records: Vec::new(), bytes: EVENT_ENVELOPE_BYTES, full: false, pending };
         batch.take(earlier);
         let receive = |batch: &mut Batch, wait: Duration| {
             let room = RECEIVE_MAX.min(mapping.batch_size.saturating_sub(batch.records.len()));
-            batch.take(self.queues.receive_records(&mapping.queue, room, wait));
+            let records = self.queues.receive_records(&mapping.queue, room, wait);
+            let (taken, left_out): (Vec<Value>, Vec<Value>) =
+                records.into_iter().partition(|record| filter.takes(record));
+            self.queues.delete_received(&mapping.queue, receipts(&left_out));
+            batch.take(taken);
         };
         let stopped = || stop.load(Ordering::SeqCst);
         let poll_ends = Instant::now() + LONG_POLL;
@@ -215,6 +231,7 @@ mod tests {
             batch_size: 10,
             batching_window: Duration::ZERO,
             report_batch_item_failures: false,
+            filters: Vec::new(),
             enabled: true,
         }
     }
@@ -372,6 +389,19 @@ mod tests {
 
         assert!(reading.until(3, |reading| reading.calls().len() == 2 && emptied(reading)));
         assert_eq!(reading.batches(), [vec!["one", "two"], vec!["three"]]);
+    }
+
+    #[test]
+    fn a_message_no_filter_takes_is_deleted_without_a_call() {
+        let orders = r#"{"body": {"kind": ["order"]}}"#.to_owned();
+        let reading = reading(LocalMapping { filters: vec![orders], ..mapping() }, 30);
+        for body in [r#"{"kind":"refund"}"#, r#"{"kind":"order","id":1}"#, "order", r#"{"kind":"order","id":2}"#] {
+            reading.send(body, json!({}));
+        }
+        reading.start();
+
+        assert!(reading.until(3, |reading| !reading.calls().is_empty() && emptied(reading)));
+        assert_eq!(reading.batches(), [[r#"{"kind":"order","id":1}"#, r#"{"kind":"order","id":2}"#]]);
     }
 
     #[test]

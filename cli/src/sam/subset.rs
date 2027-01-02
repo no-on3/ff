@@ -331,7 +331,7 @@ const EVENTS: [(&str, &[(&str, Shape)]); 6] = [
             ("FunctionResponseTypes", V),
             ("Enabled", V),
             ("ScalingConfig", Keys(&[("MaximumConcurrency", V)])),
-            ("FilterCriteria", Outside("FF doesn't filter a queue's messages yet: the function gets each one")),
+            ("FilterCriteria", Keys(&[("Filters", V)])),
         ],
     ),
     (

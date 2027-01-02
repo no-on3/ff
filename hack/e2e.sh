@@ -885,6 +885,15 @@ check "UpdateEventSourceMapping: 10 a batch, disabled; then \$LATEST reads it, b
   "10 Disabled $mapped_arn" \
   "$(as_maker aws_lambda update-event-source-mapping --uuid "$mapping_uuid" --batch-size 10 --no-enabled | jq -r '"\(.BatchSize) \(.State)"') \
 $(as_maker aws_lambda update-event-source-mapping --uuid "$mapping_uuid" --function-name e2e-mapped | jq -r .FunctionArn)"
+mapped_filter='{"body": {"kind": ["order"], "total": [{"numeric": [">", 100]}]}}'
+filters_of() { jq -r '.FilterCriteria.Filters // [] | map(.Pattern) | join(" or ") | if . == "" then "none" else . end'; }
+check "  ... FilterCriteria, a pattern kept as it was written; another setting leaves it, one Lambda refuses is refused in its words, and {} removes it" \
+  "$mapped_filter|$mapped_filter|refused InvalidParameterValueException|Invalid filter pattern definition|none" \
+  "$(as_maker aws_lambda update-event-source-mapping --uuid "$mapping_uuid" --filter-criteria "$(jq -cn --arg pattern "$mapped_filter" '{Filters: [{Pattern: $pattern}]}')" | filters_of)|\
+$(as_maker aws_lambda update-event-source-mapping --uuid "$mapping_uuid" --batch-size 9 | filters_of)|\
+$(outcome as_maker aws_lambda update-event-source-mapping --uuid "$mapping_uuid" --filter-criteria '{"Filters": [{"Pattern": "{\"body\": \"order\"}"}]}')|\
+$(grep -oE 'Invalid filter pattern definition' "$work/aws.err")|\
+$(as_maker aws_lambda update-event-source-mapping --uuid "$mapping_uuid" --filter-criteria '{}' | filters_of)"
 check "refused as Lambda refuses: a second mapping of the queue, a stream's ARN, a stream's setting, a mapping the account hasn't, a key that may only read" \
   "refused ResourceConflictException refused InvalidParameterValueException refused InvalidParameterValueException refused ResourceNotFoundException refused AccessDeniedException" \
   "$(outcome as_maker aws_lambda create-event-source-mapping --function-name e2e-mapped --event-source-arn "$mapped_queue") \
@@ -2743,6 +2752,19 @@ http DELETE "/event-sources/$mapping_id" >/dev/null
 check "  ... and deleted: the message stays" "204 1 []" "$(status) $(http GET /queues/e2e-batch | jq .messages.available) $(http GET "/functions/$batch_fn/event-sources" | jq -c .)"
 check "the audit log names each change of the mapping" "event_source.create|event_source.update|event_source.delete" \
   "$(env_q "SELECT string_agg(action, '|' ORDER BY at) FROM audit_log WHERE account_id = '$tenant' AND resource = 'event_source:$mapping_id'")"
+# Filters, as Lambda's FilterCriteria: 12, JSON's number, is a plain text to them.
+http POST "/functions/$batch_fn/event-sources" "$(jq -cn --arg arn "$batch_arn" '{eventSourceArn: $arn, maximumBatchingWindowInSeconds: 1,
+  filterCriteria: {filters: [{pattern: "{\"body\": {\"order\": [{\"numeric\": [\">=\", 100]}]}}"}, {pattern: "{\"body\": [\"12\"]}"}]}}')" >/dev/null
+for body in '{"order": 100}' 13 '{"order": 99}' 12 '{"refund": 100}'; do
+  aws_sqs send-message --queue-url "$sqs_endpoint/$tenant/e2e-batch" --message-body "$body" >/dev/null
+done
+filtered() { http GET "/functions/$batch_fn/invocations?limit=10" | jq -r '[.invocations[] | select(.source == "sqs" and .alias == null) | .input.Records[].body] | sort | join(" ")'; }
+for _ in $(seq 1 30); do
+  [ "$(filtered)" = '12 {"order": 100}' ] && [ "$(http GET /queues/e2e-batch | jq '.messages.available + .messages.inFlight')" = 0 ] && break
+  sleep 1
+done
+check "a mapping with two filters: the function gets the messages that one of them takes, and the others are deleted without a call" '12 {"order": 100} 0 2' \
+  "$(filtered) $(http GET /queues/e2e-batch | jq '.messages.available + .messages.inFlight') $(http GET /queues/e2e-batch-dlq | jq '.messages.available + .messages.inFlight')"
 http DELETE "/functions/$batch_fn" >/dev/null
 # FIFO queues: each group's messages handled in the order they were sent, whatever fails.
 # reads_fifo <function> <groups> <messages each> <failing> [mapping setting…]: a FIFO queue of the function's name, read

@@ -156,6 +156,10 @@ Resources:
               - ReportBatchItemFailures
             ScalingConfig:
               MaximumConcurrency: 5
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"body": {"kind": ["order"], "total": [{"numeric": [">", 0]}]}}'
+                - Pattern: '{"body": ["hello"]}'
         OrdersPlacedTopic:
           Type: SNS
           Properties:

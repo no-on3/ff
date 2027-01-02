@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
 import { QUALIFIER } from '../../functions/qualifier';
+import { MAX_FILTERS, MAX_PATTERN_LENGTH } from '../filter-criteria';
 
 /** Lambda's one function response type for SQS: the call's answer names the messages that failed. */
 export const REPORT_BATCH_ITEM_FAILURES = 'ReportBatchItemFailures';
@@ -14,6 +15,29 @@ export class ScalingConfigDto {
   @Min(2)
   @Max(1000)
   maximumConcurrency?: number;
+}
+
+/** One of Lambda's filters of a queue's messages. */
+export class FilterDto {
+  @ApiProperty({
+    maxLength: MAX_PATTERN_LENGTH,
+    example: '{"body": {"status": ["paid"], "total": [{"numeric": [">", 100]}]}}',
+    description: "An EventBridge pattern, as a JSON text, held against the message's record as the function gets it, its body read as JSON when it is some",
+  })
+  @IsString()
+  @MaxLength(MAX_PATTERN_LENGTH)
+  pattern: string;
+}
+
+/** Lambda's FilterCriteria: a message that none of the filters takes is deleted from the queue, without a call. */
+export class FilterCriteriaDto {
+  @ApiPropertyOptional({ type: [FilterDto], maxItems: MAX_FILTERS, description: 'A message needs to satisfy one of them; none, or an empty list: the function gets each message' })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_FILTERS)
+  @ValidateNested({ each: true })
+  @Type(() => FilterDto)
+  filters?: FilterDto[];
 }
 
 /** The settings both a new mapping and a change take, by Lambda's names. */
@@ -51,6 +75,17 @@ export class EventSourceSettingsDto {
   @Type(() => ScalingConfigDto)
   scalingConfig?: ScalingConfigDto | null;
 
+  @ApiPropertyOptional({
+    type: FilterCriteriaDto,
+    nullable: true,
+    description: 'Which messages the function gets, the others being deleted from the queue without a call. Null, or no filter, for each message, as when left out at first',
+  })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @ValidateNested()
+  @Type(() => FilterCriteriaDto)
+  filterCriteria?: FilterCriteriaDto | null;
+
   @ApiPropertyOptional({ example: true, description: 'Disabled, nothing is read, and the messages wait: true when left out at first' })
   @IsOptional()
   @IsBoolean()
@@ -81,6 +116,14 @@ export class ScalingConfigView {
   @ApiProperty({ example: 5 }) maximumConcurrency: number;
 }
 
+export class FilterView {
+  @ApiProperty({ example: '{"body": {"status": ["paid"]}}', description: 'The pattern, as it was sent' }) pattern: string;
+}
+
+export class FilterCriteriaView {
+  @ApiProperty({ type: [FilterView] }) filters: FilterView[];
+}
+
 /** A function reading a queue, as Lambda's EventSourceMappingConfiguration. */
 export class EventSourceView {
   @ApiProperty({ example: '6c2a1e8b-7d4c-4a9e-8f1a-2b3c4d5e6f70', description: "The mapping's ID, Lambda's UUID" })
@@ -103,6 +146,9 @@ export class EventSourceView {
 
   @ApiProperty({ type: ScalingConfigView, nullable: true, description: "Null: as many batches at once as the function's instances" })
   scalingConfig: ScalingConfigView | null;
+
+  @ApiProperty({ type: FilterCriteriaView, nullable: true, description: 'Null: the function gets each message' })
+  filterCriteria: FilterCriteriaView | null;
 
   @ApiProperty({ enum: ['Enabled', 'Disabled'], description: "Lambda's state: Disabled, nothing is read" })
   state: 'Enabled' | 'Disabled';

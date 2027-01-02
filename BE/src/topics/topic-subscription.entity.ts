@@ -1,5 +1,5 @@
 import { Check, Column, CreateDateColumn, DeleteDateColumn, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn } from 'typeorm';
-import { FILTER_SCOPES, FilterScope } from './filter-policy';
+import { FILTER_SCOPES, FilterScope } from '../common/filter-policy';
 import { Topic } from './topic.entity';
 
 /** Where a subscription's messages go: a queue of the account's, a function of its, or an address. */

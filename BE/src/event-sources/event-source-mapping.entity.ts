@@ -7,7 +7,8 @@ import { Queue } from '../queues/queue.entity';
  * mapping for SQS: FF receives the queue's messages in batches of up to
  * `batchSize`, waiting up to `maximumBatchingWindowInSeconds` to fill one,
  * and calls the function with SQS's event, deleting each message the call
- * handled. Over 10 messages a batch needs a window, as on Lambda. A function
+ * handled, and each that its filters leave out, which the function never gets.
+ * Over 10 messages a batch needs a window, as on Lambda. A function
  * reads a queue once, as it is or through a version or an alias of it. Deleting the function or the queue deletes it.
  */
 @Entity('event_source_mappings')
@@ -59,6 +60,10 @@ export class EventSourceMapping {
   /** Lambda's ScalingConfig: the most batches in calls at once; null, as many as the function's instances. */
   @Column({ type: 'integer', nullable: true })
   maximumConcurrency: number | null;
+
+  /** Lambda's FilterCriteria: the patterns, each a JSON text, of which a message must satisfy one for the function to get it; none, it gets each message. */
+  @Column({ type: 'text', array: true, default: '{}' })
+  filterPatterns: string[];
 
   /** Lambda's state Enabled, or Disabled: then nothing is read, and the messages wait. */
   @Column({ default: true })

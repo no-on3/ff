@@ -21,6 +21,7 @@ use crate::cli::Runtime;
 use crate::config::{
     EVENT_TYPES, is_bucket_name, is_fifo_queue_name, is_fifo_topic_name, is_function_name, is_queue_name,
 };
+use crate::filter_criteria::{MAX_FILTERS, pattern_problem};
 
 /// The resources SAM makes of a function that a stack keeps, by their CloudFormation types.
 pub const URL: &str = "AWS::Lambda::Url";
@@ -218,6 +219,8 @@ pub struct Mapping {
     pub batching_window: u32,
     pub report_batch_item_failures: bool,
     pub max_concurrency: Option<u32>,
+    /// The patterns of its FilterCriteria, as they are written; none when the function gets every message.
+    pub filters: Vec<String>,
     pub enabled: bool,
 }
 
@@ -1290,6 +1293,35 @@ fn check_batches(reading: &mut Reading, event: &str, at: &str, queue_arn: &str, 
     }
 }
 
+/// The patterns of an SQS event's FilterCriteria, each a JSON text that one of EventBridge's patterns is.
+fn filters(reading: &mut Reading, at: &str) -> Vec<String> {
+    let filters_at = format!("{at}/FilterCriteria/Filters");
+    if !reading.has(&filters_at) {
+        return Vec::new();
+    }
+    let count = match reading.at(&filters_at).and_then(Value::as_array).map(Vec::len) {
+        Some(count) if count <= MAX_FILTERS => count,
+        Some(count) => {
+            reading
+                .problem(&filters_at, format!("{} has {count}: {MAX_FILTERS} at most, as Lambda's", said(&filters_at)));
+            return Vec::new();
+        }
+        None => {
+            reading.problem(&filters_at, format!("{} is a list, each its Pattern, as Lambda's", said(&filters_at)));
+            return Vec::new();
+        }
+    };
+    let pattern = |index: usize| {
+        let pattern_at = format!("{filters_at}/{index}/Pattern");
+        let pattern = reading.needed(&pattern_at, "one of EventBridge's patterns, a JSON text")?;
+        if let Some(why) = pattern_problem(&pattern) {
+            reading.problem(&pattern_at, format!("{}: {why}", said(&pattern_at)));
+        }
+        Some(pattern)
+    };
+    (0..count).filter_map(pattern).collect()
+}
+
 /// An SQS event: the function reading a queue of the account in FF's region, as Lambda's mapping.
 fn mapping(reading: &mut Reading, event: &str, at: &str, place: &Place) -> Option<Mapping> {
     let queue_at = format!("{at}/Queue");
@@ -1331,6 +1363,7 @@ fn mapping(reading: &mut Reading, event: &str, at: &str, place: &Place) -> Optio
         true => reading.flag(&format!("{at}/Enabled")).unwrap_or(true),
         false => true,
     };
+    let filters = filters(reading, at);
     Some(Mapping {
         event: event.to_owned(),
         ending: event.to_owned(),
@@ -1340,6 +1373,7 @@ fn mapping(reading: &mut Reading, event: &str, at: &str, place: &Place) -> Optio
         batching_window: batching_window?,
         report_batch_item_failures,
         max_concurrency,
+        filters,
         enabled,
     })
 }
@@ -2491,6 +2525,7 @@ Resources:
             batching_window: 5,
             report_batch_item_failures: true,
             max_concurrency: Some(2),
+            filters: vec![r#"{"body": {"kind": ["order"]}}"#.into(), r#"{"body": ["hello"]}"#.into()],
             enabled: false,
         };
         assert_eq!(orders.mappings, [jobs]);
@@ -2505,6 +2540,7 @@ Resources:
             batching_window: 0,
             report_batch_item_failures: false,
             max_concurrency: None,
+            filters: Vec::new(),
             enabled: true,
         };
         assert_eq!((api.mappings.as_slice(), api.schedules.is_empty()), ([failed].as_slice(), true));
@@ -2562,6 +2598,18 @@ Resources:
             Queue: arn:aws:sqs:eu-west-3:123456789012:jobs
             BatchSize: 50
             FunctionResponseTypes: [Other]
+            FilterCriteria:
+              Filters: '{\"body\": [\"hello\"]}'
+        Filtered:
+          Type: SQS
+          Properties:
+            Queue: arn:aws:sqs:tn-tunis-1:000000000001:filtered
+            FilterCriteria:
+              Filters:
+                - Pattern: '{\"body\": \"hello\"}'
+                - Pattern: {body: [hello]}
+                - Name: orders
+                - Pattern: '{\"body\": [\"hello\"]}'
         Jobs:
           Type: SQS
           Properties:
@@ -2588,7 +2636,11 @@ Resources:
             ("Elsewhere/Properties/Queue", "event Elsewhere's Queue arn:aws:sqs:eu-west-3:123456789012:jobs: the ARN of a queue of the account, arn:aws:sqs:tn-tunis-1:000000000001:<name>"),
             ("Elsewhere/Properties/BatchSize", "event Elsewhere's BatchSize 50: over 10 needs a MaximumBatchingWindowInSeconds of 1 to 300, as Lambda's"),
             ("Elsewhere/Properties/FunctionResponseTypes", "event Elsewhere's FunctionResponseTypes: [ReportBatchItemFailures] or none, Lambda's for SQS"),
+            ("Elsewhere/Properties/FilterCriteria/Filters", "event Elsewhere's FilterCriteria.Filters is a list, each its Pattern, as Lambda's"),
             ("Empty/Properties/Schedule", "event Empty needs its Schedule: rate(…) or cron(…), as EventBridge's"),
+            ("Filtered/Properties/FilterCriteria/Filters/0/Pattern", "event Filtered's FilterCriteria.Filters[0].Pattern: Invalid filter pattern definition. \"body\" must be an object or an array"),
+            ("Filtered/Properties/FilterCriteria/Filters/1/Pattern", "event Filtered's FilterCriteria.Filters[1].Pattern is text, as CloudFormation takes it"),
+            ("Filtered/Properties/FilterCriteria/Filters/2/Pattern", "event Filtered's FilterCriteria.Filters[2] needs its Pattern: one of EventBridge's patterns, a JSON text"),
             ("Jobs/Properties/Queue", "event Jobs reads the queue jobs, as event Again does: Lambda has a function read a queue once"),
             ("Once/Properties/ScheduleExpression", "event Once's ScheduleExpression at(2026-12-01T08:00:00) runs once, which FF's schedules don't: rate(…) or cron(…)"),
             ("Twin/Properties", "event Twin's schedule Once is event Once's too: a function's schedule has a name of its own"),

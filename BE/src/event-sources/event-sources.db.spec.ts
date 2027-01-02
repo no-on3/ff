@@ -162,6 +162,7 @@ run('functions reading queues, as Lambda\'s event source mappings (L2)', () => {
         maximumBatchingWindowInSeconds: 0,
         functionResponseTypes: [],
         scalingConfig: null,
+        filterCriteria: null,
         state: 'Disabled',
         stateTransitionReason: 'USER_INITIATED',
         lastModified: expect.any(Date),
@@ -222,6 +223,14 @@ run('functions reading queues, as Lambda\'s event source mappings (L2)', () => {
         },
         { changes: { maximumConcurrency: { from: 4, to: null } } },
       ]);
+
+      const filterCriteria = { filters: [{ pattern: '{"body": {"kind": ["order"]}}' }] };
+      expect((await service.update(ACCOUNT, made.uuid, { filterCriteria })).filterCriteria).toEqual(filterCriteria);
+      // The same filters again change nothing, and say nothing.
+      await service.update(ACCOUNT, made.uuid, { filterCriteria });
+      expect((await service.update(ACCOUNT, made.uuid, { filterCriteria: {} })).filterCriteria).toBeNull();
+      const filterPatterns = [filterCriteria.filters[0].pattern];
+      expect((await entries('event_source.update')).slice(-2)).toEqual([{ changes: { filterPatterns: { from: [], to: filterPatterns } } }, { changes: { filterPatterns: { from: filterPatterns, to: [] } } }]);
 
       await service.remove(ACCOUNT, made.uuid);
       await expect(service.get(ACCOUNT, made.uuid)).rejects.toEqual(new NotFoundException(`The account has no event source mapping ${made.uuid}`));
@@ -306,6 +315,25 @@ run('functions reading queues, as Lambda\'s event source mappings (L2)', () => {
           [queue.id],
         ),
       ).toEqual([{ requests: 1, received: 2, deleted: 2, empty: 0 }]);
+    });
+
+    it("deletes the messages that the mapping's filters leave out without a call, and counts them received and deleted", async () => {
+      const fn = await newFunction();
+      const queue = await newQueue();
+      const mapping = await service.create(ACCOUNT, fn.id, { eventSourceArn: arnOf(queue.name), filterCriteria: { filters: [{ pattern: '{"body": {"kind": ["order"]}}' }] } });
+      expect((await entries('event_source.create')).slice(-1)).toEqual([expect.objectContaining({ filterPatterns: ['{"body": {"kind": ["order"]}}'] })]);
+      await poller.refresh();
+
+      await send(queue, '{"kind": "refund"}', '{"kind": "order"}', 'order');
+      await until(async () => (await bodiesIn(queue)).length === 0);
+
+      expect(calls.map((event) => event.Records.map((record) => record.body))).toEqual([['{"kind": "order"}']]);
+      await service.remove(ACCOUNT, mapping.uuid);
+      await poller.settled();
+      await counts.flush();
+      expect(
+        await db.dataSource.query('SELECT sum("requests")::int AS "requests", sum("received")::int AS "received", sum("deleted")::int AS "deleted" FROM "queue_request_counts" WHERE "queue_id" = $1', [queue.id]),
+      ).toEqual([{ requests: 1, received: 3, deleted: 3 }]);
     });
 
     it("keeps a message the answer names, which comes back after its visibility timeout until the dead-letter queue takes it", async () => {

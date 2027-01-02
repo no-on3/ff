@@ -125,7 +125,11 @@ pub fn shop() -> Account {
             json!({ "uuid": "9a1c1b52-5c87-4e0e-9a43-0d2f6f0d6c11", "eventSourceArn": arn("sqs", "orders"),
                                           "functionArn": format!("{}:4", arn("lambda", "send-receipts")), "batchSize": 10,
                                           "maximumBatchingWindowInSeconds": 2, "functionResponseTypes": ["ReportBatchItemFailures"],
-                                          "scalingConfig": { "maximumConcurrency": 5 }, "state": "Enabled",
+                                          "scalingConfig": { "maximumConcurrency": 5 },
+                                          "filterCriteria": { "filters": [
+                                              { "pattern": r#"{"body": {"kind": ["order"], "total": [{"numeric": [">", 0]}]}}"# },
+                                              { "pattern": r#"{"body": ["hello"]}"# } ] },
+                                          "state": "Enabled",
                                           "stateTransitionReason": "USER_INITIATED", "lastModified": AT }),
         )],
         async_config: Some(read(

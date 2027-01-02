@@ -33,6 +33,7 @@ const mappingOf = (uuid: string, more: Partial<EventSourceView> = {}): EventSour
   maximumBatchingWindowInSeconds: 0,
   functionResponseTypes: [],
   scalingConfig: null,
+  filterCriteria: null,
   state: 'Enabled',
   stateTransitionReason: 'USER_INITIATED',
   lastModified: CHANGED,
@@ -57,10 +58,10 @@ describe("Lambda's event source mappings (L1)", () => {
       return mapping;
     };
     service = {
-      create: jest.fn(async (_account: string, _id: string, dto: { eventSourceArn: string; qualifier?: string; batchSize?: number }) => {
+      create: jest.fn(async (_account: string, _id: string, dto: { eventSourceArn: string; qualifier?: string; batchSize?: number; filterCriteria?: EventSourceView['filterCriteria'] }) => {
         const taken = [...mappings.values()].find((mapping) => mapping.eventSourceArn === dto.eventSourceArn);
         if (taken) throw new ConflictException(`The queue already has a mapping. Please update or delete the existing mapping with UUID ${taken.uuid}`);
-        return mappingOf(uuidOf(1), { eventSourceArn: dto.eventSourceArn, functionArn: `${ARN}:orders${dto.qualifier ? `:${dto.qualifier}` : ''}`, batchSize: dto.batchSize ?? 10 });
+        return mappingOf(uuidOf(1), { eventSourceArn: dto.eventSourceArn, functionArn: `${ARN}:orders${dto.qualifier ? `:${dto.qualifier}` : ''}`, batchSize: dto.batchSize ?? 10, filterCriteria: dto.filterCriteria ?? null });
       }),
       get: jest.fn(async (_account: string, uuid: string) => found(uuid)),
       update: jest.fn(async (_account: string, uuid: string, dto: { batchSize?: number; qualifier?: string }) => ({
@@ -135,7 +136,7 @@ describe("Lambda's event source mappings (L1)", () => {
 
     it("takes a stream's settings sent empty, as the tools send their defaults, and refuses them sent, saying why", async () => {
       mappings.clear();
-      await ask('POST', `${MAPPINGS}/`, { FunctionName: 'orders', EventSourceArn: QUEUE, DestinationConfig: { OnFailure: {} }, Topics: [], FilterCriteria: null }, creating());
+      await ask('POST', `${MAPPINGS}/`, { FunctionName: 'orders', EventSourceArn: QUEUE, DestinationConfig: { OnFailure: {} }, Topics: [] }, creating());
       expect(service.create).toHaveBeenCalledWith(ACCOUNT, 'f-orders', { eventSourceArn: QUEUE });
 
       expect(await refused(ask('POST', `${MAPPINGS}/`, { FunctionName: 'orders', EventSourceArn: QUEUE, MaximumRetryAttempts: 2 }, creating()))).toEqual([
@@ -143,11 +144,23 @@ describe("Lambda's event source mappings (L1)", () => {
         'InvalidParameterValueException',
         "CreateEventSourceMapping doesn't take MaximumRetryAttempts: FF's mappings read SQS queues, and this is for streams and brokers.",
       ]);
-      expect(await refused(ask('POST', `${MAPPINGS}/`, { FunctionName: 'orders', EventSourceArn: QUEUE, FilterCriteria: { Filters: [{ Pattern: '{}' }] } }, creating()))).toEqual([
-        400,
-        'InvalidParameterValueException',
-        "CreateEventSourceMapping doesn't take FilterCriteria: FF doesn't filter a queue's messages yet: the function gets each one.",
-      ]);
+    });
+
+    it("takes FilterCriteria and answers with it, as it was sent; refuses one of another shape, and one too many, before FF's service", async () => {
+      mappings.clear();
+      const create = (FilterCriteria: unknown) => ask('POST', `${MAPPINGS}/`, { FunctionName: 'orders', EventSourceArn: QUEUE, FilterCriteria }, creating());
+      const Filters = [{ Pattern: '{"body": {"kind": ["order"]}}' }, { Pattern: '{ "body": [ "ping" ] }' }];
+
+      expect((await create({ Filters })).document.FilterCriteria).toEqual({ Filters });
+      expect(service.create).toHaveBeenCalledWith(ACCOUNT, 'f-orders', { eventSourceArn: QUEUE, filterCriteria: { filters: Filters.map(({ Pattern }) => ({ pattern: Pattern })) } });
+      expect((await create({})).document).not.toHaveProperty('FilterCriteria');
+      expect(service.create).toHaveBeenLastCalledWith(ACCOUNT, 'f-orders', { eventSourceArn: QUEUE, filterCriteria: null });
+      service.create.mockClear();
+      for (const sent of ['{}', { Filter: [{ Pattern: '{}' }] }, { Filters: { Pattern: '{}' } }, { Filters: ['{}'] }, { Filters: [{ Pattern: '{}', Name: 'all' }] }]) {
+        expect(await refused(create(sent))).toEqual([400, 'InvalidParameterValueException', 'FilterCriteria takes Filters alone, a list of objects with Pattern alone.']);
+      }
+      expect(await refused(create({ Filters: Array(6).fill({ Pattern: '{}' }) }))).toEqual([400, 'InvalidParameterValueException', expect.stringContaining('no more than 5 elements')]);
+      expect(service.create).not.toHaveBeenCalled();
     });
 
     it("refuses another source than a queue, a field Lambda's model hasn't, ScalingConfig's others, and a version or an alias the function hasn't, before FF's service", async () => {
@@ -206,6 +219,9 @@ describe("Lambda's event source mappings (L1)", () => {
       const answer = await ask('PUT', `${MAPPINGS}/${UUID}`, { BatchSize: 5, Enabled: false });
       expect(answer.status).toBe(202);
       expect(service.update).toHaveBeenLastCalledWith(ACCOUNT, UUID, { batchSize: 5, enabled: false });
+      // Its filters go when FilterCriteria is sent empty, as Lambda's guide removes them.
+      await ask('PUT', `${MAPPINGS}/${UUID}`, { FilterCriteria: {} });
+      expect(service.update).toHaveBeenLastCalledWith(ACCOUNT, UUID, { filterCriteria: null });
 
       expect((await ask('PUT', `${MAPPINGS}/${UUID}`, { FunctionName: `${ARN}:orders:live` })).document.FunctionArn).toBe(`${ARN}:orders:live`);
       expect((await ask('PUT', `${MAPPINGS}/${UUID}`, { FunctionName: 'orders' })).document.FunctionArn).toBe(`${ARN}:orders`);

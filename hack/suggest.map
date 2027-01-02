@@ -22,7 +22,8 @@ LICENSE                                 static
 # The backend, a module at a time where its suites' sections are its own; L5 tries every route, so it runs whole.
 BE/src/queues/fifo-store.ts              static unit db l4:queues,mappings l5 cli:queues,event_sources aws-tools order
 BE/src/queues/*                         static unit db l4:queues,mappings,notifications,sites_counted l5 cli:queues,event_sources,queues_counted,local_queues,local_buckets aws-tools
-BE/src/topics/filter-policy*             static unit db l4:topics l5 cli:topics,topics_stack,local_topics
+BE/src/common/filter-policy*             static unit db l4:topics,mappings l5 cli:topics,topics_stack,local_topics,event_sources,local_queues
+BE/src/common/event-pattern*             static unit db l4:mappings cli:event_sources,local_queues
 BE/src/topics/*                         static unit db l4:topics,topics_counted,notifications,lambda_async l5 cli:topics,topics_stack,topics_counted,local_topics aws-tools
 BE/src/event-sources/*                  static unit db l4:mappings l5 cli:event_sources,local_queues aws-tools
 BE/src/storage/*                        static unit db l4:buckets,buckets_room,notifications,sites,sites_counted l5 cli:buckets,sites,notifications,buckets_used,sites_counted,local_buckets,local_apps aws-tools

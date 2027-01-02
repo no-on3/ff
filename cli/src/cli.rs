@@ -1889,6 +1889,10 @@ pub enum EventSourcesCommand {
         #[arg(long, conflicts_with = "max_concurrency")]
         no_max_concurrency: bool,
 
+        /// No filter: the function gets every message
+        #[arg(long, conflicts_with = "filter")]
+        no_filter: bool,
+
         /// Read the queue again
         #[arg(long, conflicts_with = "disable")]
         enable: bool,
@@ -1923,6 +1927,12 @@ pub struct BatchArgs {
     /// The most batches in calls at once, from 2 to 1000, within the function's instances [default: as many as them]
     #[arg(long, value_parser = clap::value_parser!(u32).range(2..=1000))]
     pub max_concurrency: Option<u32>,
+
+    /// The messages the function gets, by one of EventBridge's patterns, {"body": {"status": ["paid"]}}, or @<file>
+    /// with one: the others are deleted without a call (Lambda's FilterCriteria). Given again, up to 5 times, a message
+    /// needs to satisfy one of them; on a change, they replace those there are [default: every message]
+    #[arg(long, value_name = "PATTERN|@FILE")]
+    pub filter: Vec<String>,
 }
 
 /// SQS's attributes of a queue, each by its own flag; durations such as 30s, 15m or 4d.

@@ -38,6 +38,10 @@ Resources:
             FunctionResponseTypes: [ReportBatchItemFailures]
             ScalingConfig:
               MaximumConcurrency: '2'
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"body": {"kind": ["order"]}}'
+                - Pattern: '{"body": ["hello"]}'
             Enabled: false
   Api:
     Type: AWS::Serverless::Function

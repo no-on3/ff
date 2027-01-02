@@ -11,6 +11,7 @@ mod dates;
 mod delivery_policy;
 mod downloads;
 mod error;
+mod filter_criteria;
 mod filter_policy;
 mod local;
 mod login;

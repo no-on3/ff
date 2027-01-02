@@ -2,7 +2,7 @@ import { MAX_POLICY_BYTES, PolicyProblem, policyProblem, samePolicy } from '../c
 import { isXmlText } from '../common/xml';
 import { isFifoName, parseQueueArn } from '../queues/sqs-attributes';
 import { DeliveryPolicyError, effectivePolicy, effectiveTopicPolicy, subscriptionDeliveryPolicy, topicDeliveryPolicy } from './delivery-policy';
-import { FILTER_SCOPES, FilterPolicyError, filterOf } from './filter-policy';
+import { FILTER_SCOPES, FilterPolicyError, filterOf } from '../common/filter-policy';
 import { SubscriptionProtocol, TopicSubscription } from './topic-subscription.entity';
 import { FIFO_SCOPES, Topic } from './topic.entity';
 import { SnsError, invalidParameter } from './sns-error';

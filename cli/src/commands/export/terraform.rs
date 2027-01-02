@@ -547,6 +547,17 @@ impl<'a> Builder<'a> {
                     Block::new("scaling_config", &[]).attribute("maximum_concurrency", scaling.maximum_concurrency),
                 );
             }
+            let filter = |pattern: &str| {
+                let pattern = match serde_json::from_str(pattern) {
+                    Ok(pattern) => Hcl::call("jsonencode", Hcl::exact_json(&pattern)),
+                    Err(_) => Hcl::from(pattern),
+                };
+                Block::new("filter", &[]).attribute("pattern", pattern)
+            };
+            if mapping.filter_criteria.is_some() {
+                let criteria = Block::new("filter_criteria", &[]);
+                block = block.block(mapping.patterns().map(filter).fold(criteria, Block::block));
+            }
             blocks.push(block);
         }
         if let Some(config) = &record.async_config {

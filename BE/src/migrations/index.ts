@@ -103,6 +103,7 @@ import { TopicAddresses1793920000000 } from './1793920000000-TopicAddresses';
 import { FifoTopics1793930000000 } from './1793930000000-FifoTopics';
 import { TopicPrice1793940000000 } from './1793940000000-TopicPrice';
 import { TopicAlarms1793950000000 } from './1793950000000-TopicAlarms';
+import { MappingFilters1793960000000 } from './1793960000000-MappingFilters';
 
 /**
  * Every migration, oldest first. `npm run migration:generate -- src/migrations/<Name>`
@@ -215,4 +216,5 @@ export const MIGRATIONS: Array<new () => object> = [
   FifoTopics1793930000000,
   TopicPrice1793940000000,
   TopicAlarms1793950000000,
+  MappingFilters1793960000000,
 ];

@@ -1,6 +1,8 @@
-//! SNS's filter policies, which of a topic's messages a subscription gets, as FF's backend reads them
-//! (BE/src/topics/filter-policy.ts): a policy and a message in, wanted or not out. The cases of both are one table, so
-//! that ff refuses a template's policy in the words FF's API would, and leaves out the messages FF leaves out.
+//! SNS's filter policies, which of a topic's messages a subscription gets, and EventBridge's patterns, which of a
+//! queue's messages a function that reads it gets, as FF's backend reads them (BE/src/common/filter-policy.ts): one
+//! language, each service with rules of its own; a policy and a message in, wanted or not out. The cases of both are the
+//! backend's tables, so that ff refuses a template's policy in the words FF's API would, and leaves out the messages FF
+//! leaves out.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -11,28 +13,79 @@ use serde_json::{Map, Value};
 pub const MESSAGE_ATTRIBUTES: &str = "MessageAttributes";
 pub const MESSAGE_BODY: &str = "MessageBody";
 
-/// SNS's limits.
-const MAX_POLICY_BYTES: usize = 256 * 1024;
-const MAX_KEYS: usize = 5;
-const MAX_COMBINATIONS: u64 = 150;
-const MAX_WILDCARDS: usize = 3;
-const MAX_WILDCARD_POINTS: usize = 100;
-const MAX_NUMBER: f64 = 1e9;
+/// What the two services read differently.
+#[derive(Debug)]
+pub struct Rules {
+    max_bytes: usize,
+    max_keys: usize,
+    max_combinations: u64,
+    /// What a key's values count for among the combinations, by how deep the key is.
+    combinations: fn(u64, u64) -> u64,
+    /// The most wildcards in a text, and the most points that a policy's may cost together; None, as many as it holds.
+    wildcards: Option<(usize, usize)>,
+    /// The largest number compared, and a number as it is compared.
+    max_number: f64,
+    compared: fn(f64) -> f64,
+    /// Whether null and the empty text are values as any other for `exists`, and null for `anything-but`.
+    null_is_a_value: bool,
+    /// Whether a prefix and a suffix may ignore the case, and an anything-but hold a list of any of them.
+    nests_more: bool,
+}
 
-/// How much the filters of one publish go through together, each value read and each pattern it is held against one,
-/// and how deep a filter goes into a message: FF's own limits.
+/// SNS's: its limits, and its numbers compared to five digits after the point.
+static SNS: Rules = Rules {
+    max_bytes: 256 * 1024,
+    max_keys: 5,
+    max_combinations: 150,
+    combinations: |values, level| values * level,
+    wildcards: Some((3, 100)),
+    max_number: 1e9,
+    compared: |value| (value * 1e5 + 0.5).floor(),
+    null_is_a_value: false,
+    nests_more: false,
+};
+
+/// EventBridge's, for a pattern of Lambda's, 4,096 characters at most: only its "or"s make combinations, and its
+/// numbers are compared as they are.
+static EVENTBRIDGE: Rules = Rules {
+    max_bytes: 16 * 1024,
+    max_keys: usize::MAX,
+    max_combinations: 1000,
+    combinations: |_, _| 1,
+    wildcards: None,
+    max_number: 9_007_199_254_740_992.0,
+    compared: |value| value,
+    null_is_a_value: true,
+    nests_more: true,
+};
+
+/// The most keys that one message may have to satisfy together: as many as the backend's, where which of them it does
+/// is a number's bits, as here.
+const MOST_TOGETHER: usize = 30;
+
+/// How much the filters of one message go through together, each value read and each pattern it is held against one,
+/// how much of a text one pattern goes through for each of these, and how deep a filter goes into a message: FF's own
+/// limits.
 const MOST_WORK: i64 = 1_000_000;
+const TEXT_PER_WORK: usize = 64;
 const MAX_DEPTH: usize = 500;
 
 const TOO_COMPLEX: &str = "Filter policy is too complex";
+const NOT_NESTED: &str = "Filter policy scope MessageAttributes does not support nested filter policy";
+const ANYTHING_BUT_WHAT: &str = "Value of anything-but must be an array or single string/number value.";
+const IGNORING_CASE: &str = "equals-ignore-case";
 const OPERATORS: [&str; 8] =
-    ["prefix", "suffix", "equals-ignore-case", "wildcard", "cidr", "numeric", "exists", "anything-but"];
+    ["prefix", "suffix", IGNORING_CASE, "wildcard", "cidr", "numeric", "exists", "anything-but"];
 
-/// Why SNS refuses a policy, in its words.
+/// Why a policy is refused, in AWS's words.
 type Refused = String;
 
-fn refused<T>(reason: impl AsRef<str>) -> Result<T, Refused> {
-    Err(format!("FilterPolicy: {}", reason.as_ref()))
+fn refused<T>(reason: impl Into<String>) -> Result<T, Refused> {
+    Err(reason.into())
+}
+
+fn too_many_keys(most: usize) -> Refused {
+    format!("Filter policy can not have more than {most} keys")
 }
 
 /// A numeric's comparison with a bound.
@@ -57,7 +110,7 @@ impl Comparison {
         })
     }
 
-    fn holds(self, value: i64, bound: i64) -> bool {
+    fn holds(self, value: f64, bound: f64) -> bool {
         match self {
             Self::Equal => value == bound,
             Self::Less => value < bound,
@@ -72,40 +125,59 @@ impl Comparison {
 #[derive(Debug)]
 enum Pattern {
     Value(Value),
-    Prefix(String),
-    Suffix(String),
-    /// A text in lower case.
-    IgnoringCase(String),
+    Text(TextTest, String),
+    /// The same whatever the case, with a text in lower case.
+    TextIgnoringCase(TextTest, String),
     /// The texts between the wildcards, one more than there are of them.
     Wildcard(Vec<String>),
     /// A network of one of IP's versions: an address, and how many of its first bits count.
     Network(IpAddr, u32),
     /// Every comparison, each with its bound.
-    Numeric(Vec<(Comparison, i64)>),
-    /// Whether the message has the key, with a value that is neither null nor empty.
+    Numeric(Vec<(Comparison, f64)>),
+    /// Whether the message has the key, to SNS with a value that is neither null nor empty.
     Exists(bool),
-    /// A value, which null is not, that none of these takes.
+    /// A value, which null is not to SNS, that none of these takes.
     AnythingBut(Vec<Pattern>),
 }
 
+/// What a text is held against.
+#[derive(Clone, Copy, Debug)]
+enum TextTest {
+    Prefix,
+    Suffix,
+    Equals,
+}
+
+impl TextTest {
+    fn holds(self, text: &str, wanted: &str) -> bool {
+        match self {
+            Self::Prefix => text.starts_with(wanted),
+            Self::Suffix => text.ends_with(wanted),
+            Self::Equals => text == wanted,
+        }
+    }
+}
+
 impl Pattern {
-    fn takes(&self, value: &Value) -> bool {
+    fn takes(&self, value: &Value, rules: &Rules) -> bool {
         let text = value.as_str();
         match self {
-            Self::Value(wanted) => is_same(wanted, value),
-            Self::Prefix(start) => text.is_some_and(|text| text.starts_with(start)),
-            Self::Suffix(end) => text.is_some_and(|text| text.ends_with(end)),
-            Self::IgnoringCase(wanted) => text.is_some_and(|text| text.to_lowercase() == *wanted),
+            Self::Value(wanted) => is_same(wanted, value, rules),
+            Self::Text(test, wanted) => text.is_some_and(|text| test.holds(text, wanted)),
+            Self::TextIgnoringCase(test, wanted) => text.is_some_and(|text| test.holds(&text.to_lowercase(), wanted)),
             Self::Wildcard(literals) => text.is_some_and(|text| fits(text, literals)),
             Self::Network(network, bits) => {
                 text.and_then(|text| text.parse().ok()).is_some_and(|address| is_in(address, *network, *bits))
             }
             Self::Numeric(comparisons) => value
                 .as_f64()
-                .and_then(scaled)
+                .and_then(|number| scaled(number, rules))
                 .is_some_and(|number| comparisons.iter().all(|(comparison, bound)| comparison.holds(number, *bound))),
-            Self::Exists(wanted) => *wanted && !value.is_null() && text != Some(""),
-            Self::AnythingBut(patterns) => !value.is_null() && !patterns.iter().any(|pattern| pattern.takes(value)),
+            Self::Exists(wanted) => *wanted && (rules.null_is_a_value || (!value.is_null() && text != Some(""))),
+            Self::AnythingBut(patterns) => {
+                (rules.null_is_a_value || !value.is_null())
+                    && !patterns.iter().any(|pattern| pattern.takes(value, rules))
+            }
         }
     }
 
@@ -133,15 +205,15 @@ impl Pattern {
     }
 }
 
-/// A number as SNS compares it, to five digits after the point; None for one out of its range.
-fn scaled(value: f64) -> Option<i64> {
-    (value.abs() <= MAX_NUMBER).then(|| (value * 1e5 + 0.5).floor() as i64)
+/// A number as the service compares it; None for one out of its range.
+fn scaled(value: f64, rules: &Rules) -> Option<f64> {
+    (value.abs() <= rules.max_number).then(|| (rules.compared)(value))
 }
 
-fn is_same(wanted: &Value, value: &Value) -> bool {
+fn is_same(wanted: &Value, value: &Value, rules: &Rules) -> bool {
     match (wanted.as_f64(), value.as_f64()) {
         (Some(wanted), Some(value)) => {
-            wanted == value || scaled(wanted).is_some_and(|wanted| Some(wanted) == scaled(value))
+            wanted == value || scaled(wanted, rules).is_some_and(|wanted| Some(wanted) == scaled(value, rules))
         }
         _ => wanted == value,
     }
@@ -185,12 +257,15 @@ fn shown(value: &Value) -> String {
 }
 
 /// numeric: one comparison, or a range, from a bottom to a top.
-fn numeric(terms: &Value) -> Result<Pattern, Refused> {
+fn numeric(terms: &Value, rules: &Rules) -> Result<Pattern, Refused> {
     let Some(terms) = terms.as_array() else { return refused("Value of numeric must be an array.") };
     let bound_of = |operator: &str, bound: Option<&Value>| match bound.and_then(Value::as_f64) {
         None => refused(format!("Value of {} must be numeric", if operator == "=" { "equals" } else { operator })),
-        Some(bound) => scaled(bound).map_or_else(
-            || refused(format!("Value must be between {} and {MAX_NUMBER}, inclusive", -MAX_NUMBER)),
+        Some(bound) => scaled(bound, rules).map_or_else(
+            || {
+                let most = rules.max_number;
+                refused(format!("Value must be between {} and {most}, inclusive", -most))
+            },
             Result::Ok,
         ),
     };
@@ -227,7 +302,7 @@ fn numeric(terms: &Value) -> Result<Pattern, Refused> {
 
 /// cidr: an address in a network, both of IP's version 4 or both of its 6.
 fn cidr(network: &Value) -> Result<Pattern, Refused> {
-    // SNS's own words, which name another pattern.
+    // AWS's own words, which name another pattern.
     let Some(network) = network.as_str() else { return refused("prefix match pattern must be a string") };
     let Some((address, mask)) = network.split_once('/').filter(|(_, mask)| !mask.contains('/')) else {
         return refused("Malformed CIDR, one '/' required");
@@ -248,7 +323,7 @@ fn cidr(network: &Value) -> Result<Pattern, Refused> {
 
 /// wildcard: a text in which each `*` stands for any characters, none included; `\*` and `\\` are the characters
 /// themselves.
-fn wildcard(pattern: &Value) -> Result<Pattern, Refused> {
+fn wildcard(pattern: &Value, rules: &Rules) -> Result<Pattern, Refused> {
     let Some(pattern) = pattern.as_str() else { return refused("wildcard match pattern must be a string") };
     let mut literals = vec![String::new()];
     let mut characters = pattern.chars().enumerate();
@@ -269,8 +344,8 @@ fn wildcard(pattern: &Value) -> Result<Pattern, Refused> {
         };
         literals.last_mut().expect("one at least").push(character);
     }
-    if literals.len() - 1 > MAX_WILDCARDS {
-        return refused(format!("wildcard match pattern can not have more than {MAX_WILDCARDS} wildcards"));
+    if let Some((most, _)) = rules.wildcards.filter(|(most, _)| literals.len() - 1 > *most) {
+        return refused(format!("wildcard match pattern can not have more than {most} wildcards"));
     }
     Ok(Pattern::Wildcard(literals))
 }
@@ -285,21 +360,45 @@ fn operator_of(value: &Map<String, Value>) -> Result<(&str, &Value), Refused> {
     }
 }
 
+/// What an anything-but holds of another operator: one value, or a list of them where the rules let it.
+fn nested_in(name: &str, given: &Value, rules: &Rules) -> Result<Vec<Pattern>, Refused> {
+    let is_nested = ["prefix", "suffix", "wildcard"].contains(&name) || (rules.nests_more && name == IGNORING_CASE);
+    if !is_nested {
+        return refused(format!("Unsupported anything-but pattern: {}", shown(&name.into())));
+    }
+    if !rules.nests_more {
+        return Ok(vec![operator(name, given, rules)?]);
+    }
+    let values = given.as_array().map_or(std::slice::from_ref(given), Vec::as_slice);
+    if values.is_empty() {
+        return refused("Empty arrays are not allowed");
+    }
+    let is_end = ["prefix", "suffix"].contains(&name);
+    let read = values.iter().map(|value| match value {
+        Value::String(text) if is_end && text.is_empty() => refused("Null prefix/suffix not allowed"),
+        Value::String(_) => operator(name, value, rules),
+        Value::Object(_) => refused(ANYTHING_BUT_WHAT),
+        _ if is_end => refused("prefix/suffix match pattern must be a string"),
+        _ if name == IGNORING_CASE => {
+            refused("Inside anything-but/equals-ignore-case list, number|start|null|boolean is not supported.")
+        }
+        _ => refused("wildcard match pattern must be a string"),
+    });
+    read.collect()
+}
+
 /// anything-but: a value that is none of those listed, nor what a prefix, a suffix or a wildcard says.
-fn anything_but(given: &Value) -> Result<Pattern, Refused> {
+fn anything_but(given: &Value, rules: &Rules) -> Result<Pattern, Refused> {
     if let Value::Object(nested) = given {
         let (name, value) = operator_of(nested)?;
-        if !["prefix", "suffix", "wildcard"].contains(&name) {
-            return refused(format!("Unsupported anything-but pattern: {}", shown(&name.into())));
-        }
-        return Ok(Pattern::AnythingBut(vec![operator(name, value)?]));
+        return Ok(Pattern::AnythingBut(nested_in(name, value, rules)?));
     }
     let values = given.as_array().map_or(std::slice::from_ref(given), Vec::as_slice);
     if values.is_empty() {
         return refused("Empty arrays are not allowed");
     }
     if !values.iter().all(|value| value.is_string() || value.is_number()) {
-        return refused("Value of anything-but must be an array or single string/number value.");
+        return refused(ANYTHING_BUT_WHAT);
     }
     if values.iter().any(Value::is_string) && values.iter().any(Value::is_number) {
         return refused(
@@ -309,37 +408,49 @@ fn anything_but(given: &Value) -> Result<Pattern, Refused> {
     Ok(Pattern::AnythingBut(values.iter().cloned().map(Pattern::Value).collect()))
 }
 
-/// What an operator of SNS's makes of what it is given.
-fn operator(name: &str, given: &Value) -> Result<Pattern, Refused> {
-    let text = || {
-        let given = given.as_str().map(str::to_owned);
-        given.map_or_else(|| refused(format!("{name} match pattern must be a string")), Result::Ok)
-    };
+/// prefix, suffix and equals-ignore-case; EventBridge's first two may ignore the case too.
+fn text_pattern(name: &str, test: TextTest, given: &Value, rules: &Rules) -> Result<Pattern, Refused> {
+    let ignoring_case = |text: &str| Ok(Pattern::TextIgnoringCase(test, text.to_lowercase()));
+    match (given, test) {
+        (Value::String(text), TextTest::Equals) => return ignoring_case(text),
+        (Value::String(text), _) => return Ok(Pattern::Text(test, text.clone())),
+        (Value::Object(nested), TextTest::Prefix | TextTest::Suffix) if rules.nests_more => {
+            if let (IGNORING_CASE, Value::String(text)) = operator_of(nested)? {
+                return ignoring_case(text);
+            }
+        }
+        _ => {}
+    }
+    refused(format!("{name} match pattern must be a string"))
+}
+
+/// What an operator of AWS's makes of what it is given.
+fn operator(name: &str, given: &Value, rules: &Rules) -> Result<Pattern, Refused> {
     match name {
-        "prefix" => text().map(Pattern::Prefix),
-        "suffix" => text().map(Pattern::Suffix),
-        "equals-ignore-case" => text().map(|text| Pattern::IgnoringCase(text.to_lowercase())),
-        "wildcard" => wildcard(given),
+        "prefix" => text_pattern(name, TextTest::Prefix, given, rules),
+        "suffix" => text_pattern(name, TextTest::Suffix, given, rules),
+        IGNORING_CASE => text_pattern(name, TextTest::Equals, given, rules),
+        "wildcard" => wildcard(given, rules),
         "cidr" => cidr(given),
-        "numeric" => numeric(given),
+        "numeric" => numeric(given, rules),
         "exists" => match given.as_bool() {
             Some(wanted) => Ok(Pattern::Exists(wanted)),
             None => refused("exists match pattern must be either true or false."),
         },
-        "anything-but" => anything_but(given),
+        "anything-but" => anything_but(given, rules),
         other => refused(format!("Unrecognized match type {}", shown(&other.into()))),
     }
 }
 
-fn pattern_of(value: &Value) -> Result<Pattern, Refused> {
+fn pattern_of(value: &Value, rules: &Rules) -> Result<Pattern, Refused> {
     match value {
         Value::Array(_) => refused("Match value must be String, number, true, false, or null"),
-        Value::Object(members) => operator_of(members).and_then(|(name, given)| operator(name, given)),
+        Value::Object(members) => operator_of(members).and_then(|(name, given)| operator(name, given, rules)),
         scalar => Ok(Pattern::Value(scalar.clone())),
     }
 }
 
-/// The branches of SNS's "or", two objects or more, none naming an operator: otherwise `$or` is a key as any other.
+/// The branches of AWS's "or", two objects or more, none naming an operator: otherwise `$or` is a key as any other.
 fn or_branches<'a>(name: &str, value: &'a Value) -> Option<Vec<&'a Map<String, Value>>> {
     let is_branch = |branch: &&Map<String, Value>| !branch.keys().any(|key| OPERATORS.contains(&key.as_str()));
     let branches: Option<Vec<_>> = value.as_array()?.iter().map(|one| one.as_object().filter(is_branch)).collect();
@@ -357,7 +468,7 @@ enum Member<'a> {
     Values(&'a [Value]),
 }
 
-/// A level's members, within SNS's rules on what it holds.
+/// A level's members, within AWS's rules on what it holds.
 fn members_of(level: &Map<String, Value>) -> Result<Vec<(&str, Member<'_>)>, Refused> {
     if level.is_empty() {
         return refused("Empty objects are not allowed");
@@ -375,7 +486,7 @@ fn members_of(level: &Map<String, Value>) -> Result<Vec<(&str, Member<'_>)>, Ref
     members.collect()
 }
 
-/// How many combinations a policy makes, as SNS counts them: each key's values by how deep it is, multiplied; a level's
+/// How many combinations a policy makes, as the service counts them: what each key counts for, multiplied; a level's
 /// "or" the sum of its branches. `paths` gets the keys' paths. Counted before the policy is read any further, as what it
 /// is read into grows as they do.
 fn combinations_of(
@@ -383,9 +494,10 @@ fn combinations_of(
     parent: &str,
     depth: u64,
     paths: &mut BTreeSet<String>,
+    rules: &Rules,
 ) -> Result<u64, Refused> {
-    // Deeper than this, one key's one value is too many.
-    if depth > MAX_COMBINATIONS {
+    // Deeper than this, one key's one value is too many of SNS's.
+    if depth > rules.max_combinations {
         return refused(TOO_COMPLEX);
     }
     let mut product = 1_u64;
@@ -394,14 +506,14 @@ fn combinations_of(
             Member::Or(branches) => {
                 let mut sum = 0_u64;
                 for branch in branches {
-                    sum = sum.saturating_add(combinations_of(branch, parent, depth, paths)?);
+                    sum = sum.saturating_add(combinations_of(branch, parent, depth, paths, rules)?);
                 }
                 sum
             }
-            Member::Level(level) => combinations_of(level, &path_of(parent, name), depth + 1, paths)?,
+            Member::Level(level) => combinations_of(level, &path_of(parent, name), depth + 1, paths, rules)?,
             Member::Values(values) => {
                 paths.insert(path_of(parent, name));
-                values.len() as u64 * depth
+                (rules.combinations)(values.len() as u64, depth)
             }
         };
         product = product.saturating_mul(count);
@@ -418,10 +530,13 @@ struct Key {
 
 /// A policy read: its keys, and lists of them by their places, a message being wanted when every key of one list takes
 /// it.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Filter {
+    rules: &'static Rules,
     keys: Vec<Key>,
     lists: Vec<Vec<usize>>,
+    /// The paths of the keys, and those that lead to one.
+    leading: BTreeSet<String>,
 }
 
 /// What a filter says of a message; `Unread` of one that would take too long to go through.
@@ -433,35 +548,50 @@ pub enum Verdict {
 }
 
 impl Filter {
-    /// A policy read, for the scope it is for; None for the empty one, which every message passes. Refused as FF's API
-    /// refuses it after "Invalid parameter: ".
+    /// A filter policy of SNS's read, for the scope it is for; None for the empty one, which every message passes.
+    /// Refused as FF's API refuses it after "Invalid parameter: ".
     pub fn of(policy: &Value, scope: &str) -> Result<Option<Self>, Refused> {
-        if policy.to_string().len() > MAX_POLICY_BYTES {
-            return refused(format!("Filter policy can not hold more than {MAX_POLICY_BYTES} bytes"));
+        let said = |why: Refused| if why == NOT_NESTED { why } else { format!("FilterPolicy: {why}") };
+        Self::read(policy, scope, &SNS).map_err(said)
+    }
+
+    /// One of EventBridge's patterns read, as a mapping's FilterCriteria holds them; None for the empty one. Refused
+    /// with why, as FF's API says it after Lambda's words.
+    pub fn of_pattern(pattern: &Value) -> Result<Option<Self>, Refused> {
+        Self::read(pattern, MESSAGE_BODY, &EVENTBRIDGE)
+    }
+
+    fn read(policy: &Value, scope: &str, rules: &'static Rules) -> Result<Option<Self>, Refused> {
+        if policy.to_string().len() > rules.max_bytes {
+            return refused(format!("Filter policy can not hold more than {} bytes", rules.max_bytes));
         }
         let Some(policy) = policy.as_object() else { return refused("Filter is not an object") };
         if policy.is_empty() {
             return Ok(None);
         }
-        let too_many_keys = format!("Filter policy can not have more than {MAX_KEYS} keys");
         let mut paths = BTreeSet::new();
-        let combinations = combinations_of(policy, "", 1, &mut paths)?;
-        if paths.len() > MAX_KEYS {
-            return refused(too_many_keys);
+        let combinations = combinations_of(policy, "", 1, &mut paths, rules)?;
+        if paths.len() > rules.max_keys {
+            return Err(too_many_keys(rules.max_keys));
         }
-        if combinations > MAX_COMBINATIONS {
+        if combinations > rules.max_combinations {
             return refused(TOO_COMPLEX);
         }
         if scope == MESSAGE_ATTRIBUTES && is_nested(policy) {
-            return Err(format!("Filter policy scope {MESSAGE_ATTRIBUTES} does not support nested filter policy"));
+            return refused(NOT_NESTED);
         }
-        let mut filter = Self::default();
+        let leading = paths.iter().flat_map(|path| {
+            let before = path.match_indices('.').map(|(at, _)| path[..at].to_owned());
+            before.chain([path.clone()])
+        });
+        let mut filter = Self { rules, keys: Vec::new(), lists: Vec::new(), leading: leading.collect() };
         filter.lists = filter.lists_of(policy, "")?;
         // An "or" inside another may name a key again: each list is as short as the keys may be many.
-        if filter.lists.iter().any(|list| list.len() > MAX_KEYS) {
-            return refused(too_many_keys);
+        let most = rules.max_keys.min(MOST_TOGETHER);
+        if filter.lists.iter().any(|list| list.len() > most) {
+            return Err(too_many_keys(most));
         }
-        if filter.wildcard_points() > MAX_WILDCARD_POINTS {
+        if rules.wildcards.is_some_and(|(_, points)| filter.wildcard_points() > points) {
             return refused(TOO_COMPLEX);
         }
         Ok(Some(filter))
@@ -482,7 +612,8 @@ impl Filter {
                 }
                 Member::Level(level) => self.lists_of(level, &path_of(parent, name))?,
                 Member::Values(values) => {
-                    let patterns = values.iter().map(pattern_of).collect::<Result<_, _>>()?;
+                    let patterns =
+                        values.iter().map(|value| pattern_of(value, self.rules)).collect::<Result<_, _>>()?;
                     self.keys.push(Key { path: path_of(parent, name), patterns });
                     vec![vec![self.keys.len() - 1]]
                 }
@@ -503,6 +634,11 @@ impl Filter {
     /// What the filter says of an object: a message's body, or its attributes as one (`attributes_as_read`). One that
     /// has nothing in it is wanted by no filter, as SNS says.
     pub fn verdict(&self, message: &Value, work: &mut Work) -> Verdict {
+        self.verdict_among(message, work, |_| true)
+    }
+
+    /// The same by the lists of keys alone whose every path `counts` takes, the others wanting nothing.
+    pub fn verdict_among(&self, message: &Value, work: &mut Work, counts: impl Fn(&str) -> bool) -> Verdict {
         if message.as_object().is_none_or(Map::is_empty) {
             return Verdict::Unwanted;
         }
@@ -512,7 +648,8 @@ impl Filter {
         if reader.has_left_some() {
             return Verdict::Unread;
         }
-        let wanted = self.lists.iter().any(|list| {
+        let mut lists = self.lists.iter().filter(|list| list.iter().all(|place| counts(&self.keys[*place].path)));
+        let wanted = lists.any(|list| {
             // What a missing key satisfies is settled by the whole message; the others, by values that go together.
             let keys: Vec<&Key> = list
                 .iter()
@@ -537,7 +674,7 @@ fn is_nested(policy: &Map<String, Value>) -> bool {
     })
 }
 
-/// The work one publish's filters have left.
+/// The work that one message's filters have left.
 pub struct Work(i64);
 
 impl Default for Work {
@@ -600,10 +737,14 @@ impl Reader<'_> {
         }
         match value {
             Value::Array(elements) => {
-                elements.iter().fold(none, |ways, element| &ways | &self.ways(element, path, keys))
+                let ways = elements.iter().fold(none, |ways, element| &ways | &self.ways(element, path, keys));
+                self.best(ways)
             }
             Value::Object(members) => self.children(members, path).into_iter().fold(none, |ways, (child, at)| {
                 let more = self.ways(child, &at, keys);
+                if !self.work.take(ways.len() * more.len() - 1) {
+                    return ways;
+                }
                 ways.iter().flat_map(|way| more.iter().map(move |other| way | other)).collect()
             }),
             scalar => {
@@ -613,8 +754,20 @@ impl Reader<'_> {
         }
     }
 
+    /// The ways without those that another is as good as, satisfying the same keys and more.
+    fn best(&mut self, ways: BTreeSet<u32>) -> BTreeSet<u32> {
+        if ways.len() == 1 || !self.work.take(ways.len() * ways.len()) {
+            return ways;
+        }
+        let is_best = |way: &&u32| !ways.iter().any(|other| other != *way && other & **way == **way);
+        ways.iter().filter(is_best).copied().collect()
+    }
+
     fn takes(&mut self, key: &Key, value: &Value) -> bool {
-        self.work.take(key.patterns.len()) && key.patterns.iter().any(|pattern| pattern.takes(value))
+        let texts = value.as_str().map_or(0, |text| text.len() / TEXT_PER_WORK);
+        let rules = self.filter.rules;
+        self.work.take(key.patterns.len() * (1 + texts))
+            && key.patterns.iter().any(|pattern| pattern.takes(value, rules))
     }
 
     /// The members of an object that are one of the filter's keys or lead to one, with their paths: a name with dots in
@@ -623,13 +776,8 @@ impl Reader<'_> {
         if !self.work.take(members.len()) {
             return Vec::new();
         }
-        let leads = |at: &str| {
-            let after =
-                |key: &Key| key.path.strip_prefix(at).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
-            self.filter.keys.iter().any(after)
-        };
         let children = members.iter().map(|(name, child)| (child, path_of(path, name)));
-        children.filter(|(_, at)| leads(at)).collect()
+        children.filter(|(_, at)| self.filter.leading.contains(at)).collect()
     }
 }
 
@@ -667,7 +815,7 @@ mod tests {
     use serde_json::json;
 
     /// The backend's table of cases, where each is from among them.
-    const TABLE: &str = include_str!("../../BE/src/topics/filter-policy-examples.json");
+    const TABLE: &str = include_str!("../../BE/src/common/filter-policy-examples.json");
 
     /// The table's entries of a kind, the numbers of values a policy says in braces made.
     fn entries(kind: &str) -> Vec<Value> {
@@ -772,5 +920,45 @@ mod tests {
         assert_eq!(said, [Verdict::Wanted, Verdict::Unread, Verdict::Wanted]);
         assert_eq!(says(&json!({ "key": long })), Verdict::Unread);
         assert_eq!(says(&deep(1)), Verdict::Unread);
+    }
+
+    /// The backend's table of EventBridge's patterns, AWS's recorded answers among them.
+    const PATTERNS: &str = include_str!("../../BE/src/common/event-pattern-examples.json");
+
+    fn pattern(value: &Value) -> Filter {
+        Filter::of_pattern(value).unwrap().expect("a filter")
+    }
+
+    #[test]
+    fn says_of_an_event_what_the_backends_table_of_eventbridges_patterns_says() {
+        let table: Value = serde_json::from_str(PATTERNS).unwrap();
+        let cases: Vec<&Value> = ["recorded", "own"].iter().flat_map(|kind| table[kind].as_array().unwrap()).collect();
+        assert!(cases.len() >= 127, "{}", cases.len());
+        for case in cases {
+            let verdict = if case["says"] == "wanted" { Verdict::Wanted } else { Verdict::Unwanted };
+            let said = pattern(&case["pattern"]).verdict(&case["event"], &mut Work::default());
+            assert_eq!(said, verdict, "{}", case["name"]);
+        }
+        for case in table["refused"].as_array().unwrap() {
+            let reason = case.get("says").unwrap_or(&case["reason"]);
+            assert_eq!(Filter::of_pattern(&case["pattern"]).unwrap_err(), reason.as_str().unwrap(), "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn a_pattern_holds_up_to_30_keys_together_and_goes_through_no_more_than_its_share_of_a_message() {
+        let keys = |count: usize| (0..count).map(|n| (format!("k{n}"), json!([n]))).collect::<Map<_, _>>().into();
+        assert!(Filter::of_pattern(&keys(30)).is_ok());
+        assert_eq!(Filter::of_pattern(&keys(31)).unwrap_err(), "Filter policy can not have more than 30 keys");
+        let values: Value = (0..30).map(|n| (format!("k{n}"), json!([n + 1, n]))).collect::<Map<_, _>>().into();
+        assert_eq!(pattern(&keys(30)).verdict(&values, &mut Work::default()), Verdict::Wanted);
+
+        let arrays = |held: &Value| (0..10).map(|n| (format!("a{n}"), held.clone())).collect::<Map<_, _>>().into();
+        let every = pattern(&arrays(&json!({ "x": [1], "y": [1], "z": [1] })));
+        let pairs = json!([{ "x": 1, "y": 1 }, { "y": 1, "z": 1 }, { "x": 1, "z": 1 }]);
+        assert_eq!(every.verdict(&arrays(&pairs), &mut Work::default()), Verdict::Unwanted);
+        let wildcards: Value = (0..200).map(|n| json!({ "wildcard": format!("*b{n}*") })).collect();
+        let long = json!({ "text": "a".repeat(1_000_000) });
+        assert_eq!(pattern(&json!({ "text": wildcards })).verdict(&long, &mut Work::default()), Verdict::Unread);
     }
 }

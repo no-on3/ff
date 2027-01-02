@@ -15,7 +15,7 @@ import { LambdaAnswer, LambdaCall, LambdaCaller, LambdaHandler, LambdaHandlers, 
 import { pageOf } from './lambda-pages';
 
 /** The fields a mapping of a queue takes, as Lambda's for SQS; CreateEventSourceMapping's FunctionName and EventSourceArn besides. */
-const SETTINGS = ['Enabled', 'BatchSize', 'MaximumBatchingWindowInSeconds', 'FunctionResponseTypes', 'ScalingConfig'];
+const SETTINGS = ['Enabled', 'BatchSize', 'MaximumBatchingWindowInSeconds', 'FunctionResponseTypes', 'ScalingConfig', 'FilterCriteria'];
 const TAKEN = {
   CreateEventSourceMapping: new Set(['FunctionName', 'EventSourceArn', ...SETTINGS]),
   UpdateEventSourceMapping: new Set(['FunctionName', ...SETTINGS]),
@@ -40,7 +40,6 @@ const OTHERS: Record<string, string> = {
   SelfManagedKafkaEventSourceConfig: STREAMS,
   DocumentDBEventSourceConfig: STREAMS,
   ProvisionedPollerConfig: STREAMS,
-  FilterCriteria: "FF doesn't filter a queue's messages yet: the function gets each one.",
   KMSKeyArn: 'FF seals what it keeps with its own keys: a KMS key has no place here.',
   MetricsConfig: "FF counts a mapping's calls in the function's metrics.",
   LoggingConfig: "FF keeps a mapping's calls in the function's log.",
@@ -62,10 +61,22 @@ export function mappingConfiguration(view: EventSourceView, region: string, acco
     MaximumBatchingWindowInSeconds: view.maximumBatchingWindowInSeconds,
     FunctionResponseTypes: view.functionResponseTypes,
     ...(view.scalingConfig ? { ScalingConfig: { MaximumConcurrency: view.scalingConfig.maximumConcurrency } } : {}),
+    ...(view.filterCriteria ? { FilterCriteria: { Filters: view.filterCriteria.filters.map(({ pattern }) => ({ Pattern: pattern })) } } : {}),
     State: state,
     StateTransitionReason: view.stateTransitionReason,
     LastModified: new Date(view.lastModified).getTime() / 1000,
   };
+}
+
+/** Lambda's FilterCriteria as FF's: null, which removes the filters, for one sent empty, as Lambda's guide removes them. */
+function filterCriteriaOf(sent: unknown): { filters: unknown[] } | null {
+  const shape = (): never => {
+    throw invalidParameterValue('FilterCriteria takes Filters alone, a list of objects with Pattern alone.');
+  };
+  if (isEmpty(sent)) return null;
+  if (!isObject(sent) || Object.keys(sent).some((key) => key !== 'Filters')) return shape();
+  if (!Array.isArray(sent.Filters)) return shape();
+  return { filters: sent.Filters.map((filter: unknown) => (isObject(filter) && Object.keys(filter).every((key) => key === 'Pattern') ? { pattern: filter.Pattern } : shape())) };
 }
 
 /** Lambda's settings of a mapping as FF's, each under Lambda's name, the others refused saying why. */
@@ -83,6 +94,7 @@ function settingsOf(input: Record<string, unknown>, operation: string): Record<s
     maximumBatchingWindowInSeconds: input.MaximumBatchingWindowInSeconds,
     functionResponseTypes: input.FunctionResponseTypes,
     scalingConfig: scaling === undefined ? undefined : isObject(scaling) && scaling.MaximumConcurrency !== undefined ? { maximumConcurrency: scaling.MaximumConcurrency } : null,
+    filterCriteria: input.FilterCriteria === undefined ? undefined : filterCriteriaOf(input.FilterCriteria),
   });
 }
 
