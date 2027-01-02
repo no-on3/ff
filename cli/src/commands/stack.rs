@@ -3,12 +3,14 @@
 //! next deploy changes what the template changed and deletes what it no longer has, after asking, or leaves it in the
 //! account when its DeletionPolicy says Retain.
 
+mod subscriptions;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::deploy::{self, Code, Deploy, Wanted};
 use super::event_sources::{self, EventSource};
@@ -19,7 +21,7 @@ use super::secrets::Secrets;
 use super::sites;
 use super::template::{self, Location, Problems, Read};
 use super::url::FunctionUrl;
-use super::{Context, account, async_config};
+use super::{Context, account, async_config, topics};
 use crate::api::types::{Function, LATEST, Stack, StackResource, find, name_in_arn};
 use crate::api::{Call, Client};
 use crate::cli::{DeployArgs, Runtime};
@@ -28,9 +30,11 @@ use crate::package::{self, Options, Package};
 use crate::sam::Template;
 use crate::sam::parameters::SAMCONFIG;
 use crate::sam::plan::{
-    self, ALIAS, BUCKET, EVENT_INVOKE_CONFIG, Known, MAPPING, Made, Place, QUEUE, RULE, SCHEDULE, Target, URL,
+    self, ALIAS, BUCKET, EVENT_INVOKE_CONFIG, Known, MAPPING, Made, Place, QUEUE, RULE, SCHEDULE, SUBSCRIPTION, TOPIC,
+    Target, URL,
 };
 use crate::sam::resolve::FUNCTION;
+use crate::sigv4::sha256_hex;
 
 /// What a refused deploy says it did.
 const NOTHING: &str = "ff deploy changed nothing";
@@ -64,11 +68,6 @@ pub fn stack_flags(args: &DeployArgs) -> Result<(), Error> {
         ));
     }
     Ok(())
-}
-
-/// A SHA-256 in lowercase hexadecimal, as the stack keeps its template's.
-fn sha256_hex(bytes: &[u8]) -> String {
-    ring::digest::digest(&ring::digest::SHA256, bytes).as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// A random part for each name ff deploy makes, drawn before the plan, which can't fail halfway.
@@ -129,10 +128,10 @@ struct FunctionDeployed {
     url: Option<String>,
 }
 
-/// What the deploy did to one of the template's queues.
+/// What the deploy did to one of the template's queues or topics.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct QueueDeployed {
+struct Deployed {
     logical_id: String,
     name: String,
     /// created, updated or unchanged.
@@ -161,11 +160,52 @@ struct BucketDeployed {
 struct StackDeployed {
     stack: String,
     buckets: Vec<BucketDeployed>,
-    queues: Vec<QueueDeployed>,
+    queues: Vec<Deployed>,
+    topics: Vec<Deployed>,
     functions: Vec<FunctionDeployed>,
+    subscriptions: Vec<subscriptions::Deployed>,
     deleted: Vec<StackResource>,
     kept: Vec<StackResource>,
     outputs: Vec<plan::Output>,
+}
+
+impl StackDeployed {
+    /// The report's lines of what was made, changed or left as it was.
+    fn made_lines(&self) -> Vec<String> {
+        let line = |action: &str, what: String, id: &str, changed: String| match action {
+            "updated" => format!("{action} {what} ({id}), changed: {changed}"),
+            _ => format!("{action} {what} ({id})"),
+        };
+        let named = |what: &'static str| {
+            move |one: &Deployed| {
+                line(one.action, format!("the {what} {}", one.name), &one.logical_id, one.changed.join(", "))
+            }
+        };
+        let buckets = self.buckets.iter().map(|bucket| {
+            line(bucket.action, format!("the bucket {}", bucket.name), &bucket.logical_id, bucket.changed.join(", "))
+        });
+        let functions = self.functions.iter().map(|function| {
+            let version = function.version.as_deref().map(|version| format!(", version {version}")).unwrap_or_default();
+            line(function.action, function.name.clone(), &function.logical_id, function.changed.join(", ")) + &version
+        });
+        let subscriptions = self
+            .subscriptions
+            .iter()
+            .map(|one| line(one.action, one.in_words(), &one.logical_id, one.changed.join(", ")) + one.waits());
+        let queues = self.queues.iter().map(named("queue"));
+        let topics = self.topics.iter().map(named("topic"));
+        buckets.chain(queues).chain(topics).chain(functions).chain(subscriptions).collect()
+    }
+
+    /// The report's lines of the template's outputs.
+    fn output_lines(&self) -> Vec<String> {
+        let text = |output: &plan::Output| {
+            let value = output.value.as_str().map_or_else(|| output.value.to_string(), str::to_owned);
+            format!("  {}: {value}", output.name)
+        };
+        let heading = (!self.outputs.is_empty()).then(|| "outputs:".to_owned());
+        heading.into_iter().chain(self.outputs.iter().map(text)).collect()
+    }
 }
 
 /// The parameters' values as `sam deploy` gives them: on an update, each one not given keeps the stack's last value;
@@ -335,48 +375,49 @@ fn ensure_mappings(
     Ok(changed)
 }
 
-/// What the template names that the account has to have, said before any change: each schedule's expression as FF's
-/// own parser reads it, each queue a function reads, each dead-letter queue, and each function and queue a bucket
-/// tells, but the template's own.
-fn check_named(client: &Client, deployment: &plan::Plan, problems: &mut Problems) -> Result<(), Error> {
-    let made: BTreeSet<&str> = deployment.queues.iter().map(|queue| queue.name.as_str()).collect();
-    let missing = |queue: &str| -> Result<bool, Error> {
-        Ok(!made.contains(queue) && client.json_if_any::<Value>(&Call::get(format!("/queues/{queue}")))?.is_none())
+/// Why the template can't name a queue, a function or a topic, when neither the template nor the account has one of that
+/// name, as the end of a sentence that says which.
+fn missing(client: &Client, deployment: &plan::Plan, target: Target, name: &str) -> Result<Option<String>, Error> {
+    let there = |path: String| -> Result<bool, Error> { Ok(client.json_if_any::<Value>(&Call::get(path))?.is_some()) };
+    let (is_had, makes) = match target {
+        Target::Queue => (
+            deployment.queues.iter().any(|queue| queue.name == name) || there(format!("/queues/{name}"))?,
+            format!("`ff queues create {name}`"),
+        ),
+        Target::Topic => (
+            deployment.topics.iter().any(|topic| topic.name == name) || there(format!("/topics/{name}"))?,
+            format!("`ff topics create {name}`"),
+        ),
+        Target::Function => (
+            deployment.functions.iter().any(|function| function.name == name) || find(client, name)?.is_some(),
+            format!("`ff deploy` of its code as {name}"),
+        ),
     };
-    let functions_made: BTreeSet<&str> = deployment.functions.iter().map(|function| function.name.as_str()).collect();
+    let what = target.what();
+    let why = || format!("which the account hasn't: a {what} of the template, or {makes}, makes it");
+    Ok((!is_had).then(why))
+}
+
+/// What the template names that the account has to have, said before any change: each schedule's expression as FF's
+/// own parser reads it, each queue a function reads, each dead-letter queue, and each function, queue and topic a
+/// bucket tells or a subscription names, but the template's own.
+fn check_named(client: &Client, deployment: &plan::Plan, problems: &mut Problems) -> Result<(), Error> {
     for bucket in &deployment.buckets {
         for notification in &bucket.notifications {
-            let name = notification.destination();
-            let (absent, what, makes) = match notification.target {
-                Target::Queue => (missing(name)?, "queue", format!("`ff queues create {name}`")),
-                Target::Function => (
-                    !functions_made.contains(name) && find(client, name)?.is_none(),
-                    "function",
-                    format!("`ff deploy` of its code as {name}"),
-                ),
-            };
-            if absent {
-                problems.at(
-                    &notification.at,
-                    &format!(
-                        "{}: the notification {} tells the {what} {name}, which the account hasn't: a {what} of the \
-                         template, or {makes}, makes it",
-                        bucket.id, notification.id
-                    ),
-                );
+            let (name, what) = (notification.destination(), notification.target.what());
+            if let Some(why) = missing(client, deployment, notification.target, name)? {
+                let message =
+                    format!("{}: the notification {} tells the {what} {name}, {why}", bucket.id, notification.id);
+                problems.at(&notification.at, &message);
             }
         }
     }
     for queue in &deployment.queues {
-        let Some(dead_letter) = queue.dead_letter() else { continue };
-        if missing(dead_letter)? {
-            let id = &queue.id;
+        let (id, Some(dead_letter)) = (&queue.id, queue.dead_letter()) else { continue };
+        if let Some(why) = missing(client, deployment, Target::Queue, dead_letter)? {
             problems.at(
                 &format!("/Resources/{id}/Properties/RedrivePolicy/deadLetterTargetArn"),
-                &format!(
-                    "{id}: RedrivePolicy's dead-letter queue {dead_letter}, which the account hasn't: a queue of \
-                     the template, or `ff queues create {dead_letter}`, makes it"
-                ),
+                &format!("{id}: RedrivePolicy's dead-letter queue {dead_letter}, {why}"),
             );
         }
     }
@@ -396,62 +437,73 @@ fn check_named(client: &Client, deployment: &plan::Plan, problems: &mut Problems
         }
         for mapping in &function.mappings {
             let queue = mapping.queue();
-            if missing(queue)? {
-                problems.at(
-                    &format!("/Resources/{id}/Properties/Events/{}/Properties/Queue", mapping.event),
-                    &format!(
-                        "{id}: event {} reads the queue {queue}, which the account hasn't: `ff queues create {queue}` \
-                         makes it",
-                        mapping.event
-                    ),
-                );
+            if let Some(why) = missing(client, deployment, Target::Queue, queue)? {
+                problems.at(&mapping.at, &format!("{id}: event {} reads the queue {queue}, {why}", mapping.event));
             }
         }
     }
-    Ok(())
+    subscriptions::check(client, deployment, problems)
 }
 
-/// What of a queue differs from the template's, as a change's body: each attribute, by FF's API's names, and its tags.
-fn queue_changes(existing: &queues::Queue, wanted: &plan::Queue) -> Value {
+/// A queue or a topic of the template, as FF's API makes one at a path and changes it under the path by its name.
+struct Attributed<'a> {
+    path: &'static str,
+    id: &'a str,
+    name: &'a str,
+    /// Its attributes by FF's API's names, each of them.
+    attributes: &'a Value,
+    tags: &'a BTreeMap<String, String>,
+}
+
+/// The attributes that differ from the template's, as a change's body, by FF's API's names.
+fn attribute_changes(existing: &impl Serialize, wanted: &Value) -> Map<String, Value> {
     let current = serde_json::to_value(existing).unwrap_or_default();
-    let mut changes = serde_json::Map::new();
-    for (field, value) in wanted.attributes.as_object().into_iter().flatten() {
-        if current.get(field) != Some(value) {
-            changes.insert(field.clone(), value.clone());
-        }
-    }
-    if existing.tags.clone().unwrap_or_default() != wanted.tags {
-        changes.insert("tags".into(), json!(wanted.tags));
-    }
-    Value::Object(changes)
+    let fields = wanted.as_object().into_iter().flatten().filter(|(field, value)| current.get(field) != Some(value));
+    fields.map(|(field, value)| (field.clone(), value.clone())).collect()
 }
 
-/// The queue as the template says: made with its attributes and tags, or what differs of them changed.
-fn ensure_queue(
-    client: &Client,
-    queue: &plan::Queue,
-    existing: Option<&queues::Queue>,
-) -> Result<QueueDeployed, Error> {
-    let deployed =
-        |action, changed| QueueDeployed { logical_id: queue.id.clone(), name: queue.name.clone(), action, changed };
-    let Some(existing) = existing else {
-        let mut body = queue.attributes.as_object().cloned().unwrap_or_default();
-        // A new queue has no redrive policy, nor one of who may use it, unless it is given one.
-        body.retain(|_, value| !value.is_null());
-        body.insert("name".into(), queue.name.clone().into());
-        if !queue.tags.is_empty() {
-            body.insert("tags".into(), json!(queue.tags));
+impl Attributed<'_> {
+    /// What of it differs from the template's: its attributes, and its tags, which a change replaces whole.
+    fn changes(&self, existing: &impl Serialize) -> Map<String, Value> {
+        let mut changes = attribute_changes(existing, self.attributes);
+        let tags = serde_json::to_value(existing).map(|existing| existing["tags"].clone()).unwrap_or_default();
+        if serde_json::from_value::<BTreeMap<String, String>>(tags).unwrap_or_default() != *self.tags {
+            changes.insert("tags".into(), json!(self.tags));
         }
-        client.json::<Value>(&Call::post("/queues", Value::Object(body)))?;
-        return Ok(deployed("created", Vec::new()));
-    };
-    let changes = queue_changes(existing, queue);
-    let changed: Vec<String> = changes.as_object().map(|changes| changes.keys().cloned().collect()).unwrap_or_default();
-    if changed.is_empty() {
-        return Ok(deployed("unchanged", changed));
+        changes
     }
-    client.json::<Value>(&Call::patch(format!("/queues/{}", queue.name), changes))?;
-    Ok(deployed("updated", changed))
+
+    /// Made with its attributes and tags, or what differs of them changed.
+    fn ensure(&self, client: &Client, existing: Option<&impl Serialize>) -> Result<Deployed, Error> {
+        let deployed =
+            |action, changed| Deployed { logical_id: self.id.to_owned(), name: self.name.to_owned(), action, changed };
+        let Some(existing) = existing else {
+            let mut body = self.attributes.as_object().cloned().unwrap_or_default();
+            // A new one has none of what is null, a queue's redrive policy say, unless it is given one.
+            body.retain(|_, value| !value.is_null());
+            body.insert("name".into(), self.name.into());
+            if !self.tags.is_empty() {
+                body.insert("tags".into(), json!(self.tags));
+            }
+            client.json::<Value>(&Call::post(self.path, Value::Object(body)))?;
+            return Ok(deployed("created", Vec::new()));
+        };
+        let changes = self.changes(existing);
+        if changes.is_empty() {
+            return Ok(deployed("unchanged", Vec::new()));
+        }
+        let changed = changes.keys().cloned().collect();
+        client.json::<Value>(&Call::patch(format!("{}/{}", self.path, self.name), Value::Object(changes)))?;
+        Ok(deployed("updated", changed))
+    }
+}
+
+fn a_queue(queue: &plan::Queue) -> Attributed<'_> {
+    Attributed { path: "/queues", id: &queue.id, name: &queue.name, attributes: &queue.attributes, tags: &queue.tags }
+}
+
+fn a_topic(topic: &plan::Topic) -> Attributed<'_> {
+    Attributed { path: "/topics", id: &topic.id, name: &topic.name, attributes: &topic.attributes, tags: &topic.tags }
 }
 
 /// The bucket as the template says: made with its tags, or its tags replaced when they differ; and its site.
@@ -529,11 +581,12 @@ fn ensure_event_invoke_config(client: &Client, function: &Function, wanted: &Val
     Ok(true)
 }
 
-/// What a resource of the stack is or is of, by name: a function, a queue or a bucket.
+/// What a resource of the stack is or is of, by name: a function, a queue, a topic or a bucket.
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum Owner<'a> {
     Function(&'a str),
     Queue(&'a str),
+    Topic(&'a str),
     Bucket(&'a str),
 }
 
@@ -541,17 +594,43 @@ fn owner(resource: &StackResource) -> Owner<'_> {
     let name = plan::function_of(resource);
     match resource.kind.as_str() {
         QUEUE => Owner::Queue(name),
+        TOPIC | SUBSCRIPTION => Owner::Topic(name),
         BUCKET => Owner::Bucket(name),
         _ => Owner::Function(name),
     }
 }
 
-/// Deletes what a resource of the stack made, unless it is gone already: a queue, a bucket that is empty, as
-/// CloudFormation deletes one, or what is a function's.
+/// What of the stack's last deploy is still there, by the function, the queue, the topic or the bucket it is or is of:
+/// what the record of this one starts from.
+fn still_there(client: &Client, deployment: &plan::Plan, last: &[StackResource]) -> Result<Vec<StackResource>, Error> {
+    let there = |path: String| -> Result<bool, Error> { Ok(client.json_if_any::<Value>(&Call::get(path))?.is_some()) };
+    let named = last.iter().filter(|resource| resource.physical_id.is_some()).map(owner);
+    let mut owners = BTreeSet::new();
+    for owned in named.collect::<BTreeSet<_>>() {
+        let is_there = match owned {
+            Owner::Queue(name) => missing(client, deployment, Target::Queue, name)?.is_none(),
+            Owner::Topic(name) => missing(client, deployment, Target::Topic, name)?.is_none(),
+            Owner::Function(name) => missing(client, deployment, Target::Function, name)?.is_none(),
+            Owner::Bucket(name) => {
+                deployment.buckets.iter().any(|bucket| bucket.name == name) || there(format!("/buckets/{name}"))?
+            }
+        };
+        if is_there {
+            owners.insert(owned);
+        }
+    }
+    let is_kept = |resource: &&StackResource| resource.physical_id.is_none() || owners.contains(&owner(resource));
+    Ok(last.iter().filter(is_kept).cloned().collect())
+}
+
+/// Deletes what a resource of the stack made, unless it is gone already: a queue, a topic or a subscription to one, a
+/// bucket that is empty, as CloudFormation deletes one, or what is a function's.
 fn delete_resource(client: &Client, resource: &StackResource) -> Result<(), Error> {
     let call = match (resource.kind.as_str(), resource.physical_id.as_deref()) {
         (QUEUE, Some(name)) => Some(Call::delete(format!("/queues/{name}"))),
         (BUCKET, Some(name)) => Some(Call::delete(format!("/buckets/{name}"))),
+        (TOPIC, Some(name)) => Some(Call::delete(format!("/topics/{name}"))),
+        (SUBSCRIPTION, Some(key)) => subscriptions::deletion(client, key)?,
         _ => function_deletion(client, resource)?,
     };
     let Some(call) = call else { return Ok(()) };
@@ -702,12 +781,7 @@ pub fn deploy(args: &DeployArgs, context: &Context) -> Result<(), Error> {
     // Every problem before any change: the template's, its parameters', then what the account has.
     let given = given_values(template, last.as_ref(), read.given.clone());
     let (values, mut problems) = read.checked(&given, "ff deploy", NOTHING, context.out);
-    // Each function, queue and bucket may need a name CloudFormation's way, with a random suffix.
-    let named_in_template = template.value.get("Resources").and_then(Value::as_object).map_or(0, |resources| {
-        let named = [FUNCTION, QUEUE, BUCKET];
-        resources.values().filter(|resource| named.iter().any(|kind| resource["Type"] == *kind)).count()
-    });
-    let mut suffixes = suffixes(named_in_template)?;
+    let mut suffixes = suffixes(plan::most_names(template))?;
     let planned = plan::plan(template, &values.values, &place, last_resources, &at.folder, &mut || {
         suffixes.pop().unwrap_or_default()
     });
@@ -789,6 +863,14 @@ pub fn deploy(args: &DeployArgs, context: &Context) -> Result<(), Error> {
         }
         existing_queues.push(found);
     }
+    let mut existing_topics = Vec::new();
+    for topic in &deployment.topics {
+        let found: Option<topics::Topic> = client.json_if_any(&Call::get(format!("/topics/{}", topic.name)))?;
+        if found.is_some() && !ours(TOPIC, &topic.name) {
+            taken(&mut problems, &topic.id, "topic", &topic.name, "TopicName", "ff topics delete");
+        }
+        existing_topics.push(found);
+    }
     check_named(&client, &deployment, &mut problems)?;
     let next = deployment.resources();
     let removed = plan::removed(last_resources, &next, &deployment.replace_policies());
@@ -809,27 +891,6 @@ pub fn deploy(args: &DeployArgs, context: &Context) -> Result<(), Error> {
             .result(&json!({ "stack": stack_name, "deployed": false }), || "Nothing deployed".to_owned());
     }
 
-    // What the stack has that is still there, by the function, the queue or the bucket it is: the record starts from
-    // it.
-    let mut still_there = BTreeSet::new();
-    let named = last_resources.iter().filter(|resource| resource.physical_id.is_some()).map(owner);
-    let there = |path: String| -> Result<bool, Error> { Ok(client.json_if_any::<Value>(&Call::get(path))?.is_some()) };
-    for owned in named.collect::<BTreeSet<_>>() {
-        let is_there = match owned {
-            Owner::Queue(name) => {
-                deployment.queues.iter().any(|queue| queue.name == name) || there(format!("/queues/{name}"))?
-            }
-            Owner::Bucket(name) => {
-                deployment.buckets.iter().any(|bucket| bucket.name == name) || there(format!("/buckets/{name}"))?
-            }
-            Owner::Function(name) => {
-                deployment.functions.iter().any(|function| function.name == name) || find(&client, name)?.is_some()
-            }
-        };
-        if is_there {
-            still_there.insert(owned);
-        }
-    }
     let template_sha256 = sha256_hex(text.as_bytes());
     let parameters = kept_values(template, &values.values);
     let mut record = Record {
@@ -837,11 +898,7 @@ pub fn deploy(args: &DeployArgs, context: &Context) -> Result<(), Error> {
         name: stack_name,
         template_sha256: last.as_ref().map_or_else(|| template_sha256.clone(), |stack| stack.template_sha256.clone()),
         parameters: last.as_ref().map_or_else(|| parameters.clone(), |stack| stack.parameters.clone()),
-        resources: last_resources
-            .iter()
-            .filter(|resource| resource.physical_id.is_none() || still_there.contains(&owner(resource)))
-            .cloned()
-            .collect(),
+        resources: still_there(&client, &deployment, last_resources)?,
     };
     if last.is_none() {
         // Made first, empty: a stack the account can't have more of changes nothing.
@@ -861,8 +918,17 @@ pub fn deploy(args: &DeployArgs, context: &Context) -> Result<(), Error> {
     // Then the queues, each dead-letter queue before those that use it: the functions read them and send to them.
     let mut queues_deployed = Vec::new();
     for (queue, existing) in deployment.queues.iter().zip(&existing_queues) {
-        queues_deployed.push(ensure_queue(&client, queue, existing.as_ref())?);
+        queues_deployed.push(a_queue(queue).ensure(&client, existing.as_ref())?);
         record.keep(&[queue.resource()]);
+        if existing.is_none() {
+            record.save()?;
+        }
+    }
+    // And the topics, which the functions send to as well.
+    let mut topics_deployed = Vec::new();
+    for (topic, existing) in deployment.topics.iter().zip(&existing_topics) {
+        topics_deployed.push(a_topic(topic).ensure(&client, existing.as_ref())?);
+        record.keep(&[topic.resource()]);
         if existing.is_none() {
             record.save()?;
         }
@@ -966,7 +1032,9 @@ pub fn deploy(args: &DeployArgs, context: &Context) -> Result<(), Error> {
             url,
         });
     }
-    // The buckets' notifications once the functions they call are made, before what the template no longer has goes.
+    // Once what they send to is made, the subscriptions and the buckets' notifications, before what the template no
+    // longer has goes.
+    let subscriptions = subscriptions::ensure(&client, &deployment.subscriptions, &mut record)?;
     for (bucket, deployed) in deployment.buckets.iter().zip(&mut buckets_deployed) {
         if ensure_notifications(&client, bucket)? && deployed.action != "created" {
             deployed.changed.push("notifications");
@@ -983,6 +1051,8 @@ pub fn deploy(args: &DeployArgs, context: &Context) -> Result<(), Error> {
     let known = Known {
         functions: made,
         queues: deployment.queues.iter().map(|queue| by_id(&queue.id, &queue.name)).collect(),
+        topics: deployment.topics.iter().map(|topic| by_id(&topic.id, &topic.name)).collect(),
+        subscriptions: subscriptions.iter().map(|one| by_id(&one.logical_id, &one.arn)).collect(),
         buckets: deployment.buckets.iter().map(|bucket| by_id(&bucket.id, &bucket.name)).collect(),
         sites: buckets_deployed
             .iter()
@@ -998,39 +1068,16 @@ pub fn deploy(args: &DeployArgs, context: &Context) -> Result<(), Error> {
         stack: stack_name.clone(),
         buckets: buckets_deployed,
         queues: queues_deployed,
+        topics: topics_deployed,
         functions: deployed,
+        subscriptions,
         deleted,
         kept,
         outputs,
     };
     context.out.result(&document, || {
-        let mut lines = vec![format!("{stack_name}: deployed in {seconds} s")];
-        let changed = |action: &str, changed: String| match action {
-            "updated" => format!(", changed: {changed}"),
-            _ => String::new(),
-        };
-        for bucket in &document.buckets {
-            let changed = changed(bucket.action, bucket.changed.join(", "));
-            lines.push(format!("{} the bucket {} ({}){changed}", bucket.action, bucket.name, bucket.logical_id));
-        }
-        for queue in &document.queues {
-            let changed = changed(queue.action, queue.changed.join(", "));
-            lines.push(format!("{} the queue {} ({}){changed}", queue.action, queue.name, queue.logical_id));
-        }
-        for function in &document.functions {
-            let changed = changed(function.action, function.changed.join(", "));
-            let version = function.version.as_deref().map(|version| format!(", version {version}")).unwrap_or_default();
-            lines.push(format!("{} {} ({}){changed}{version}", function.action, function.name, function.logical_id));
-        }
-        lines.extend(removal_lines);
-        if !document.outputs.is_empty() {
-            lines.push("outputs:".to_owned());
-            for output in &document.outputs {
-                let value = output.value.as_str().map_or_else(|| output.value.to_string(), str::to_owned);
-                lines.push(format!("  {}: {value}", output.name));
-            }
-        }
-        lines.join("\n")
+        let deployed = format!("{stack_name}: deployed in {seconds} s");
+        [vec![deployed], document.made_lines(), removal_lines, document.output_lines()].concat().join("\n")
     })
 }
 
@@ -1178,6 +1225,8 @@ mod tests {
         let arn = "arn:aws:lambda:tn-tunis-1:000000000001:function:orders";
         let wanted = plan::Mapping {
             event: "Jobs".into(),
+            ending: "Jobs".into(),
+            at: String::new(),
             queue_arn: "arn:aws:sqs:tn-tunis-1:000000000001:jobs".into(),
             batch_size: 100,
             batching_window: 5,
@@ -1235,12 +1284,10 @@ mod tests {
             policies: plan::Policies::default(),
         };
 
-        assert_eq!(queue_changes(&existing, &wanted), json!({}));
+        let changes = |existing: &queues::Queue, wanted: &plan::Queue| Value::Object(a_queue(wanted).changes(existing));
+        assert_eq!(changes(&existing, &wanted), json!({}));
         let changed = plan::Queue { attributes: attributes(60, Value::Null), tags: BTreeMap::new(), ..wanted };
-        assert_eq!(
-            queue_changes(&existing, &changed),
-            json!({ "visibilityTimeout": 60, "redrivePolicy": null, "tags": {} })
-        );
+        assert_eq!(changes(&existing, &changed), json!({ "visibilityTimeout": 60, "redrivePolicy": null, "tags": {} }));
         // A policy is the same whatever its keys' order; another one is sent, and one gone is removed.
         let policy = json!({ "Version": "2012-10-17", "Statement": [] });
         let mut held = existing;
@@ -1253,7 +1300,7 @@ mod tests {
                 tags: BTreeMap::new(),
                 policies: plan::Policies::default(),
             };
-            queue_changes(&held, &queue).get("policy").cloned()
+            changes(&held, &queue).get("policy").cloned()
         };
         assert_eq!(with(policy), None);
         assert_eq!(with(json!({ "Statement": [1] })), Some(json!({ "Statement": [1] })));

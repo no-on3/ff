@@ -553,6 +553,10 @@ fn prepared(path: &Path, options: &Options, port: u16, key: &Key, out: &Output) 
     problems.refusal()?;
     let planned = planned.expect("a plan without problems");
     let buckets = local_buckets(&planned, options.sites)?;
+    if !planned.topics.is_empty() {
+        let topics: Vec<&str> = planned.topics.iter().map(|topic| topic.id.as_str()).collect();
+        notes.push(format!("ff local has no topics yet: what {} would deliver goes nowhere here", topics.join(", ")));
+    }
     Ok(Prepared { read, planned, functions, settings, buckets, secrets_file, notes })
 }
 
@@ -590,20 +594,24 @@ fn local_buckets(planned: &plan::Plan, sites: &[String]) -> Result<Vec<LocalBuck
             return Err(Error::usage(format!("--site names the bucket {} twice", bucket.name)));
         }
     }
-    let rule = |notification: &plan::Notification| Rule {
-        id: notification.id.clone(),
-        target: match notification.target {
+    let rule = |notification: &plan::Notification| {
+        let target = match notification.target {
             plan::Target::Function => Target::Function,
             plan::Target::Queue => Target::Queue,
-        },
-        arn: notification.arn.clone(),
-        events: notification.events.clone(),
-        prefix: notification.prefix.clone(),
-        suffix: notification.suffix.clone(),
+            plan::Target::Topic => return None,
+        };
+        Some(Rule {
+            id: notification.id.clone(),
+            target,
+            arn: notification.arn.clone(),
+            events: notification.events.clone(),
+            prefix: notification.prefix.clone(),
+            suffix: notification.suffix.clone(),
+        })
     };
     let buckets = planned.buckets.iter().map(|bucket| LocalBucket {
         name: bucket.name.clone(),
-        notifications: bucket.notifications.iter().map(rule).collect(),
+        notifications: bucket.notifications.iter().filter_map(rule).collect(),
         website: bucket.website.as_ref().map(|website| Website {
             index_document: website.index_document.clone(),
             error_document: website.error_document.clone(),

@@ -1,10 +1,14 @@
-//! A template's functions, queues and buckets as `ff deploy` makes them (ADR 0016): each one's name and settings, a
-//! function's code and events, read from its properties with the Globals merged and the intrinsics resolved; the
-//! resources the stack keeps for each; what a deploy deletes of the stack's last; and the template's outputs once FF
-//! knows what they name.
+//! A template's functions, queues, topics and buckets as `ff deploy` makes them (ADR 0016): each one's name and
+//! settings, a function's code and events, read from its properties with the Globals merged and the intrinsics
+//! resolved; the resources the stack keeps for each; what a deploy deletes of the stack's last; and the template's
+//! outputs once FF knows what they name.
+
+pub mod topics;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
+pub use topics::{SUBSCRIPTION, Subscription, TOPIC, TOPIC_POLICY, Topic, subscription_key};
 
 use serde_json::{Map, Value, json};
 
@@ -14,7 +18,9 @@ use crate::api::types::{
     DEFAULT_MAX_INSTANCES, DeletionPolicy, REPORT_BATCH_ITEM_FAILURES, StackResource, name_in_arn,
 };
 use crate::cli::Runtime;
-use crate::config::{EVENT_TYPES, is_bucket_name, is_fifo_queue_name, is_function_name, is_queue_name};
+use crate::config::{
+    EVENT_TYPES, is_bucket_name, is_fifo_queue_name, is_fifo_topic_name, is_function_name, is_queue_name,
+};
 
 /// The resources SAM makes of a function that a stack keeps, by their CloudFormation types.
 pub const URL: &str = "AWS::Lambda::Url";
@@ -47,18 +53,30 @@ const QUEUE_ATTRIBUTES: [(&str, &str, i64, i64, &str, u32); 5] = [
     ("ReceiveMessageWaitTimeSeconds", "receiveMessageWaitTimeSeconds", 0, 20, "seconds", 0),
 ];
 
-/// The attributes a FIFO queue alone takes of a template, the same way: SQS's values, its default first.
-const FIFO_ATTRIBUTES: [(&str, &str, [&str; 2]); 2] = [
-    ("DeduplicationScope", "deduplicationScope", ["queue", "messageGroup"]),
-    ("FifoThroughputLimit", "fifoThroughputLimit", ["perQueue", "perMessageGroupId"]),
-];
+/// What a template says of a FIFO queue or topic alone: the property that makes one, what it is in a word, and its
+/// attributes of two values, by CloudFormation's names and FF's API's, the default first. ContentBasedDeduplication is
+/// both's.
+struct Fifo {
+    property: &'static str,
+    what: &'static str,
+    choices: &'static [(&'static str, &'static str, [&'static str; 2])],
+}
+
+const FIFO_QUEUE: Fifo = Fifo {
+    property: "FifoQueue",
+    what: "queue",
+    choices: &[
+        ("DeduplicationScope", "deduplicationScope", ["queue", "messageGroup"]),
+        ("FifoThroughputLimit", "fifoThroughputLimit", ["perQueue", "perMessageGroupId"]),
+    ],
+};
 const CONTENT_BASED_DEDUPLICATION: &str = "ContentBasedDeduplication";
 
 /// The most notification configurations a bucket keeps, and the most characters of an object's key, which a filter's
 /// value, an index document and an error document have at most, as S3's.
 const MOST_NOTIFICATIONS: usize = 100;
 const MOST_KEY: usize = 1024;
-/// The most a queue's policy holds on FF, in bytes of JSON.
+/// The most a queue's or a topic's policy holds on FF, in bytes of JSON.
 const MOST_POLICY_BYTES: usize = 20_480;
 
 /// Lambda's defaults, which a template's functions get, as on AWS.
@@ -101,6 +119,17 @@ impl Place<'_> {
         arn.strip_prefix(&prefix).filter(|name| !name.is_empty() && !name.contains(':'))
     }
 
+    /// A topic's ARN.
+    pub fn topic_arn(&self, name: &str) -> String {
+        format!("arn:aws:sns:{}:{}:{name}", self.region, self.account)
+    }
+
+    /// The topic an ARN names, when it is one of the account's in FF's region.
+    fn topic_of<'a>(&self, arn: &'a str) -> Option<&'a str> {
+        let prefix = self.topic_arn("");
+        arn.strip_prefix(&prefix).filter(|name| !name.is_empty() && !name.contains(':'))
+    }
+
     /// The function an ARN names, with its alias or version after a colon, when it is one of the account's in FF's
     /// region.
     fn function_of<'a>(&self, arn: &'a str) -> Option<&'a str> {
@@ -114,6 +143,36 @@ impl Place<'_> {
         format!("{name}.{}", host.trim_end_matches('/'))
     }
 }
+
+/// A thing of the account's that a template names by its ARN: what it is in a word, and what the template is asked for,
+/// the ARN of one of a name, and the one an ARN names, when it is the account's in FF's region.
+#[derive(Clone, Copy)]
+struct Owned {
+    what: &'static str,
+    asked: &'static str,
+    arn: fn(&Place, &str) -> String,
+    of: for<'a> fn(&Place, &'a str) -> Option<&'a str>,
+}
+
+const A_FUNCTION: Owned = Owned {
+    what: "function",
+    asked: "the function's ARN",
+    arn: |place, name| place.arn(name),
+    of: |place, arn| place.function_of(arn),
+};
+const A_QUEUE: Owned = Owned {
+    what: "queue",
+    asked: "the queue's ARN",
+    arn: |place, name| place.queue_arn(name),
+    of: |place, arn| place.queue_of(arn),
+};
+const A_TOPIC: Owned = Owned {
+    what: "topic",
+    asked: "the topic's ARN",
+    arn: |place, name| place.topic_arn(name),
+    of: |place, arn| place.topic_of(arn),
+};
+const DEAD_LETTER_QUEUE: Owned = Owned { asked: "the dead-letter queue's ARN", ..A_QUEUE };
 
 /// A bucket's ARN, which names no region and no account, as S3's.
 pub fn bucket_arn(name: &str) -> String {
@@ -143,11 +202,17 @@ pub struct Schedule {
     pub enabled: bool,
 }
 
-/// An SQS event: the function reading one of the account's queues, as FF's API takes it.
+/// An SQS event, or an SNS event through a queue: the function reading one of the account's queues, as FF's API takes
+/// it.
 #[derive(Debug, PartialEq)]
 pub struct Mapping {
-    /// The event's key, which the logical ID SAM gives its mapping ends with.
+    /// The event's key.
     pub event: String,
+    /// What the logical ID SAM gives its mapping ends with, after the function's: the event's key, and for an SNS event
+    /// `EventSourceMapping` after it.
+    pub ending: String,
+    /// Where the template names its queue: a JSON pointer, for a problem.
+    pub at: String,
     pub queue_arn: String,
     pub batch_size: u32,
     pub batching_window: u32,
@@ -212,11 +277,37 @@ impl Queue {
     }
 }
 
-/// Where a bucket's notification sends its events: a function, called without waiting, or a queue.
+/// Where a bucket's notification sends its events: a function, called without waiting, a queue, or a topic.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
     Function,
     Queue,
+    Topic,
+}
+
+impl Target {
+    /// What the ARN of one is, and how to tell the account's.
+    fn of_the_account(self) -> Owned {
+        match self {
+            Target::Function => A_FUNCTION,
+            Target::Queue => A_QUEUE,
+            Target::Topic => A_TOPIC,
+        }
+    }
+
+    /// What it is, in a word.
+    pub fn what(self) -> &'static str {
+        self.of_the_account().what
+    }
+
+    /// The field of FF's API that holds its ARN.
+    fn field(self) -> &'static str {
+        match self {
+            Target::Function => "lambdaFunctionArn",
+            Target::Queue => "queueArn",
+            Target::Topic => "topicArn",
+        }
+    }
 }
 
 /// One of a bucket's notification configurations, as FF's API takes it.
@@ -225,7 +316,7 @@ pub struct Notification {
     /// `PhotosLambda1`, `PhotosQueue1`: the bucket's own, by their order; `ResizerUpload`: a function's S3 event's.
     pub id: String,
     pub target: Target,
-    /// The function's ARN, its alias's under AutoPublishAlias, or the queue's.
+    /// The function's ARN, its alias's under AutoPublishAlias, the queue's or the topic's.
     pub arn: String,
     /// S3's event types, as FF's API takes them.
     pub events: Vec<String>,
@@ -236,12 +327,9 @@ pub struct Notification {
 }
 
 impl Notification {
-    /// The function or the queue it sends to, by name, without an alias.
+    /// What it sends to, by name, a function's without an alias.
     pub fn destination(&self) -> &str {
-        match self.target {
-            Target::Function => self.arn.split(':').nth(6).unwrap_or_default(),
-            Target::Queue => name_in_arn(&self.arn),
-        }
+        name_in_arn(&self.arn)
     }
 
     /// Whether it could take an event the other takes too, which S3 refuses as ambiguous: an event type in common, or
@@ -263,8 +351,7 @@ impl Notification {
     fn configuration(&self) -> Value {
         let mut configuration = Map::new();
         configuration.insert("id".into(), self.id.clone().into());
-        let field = if self.target == Target::Function { "lambdaFunctionArn" } else { "queueArn" };
-        configuration.insert(field.into(), self.arn.clone().into());
+        configuration.insert(self.target.field().into(), self.arn.clone().into());
         configuration.insert("events".into(), json!(self.events));
         let rules: Vec<Value> = [("prefix", &self.prefix), ("suffix", &self.suffix)]
             .into_iter()
@@ -307,7 +394,8 @@ impl Bucket {
         }
     }
 
-    /// Its notifications as FF's API takes them and answers them, the functions' then the queues'.
+    /// Its notifications as FF's API takes them and answers them: the topics' when it has some, as an API from before
+    /// them knows none.
     pub fn notification_configuration(&self) -> Value {
         let of = |target: Target| -> Vec<Value> {
             self.notifications
@@ -316,7 +404,13 @@ impl Bucket {
                 .map(Notification::configuration)
                 .collect()
         };
-        json!({ "lambdaFunctionConfigurations": of(Target::Function), "queueConfigurations": of(Target::Queue) })
+        let mut configuration =
+            json!({ "lambdaFunctionConfigurations": of(Target::Function), "queueConfigurations": of(Target::Queue) });
+        let topics = of(Target::Topic);
+        if !topics.is_empty() {
+            configuration["topicConfigurations"] = topics.into();
+        }
+        configuration
     }
 }
 
@@ -347,7 +441,7 @@ pub struct Function {
     pub dead_letter: Option<String>,
     /// Its Schedule and ScheduleV2 events.
     pub schedules: Vec<Schedule>,
-    /// Its SQS events.
+    /// Its SQS events, and its SNS events that read their topic through a queue.
     pub mappings: Vec<Mapping>,
     pub policies: Policies,
 }
@@ -390,7 +484,7 @@ impl Function {
         };
         resources
             .extend(self.schedules.iter().map(|schedule| of_an_event(&schedule.event, schedule.kind, &schedule.name)));
-        resources.extend(self.mappings.iter().map(|mapping| of_an_event(&mapping.event, MAPPING, mapping.queue())));
+        resources.extend(self.mappings.iter().map(|mapping| of_an_event(&mapping.ending, MAPPING, mapping.queue())));
         resources
     }
 }
@@ -411,13 +505,17 @@ pub fn alias_id(function: &str, alias: &str) -> String {
     format!("{function}Alias{alias}")
 }
 
-/// The template's functions, queues and buckets, in its order but each dead-letter queue before the queues that use
-/// it, and what FF keeps without effect, the permissions and the queues' and the buckets' policies.
+/// The template's functions, queues, topics, subscriptions and buckets, in its order but each dead-letter queue before
+/// the queues that use it, and what FF keeps without effect, the permissions and the queues', the topics' and the
+/// buckets' policies.
 #[derive(Debug)]
 pub struct Plan {
     pub functions: Vec<Function>,
     pub queues: Vec<Queue>,
+    pub topics: Vec<Topic>,
     pub buckets: Vec<Bucket>,
+    /// The topics' own, those of `AWS::SNS::Subscription`, and the functions' SNS events'.
+    pub subscriptions: Vec<Subscription>,
     pub without_effect: Vec<StackResource>,
 }
 
@@ -426,8 +524,11 @@ impl Plan {
     pub fn resources(&self) -> Vec<StackResource> {
         let functions = self.functions.iter().flat_map(Function::resources);
         let queues = self.queues.iter().map(Queue::resource);
+        let topics = self.topics.iter().map(Topic::resource);
         let buckets = self.buckets.iter().map(Bucket::resource);
-        functions.chain(queues).chain(buckets).chain(self.without_effect.iter().cloned()).collect()
+        let subscriptions = self.subscriptions.iter().map(Subscription::resource);
+        let made = functions.chain(queues).chain(topics).chain(buckets).chain(subscriptions);
+        made.chain(self.without_effect.iter().cloned()).collect()
     }
 
     /// The UpdateReplacePolicy of each resource the deploy makes, by logical ID: what becomes of the one it replaces.
@@ -436,10 +537,13 @@ impl Plan {
             let policy = function.policies.update_replace;
             function.resources().into_iter().map(move |resource| (resource.logical_id, policy))
         };
-        let of_a_queue = |queue: &Queue| (queue.id.clone(), queue.policies.update_replace);
-        let of_a_bucket = |bucket: &Bucket| (bucket.id.clone(), bucket.policies.update_replace);
+        let of = |id: &String, policies: &Policies| (id.clone(), policies.update_replace);
+        let queues = self.queues.iter().map(|queue| of(&queue.id, &queue.policies));
+        let topics = self.topics.iter().map(|topic| of(&topic.id, &topic.policies));
+        let buckets = self.buckets.iter().map(|bucket| of(&bucket.id, &bucket.policies));
+        let subscriptions = self.subscriptions.iter().map(|one| of(&one.id, &one.policies));
         let functions = self.functions.iter().flat_map(of_a_function);
-        functions.chain(self.queues.iter().map(of_a_queue)).chain(self.buckets.iter().map(of_a_bucket)).collect()
+        functions.chain(queues).chain(topics).chain(buckets).chain(subscriptions).collect()
     }
 }
 
@@ -462,13 +566,17 @@ pub fn suffix(random: &[u8; SUFFIX_LENGTH]) -> String {
 
 /// What FF knows of the template's names: the parameters' values, the pseudo parameters, each function's name, its
 /// ARN and its alias's, after the deploy its URL and the version it published; each queue's name, by logical ID, its
-/// ARN and its URL under `queue_endpoint`, the public one or the one functions reach; each bucket's name, its ARN and
-/// its domain, and after the deploy its site's address.
+/// ARN and its URL under `queue_endpoint`, the public one or the one functions reach; each topic's name and its ARN,
+/// and after the deploy each subscription's; each bucket's name, its ARN and its domain, and after the deploy its
+/// site's address.
 pub struct Known<'a> {
     pub place: &'a Place<'a>,
     pub values: &'a BTreeMap<String, Value>,
     pub functions: BTreeMap<String, Made>,
     pub queues: BTreeMap<String, String>,
+    pub topics: BTreeMap<String, String>,
+    /// Each subscription's ARN, which FF's API gives once it is made.
+    pub subscriptions: BTreeMap<String, String>,
     pub buckets: BTreeMap<String, String>,
     /// Each site's address, by its bucket's logical ID: its WebsiteURL, which FF's API gives once the site is made.
     pub sites: BTreeMap<String, String>,
@@ -492,6 +600,8 @@ impl<'a> Known<'a> {
             values,
             functions: BTreeMap::new(),
             queues: BTreeMap::new(),
+            topics: BTreeMap::new(),
+            subscriptions: BTreeMap::new(),
             buckets: BTreeMap::new(),
             sites: BTreeMap::new(),
             queue_endpoint,
@@ -530,6 +640,16 @@ impl<'a> Known<'a> {
                 Some("QueueName") => Some(queue.clone().into()),
                 Some(_) => None,
             };
+        }
+        if let Some(topic) = self.topics.get(name) {
+            return match attribute {
+                None | Some("TopicArn") => Some(place.topic_arn(topic).into()),
+                Some("TopicName") => Some(topic.clone().into()),
+                Some(_) => None,
+            };
+        }
+        if let Some(subscription) = self.subscriptions.get(name) {
+            return matches!(attribute, None | Some("Arn")).then(|| subscription.clone().into());
         }
         if let Some(bucket) = self.buckets.get(name) {
             return match attribute {
@@ -661,7 +781,17 @@ impl<'a> Reading<'a> {
     }
 
     fn problem(&mut self, path: &str, message: String) {
-        self.problems.push((format!("{}/{path}", self.pointer), format!("{}: {message}", self.id)));
+        self.problem_at(self.pointer_to(path), message);
+    }
+
+    /// A problem at a pointer of the template.
+    fn problem_at(&mut self, pointer: String, message: String) {
+        self.problems.push((pointer, format!("{}: {message}", self.id)));
+    }
+
+    /// The JSON pointer of a path of the properties.
+    fn pointer_to(&self, path: &str) -> String {
+        format!("{}/{path}", self.pointer)
     }
 
     /// The value at a path of the properties, `/` apart, a list's items by their index, known or not.
@@ -715,6 +845,29 @@ impl<'a> Reading<'a> {
             _ => format!("{} needs its {name}: {what}", said(owner)),
         };
         self.problem(path, needs);
+        None
+    }
+
+    /// A boolean of a resource, as CloudFormation takes one, text of it too; `default` when there is none.
+    fn boolean(&mut self, path: &str, default: bool) -> Option<bool> {
+        if !self.has(path) {
+            return Some(default);
+        }
+        let given = self.known(path)?;
+        let found = flag(&given);
+        if found.is_none() {
+            self.problem(path, format!("{} is true or false", said(path)));
+        }
+        found
+    }
+
+    /// One of a resource's two values, `default` the first of them, when it has none.
+    fn one_of(&mut self, path: &str, values: [&str; 2]) -> Option<String> {
+        let value = if self.has(path) { self.text(path)? } else { values[0].to_owned() };
+        if values.contains(&value.as_str()) {
+            return Some(value);
+        }
+        self.problem(path, format!("{} {value}: {} or {}", said(path), values[0], values[1]));
         None
     }
 
@@ -834,19 +987,37 @@ fn is_schedule_name(name: &str) -> bool {
         && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
 }
 
-/// A function's events that FF makes: its schedules, the queues it reads, whether HttpApi routes go to it, and the
-/// notifications its S3 events give a bucket of the template, by the bucket's name.
+/// A function's events that FF makes: its schedules, the queues it reads, whether HttpApi routes go to it, the
+/// notifications its S3 events give a bucket of the template, by the bucket's name, and its SNS events' subscriptions.
 #[derive(Default)]
 struct Events {
     schedules: Vec<Schedule>,
     mappings: Vec<Mapping>,
     http_api: bool,
     s3: Vec<(String, Notification)>,
+    subscriptions: Vec<Subscription>,
+}
+
+impl Events {
+    /// The function reading a queue, a problem when another of its events reads it already.
+    fn reads(&mut self, reading: &mut Reading, mapping: Mapping) {
+        if let Some(other) = self.mappings.iter().find(|other| other.queue_arn == mapping.queue_arn) {
+            let message = format!(
+                "event {} reads the queue {}, as event {} does: Lambda has a function read a queue once",
+                mapping.event,
+                mapping.queue(),
+                other.event
+            );
+            reading.problem_at(mapping.at.clone(), message);
+        }
+        self.mappings.push(mapping);
+    }
 }
 
 /// The function's events, each read from its Properties: what ff deploy makes of the subset's. `arn` is the
-/// function's, its alias's under AutoPublishAlias, which a bucket's notification calls.
-fn events(reading: &mut Reading, place: &Place, arn: &str) -> Events {
+/// function's, its alias's under AutoPublishAlias, which a bucket's notification and a topic call; `policies` are the
+/// function's, which its events' resources get.
+fn events(reading: &mut Reading, place: &Place, arn: &str, policies: Policies) -> Events {
     let mut events = Events::default();
     let properties = reading.properties;
     let Some(all) = properties.get("Events").and_then(Value::as_object) else { return events };
@@ -866,15 +1037,16 @@ fn events(reading: &mut Reading, place: &Place, arn: &str) -> Events {
             }
             Some("SQS") => {
                 let Some(mapping) = mapping(reading, event, &at, place) else { continue };
-                if let Some(other) = events.mappings.iter().find(|other| other.queue_arn == mapping.queue_arn) {
-                    let message = format!(
-                        "event {event} reads the queue {}, as event {} does: Lambda has a function read a queue once",
-                        mapping.queue(),
-                        other.event
-                    );
-                    reading.problem(&format!("{at}/Queue"), message);
+                events.reads(reading, mapping);
+            }
+            Some("SNS") => {
+                let Some((subscription, mapping)) = topics::event(reading, event, &at, arn, place, policies) else {
+                    continue;
+                };
+                events.subscriptions.push(subscription);
+                if let Some(mapping) = mapping {
+                    events.reads(reading, mapping);
                 }
-                events.mappings.push(mapping);
             }
             Some("HttpApi") => events.http_api = true,
             Some("S3") => events.s3.extend(s3_event(reading, event, &at, arn)),
@@ -898,7 +1070,7 @@ fn s3_event(reading: &mut Reading, event: &str, at: &str, arn: &str) -> Option<(
         events: events?,
         prefix,
         suffix,
-        at: format!("{}/{at}", reading.pointer),
+        at: reading.pointer_to(at),
     };
     Some((bucket?, notification))
 }
@@ -1061,30 +1233,39 @@ fn is_fifo_queue_arn(arn: &str) -> bool {
     arn.starts_with("arn:aws:sqs:") && is_fifo_queue_name(name_in_arn(arn))
 }
 
-/// Notes that what is sent at `path` goes to a FIFO queue, when its ARN is one's: `whose` takes a standard one there.
-fn check_standard(reading: &mut Reading, path: &str, arn: &str, whose: &str) {
-    if is_fifo_queue_arn(arn) {
-        let message = format!("{} {arn}: a standard queue, as {whose}, and this one is a FIFO queue", said(path));
-        reading.problem(path, message);
-    }
+/// Whether an ARN is a FIFO topic's, as its topic's name says.
+fn is_fifo_topic_arn(arn: &str) -> bool {
+    arn.starts_with("arn:aws:sns:") && is_fifo_topic_name(name_in_arn(arn))
 }
 
-/// An SQS event: the function reading a queue of the account in FF's region, as Lambda's mapping.
-fn mapping(reading: &mut Reading, event: &str, at: &str, place: &Place) -> Option<Mapping> {
-    let queue_at = format!("{at}/Queue");
-    let queue_arn = reading.needed(&queue_at, "the queue's ARN")?;
-    if place.queue_of(&queue_arn).is_none() {
-        let arn = place.queue_arn("<name>");
-        reading
-            .problem(&queue_at, format!("event {event}'s Queue {queue_arn}: the ARN of a queue of the account, {arn}"));
+/// The ARN at `path`, of one of the account's in FF's region: none, the problem said, for another.
+fn own_arn(reading: &mut Reading, path: &str, owned: Owned, place: &Place) -> Option<String> {
+    let arn = reading.needed(path, owned.asked)?;
+    if (owned.of)(place, &arn).is_some() {
+        return Some(arn);
     }
-    let number = |reading: &mut Reading, key: &str, least: i64, most: i64, unit: &str, default: u32| {
-        let path = format!("{at}/{key}");
-        if reading.has(&path) { reading.sam_number(&path, least, most, unit) } else { Some(default) }
+    let (what, wanted) = (owned.what, (owned.arn)(place, "<name>"));
+    reading.problem(path, format!("{} {arn}: the ARN of a {what} of the account, {wanted}", said(path)));
+    None
+}
+
+/// Notes that what is sent at `path` goes to a FIFO queue or topic, when its ARN is one's: `whose` takes a standard one
+/// there.
+fn check_standard(reading: &mut Reading, path: &str, arn: &str, whose: &str) {
+    let what = match arn {
+        arn if is_fifo_queue_arn(arn) => "queue",
+        arn if is_fifo_topic_arn(arn) => "topic",
+        _ => return,
     };
-    let batch_size = number(reading, "BatchSize", 1, 10_000, "messages", DEFAULT_BATCH_SIZE);
-    let batching_window = number(reading, "MaximumBatchingWindowInSeconds", 0, 300, "seconds", 0);
-    if is_fifo_queue_arn(&queue_arn) {
+    reading
+        .problem(path, format!("{} {arn}: a standard {what}, as {whose}, and this one is a FIFO {what}", said(path)));
+}
+
+/// What Lambda says of the batches a function gets of a queue: ten messages at most of a FIFO queue, with no window; of
+/// a standard one, more than ten with a window alone.
+fn check_batches(reading: &mut Reading, event: &str, at: &str, queue_arn: &str, batches: (Option<u32>, Option<u32>)) {
+    let (batch_size, batching_window) = batches;
+    if is_fifo_queue_arn(queue_arn) {
         if let Some(batch) = batch_size.filter(|batch| *batch > MOST_FIFO_BATCH) {
             let message =
                 format!("event {event}'s BatchSize {batch}: {MOST_FIFO_BATCH} at most from a FIFO queue, as Lambda's");
@@ -1107,6 +1288,24 @@ fn mapping(reading: &mut Reading, event: &str, at: &str, place: &Place) -> Optio
             ),
         );
     }
+}
+
+/// An SQS event: the function reading a queue of the account in FF's region, as Lambda's mapping.
+fn mapping(reading: &mut Reading, event: &str, at: &str, place: &Place) -> Option<Mapping> {
+    let queue_at = format!("{at}/Queue");
+    let queue_arn = reading.needed(&queue_at, "the queue's ARN")?;
+    if place.queue_of(&queue_arn).is_none() {
+        let arn = place.queue_arn("<name>");
+        reading
+            .problem(&queue_at, format!("event {event}'s Queue {queue_arn}: the ARN of a queue of the account, {arn}"));
+    }
+    let number = |reading: &mut Reading, key: &str, least: i64, most: i64, unit: &str, default: u32| {
+        let path = format!("{at}/{key}");
+        if reading.has(&path) { reading.sam_number(&path, least, most, unit) } else { Some(default) }
+    };
+    let batch_size = number(reading, "BatchSize", 1, 10_000, "messages", DEFAULT_BATCH_SIZE);
+    let batching_window = number(reading, "MaximumBatchingWindowInSeconds", 0, 300, "seconds", 0);
+    check_batches(reading, event, at, &queue_arn, (batch_size, batching_window));
     let types_at = format!("{at}/FunctionResponseTypes");
     let report_batch_item_failures = match reading.has(&types_at) {
         true => {
@@ -1134,6 +1333,8 @@ fn mapping(reading: &mut Reading, event: &str, at: &str, place: &Place) -> Optio
     };
     Some(Mapping {
         event: event.to_owned(),
+        ending: event.to_owned(),
+        at: reading.pointer_to(&queue_at),
         queue_arn,
         batch_size: batch_size?,
         batching_window: batching_window?,
@@ -1143,14 +1344,22 @@ fn mapping(reading: &mut Reading, event: &str, at: &str, place: &Place) -> Optio
     })
 }
 
-/// A function of the template as FF makes it; the notifications its S3 events give the template's buckets in `s3`.
+/// What a function's events make that isn't the function's own: notifications of the template's buckets, by the
+/// bucket's name, and subscriptions to topics.
+#[derive(Default)]
+struct OfEvents {
+    s3: Vec<(String, Notification)>,
+    subscriptions: Vec<Subscription>,
+}
+
+/// A function of the template as FF makes it; what its events make besides in `made`.
 fn function(
     reading: &mut Reading,
     name: String,
     folder: &Path,
     place: &Place,
     policies: Policies,
-    s3: &mut Vec<(String, Notification)>,
+    made: &mut OfEvents,
 ) -> Option<Function> {
     let code = reading.text("CodeUri");
     if let Some(given) = &code
@@ -1204,8 +1413,9 @@ fn function(
         true => reading.number("ProvisionedConcurrencyConfig/ProvisionedConcurrentExecutions", 0, 1000, "instances"),
         false => None,
     };
-    let mut events = events(reading, place, &place.arn(&qualified(&name, alias.as_deref())));
-    s3.append(&mut events.s3);
+    let mut events = events(reading, place, &place.arn(&qualified(&name, alias.as_deref())), policies);
+    made.s3.append(&mut events.s3);
+    made.subscriptions.append(&mut events.subscriptions);
     let url = match reading.known("FunctionUrlConfig") {
         Some(config) => {
             let auth_type =
@@ -1276,8 +1486,8 @@ fn event_invoke_config(reading: &mut Reading, config: &Value) -> Value {
             None => reading.problem(
                 &format!("EventInvokeConfig/DestinationConfig/{field}"),
                 format!(
-                    "EventInvokeConfig's {field} names no Destination, for which SAM would make a queue: ff deploy \
-                     doesn't, name one of the account's"
+                    "EventInvokeConfig's {field} names no Destination, for which SAM would make a queue or a topic: \
+                     ff deploy doesn't, name one of the account's"
                 ),
             ),
         }
@@ -1290,7 +1500,8 @@ fn event_invoke_config(reading: &mut Reading, config: &Value) -> Value {
 
 /// How the template's resources of a type are named on FF: the property that names one, what it is in words, the rule
 /// its name keeps, the most characters a name has, CloudFormation's included, what CloudFormation ends its names with,
-/// and whether it writes them in lower case, as it does a bucket's.
+/// whether it writes them in lower case, as it does a bucket's, and the property that makes one a FIFO queue or topic,
+/// named another way.
 struct Naming {
     kind: &'static str,
     property: &'static str,
@@ -1300,6 +1511,7 @@ struct Naming {
     most: usize,
     ending: &'static str,
     lower_case: bool,
+    fifo: Option<(&'static str, &'static Naming)>,
 }
 
 const FUNCTIONS: Naming = Naming {
@@ -1311,25 +1523,28 @@ const FUNCTIONS: Naming = Naming {
     most: 64,
     ending: "",
     lower_case: false,
+    fifo: None,
 };
 
 const QUEUES: Naming = Naming {
-    kind: QUEUE,
-    property: "QueueName",
-    what: "queue",
     valid: is_queue_name,
     rule: "1 to 80 letters, digits, hyphens or underscores, as SQS's, a FIFO queue's alone ending with .fifo, which \
            FifoQueue true makes",
-    most: 80,
     ending: "",
-    lower_case: false,
+    fifo: Some((FIFO_QUEUE.property, &FIFO_QUEUES)),
+    ..FIFO_QUEUES
 };
 
 const FIFO_QUEUES: Naming = Naming {
+    kind: QUEUE,
+    property: "QueueName",
+    what: "queue",
     valid: is_fifo_queue_name,
     rule: "1 to 80 letters, digits, hyphens or underscores, the last five .fifo, as SQS's for a FIFO queue",
+    most: 80,
     ending: ".fifo",
-    ..QUEUES
+    lower_case: false,
+    fifo: None,
 };
 
 const BUCKETS: Naming = Naming {
@@ -1342,10 +1557,11 @@ const BUCKETS: Naming = Naming {
     most: 63,
     ending: "",
     lower_case: true,
+    fifo: None,
 };
 
 /// Each resource's name: its own property's, else the one the stack's last deploy gave it, else one CloudFormation's
-/// way.
+/// way; a FIFO queue's and a FIFO topic's by their own rule.
 fn names(
     naming: &Naming,
     template: &Value,
@@ -1355,9 +1571,14 @@ fn names(
     suffix: &mut dyn FnMut() -> String,
     problems: &mut Problems,
 ) -> BTreeMap<String, String> {
-    let Naming { kind, property, what, valid, rule, most, ending, lower_case } = naming;
     let mut names = BTreeMap::new();
     for id in ids {
+        let is_fifo = |property: &str| {
+            let given = template.pointer(&format!("/Resources/{id}/Properties/{property}"));
+            is_fifo(given.map(|value| known.resolve(value)).as_ref())
+        };
+        let naming = naming.fifo.filter(|(property, _)| is_fifo(property)).map_or(naming, |(_, fifo)| fifo);
+        let Naming { kind, property, what, valid, rule, most, ending, lower_case, .. } = naming;
         let pointer = format!("/Resources/{id}/Properties/{property}");
         let name = match template.pointer(&pointer).map(|value| known.resolve(value)) {
             Some(Value::String(name)) if valid(&name) => name,
@@ -1395,49 +1616,39 @@ fn names(
     names
 }
 
-/// Whether a queue of the template is a FIFO queue, as its FifoQueue says: what it is made as, and never changed to.
-pub fn is_fifo(fifo_queue: Option<&Value>) -> bool {
-    fifo_queue.and_then(flag) == Some(true)
+/// Whether a queue or a topic of the template is a FIFO one, as its FifoQueue or its FifoTopic says: what it is made
+/// as, and never changed to.
+pub fn is_fifo(given: Option<&Value>) -> bool {
+    given.and_then(flag) == Some(true)
 }
 
-/// What a FIFO queue's attributes are in the template, each SQS's default when it is left out, as FF's API takes them;
-/// a standard queue has none, and one given is a problem. None for one that isn't SQS's.
-fn fifo_attributes(reading: &mut Reading, fifo: bool) -> Option<Map<String, Value>> {
+/// What a FIFO queue's or topic's attributes are in the template, each the default when it is left out, as FF's API takes
+/// them; a standard one has none, and one given is a problem. None for one SQS or SNS wouldn't take.
+fn fifo_attributes(reading: &mut Reading, of: &Fifo, fifo: bool) -> Option<Map<String, Value>> {
+    let Fifo { property: makes, what, choices } = of;
     let mut attributes = Map::new();
-    if reading.has("FifoQueue") && reading.known("FifoQueue").is_some_and(|value| flag(&value).is_none()) {
-        reading.problem("FifoQueue", "FifoQueue is true or false".to_owned());
-    }
+    reading.boolean(makes, false)?;
     if !fifo {
-        for property in FIFO_ATTRIBUTES.map(|(property, ..)| property).into_iter().chain([CONTENT_BASED_DEDUPLICATION])
-        {
+        for property in choices.iter().map(|(property, ..)| *property).chain([CONTENT_BASED_DEDUPLICATION]) {
             if reading.has(property) {
-                reading.problem(property, format!("{property} is a FIFO queue's, which FifoQueue true makes"));
+                reading.problem(property, format!("{property} is a FIFO {what}'s, which {makes} true makes"));
             }
         }
         return Some(attributes);
     }
-    let by_content = match reading.has(CONTENT_BASED_DEDUPLICATION) {
-        true => {
-            let given = reading.known(CONTENT_BASED_DEDUPLICATION)?;
-            let by_content = flag(&given);
-            if by_content.is_none() {
-                let message = format!("{CONTENT_BASED_DEDUPLICATION} is true or false");
-                reading.problem(CONTENT_BASED_DEDUPLICATION, message);
-            }
-            by_content
-        }
-        false => Some(false),
-    };
-    attributes.insert("contentBasedDeduplication".to_owned(), by_content?.into());
-    for (property, field, values) in FIFO_ATTRIBUTES {
-        let value = if reading.has(property) { reading.text(property)? } else { values[0].to_owned() };
-        if !values.contains(&value.as_str()) {
-            reading.problem(property, format!("{property} {value}: {} or {}", values[0], values[1]));
-            return None;
-        }
-        attributes.insert(field.to_owned(), value.into());
+    let by_content = reading.boolean(CONTENT_BASED_DEDUPLICATION, false)?;
+    attributes.insert("contentBasedDeduplication".to_owned(), by_content.into());
+    for (property, field, values) in *choices {
+        attributes.insert((*field).to_owned(), reading.one_of(property, *values)?.into());
     }
-    if attributes["fifoThroughputLimit"] == "perMessageGroupId" && attributes["deduplicationScope"] != "messageGroup" {
+    Some(attributes)
+}
+
+/// A FIFO queue's attributes, its throughput limit within what SQS lets it go with.
+fn fifo_queue_attributes(reading: &mut Reading, fifo: bool) -> Option<Map<String, Value>> {
+    let attributes = fifo_attributes(reading, &FIFO_QUEUE, fifo)?;
+    let is = |field: &str, value: &str| attributes.get(field).is_some_and(|given| given == value);
+    if is("fifoThroughputLimit", "perMessageGroupId") && !is("deduplicationScope", "messageGroup") {
         let message = "FifoThroughputLimit perMessageGroupId goes with the DeduplicationScope messageGroup, as SQS's";
         reading.problem("FifoThroughputLimit", message.to_owned());
         return None;
@@ -1459,7 +1670,7 @@ fn queue(reading: &mut Reading, name: String, place: &Place, policies: Policies)
             None => complete = false,
         }
     }
-    let fifo = fifo_attributes(reading, is_fifo_queue_name(&name));
+    let fifo = fifo_queue_attributes(reading, is_fifo_queue_name(&name));
     let redrive = match reading.has("RedrivePolicy") {
         true => redrive_policy(reading, &name, place),
         false => Some(Value::Null),
@@ -1475,14 +1686,20 @@ fn queue(reading: &mut Reading, name: String, place: &Place, policies: Policies)
     complete.then(|| Queue { id: reading.id.to_owned(), name, attributes: Value::Object(attributes), tags, policies })
 }
 
-/// The policy each queue is given by the template's AWS::SQS::QueuePolicy of those IDs, by the queue's name: the last
-/// one, as CloudFormation's. None for a policy that names what FF doesn't know before the deploy, such as a role of
-/// IAM's, which isn't sent. One FF's API would refuse is a problem here, before the deploy makes anything.
-fn queue_policies(resolved: &Value, ids: &[String], problems: &mut Problems) -> BTreeMap<String, Option<Value>> {
+/// The policy each queue or topic is given by the template's AWS::SQS::QueuePolicy or AWS::SNS::TopicPolicy of those
+/// IDs, by its name: the last one, as CloudFormation's. `listed` is the property that names them, the queues by their
+/// URLs, the topics by their ARNs. None for a policy that names what FF doesn't know before the deploy, such as a role
+/// of IAM's, which isn't sent. One FF's API would refuse is a problem here, before the deploy makes anything.
+fn attached_policies(
+    resolved: &Value,
+    ids: &[String],
+    listed: &str,
+    problems: &mut Problems,
+) -> BTreeMap<String, Option<Value>> {
     let empty = Map::new();
     let mut policies = BTreeMap::new();
     for id in ids {
-        let mut reading = Reading::of(resolved, &empty, id, "the queue");
+        let mut reading = Reading::of(resolved, &empty, id, "it");
         let document = match reading.at("PolicyDocument") {
             Some(Value::String(text)) => serde_json::from_str(text).unwrap_or_default(),
             document => document.cloned().unwrap_or_default(),
@@ -1501,8 +1718,8 @@ fn queue_policies(resolved: &Value, ids: &[String], problems: &mut Problems) -> 
                 Some(document)
             }
         };
-        let urls = reading.at("Queues").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
-        policies.extend(urls.map(|url| (url.rsplit('/').next().unwrap_or(url).to_owned(), policy.clone())));
+        let named = reading.at(listed).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+        policies.extend(named.map(|one| (one.rsplit(['/', ':']).next().unwrap_or(one).to_owned(), policy.clone())));
         problems.append(&mut reading.problems);
     }
     policies
@@ -1513,7 +1730,7 @@ fn queue_policies(resolved: &Value, ids: &[String], problems: &mut Problems) -> 
 fn redrive_policy(reading: &mut Reading, name: &str, place: &Place) -> Option<Value> {
     let target_at = "RedrivePolicy/deadLetterTargetArn";
     let count_at = "RedrivePolicy/maxReceiveCount";
-    let target = reading.needed(target_at, "the dead-letter queue's ARN");
+    let target = own_arn(reading, target_at, DEAD_LETTER_QUEUE, place);
     let count = match reading.has(count_at) {
         true => reading.number(count_at, 1, 1000, "receives"),
         false => {
@@ -1522,20 +1739,14 @@ fn redrive_policy(reading: &mut Reading, name: &str, place: &Place) -> Option<Va
         }
     };
     let target = target?;
-    match place.queue_of(&target) {
-        None => {
-            let arn = place.queue_arn("<name>");
-            reading
-                .problem(target_at, format!("{} {target}: the ARN of a queue of the account, {arn}", said(target_at)));
-            return None;
-        }
-        Some(dead_letter) if dead_letter == name => {
+    match name_in_arn(&target) {
+        dead_letter if dead_letter == name => {
             let message =
                 format!("{} names the queue itself: its dead-letter queue is another, as SQS's", said(target_at));
             reading.problem(target_at, message);
             return None;
         }
-        Some(dead_letter) if is_fifo_queue_name(dead_letter) != is_fifo_queue_name(name) => {
+        dead_letter if is_fifo_queue_name(dead_letter) != is_fifo_queue_name(name) => {
             let (own, other) = if is_fifo_queue_name(name) { ("FIFO", "standard") } else { ("standard", "FIFO") };
             let message = format!(
                 "{} {target}: the dead-letter queue of a {own} queue is a {own} queue, as SQS's, and this one is a {other} one",
@@ -1544,7 +1755,7 @@ fn redrive_policy(reading: &mut Reading, name: &str, place: &Place) -> Option<Va
             reading.problem(target_at, message);
             return None;
         }
-        Some(_) => {}
+        _ => {}
     }
     Some(json!({ "deadLetterTargetArn": target, "maxReceiveCount": count? }))
 }
@@ -1614,8 +1825,8 @@ fn dead_letters_first(queues: Vec<Queue>, problems: &mut Problems) -> Vec<Queue>
     ordered.into_iter().map(|(_, queue)| queue).collect()
 }
 
-/// A bucket of the template as FF's API takes it: its tags, its NotificationConfiguration's functions and queues of the
-/// account, and its site.
+/// A bucket of the template as FF's API takes it: its tags, its NotificationConfiguration's functions, queues and topics
+/// of the account, and its site.
 fn bucket(reading: &mut Reading, name: String, place: &Place, policies: Policies) -> Option<Bucket> {
     let tags = if reading.has("Tags") { reading.tag_list("Tags") } else { BTreeMap::new() };
     let mut complete = true;
@@ -1623,6 +1834,7 @@ fn bucket(reading: &mut Reading, name: String, place: &Place, policies: Policies
     let kinds = [
         ("LambdaConfigurations", Target::Function, "Function", "Lambda"),
         ("QueueConfigurations", Target::Queue, "Queue", "Queue"),
+        ("TopicConfigurations", Target::Topic, "Topic", "Topic"),
     ];
     for (key, target, field, short) in kinds {
         let path = format!("NotificationConfiguration/{key}");
@@ -1643,23 +1855,7 @@ fn bucket(reading: &mut Reading, name: String, place: &Place, policies: Policies
             let at = format!("{path}/{index}");
             let events = event_types(reading, &format!("{at}/Event"));
             let arn_at = format!("{at}/{field}");
-            let (what, wanted) = match target {
-                Target::Function => ("function", place.arn("<name>")),
-                Target::Queue => ("queue", place.queue_arn("<name>")),
-            };
-            let arn = reading.needed(&arn_at, &format!("the {what}'s ARN")).filter(|arn| {
-                let of_the_account = match target {
-                    Target::Function => place.function_of(arn).is_some(),
-                    Target::Queue => place.queue_of(arn).is_some(),
-                };
-                if !of_the_account {
-                    reading.problem(
-                        &arn_at,
-                        format!("{} {arn}: the ARN of a {what} of the account, {wanted}", said(&arn_at)),
-                    );
-                }
-                of_the_account
-            });
+            let arn = own_arn(reading, &arn_at, target.of_the_account(), place);
             if let Some(arn) = &arn {
                 check_standard(reading, &arn_at, arn, "S3's");
             }
@@ -1685,7 +1881,7 @@ fn bucket(reading: &mut Reading, name: String, place: &Place, policies: Policies
                     events,
                     prefix,
                     suffix,
-                    at: format!("{}/{at}", reading.pointer),
+                    at: reading.pointer_to(&at),
                 }),
             }
         }
@@ -1764,8 +1960,16 @@ fn check_notifications(bucket: &Bucket, problems: &mut Problems) {
     }
 }
 
-/// The template's functions, queues and buckets as FF makes them, from its folder, its parameters' values and the
-/// stack's last deploy; or every problem found, each at its pointer. `suffix` gives a new name's random part.
+/// How many names a deploy of the template may have to make, each with a random part: a resource's each, and a queue's
+/// for each event, which an SNS event may have SAM make.
+pub fn most_names(template: &Template) -> usize {
+    let resources = template.value.get("Resources").and_then(Value::as_object);
+    let events = |resource: &Value| resource.pointer("/Properties/Events")?.as_object().map(Map::len);
+    resources.into_iter().flat_map(Map::values).map(|resource| 1 + events(resource).unwrap_or(0)).sum()
+}
+
+/// The template's functions, queues, topics and buckets as FF makes them, from its folder, its parameters' values and
+/// the stack's last deploy; or every problem found, each at its pointer. `suffix` gives a new name's random part.
 pub fn plan(
     template: &Template,
     values: &BTreeMap<String, Value>,
@@ -1774,7 +1978,8 @@ pub fn plan(
     folder: &Path,
     suffix: &mut dyn FnMut() -> String,
 ) -> Result<Plan, Problems> {
-    let merged = resolve::with_globals(&template.value);
+    let mut known = Known::new(place, values, place.sqs_function_endpoint);
+    let merged = topics::with_event_queues(resolve::with_globals(&template.value), &known);
     let resources = merged.get("Resources").and_then(Value::as_object).cloned().unwrap_or_default();
     let of_type = |kind: &str| {
         let mut ids: Vec<String> = resources
@@ -1782,12 +1987,17 @@ pub fn plan(
             .filter(|(_, resource)| resource.get("Type").and_then(Value::as_str) == Some(kind))
             .map(|(id, _)| id.clone())
             .collect();
-        ids.sort_by_key(|id| template.line(&format!("/Resources/{id}")));
+        // What an event has SAM make is nowhere in the template: after the template's own.
+        ids.sort_by_key(|id| {
+            let pointer = format!("/Resources/{id}");
+            (template.value.pointer(&pointer).is_none(), template.line(&pointer))
+        });
         ids
     };
     let (ids, queue_ids, bucket_ids) = (of_type(FUNCTION), of_type(QUEUE), of_type(BUCKET));
+    let (topic_ids, subscription_ids) = (of_type(TOPIC), of_type(SUBSCRIPTION));
     let mut without_effect = Vec::new();
-    for kind in [PERMISSION, QUEUE_POLICY, BUCKET_POLICY] {
+    for kind in [PERMISSION, QUEUE_POLICY, TOPIC_POLICY, BUCKET_POLICY] {
         without_effect.extend(of_type(kind).into_iter().map(|id| StackResource {
             deletion_policy: Policies::of(&resources[&id]).deletion,
             logical_id: id,
@@ -1796,15 +2006,9 @@ pub fn plan(
         }));
     }
     let mut problems = Problems::new();
-    let mut known = Known::new(place, values, place.sqs_function_endpoint);
     let function_names = names(&FUNCTIONS, &merged, &ids, &known, last, suffix, &mut problems);
-    let (fifo_ids, standard_ids): (Vec<String>, Vec<String>) = queue_ids.iter().cloned().partition(|id| {
-        let fifo_queue = merged.pointer(&format!("/Resources/{id}/Properties/FifoQueue"));
-        is_fifo(fifo_queue.map(|value| known.resolve(value)).as_ref())
-    });
-    known.queues = names(&QUEUES, &merged, &standard_ids, &known, last, suffix, &mut problems);
-    let fifo_names = names(&FIFO_QUEUES, &merged, &fifo_ids, &known, last, suffix, &mut problems);
-    known.queues.extend(fifo_names);
+    known.queues = names(&QUEUES, &merged, &queue_ids, &known, last, suffix, &mut problems);
+    known.topics = names(&topics::TOPICS, &merged, &topic_ids, &known, last, suffix, &mut problems);
     known.buckets = names(&BUCKETS, &merged, &bucket_ids, &known, last, suffix, &mut problems);
     for id in &ids {
         let Some(name) = function_names.get(id) else { continue };
@@ -1817,18 +2021,18 @@ pub fn plan(
     let resolved = known.resolve(&merged);
     let empty = Map::new();
     let mut functions = Vec::new();
-    let mut s3_events = Vec::new();
+    let mut of_events = OfEvents::default();
     for id in &ids {
         let Some(name) = function_names.get(id) else { continue };
         let mut reading = Reading::of(&resolved, &empty, id, "the function");
         let policies = Policies::of(&resources[id]);
-        let function = function(&mut reading, name.clone(), folder, place, policies, &mut s3_events);
+        let function = function(&mut reading, name.clone(), folder, place, policies, &mut of_events);
         problems.append(&mut reading.problems);
         functions.extend(function);
     }
-    let queue_policies = queue_policies(&resolved, &of_type(QUEUE_POLICY), &mut problems);
+    let queue_policies = attached_policies(&resolved, &of_type(QUEUE_POLICY), "Queues", &mut problems);
     // A policy added by hand stays, unless the stack had one: gone from the template, it is gone from its queue.
-    let had_policies = last.iter().any(|resource| resource.kind == QUEUE_POLICY);
+    let had = |kind: &str| last.iter().any(|resource| resource.kind == kind).then_some(Value::Null);
     let mut queues = Vec::new();
     for id in &queue_ids {
         let Some(name) = known.queues.get(id) else { continue };
@@ -1837,7 +2041,7 @@ pub fn plan(
         problems.append(&mut reading.problems);
         let policy = match queue_policies.get(name) {
             Some(policy) => policy.clone(),
-            None => had_policies.then_some(Value::Null),
+            None => had(QUEUE_POLICY),
         };
         if let (Some(queue), Some(policy)) = (&mut queue, policy) {
             queue.attributes["policy"] = policy;
@@ -1845,6 +2049,30 @@ pub fn plan(
         queues.extend(queue);
     }
     let queues = dead_letters_first(queues, &mut problems);
+    let topic_policies = attached_policies(&resolved, &of_type(TOPIC_POLICY), "Topics", &mut problems);
+    let mut topics = Vec::new();
+    let mut subscriptions = Vec::new();
+    for id in &topic_ids {
+        let Some(name) = known.topics.get(id) else { continue };
+        let mut reading = Reading::of(&resolved, &empty, id, "the topic");
+        let policies = Policies::of(&resources[id]);
+        let own = topics::inline_subscriptions(&mut reading, name, place, policies, &resources);
+        let topic = topics::topic(&mut reading, name.clone(), policies);
+        problems.append(&mut reading.problems);
+        let policy = match topic_policies.get(name) {
+            Some(policy) => policy.clone(),
+            None => had(TOPIC_POLICY),
+        };
+        topics.extend(topic.map(|topic| topic.with_policy(policy)));
+        subscriptions.extend(own);
+    }
+    for id in &subscription_ids {
+        let mut reading = Reading::of(&resolved, &empty, id, "the subscription");
+        subscriptions.extend(topics::resource(&mut reading, place, Policies::of(&resources[id])));
+        problems.append(&mut reading.problems);
+    }
+    subscriptions.append(&mut of_events.subscriptions);
+    topics::check_once(&subscriptions, &mut problems);
     let mut buckets = Vec::new();
     for id in &bucket_ids {
         let Some(name) = known.buckets.get(id) else { continue };
@@ -1854,7 +2082,7 @@ pub fn plan(
         buckets.extend(bucket);
     }
     // An S3 event's Bucket is one of the template's, which the subset's check says otherwise.
-    for (name, notification) in s3_events {
+    for (name, notification) in of_events.s3 {
         if let Some(bucket) = buckets.iter_mut().find(|bucket| bucket.name == name) {
             bucket.notifications.push(notification);
         }
@@ -1863,7 +2091,7 @@ pub fn plan(
         check_notifications(bucket, &mut problems);
     }
     match problems.is_empty() {
-        true => Ok(Plan { functions, queues, buckets, without_effect }),
+        true => Ok(Plan { functions, queues, topics, buckets, subscriptions, without_effect }),
         false => Err(problems),
     }
 }
@@ -1871,7 +2099,7 @@ pub fn plan(
 /// What the stack's last deploy made that this one doesn't, a function's own resources going with it.
 #[derive(Debug, Default, PartialEq)]
 pub struct Removed {
-    /// Each to delete, a URL first, then a function, then a bucket, the queues last.
+    /// Each to delete, a URL first, then the subscriptions, a function, a bucket, a topic, the queues last.
     pub deleted: Vec<StackResource>,
     /// Each its template said to retain, left in the account, out of the stack.
     pub kept: Vec<StackResource>,
@@ -1896,9 +2124,10 @@ pub fn removed(
         .filter(|resource| resource.kind == FUNCTION)
         .filter_map(|resource| resource.physical_id.as_deref())
         .collect();
-    // The buckets and the queues last, a function reading a queue or sending to it what it failed, and a bucket
-    // telling one of its events.
-    let order = [URL, EVENT_INVOKE_CONFIG, RULE, SCHEDULE, MAPPING, ALIAS, FUNCTION, BUCKET, QUEUE];
+    // The subscriptions before what they send to and what they get; the buckets, the topics and the queues last, a
+    // function reading a queue or sending to it what it failed, and a bucket telling a queue or a topic its events.
+    let order =
+        [URL, EVENT_INVOKE_CONFIG, RULE, SCHEDULE, SUBSCRIPTION, MAPPING, ALIAS, FUNCTION, BUCKET, TOPIC, QUEUE];
     let rank = |kind: &str| order.iter().position(|of| *of == kind).unwrap_or(0);
     let mut removed: Vec<StackResource> = gone
         .into_iter()
@@ -1914,7 +2143,8 @@ pub fn removed(
     Removed { deleted, kept }
 }
 
-/// The function a resource of the stack belongs to: its physical ID's name, before a version's or an alias's colon.
+/// The function a resource of the stack belongs to: its physical ID's name, before a version's or an alias's colon; a
+/// subscription's topic.
 pub fn function_of(resource: &StackResource) -> &str {
     let id = resource.physical_id.as_deref().unwrap_or("");
     id.split(':').next().unwrap_or(id)
@@ -1933,6 +2163,8 @@ pub fn in_words(resource: &StackResource) -> String {
         MAPPING => format!("{function}'s reading of the queue {named}"),
         QUEUE => format!("the queue {id}"),
         BUCKET => format!("the bucket {id}"),
+        TOPIC => format!("the topic {id}"),
+        SUBSCRIPTION => topics::subscription_in_words(id),
         other => format!("the {other} {id}"),
     };
     format!("{what} ({})", resource.logical_id)
@@ -1970,7 +2202,7 @@ mod tests {
     use super::*;
     use crate::sam::read;
 
-    const PLACE: Place = Place {
+    pub(super) const PLACE: Place = Place {
         stack: "shop",
         region: "tn-tunis-1",
         account: "000000000001",
@@ -1992,7 +2224,7 @@ mod tests {
     }
 
     /// The plan of a template, its parameters' values the given, else their Default, as `ff deploy` takes them.
-    fn planned(text: &str, last: &[StackResource], values: &[(&str, &str)]) -> Result<Plan, Problems> {
+    pub(super) fn planned(text: &str, last: &[StackResource], values: &[(&str, &str)]) -> Result<Plan, Problems> {
         let dir = folder();
         let template = read(text).unwrap();
         let given: Vec<(String, String)> =
@@ -2011,7 +2243,7 @@ mod tests {
         })
     }
 
-    fn resource(logical_id: &str, kind: &str, physical_id: Option<&str>) -> StackResource {
+    pub(super) fn resource(logical_id: &str, kind: &str, physical_id: Option<&str>) -> StackResource {
         StackResource {
             logical_id: logical_id.into(),
             kind: kind.into(),
@@ -2020,7 +2252,7 @@ mod tests {
         }
     }
 
-    fn retained(logical_id: &str, kind: &str, physical_id: Option<&str>) -> StackResource {
+    pub(super) fn retained(logical_id: &str, kind: &str, physical_id: Option<&str>) -> StackResource {
         StackResource { deletion_policy: DeletionPolicy::Retain, ..resource(logical_id, kind, physical_id) }
     }
 
@@ -2212,7 +2444,7 @@ Resources:
                 (format!("{props}/Environment/Variables"), "Orders: Environment.Variables holds Fn::GetAtt [\"OrdersUrl\",\"FunctionUrl\"], which ff deploy doesn't know before it makes the function".to_owned()),
                 (format!("{props}/ReservedConcurrentExecutions"), "Orders: ReservedConcurrentExecutions 0 stops every call, which ff deploy doesn't do: Lambda's PutFunctionConcurrency at FF's endpoint does".to_owned()),
                 (format!("{props}/ProvisionedConcurrencyConfig"), "Orders: ProvisionedConcurrencyConfig needs AutoPublishAlias, as SAM's does: its alias is kept warm".to_owned()),
-                (format!("{props}/EventInvokeConfig/DestinationConfig/OnFailure"), "Orders: EventInvokeConfig's OnFailure names no Destination, for which SAM would make a queue: ff deploy doesn't, name one of the account's".to_owned()),
+                (format!("{props}/EventInvokeConfig/DestinationConfig/OnFailure"), "Orders: EventInvokeConfig's OnFailure names no Destination, for which SAM would make a queue or a topic: ff deploy doesn't, name one of the account's".to_owned()),
             ]
         );
     }
@@ -2248,8 +2480,12 @@ Resources:
                 },
             ]
         );
+        let queue_at =
+            |function: &str, event: &str| format!("/Resources/{function}/Properties/Events/{event}/Properties/Queue");
         let jobs = Mapping {
             event: "Jobs".into(),
+            ending: "Jobs".into(),
+            at: queue_at("Orders", "Jobs"),
             queue_arn: "arn:aws:sqs:tn-tunis-1:000000000001:jobs".into(),
             batch_size: 100,
             batching_window: 5,
@@ -2262,6 +2498,8 @@ Resources:
         // Lambda's defaults where the event says nothing.
         let failed = Mapping {
             event: "Failed".into(),
+            ending: "Failed".into(),
+            at: queue_at("Api", "Failed"),
             queue_arn: "arn:aws:sqs:tn-tunis-1:000000000001:failed".into(),
             batch_size: 10,
             batching_window: 0,
@@ -2577,8 +2815,8 @@ Resources:
             ("Bounds/Properties/MaximumMessageSize", "Bounds: MaximumMessageSize 100: a whole number of bytes from 1024 to 1048576"),
             ("Bounds/Properties/Tags", "Bounds: Tags is a list of a Key and a Value each"),
             ("Tagged/Properties/Tags/0", "Tagged: Tags 0 is a Key and a Value, both text"),
-            ("Elsewhere/Properties/RedrivePolicy/maxReceiveCount", "Elsewhere: RedrivePolicy.maxReceiveCount 2000: a whole number of receives from 1 to 1000"),
             ("Elsewhere/Properties/RedrivePolicy/deadLetterTargetArn", "Elsewhere: RedrivePolicy.deadLetterTargetArn arn:aws:sqs:eu-west-3:123456789012:failed: the ARN of a queue of the account, arn:aws:sqs:tn-tunis-1:000000000001:<name>"),
+            ("Elsewhere/Properties/RedrivePolicy/maxReceiveCount", "Elsewhere: RedrivePolicy.maxReceiveCount 2000: a whole number of receives from 1 to 1000"),
             ("Itself/Properties/RedrivePolicy/maxReceiveCount", "Itself: RedrivePolicy needs its maxReceiveCount: the receives a message has before it goes there, 1 to 1000"),
             ("Itself/Properties/RedrivePolicy/deadLetterTargetArn", "Itself: RedrivePolicy.deadLetterTargetArn names the queue itself: its dead-letter queue is another, as SQS's"),
             ("Anyone/Properties/RedriveAllowPolicy/redrivePermission", "Anyone: RedriveAllowPolicy.redrivePermission anyone: allowAll, denyAll or byQueue"),

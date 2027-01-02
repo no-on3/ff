@@ -5,9 +5,10 @@
 //!
 //! The subset: the Globals of functions; parameters of CloudFormation's own types; `Ref`, `Fn::GetAtt`, `Fn::Sub` and
 //! `Fn::Join`, and the pseudo parameters, which are FF's; `AWS::Serverless::Function` and its events of the types
-//! `Schedule`, `ScheduleV2`, `SQS`, `S3` and `HttpApi`; `AWS::SQS::Queue`; `AWS::S3::Bucket` with its notifications
-//! and its website; and, kept without effect for AWS, `AWS::Lambda::Permission`, the queues' and the buckets' policies
-//! and a function's IAM settings; `Outputs`.
+//! `Schedule`, `ScheduleV2`, `SQS`, `SNS`, `S3` and `HttpApi`; `AWS::SQS::Queue`; `AWS::SNS::Topic` and
+//! `AWS::SNS::Subscription`; `AWS::S3::Bucket` with its notifications and its website; and, kept without effect for
+//! AWS, `AWS::Lambda::Permission`, the queues', the topics' and the buckets' policies and a function's IAM settings;
+//! `Outputs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -81,10 +82,12 @@ const CONDITIONS: &str = "FF's subset has no conditions yet: each resource is ma
 const STEP_FUNCTIONS: &str = "FF has no Step Functions";
 const NESTED: &str = "FF deploys no nested stacks or applications: each template is deployed on its own";
 const NO_SCHEDULE_OPTIONS: &str = "FF's schedules run their function, retried as an asynchronous call is";
+const NO_ARCHIVE: &str = "FF keeps no archive of a topic's messages, to send them again from";
+const ONE_REGION: &str = "FF has one region, its topics' and what they send to";
 
 /// Where an asynchronous call's record goes.
 const DESTINATION: Shape = Keys(&[
-    ("Type", OneOf(&["SQS", "Lambda"], "FF's destinations are its queues and its functions")),
+    ("Type", OneOf(&["SQS", "SNS", "Lambda"], "FF's destinations are its queues, its topics and its functions")),
     ("Destination", V),
 ]);
 
@@ -130,10 +133,7 @@ const FUNCTION_PROPERTIES: &[(&str, Shape)] = &[
     ),
     (
         "DeadLetterQueue",
-        Keys(&[
-            ("Type", OneOf(&["SQS"], "FF's dead-letter queues are its queues: it has no SNS topics")),
-            ("TargetArn", V),
-        ]),
+        Keys(&[("Type", OneOf(&["SQS", "SNS"], "what fails goes to one of FF's queues or topics")), ("TargetArn", V)]),
     ),
     ("Architectures", EachOf(&["x86_64"], "FF runs x86_64 alone")),
     ("Tracing", OneOf(&["PassThrough", "Disabled"], "FF traces no calls with X-Ray")),
@@ -184,15 +184,42 @@ const QUEUE_PROPERTIES: &[(&str, Shape)] = &[
     ("KmsDataKeyReusePeriodSeconds", Outside(KMS)),
 ];
 
+const TOPIC_PROPERTIES: &[(&str, Shape)] = &[
+    ("TopicName", V),
+    ("DisplayName", V),
+    ("FifoTopic", V),
+    ("ContentBasedDeduplication", V),
+    ("FifoThroughputScope", V),
+    ("SignatureVersion", V),
+    ("MaximumMessageSize", V),
+    ("Subscription", V),
+    ("Tags", V),
+    ("TracingConfig", OneOf(&["PassThrough"], "FF traces no messages with X-Ray")),
+    ("KmsMasterKeyId", Outside(KMS)),
+    ("ArchivePolicy", Outside(NO_ARCHIVE)),
+    ("DataProtectionPolicy", Outside("FF doesn't look into a topic's messages for what to hide")),
+    ("DeliveryStatusLogging", Outside("FF keeps no log of each delivery: `ff topics metrics` counts them")),
+];
+
+const SUBSCRIPTION_PROPERTIES: &[(&str, Shape)] = &[
+    ("TopicArn", V),
+    ("Protocol", OneOf(&["sqs", "lambda", "https"], "FF's topics send to queues, functions and https:// addresses")),
+    ("Endpoint", V),
+    ("FilterPolicy", V),
+    ("FilterPolicyScope", V),
+    ("RawMessageDelivery", V),
+    ("RedrivePolicy", Keys(&[("deadLetterTargetArn", V)])),
+    ("DeliveryPolicy", V),
+    ("Region", Outside(ONE_REGION)),
+    ("ReplayPolicy", Outside(NO_ARCHIVE)),
+    ("SubscriptionRoleArn", Outside("it is a Firehose stream's, which FF hasn't")),
+];
+
 const BUCKET_PROPERTIES: &[(&str, Shape)] = &[
     ("BucketName", V),
     (
         "NotificationConfiguration",
-        Keys(&[
-            ("QueueConfigurations", V),
-            ("LambdaConfigurations", V),
-            ("TopicConfigurations", Outside("FF has no SNS topics: a bucket tells its queues and its functions")),
-        ]),
+        Keys(&[("QueueConfigurations", V), ("LambdaConfigurations", V), ("TopicConfigurations", V)]),
     ),
     ("WebsiteConfiguration", Keys(&[("IndexDocument", V), ("ErrorDocument", V)])),
     ("Tags", V),
@@ -219,11 +246,15 @@ struct Type {
     attributes: &'static [&'static str],
 }
 
-const TYPES: [Type; 6] = [
+const TYPES: [Type; 9] = [
     Type { name: FUNCTION, properties: FUNCTION_PROPERTIES, attributes: &["Arn"] },
     Type { name: "AWS::SQS::Queue", properties: QUEUE_PROPERTIES, attributes: &["Arn", "QueueName", "QueueUrl"] },
     // Kept without effect, as one of its queues' attributes: on FF a queue's own account sends to it.
     Type { name: "AWS::SQS::QueuePolicy", properties: &[("Queues", V), ("PolicyDocument", Left)], attributes: &[] },
+    Type { name: "AWS::SNS::Topic", properties: TOPIC_PROPERTIES, attributes: &["TopicArn", "TopicName"] },
+    Type { name: "AWS::SNS::Subscription", properties: SUBSCRIPTION_PROPERTIES, attributes: &["Arn"] },
+    // Kept without effect, as one of its topics' attributes: on FF a topic's own account publishes to it.
+    Type { name: "AWS::SNS::TopicPolicy", properties: &[("Topics", V), ("PolicyDocument", Left)], attributes: &[] },
     Type {
         name: "AWS::S3::Bucket",
         properties: BUCKET_PROPERTIES,
@@ -256,7 +287,7 @@ const OTHER_TYPES: [(&str, &str); 22] = [
     ("AWS::Lambda::EventSourceMapping", "a function's SQS event reads its queue"),
     ("AWS::Events::Rule", "a function's Schedule event makes its schedule"),
     ("AWS::Scheduler::Schedule", "a function's ScheduleV2 event makes its schedule"),
-    ("AWS::SNS::", "FF has no SNS topics: a queue and a function's SQS event carry messages"),
+    ("AWS::SNS::", "FF's subset takes a topic's policy as an AWS::SNS::TopicPolicy"),
     ("AWS::Serverless::StateMachine", STEP_FUNCTIONS),
     ("AWS::StepFunctions::", STEP_FUNCTIONS),
     ("AWS::Serverless::Application", NESTED),
@@ -264,7 +295,7 @@ const OTHER_TYPES: [(&str, &str); 22] = [
 ];
 
 /// A function's events of each type the subset takes, with their properties.
-const EVENTS: [(&str, &[(&str, Shape)]); 5] = [
+const EVENTS: [(&str, &[(&str, Shape)]); 6] = [
     (
         "Schedule",
         &[
@@ -301,6 +332,17 @@ const EVENTS: [(&str, &[(&str, Shape)]); 5] = [
             ("Enabled", V),
             ("ScalingConfig", Keys(&[("MaximumConcurrency", V)])),
             ("FilterCriteria", Outside("FF doesn't filter a queue's messages yet: the function gets each one")),
+        ],
+    ),
+    (
+        "SNS",
+        &[
+            ("Topic", V),
+            ("FilterPolicy", V),
+            ("FilterPolicyScope", V),
+            ("RedrivePolicy", Keys(&[("deadLetterTargetArn", V)])),
+            ("SqsSubscription", V),
+            ("Region", Outside(ONE_REGION)),
         ],
     ),
     ("S3", &[("Bucket", V), ("Events", V), ("Filter", Keys(&[("S3Key", Keys(&[("Rules", V)]))]))]),
@@ -432,7 +474,9 @@ impl Checker<'_> {
                 );
             }
             "AWS::NotificationARNs" => {
-                return Named::Outside("AWS::NotificationARNs, the stack's SNS topics: FF has none".to_owned());
+                return Named::Outside(
+                    "AWS::NotificationARNs, the topics told of the stack's changes: FF's stacks tell none".to_owned(),
+                );
             }
             _ => {}
         }
@@ -1005,6 +1049,7 @@ mod tests {
     const SMALL_APP: &str = include_str!("../../../hack/spikes/lambda/sam/template.yaml");
     const EXPORTED: &str = include_str!("../commands/export/testdata/shop-template.yaml");
     const EVENTS: &str = include_str!("testdata/events.yaml");
+    const TOPICS: &str = include_str!("testdata/topics.yaml");
 
     #[test]
     fn sam_inits_hello_worlds_are_outside_by_their_api_its_outputs_and_nodes_runtime() {
@@ -1041,7 +1086,7 @@ mod tests {
     }
 
     #[test]
-    fn the_small_app_is_outside_by_its_runtime_alone_and_the_exports_template_and_the_events_are_in_it() {
+    fn the_small_app_is_outside_by_its_runtime_alone_and_the_exports_template_the_events_and_the_topics_are_in_it() {
         assert_eq!(
             problems(SMALL_APP),
             [
@@ -1051,6 +1096,7 @@ mod tests {
         assert_eq!(problems(&SMALL_APP.replace("nodejs22.x", "nodejs24.x")), Vec::<String>::new());
         assert_eq!(problems(EXPORTED), Vec::<String>::new());
         assert_eq!(problems(EVENTS), Vec::<String>::new());
+        assert_eq!(problems(TOPICS), Vec::<String>::new());
     }
 
     #[test]
@@ -1085,6 +1131,78 @@ mod tests {
                     "30 outside: the output ReaderRole's Value: Fn::GetAtt ReaderRole.Arn: ReaderRole, the IAM role SAM \
                      makes for Reader: {IAM}"
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn what_ff_hasnt_of_snss_is_named_at_its_line() {
+        let text = "\
+Transform: AWS::Serverless-2016-10-31
+Resources:
+  Orders:
+    Type: AWS::SNS::Topic
+    Properties:
+      KmsMasterKeyId: alias/aws/sns
+      ArchivePolicy: {MessageRetentionPeriod: '30'}
+      DataProtectionPolicy: {Name: hide}
+      DeliveryStatusLogging: [{Protocol: sqs}]
+      TracingConfig: Active
+  Mail:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref Orders
+      Protocol: email
+      Endpoint: shop@example.tn
+      Region: eu-west-3
+      ReplayPolicy: {PointType: Timestamp}
+      SubscriptionRoleArn: arn:aws:iam::123456789012:role/firehose
+  Inline:
+    Type: AWS::SNS::TopicInlinePolicy
+    Properties: {TopicArn: !Ref Orders, PolicyDocument: {}}
+  Thanks:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: thanks
+      Handler: index.handler
+      Runtime: nodejs24.x
+      Environment:
+        Variables:
+          NAME: !GetAtt Orders.DisplayName
+          TOLD: !Ref AWS::NotificationARNs
+      Events:
+        Paid:
+          Type: SNS
+          Properties: {Topic: !Ref Orders, Region: eu-west-3, RawMessageDelivery: true}
+";
+        let archive = "FF keeps no archive of a topic's messages, to send them again from";
+        let region = "FF has one region, its topics' and what they send to";
+        assert_eq!(
+            problems(text),
+            [
+                format!("6 outside: Orders' KmsMasterKeyId: {KMS}"),
+                format!("7 outside: Orders' ArchivePolicy: {archive}"),
+                "8 outside: Orders' DataProtectionPolicy: FF doesn't look into a topic's messages for what to hide".to_owned(),
+                "9 outside: Orders' DeliveryStatusLogging: FF keeps no log of each delivery: `ff topics metrics` counts \
+                 them"
+                    .to_owned(),
+                "10 outside: Orders' TracingConfig Active: FF traces no messages with X-Ray".to_owned(),
+                "15 outside: Mail's Protocol email: FF's topics send to queues, functions and https:// addresses"
+                    .to_owned(),
+                format!("17 outside: Mail's Region: {region}"),
+                format!("18 outside: Mail's ReplayPolicy: {archive}"),
+                "19 outside: Mail's SubscriptionRoleArn: it is a Firehose stream's, which FF hasn't".to_owned(),
+                "21 outside: Inline, an AWS::SNS::TopicInlinePolicy: FF's subset takes a topic's policy as an \
+                 AWS::SNS::TopicPolicy"
+                    .to_owned(),
+                "31 outside: Thanks' Environment.Variables: Fn::GetAtt Orders.DisplayName: of Orders, FF gives \
+                 TopicArn and TopicName"
+                    .to_owned(),
+                "32 outside: Thanks' Environment.Variables: Ref AWS::NotificationARNs: AWS::NotificationARNs, the \
+                 topics told of the stack's changes: FF's stacks tell none"
+                    .to_owned(),
+                "36 outside: Thanks' event Paid's RawMessageDelivery: not in FF's subset".to_owned(),
+                format!("36 outside: Thanks' event Paid's Region: {region}"),
             ]
         );
     }

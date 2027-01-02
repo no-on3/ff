@@ -1,0 +1,112 @@
+# A template's topics as ff deploy makes them: one with a queue it lists and an address subscribed to it, a function its
+# messages call, filtered, and another reading them from a queue given; and a FIFO topic, whose queue SAM makes.
+Transform: AWS::Serverless-2016-10-31
+Parameters:
+  Store:
+    Type: String
+    Default: tunis
+Globals:
+  Function:
+    CodeUri: orders
+    Handler: index.handler
+    Runtime: nodejs24.x
+Resources:
+  Orders:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: orders
+      DisplayName: Orders
+      SignatureVersion: '2'
+      Subscription:
+        - Protocol: sqs
+          Endpoint: !GetAtt Mail.Arn
+      Tags:
+        - Key: team
+          Value: shop
+  OrdersPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref Orders
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: s3.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref Orders
+  Mail:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: mail
+  Reports:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: reports
+  Failed:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: failed
+  Audit:
+    Type: AWS::SNS::Subscription
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TopicArn: !Ref Orders
+      Protocol: https
+      Endpoint: https://audit.example.tn/orders
+      RawMessageDelivery: true
+      DeliveryPolicy:
+        healthyRetryPolicy:
+          numRetries: 5
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt Failed.Arn
+  Thanks:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: thanks
+      AutoPublishAlias: live
+      DeadLetterQueue:
+        Type: SNS
+        TargetArn: !Ref Orders
+      Events:
+        Paid:
+          Type: SNS
+          Properties:
+            Topic: !Ref Orders
+            FilterPolicyScope: MessageBody
+            FilterPolicy:
+              store:
+                - !Ref Store
+              price:
+                - numeric: ['>=', 100]
+        Step:
+          Type: SNS
+          Properties:
+            Topic: !Ref Steps
+            SqsSubscription: true
+  Report:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: report
+      Events:
+        Taken:
+          Type: SNS
+          Properties:
+            Topic: !GetAtt Orders.TopicArn
+            SqsSubscription:
+              QueueArn: !GetAtt Reports.Arn
+              QueueUrl: !Ref Reports
+              BatchSize: 5
+  Steps:
+    Type: AWS::SNS::Topic
+    Properties:
+      FifoTopic: true
+      ContentBasedDeduplication: true
+      FifoThroughputScope: MessageGroup
+Outputs:
+  OrdersTopic:
+    Value: !Ref Orders
+  AuditSubscription:
+    Value: !GetAtt Audit.Arn
