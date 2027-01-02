@@ -209,6 +209,12 @@ const RESOURCE_TABLES: Array<{ kind: ResourceKind; columns: Column[]; cells: (re
     cells: (queue) => [count(queue.requests)],
   },
   {
+    // As a queue's: each 64 KB of a request's messages a request.
+    kind: 'topic',
+    columns: [{ title: 'Sujet (topic)', x: PAGE.margin, width: 300 }, { title: 'Requêtes', x: 360, width: 95, right: true }],
+    cells: (topic) => [count(topic.requests)],
+  },
+  {
     // As ElastiCache bills a node: its memory by the hour, whatever its keys use.
     kind: 'cache',
     columns: [{ title: 'Cache', x: PAGE.margin, width: 220 }, { title: 'Heures', x: 275, width: 80, right: true }, { title: 'Go-heures', x: 360, width: 95, right: true }],

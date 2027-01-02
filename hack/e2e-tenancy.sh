@@ -2478,8 +2478,8 @@ latest_book="$(jq -c '.[-1].document' <<<"$books")"
 # very hour a book for next year would start.
 starts="$(( $(date -u +%Y) + 2 ))-01-01T00:00:00Z"
 with_token "$operator_token" POST /admin/price-books "$(jq -cn --arg from "$starts" --argjson doc "$first_book" '{validFrom: $from, document: $doc, reason: "l5 tries"}')" >/dev/null
-check "a book after one with databases', buckets', queues', caches' and mail's prices is refused without them, each named" \
-  "400 14 prices.databaseStorageGbMonth: the book before this one has it, so this one must too freeTier.queueRequests: the book before this one has it, so this one must too" \
+check "a book after one with databases', buckets', queues', topics', caches' and mail's prices is refused without them, each named" \
+  "400 15 prices.databaseStorageGbMonth: the book before this one has it, so this one must too freeTier.queueRequests: the book before this one has it, so this one must too" \
   "$(status) $(jq -r '"\(.message | length) \(.message[0]) \(.message[-1])"' "$work/body")"
 created="$(with_token "$operator_token" POST /admin/price-books "$(jq -cn --arg from "$starts" --argjson doc "$latest_book" '{validFrom: $from, document: $doc, reason: "l5: the year after next"}')")"
 check "the operator adds a book for the year after next from the latest: scheduled, made by the operator" "201 scheduled true" \

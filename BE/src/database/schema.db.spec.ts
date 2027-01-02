@@ -24,7 +24,9 @@ import { withEmailPrices } from '../migrations/1793345460517-EmailBilling';
 import { withEstimatePrices } from '../migrations/1793486079752-AwsEstimatePrices';
 import { OWN_PRICES, replacedByOwnPrices } from '../migrations/1793780000000-OwnPrices';
 import { replacedByServerPrices } from '../migrations/1793800000000-ServerPrices';
-import { FIRST_OWN_BOOK, LAST_AWS_BOOK, OWN_BOOK } from '../billing/test-fixtures';
+import { withTopicPrice } from '../migrations/1793940000000-TopicPrice';
+import { Book, replacedBy } from '../migrations/price-book-change';
+import { FIRST_OWN_BOOK, LAST_AWS_BOOK, OWN_BOOK, TOPIC_BOOK } from '../billing/test-fixtures';
 import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { DEFAULT_LIMITS, DEFAULT_PLAN_NAME } from '../plans/test-fixtures';
 import { PendingMigrationsError, assertSchemaUpToDate, pendingMigrations, schemaDrift } from './schema-check';
@@ -60,11 +62,14 @@ async function limitOnBoth(dataSource: DataSource, limit: string): Promise<{ def
   return { default: (await defaultPlan(dataSource)).limits[limit] ?? null, shop: shop.limits[limit] ?? null };
 }
 
+/** A book of FF's first own prices that hasn't started, as the migrations of the prices after them leave it: every other price FF's own, then the topics'. */
+const withLastPrices = (book: Book) => replacedBy(withTopicPrice, replacedByServerPrices(book));
+
 /**
  * A book with mail's prices that hasn't started, as the last migrations of the prices leave it: what AWS bills that FF
  * doesn't recorded, then FF's own prices in its place, its first five, then all the others.
  */
-const withLatestPrices = (book: Parameters<typeof withEstimatePrices>[0]) => replacedByServerPrices(replacedByOwnPrices(withEstimatePrices(book)));
+const withLatestPrices = (book: Parameters<typeof withEstimatePrices>[0]) => withLastPrices(replacedByOwnPrices(withEstimatePrices(book)));
 
 /** Undoes migrations, newest first, until `name` is the newest one applied: later migrations don't change where a test starts. */
 async function migrateDownTo(dataSource: DataSource, name: string): Promise<void> {
@@ -88,6 +93,7 @@ async function migrateUpTo(dataSource: DataSource, name: string): Promise<void> 
   }
 }
 const BASELINE = migrationNames[0];
+const FIFO_TOPICS = migrationNames.find((name) => name.startsWith('FifoTopics')) as string;
 const FIFO_QUEUES = migrationNames.find((name) => /^FifoQueues\d/.test(name)) as string;
 const SCALING_MODEL = migrationNames.find((name) => name.startsWith('ScalingModel')) as string;
 const API_KEYS = migrationNames.find((name) => name.startsWith('ApiKeys')) as string;
@@ -2079,10 +2085,10 @@ run('database schema (L2, real PostgreSQL)', () => {
 
         // The migration of the prices after it gives both every other price of FF's own, each keeping what this one made of it.
         expect(await scheduled(dataSource)).toEqual([
-          { valid_from: nextHour, prices: replacedByServerPrices({ ...valid, source: { kind: 'manual' }, prices: { ...valid.prices, ...OWN_PRICES } }), created_by: 'system' },
+          { valid_from: nextHour, prices: withLastPrices({ ...valid, source: { kind: 'manual' }, prices: { ...valid.prices, ...OWN_PRICES } }), created_by: 'system' },
           {
             valid_from: LATER,
-            prices: replacedByServerPrices({ ...latest, source: { kind: 'manual', replaced: latest }, prices: { ...latest.prices, ...OWN_PRICES } }),
+            prices: withLastPrices({ ...latest, source: { kind: 'manual', replaced: latest }, prices: { ...latest.prices, ...OWN_PRICES } }),
             created_by: 'test',
           },
         ]);
@@ -2100,7 +2106,7 @@ run('database schema (L2, real PostgreSQL)', () => {
 
         await dataSource.runMigrations({ transaction: 'each' });
 
-        expect(await scheduled(dataSource)).toEqual([{ valid_from: LATER, prices: replacedByServerPrices(replacedByOwnPrices(latest)), created_by: 'test' }]);
+        expect(await scheduled(dataSource)).toEqual([{ valid_from: LATER, prices: withLastPrices(replacedByOwnPrices(latest)), created_by: 'test' }]);
       });
     });
 
@@ -2147,8 +2153,9 @@ run('database schema (L2, real PostgreSQL)', () => {
         await dataSource.runMigrations({ transaction: 'each' });
 
         expect(await scheduled(dataSource)).toEqual([
-          { valid_from: nextHour, prices: OWN_BOOK, created_by: 'system' },
-          { valid_from: LATER, prices: replacedByServerPrices(replacedByOwnPrices(latest)), created_by: 'test' },
+          // The migration of the topics' price, after this one, rewrote it: it hadn't started.
+          { valid_from: nextHour, prices: replacedBy(withTopicPrice, OWN_BOOK), created_by: 'system' },
+          { valid_from: LATER, prices: withLastPrices(replacedByOwnPrices(latest)), created_by: 'test' },
         ]);
         // The book in force stays as it was: the hours it priced keep their prices.
         expect(await dataSource.query(`SELECT prices FROM price_books WHERE valid_from <= now() ORDER BY valid_from DESC LIMIT 1`)).toEqual([{ prices: own }]);
@@ -2166,7 +2173,7 @@ run('database schema (L2, real PostgreSQL)', () => {
 
         await dataSource.runMigrations({ transaction: 'each' });
 
-        expect(await scheduled(dataSource)).toEqual([{ valid_from: LATER, prices: replacedByServerPrices(replacedByOwnPrices(latest)), created_by: 'test' }]);
+        expect(await scheduled(dataSource)).toEqual([{ valid_from: LATER, prices: withLastPrices(replacedByOwnPrices(latest)), created_by: 'test' }]);
       });
     });
 
@@ -2179,6 +2186,53 @@ run('database schema (L2, real PostgreSQL)', () => {
         await dataSource.runMigrations({ transaction: 'each' });
 
         expect(await scheduled(dataSource)).toEqual([{ valid_from: LATER, prices: operators, created_by: 'test' }]);
+      });
+    });
+  });
+
+  describe("the migration that gives topics' requests a price, and a kind of their own in the hourly sums", () => {
+    /** FF as it was before it, every price its own: their book in force, as where FF has accounts. */
+    const before = async (dataSource: DataSource, prices: Book = OWN_BOOK, createdBy = 'system'): Promise<void> => {
+      await dataSource.runMigrations({ transaction: 'each' });
+      await migrateDownTo(dataSource, FIFO_TOPICS);
+      await dataSource.query(`DELETE FROM price_books WHERE valid_from > now()`);
+      await dataSource.query(`ALTER TABLE price_books DISABLE TRIGGER price_books_guard`);
+      await dataSource.query(`INSERT INTO price_books (currency, valid_from, prices, created_by) VALUES ('TND', date_trunc('hour', now()) - interval '1 hour', $1, $2)`, [JSON.stringify(prices), createdBy]);
+      await dataSource.query(`ALTER TABLE price_books ENABLE TRIGGER price_books_guard`);
+      await addAccount(dataSource);
+    };
+    const scheduled = (dataSource: DataSource) => dataSource.query(`SELECT valid_from, prices, created_by FROM price_books WHERE valid_from > now() ORDER BY valid_from`);
+
+    it('starts it at the next whole hour, the book in force as it was, and reverts', async () => {
+      await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
+        await before(dataSource);
+        const nextHour = new Date((Math.floor(Date.now() / 3_600_000) + 1) * 3_600_000);
+
+        await dataSource.runMigrations({ transaction: 'each' });
+
+        expect(await scheduled(dataSource)).toEqual([{ valid_from: nextHour, prices: TOPIC_BOOK, created_by: 'system' }]);
+        expect(await dataSource.query(`SELECT prices FROM price_books WHERE valid_from <= now() ORDER BY valid_from DESC LIMIT 1`)).toEqual([{ prices: OWN_BOOK }]);
+
+        await migrateDownTo(dataSource, FIFO_TOPICS);
+        expect(await scheduled(dataSource)).toEqual([]);
+        await dataSource.runMigrations({ transaction: 'each' });
+        expect(await schemaDrift(dataSource)).toEqual([]);
+      });
+    });
+
+    it('adds none where an operator has made a book of other prices, and is not reverted once a topic is billed', async () => {
+      await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
+        await before(dataSource, { ...OWN_BOOK, prices: { ...OWN_BOOK.prices, queueRequestsPerMillion: [{ upToRequests: null, price: '3' }] } }, 'someone');
+
+        await dataSource.runMigrations({ transaction: 'each' });
+
+        expect(await scheduled(dataSource)).toEqual([]);
+        await dataSource.query(
+          `INSERT INTO resource_usage_hourly (account_id, hour, resource_id, kind, name, price_book_id, byte_hours, hours, tier1_requests, tier2_requests, requests)
+           SELECT $1, date_trunc('hour', now()), gen_random_uuid(), 'topic', 'news', id, 0, 0, 0, 0, 1 FROM price_books ORDER BY valid_from DESC LIMIT 1`,
+          [ACCOUNT],
+        );
+        await expect(dataSource.undoLastMigration({ transaction: 'each' })).rejects.toThrow('1 hour(s) of topics were rated');
       });
     });
   });

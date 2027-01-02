@@ -18,7 +18,7 @@ export interface StatementFunction {
   amountMinor: bigint;
 }
 
-/** One customer's database's, bucket's, queue's or cache's month, or one of its domains' or addresses' mail, as the statement lists it. */
+/** One customer's database's, bucket's, queue's, topic's or cache's month, or one of its domains' or addresses' mail, as the statement lists it. */
 export interface StatementResource {
   resourceId: string;
   kind: ResourceKind;
@@ -33,7 +33,7 @@ export interface StatementResource {
   /** A bucket's requests by S3's two classes; 0 for a database or a queue. */
   tier1Requests: bigint;
   tier2Requests: bigint;
-  /** A queue's requests, as SQS bills them; mail's recipients, as SES bills them; 0 for the others. */
+  /** A queue's requests, as SQS bills them, or a topic's; mail's recipients, as SES bills them; 0 for the others. */
   requests: bigint;
   /** Mail's attachments, in GB, to six decimals at most, as SES bills them, each recipient's copy: "0.0012"; 0 for the others. */
   attachmentsGb: string;
@@ -54,7 +54,7 @@ export interface Statement {
   currency: string;
   exponent: number;
   functions: StatementFunction[];
-  /** Its buckets, its caches, its databases, its mail, by domain or address, and its queues, each by name. */
+  /** Its buckets, its caches, its databases, its mail, by domain or address, its queues and its topics, each by name. */
   resources: StatementResource[];
   usageMinor: bigint;
   freeTierMinor: bigint;
@@ -81,7 +81,7 @@ export interface StatementInput {
   rows: Array<FunctionUsage & { priceBookId: string }>;
   /** Each function's name, as last invoked. */
   names: Map<string, string>;
-  /** The month's resource_usage_hourly, summed per database, bucket, queue or cache and book, with its name when last sampled. */
+  /** The month's resource_usage_hourly, summed per database, bucket, queue, topic or cache and book, with its name when last sampled. */
   resources: Array<ResourceUsage & { priceBookId: string; name: string }>;
   charges: { debitedMinor: bigint; shadowMinor: bigint; ratedUntil: Date | null };
   /** The month's end, to say whether it is rated to it. */

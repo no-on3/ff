@@ -168,6 +168,38 @@ export class QueueUsageView {
   cost: string | null;
 }
 
+export class TopicUsageView {
+  @ApiProperty({ example: '7c1e0b5a-2d4f-4a6c-9e8b-3f2a1d0c9b8e' })
+  topicId: string;
+
+  @ApiProperty({ example: 'news', description: 'Its name in the month' })
+  name: string;
+
+  @ApiProperty({ description: 'The topic was deleted since: its usage stays' })
+  deleted: boolean;
+
+  @ApiProperty({
+    example: 2_310,
+    description:
+      "Its requests: each 64 KB of a request's messages a request, through the SNS endpoint or FF's API, or a bucket's or a function's publish; each delivery to an HTTPS address one more, whatever its tries. What it puts in a queue is that queue's request, and what it has a function do, that function's call",
+  })
+  requests: number;
+
+  @ApiProperty({ example: 1_840, description: "The messages published to it (CloudWatch's NumberOfMessagesPublished)" })
+  messagesPublished: number;
+
+  @ApiProperty({ example: 5_520, description: 'The messages its subscriptions got, one for each (NumberOfNotificationsDelivered)' })
+  notificationsDelivered: number;
+
+  @ApiProperty({
+    nullable: true,
+    type: String,
+    example: '0.005',
+    description: "Its estimated cost in the estimate's currency, rounded to the minor unit; null without a price book",
+  })
+  cost: string | null;
+}
+
 export class EmailUsageView {
   @ApiProperty({ example: '5d41402a-bc4b-2a76-b971-9d911017c592', description: "Its line in the bill: made of the account and the domain or address" })
   resourceId: string;
@@ -229,7 +261,7 @@ export class UsageEstimateView {
   @ApiProperty({ example: 'TND' })
   currency: string;
 
-  @ApiProperty({ example: '28.877', description: 'Every function, database, bucket, queue and cache together, before the free tier' })
+  @ApiProperty({ example: '28.877', description: 'Every function, database, bucket, queue, topic and cache, and the mail, together, before the free tier' })
   usage: string;
 
   @ApiProperty({
@@ -274,6 +306,9 @@ export class MonthlyUsageView {
   @ApiProperty({ type: [QueueUsageView], description: "Each of the account's queues asked anything in the month (ADR 0010), the most requests first" })
   queues: QueueUsageView[];
 
+  @ApiProperty({ type: [TopicUsageView], description: "Each of the account's topics asked anything in the month (ADR 0021), the most requests first" })
+  topics: TopicUsageView[];
+
   @ApiProperty({ type: [CacheUsageView], description: "Each of the account's caches measured in the month (ADR 0013), the most GB-hours first" })
   caches: CacheUsageView[];
 
@@ -287,8 +322,8 @@ export class MonthlyUsageView {
   estimate: UsageEstimateView | null;
 }
 
-/** The month as UsageService reads it from the records, before it is priced. */
-export type UsageMonth = Omit<MonthlyUsageView, 'functions' | 'databases' | 'buckets' | 'queues' | 'caches' | 'email' | 'estimate'> & { functions: Array<Omit<FunctionUsageView, 'cost'>> };
+/** The functions' month as UsageService reads it from the records, before it is priced. */
+export type UsageMonth = Pick<MonthlyUsageView, 'month' | 'totals'> & { functions: Array<Omit<FunctionUsageView, 'cost'>> };
 
 /** A database's month as UsageService reads it from its samples, before it is priced. */
 export type DatabaseMonth = Omit<DatabaseUsageView, 'cost'>;
@@ -299,8 +334,21 @@ export type BucketMonth = Omit<BucketUsageView, 'cost'>;
 /** A queue's month as UsageService reads it from its request counts, before it is priced. */
 export type QueueMonth = Omit<QueueUsageView, 'cost'>;
 
+/** A topic's month as UsageService reads it from its request counts, before it is priced. */
+export type TopicMonth = Omit<TopicUsageView, 'cost'>;
+
 /** A cache's month as UsageService reads it from its samples, before it is priced. */
 export type CacheMonth = Omit<CacheUsageView, 'cost'>;
 
 /** A domain's or an address's mail in a month as UsageService reads it from its billing records, before it is priced. */
 export type EmailMonth = Omit<EmailUsageView, 'cost'>;
+
+/** What the account used in the month beside its functions, before it is priced. */
+export interface ResourceMonths {
+  databases: DatabaseMonth[];
+  buckets: BucketMonth[];
+  queues: QueueMonth[];
+  topics: TopicMonth[];
+  caches: CacheMonth[];
+  email: EmailMonth[];
+}

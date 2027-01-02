@@ -7,6 +7,7 @@ import { withEmailPrices } from '../migrations/1793345460517-EmailBilling';
 import { withEstimatePrices } from '../migrations/1793486079752-AwsEstimatePrices';
 import { withOwnPrices } from '../migrations/1793780000000-OwnPrices';
 import { withServerPrices } from '../migrations/1793800000000-ServerPrices';
+import { withTopicPrice } from '../migrations/1793940000000-TopicPrice';
 import { FunctionUsage, ResourceUsage } from './rating';
 
 /** The last book of AWS's prices in dinars, with every service's SKUs, as the migrations of 2026 made it from the first. */
@@ -15,6 +16,8 @@ export const LAST_AWS_BOOK = withEstimatePrices(withEmailPrices(withCachePrices(
 export const FIRST_OWN_BOOK = withOwnPrices(LAST_AWS_BOOK);
 /** The book in which every price is FF's own, as its migration makes it from that one. */
 export const OWN_BOOK = withServerPrices(FIRST_OWN_BOOK);
+/** The same with topics' price, as its migration adds it. */
+export const TOPIC_BOOK = withTopicPrice(OWN_BOOK);
 
 export const GIB = 1_073_741_824n;
 /** n calls of `ms` each, at `mb`: their MB-ms. */
@@ -39,6 +42,8 @@ export const stored = (resourceId: string, gb: number, hours: number, kind: Reso
   requests: 0n,
   bytes: 0n,
 });
+/** A topic asked `requests` requests, counted as a queue's are. */
+export const told = (resourceId: string, requests: bigint): ResourceUsage => ({ ...queued(resourceId, requests), kind: 'topic' });
 /** A queue asked `requests` requests, as SQS bills them. */
 export const queued = (resourceId: string, requests: bigint): ResourceUsage => ({ resourceId, kind: 'queue', byteHours: 0n, hours: 0n, tier1Requests: 0n, tier2Requests: 0n, requests, bytes: 0n });
 /** A cache of `mb` MB through `hours` hours, sampled each hour: its memory, the plan's, whatever its keys use. */

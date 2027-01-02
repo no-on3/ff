@@ -15,7 +15,7 @@ import { AccountEstimate, PricingService } from '../billing/pricing.service';
 import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { usageCsv } from './usage-csv';
 import { UsageController } from './usage.controller';
-import { BucketMonth, CacheMonth, DatabaseMonth, EmailMonth, MonthlyUsageView, QueueMonth, UsageMonth } from './usage.dto';
+import { MonthlyUsageView, ResourceMonths, UsageMonth } from './usage.dto';
 import { UsageService } from './usage.service';
 
 const ACCOUNT = '000000000001';
@@ -30,9 +30,9 @@ const RECORDS: UsageMonth = {
   totals: { requests: 2, billedMs: 3, gbSeconds: '0.000375', throttled: 0, platformErrors: 0, lost: 0 },
 };
 const ORDERS = '7c1d9e2a-4b3f-4e8d-9a6c-5b4a3c2d1e0f';
-const DATABASES: DatabaseMonth[] = [{ databaseId: ORDERS, name: 'orders', deleted: false, hours: 312, gbMonths: '0.003182', sizeBytes: 7_634_423 }];
+const DATABASES: ResourceMonths['databases'] = [{ databaseId: ORDERS, name: 'orders', deleted: false, hours: 312, gbMonths: '0.003182', sizeBytes: 7_634_423 }];
 const PHOTOS = '0b6f3a1c-2d4e-4f5a-8b9c-1d2e3f4a5b6c';
-const BUCKETS: BucketMonth[] = [
+const BUCKETS: ResourceMonths['buckets'] = [
   {
     bucketId: PHOTOS,
     name: 'photos',
@@ -48,12 +48,15 @@ const BUCKETS: BucketMonth[] = [
   },
 ];
 const ORDERS_QUEUE = '3f1c9a2e-5b7d-4e8f-9a0b-1c2d3e4f5a6b';
-const QUEUES: QueueMonth[] = [{ queueId: ORDERS_QUEUE, name: 'orders', deleted: false, requests: 3_000_000, messagesSent: 1_000_000, messagesReceived: 1_000_400 }];
+const QUEUES: ResourceMonths['queues'] = [{ queueId: ORDERS_QUEUE, name: 'orders', deleted: false, requests: 3_000_000, messagesSent: 1_000_000, messagesReceived: 1_000_400 }];
+const NEWS = '7c1e0b5a-2d4f-4a6c-9e8b-3f2a1d0c9b8e';
+const TOPICS: ResourceMonths['topics'] = [{ topicId: NEWS, name: 'news', deleted: false, requests: 1_200_000, messagesPublished: 1_200_000, notificationsDelivered: 2_400_000 }];
 const SESSIONS = '9b2e4c1a-7d3f-4a6b-8c5e-0f1a2b3c4d5e';
 // 312 hours of 64 MB: 19.5 GB-hours, over September's 720 hours.
-const CACHES: CacheMonth[] = [{ cacheId: SESSIONS, name: 'sessions', deleted: false, hours: 312, memoryMb: 64, gbHours: '19.5', gbMonths: '0.027083' }];
+const CACHES: ResourceMonths['caches'] = [{ cacheId: SESSIONS, name: 'sessions', deleted: false, hours: 312, memoryMb: 64, gbHours: '19.5', gbMonths: '0.027083' }];
 const SHOP_MAIL = '5d41402a-bc4b-2a76-b971-9d911017c592';
-const EMAIL: EmailMonth[] = [{ resourceId: SHOP_MAIL, identity: 'shop.example.tn', deleted: false, recipients: 1_250, attachmentBytes: 0 }];
+const EMAIL: ResourceMonths['email'] = [{ resourceId: SHOP_MAIL, identity: 'shop.example.tn', deleted: false, recipients: 1_250, attachmentBytes: 0 }];
+const RESOURCES: ResourceMonths = { databases: DATABASES, buckets: BUCKETS, queues: QUEUES, topics: TOPICS, caches: CACHES, email: EMAIL };
 const d = (text: string) => Decimal.parse(text);
 const costOf = (total: string) => ({ requests: Decimal.ZERO, duration: d(total), provisioned: Decimal.ZERO, idle: Decimal.ZERO, total: d(total) });
 const ESTIMATE: AccountEstimate = {
@@ -68,6 +71,7 @@ const ESTIMATE: AccountEstimate = {
     [ORDERS, { kind: 'database' as const, gbMonths: d('0.003182'), storage: d('0.0011'), requests: Decimal.ZERO, fee: Decimal.ZERO, total: d('0.0011') }],
     [PHOTOS, { kind: 'bucket' as const, gbMonths: d('0.215231'), storage: d('0.0148'), requests: d('0.0934'), fee: Decimal.ZERO, total: d('0.1082') }],
     [ORDERS_QUEUE, { kind: 'queue' as const, gbMonths: Decimal.ZERO, storage: Decimal.ZERO, requests: d('3.6096'), fee: Decimal.ZERO, total: d('3.6096') }],
+    [NEWS, { kind: 'topic' as const, gbMonths: Decimal.ZERO, storage: Decimal.ZERO, requests: d('2.4'), fee: Decimal.ZERO, total: d('2.4') }],
     [SESSIONS, { kind: 'cache' as const, gbMonths: d('0.027083'), storage: d('1.5016'), requests: Decimal.ZERO, fee: Decimal.ZERO, total: d('1.5016') }],
     [SHOP_MAIL, { kind: 'email' as const, gbMonths: Decimal.ZERO, storage: Decimal.ZERO, requests: d('0.376'), fee: Decimal.ZERO, total: d('0.376') }],
   ]),
@@ -92,6 +96,7 @@ const PRICED: MonthlyUsageView = {
   databases: [{ ...DATABASES[0], cost: '0.001' }],
   buckets: [{ ...BUCKETS[0], cost: '0.108' }],
   queues: [{ ...QUEUES[0], cost: '3.610' }],
+  topics: [{ ...TOPICS[0], cost: '2.400' }],
   caches: [{ ...CACHES[0], cost: '1.502' }],
   email: [{ ...EMAIL[0], cost: '0.376' }],
   estimate: {
@@ -110,11 +115,7 @@ describe('GET /usage (L1, P-22, P-30)', () => {
   let app: INestApplication;
   let baseUrl: string;
   const monthly = jest.fn(async (_accountId: string, month: string) => ({ ...RECORDS, month }));
-  const monthlyDatabases = jest.fn(async () => DATABASES);
-  const monthlyBuckets = jest.fn(async () => BUCKETS);
-  const monthlyQueues = jest.fn(async () => QUEUES);
-  const monthlyCaches = jest.fn(async () => CACHES);
-  const monthlyEmail = jest.fn(async () => EMAIL);
+  const monthlyResources = jest.fn(async () => RESOURCES);
   const functionNames = jest.fn(async () => new Map([[WARM, 'warm']]));
   const estimate = jest.fn(async (): Promise<AccountEstimate | null> => ESTIMATE);
 
@@ -122,7 +123,7 @@ describe('GET /usage (L1, P-22, P-30)', () => {
     const moduleRef = await Test.createTestingModule({
       controllers: [UsageController],
       providers: [
-        { provide: UsageService, useValue: { monthly, monthlyDatabases, monthlyBuckets, monthlyQueues, monthlyCaches, monthlyEmail, functionNames } },
+        { provide: UsageService, useValue: { monthly, monthlyResources, functionNames } },
         { provide: PricingService, useValue: { estimate } },
       ],
     }).compile();
@@ -160,15 +161,11 @@ describe('GET /usage (L1, P-22, P-30)', () => {
     expect([monthly.mock.calls, estimate.mock.calls]).toEqual([[[ACCOUNT, month]], [[ACCOUNT, month]]]);
   });
 
-  it("prices it (P-30): each function's, database's, bucket's, queue's, cache's and identity's mail's cost before the free tier, the month's estimate, each rounded to the millime", async () => {
+  it("prices it (P-30): each function's, database's, bucket's, queue's, topic's, cache's and identity's mail's cost before the free tier, the month's estimate, each rounded to the millime", async () => {
     const res = await fetch(`${baseUrl}/usage?month=2026-09`);
 
     expect(await res.json()).toEqual(JSON.parse(JSON.stringify(PRICED)));
-    expect(monthlyDatabases).toHaveBeenCalledWith(ACCOUNT, '2026-09');
-    expect(monthlyBuckets).toHaveBeenCalledWith(ACCOUNT, '2026-09');
-    expect(monthlyQueues).toHaveBeenCalledWith(ACCOUNT, '2026-09');
-    expect(monthlyCaches).toHaveBeenCalledWith(ACCOUNT, '2026-09');
-    expect(monthlyEmail).toHaveBeenCalledWith(ACCOUNT, '2026-09');
+    expect(monthlyResources).toHaveBeenCalledWith(ACCOUNT, '2026-09');
   });
 
   it('gives a line to a function that cost something without a call, named when it still exists', async () => {
@@ -183,7 +180,8 @@ describe('GET /usage (L1, P-22, P-30)', () => {
     const body = await (await fetch(`${baseUrl}/usage?month=2025-01`)).json();
 
     const costs = (rows: Array<{ cost: unknown }>) => rows.map((row) => row.cost);
-    expect([costs(body.functions), costs(body.databases), costs(body.buckets), costs(body.queues), costs(body.caches), costs(body.email), body.estimate]).toEqual([
+    expect([costs(body.functions), costs(body.databases), costs(body.buckets), costs(body.queues), costs(body.topics), costs(body.caches), costs(body.email), body.estimate]).toEqual([
+      [null],
       [null],
       [null],
       [null],

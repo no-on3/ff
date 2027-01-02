@@ -259,6 +259,39 @@ const Usage: React.FC = () => {
             </div>
           )}
 
+          {usage.topics.length > 0 && (
+            <div className="card overflow-x-auto mb-4" aria-label="Topics">
+              <table className="data-table">
+                <thead className="text-gray-500">
+                  <tr>
+                    <th className="py-2 pr-4 font-medium">Topic</th>
+                    <th className="py-2 pr-4 font-medium text-right">Requests</th>
+                    <th className="py-2 pr-4 font-medium text-right">Messages published</th>
+                    <th className="py-2 pr-4 font-medium text-right">Copies delivered</th>
+                    <th className="py-2 font-medium text-right">Cost (estimated)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {usage.topics.map((topic) => (
+                    <tr key={topic.topicId} data-topic-id={topic.topicId} className="border-t border-gray-200">
+                      <td className="py-2 pr-4">
+                        <ResourceName name={topic.name} deleted={topic.deleted} to={`/topics/${topic.name}`} />
+                      </td>
+                      <td className="py-2 pr-4 text-right">{topic.requests.toLocaleString('en-US')}</td>
+                      <td className="py-2 pr-4 text-right">{topic.messagesPublished.toLocaleString('en-US')}</td>
+                      <td className="py-2 pr-4 text-right">{topic.notificationsDelivered.toLocaleString('en-US')}</td>
+                      <td className="py-2 text-right whitespace-nowrap">{costText(topic.cost, usage.estimate)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="text-xs text-gray-500 mt-3">
+                Each 64 KB of the messages a request carries counts as one, and each delivery to an HTTPS address. A copy put in a queue is that queue's request, and
+                one given to a function is that function's call.
+              </p>
+            </div>
+          )}
+
           {usage.caches.length > 0 && (
             <div className="card overflow-x-auto mb-4" aria-label="Caches">
               <table className="data-table">

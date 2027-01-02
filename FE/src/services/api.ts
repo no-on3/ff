@@ -583,6 +583,23 @@ export interface QueueUsage {
   cost: string | null;
 }
 
+/** A topic's fields in GET /usage, as the API's TopicUsageView names them: contract.test.ts checks them. */
+export const TOPIC_USAGE_FIELDS = ['topicId', 'name', 'deleted', 'requests', 'messagesPublished', 'notificationsDelivered', 'cost'] as const satisfies ReadonlyArray<keyof TopicUsage>;
+/** A customer's topic in the month, as its requests were counted. */
+export interface TopicUsage {
+  topicId: string;
+  name: string;
+  /** Deleted since: its usage stays. */
+  deleted: boolean;
+  /** Its requests: each 64 KB of a request's messages a request, and each delivery to an HTTPS address. */
+  requests: number;
+  /** The messages published to it, and the copies its subscriptions were given. */
+  messagesPublished: number;
+  notificationsDelivered: number;
+  /** Before the free tier; null without a price book. */
+  cost: string | null;
+}
+
 /** A cache's fields in GET /usage, as the API's CacheUsageView names them: contract.test.ts checks them. */
 export const CACHE_USAGE_FIELDS = ['cacheId', 'name', 'deleted', 'hours', 'memoryMb', 'gbHours', 'gbMonths', 'cost'] as const satisfies ReadonlyArray<keyof CacheUsage>;
 /** A customer's cache in the month, as its hours were measured. */
@@ -632,6 +649,8 @@ export interface MonthlyUsage {
   buckets: BucketUsage[];
   /** Each of its queues asked anything in the month, the most requests first. */
   queues: QueueUsage[];
+  /** Each of its topics asked anything in the month, the most requests first. */
+  topics: TopicUsage[];
   /** Each of its caches measured in the month, the most GB-hours first. */
   caches: CacheUsage[];
   /** Each domain or address its mail went from in the month, the most recipients first. */

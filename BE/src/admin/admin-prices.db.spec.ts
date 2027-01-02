@@ -18,7 +18,7 @@ import { PricingService } from '../billing/pricing.service';
 import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { monthPartitions } from '../usage/usage.service';
-import { OWN_BOOK } from '../billing/test-fixtures';
+import { TOPIC_BOOK } from '../billing/test-fixtures';
 import { FIRST_PRICE_BOOK } from '../migrations/1792235773406-PriceBooks';
 import { Orchestrator, TenantLimits } from '../orchestrator/orchestrator.types';
 import { PlansService } from '../plans/plans.service';
@@ -31,8 +31,8 @@ const OPERATOR = { id: 'kc-op-1', email: 'operator@ff.test' };
 /** Next year: whatever day the tests run, its months are in the future. */
 const Y = new Date().getUTCFullYear() + 1;
 const NOW = new Date(`${Y}-02-10T10:15:00Z`);
-/** The migrations' last book, every price FF's own: customers' databases', buckets', queues', caches' and mail's among them. */
-const LATEST = OWN_BOOK as unknown as typeof FIRST_PRICE_BOOK;
+/** The migrations' last book, every price FF's own: customers' databases', buckets', queues', topics', caches' and mail's among them. */
+const LATEST = TOPIC_BOOK as unknown as typeof FIRST_PRICE_BOOK;
 /** That book, its on-demand duration price doubled: a draft. */
 const DOUBLED = {
   ...LATEST,
@@ -117,7 +117,7 @@ run('price books and plans, for operators (L2, P-73)', () => {
       );
     });
 
-    it("is refused when it lacks prices of customers' databases, buckets, queues, caches and mail that the book before it has, each named", async () => {
+    it("is refused when it lacks prices of customers' databases, buckets, queues, topics, caches and mail that the book before it has, each named", async () => {
       const refused = await prices.create(new Date(`${Y + 1}-05-01T00:00:00Z`), { ...FIRST_PRICE_BOOK, source: { kind: 'manual' } }, OPERATOR, 'x y z', NOW).catch((error) => error);
 
       expect((refused as BadRequestException).getResponse()).toMatchObject({
@@ -128,6 +128,7 @@ run('price books and plans, for operators (L2, P-73)', () => {
           'prices.requestsTier1PerThousand: the book before this one has it, so this one must too',
           'prices.requestsTier2PerThousand: the book before this one has it, so this one must too',
           'prices.queueRequestsPerMillion: the book before this one has it, so this one must too',
+          'prices.topicRequestsPerMillion: the book before this one has it, so this one must too',
           'prices.cacheGbHour: the book before this one has it, so this one must too',
           'prices.emailRecipientsPerThousand: the book before this one has it, so this one must too',
           'prices.emailAttachmentsGb: the book before this one has it, so this one must too',

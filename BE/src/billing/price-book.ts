@@ -32,9 +32,9 @@ function tiers<End extends string>(end: End) {
  * required; the duration tiers go up, and the last has no end. A minimum
  * billed duration, idle instance time and a monthly fee are zero to bill for
  * none. Customers' databases' and buckets' SKUs (ADR 0008, ADR 0009), their
- * queues' (ADR 0010), their caches' (ADR 0013), their mail's (ADR 0012), and
- * their free tier, came later: optional, so that every book from before still
- * reads, pricing them at 0.
+ * queues' (ADR 0010), their topics' (ADR 0021), their caches' (ADR 0013),
+ * their mail's (ADR 0012), and their free tier, came later: optional, so that
+ * every book from before still reads, pricing them at 0.
  */
 export const priceDocumentSchema = z.strictObject({
   currency: z.string().regex(/^[A-Z]{3}$/, 'must be a currency code, such as TND'),
@@ -80,6 +80,8 @@ export const priceDocumentSchema = z.strictObject({
     requestsTier2PerThousand: decimal.optional(),
     /** SQS's standard queues' requests, per million, each 64 KB of a request's messages one, in tiers by the account's requests in the month. */
     queueRequestsPerMillion: tiers('upToRequests').optional(),
+    /** Topics' requests, per million, each 64 KB of a request's messages one: one price, whatever the month's use. */
+    topicRequestsPerMillion: decimal.optional(),
     /** A cache's memory, per GB-hour of it, as ElastiCache for Valkey's smallest node prices its memory by the hour. */
     cacheGbHour: decimal.optional(),
     /** SES's outbound mail, per 1,000 recipients of a message, and per GB of its attachments, each recipient's copy. */
@@ -122,6 +124,8 @@ export interface BookPrices {
   /** SQS's requests, each tier's price per request. */
   queueRequestTiers: PriceTier[];
   freeQueueRequests: Decimal;
+  /** A topic's request (ADR 0021): 0 in a book without it. */
+  perTopicRequest: Decimal;
   /** A cache's memory, per GB-hour (ADR 0013): 0 in a book without it. */
   cacheGbHour: Decimal;
   /** Mail (ADR 0012), each recipient of a message, and each GB of its attachments sent: 0 in a book without them. */
@@ -160,6 +164,7 @@ export function bookPrices(book: { id: string; validFrom: Date; prices: unknown 
     freeTier2Requests: Decimal.of(freeTier.requestsTier2 ?? 0),
     queueRequestTiers: readTiers((prices.queueRequestsPerMillion ?? [{ upToRequests: null, price: '0' }]).map((tier) => ({ upTo: tier.upToRequests, price: tier.price })), PER_MILLION),
     freeQueueRequests: Decimal.of(freeTier.queueRequests ?? 0),
+    perTopicRequest: Decimal.parse(prices.topicRequestsPerMillion ?? '0').times(PER_MILLION),
     cacheGbHour: Decimal.parse(prices.cacheGbHour ?? '0'),
     perEmailRecipient: Decimal.parse(prices.emailRecipientsPerThousand ?? '0').times(PER_THOUSAND),
     emailAttachmentsGb: Decimal.parse(prices.emailAttachmentsGb ?? '0'),
@@ -174,7 +179,7 @@ export function readTiers(tiers: Array<{ upTo: number | null; price: string }>, 
 const PER_THOUSAND = Decimal.ratio(1n, 1000n);
 const PER_MILLION = Decimal.ratio(1n, 1_000_000n);
 
-/** What a book without databases', buckets', queues', caches' and mail's SKUs prices them at: nothing, and no free tier. */
+/** What a book without databases', buckets', queues', topics', caches' and mail's SKUs prices them at: nothing, and no free tier. */
 export const NO_RESOURCE_PRICES: Pick<
   BookPrices,
   | 'databaseStorageGbMonth'
@@ -188,6 +193,7 @@ export const NO_RESOURCE_PRICES: Pick<
   | 'freeTier2Requests'
   | 'queueRequestTiers'
   | 'freeQueueRequests'
+  | 'perTopicRequest'
   | 'cacheGbHour'
   | 'perEmailRecipient'
   | 'emailAttachmentsGb'
@@ -203,6 +209,7 @@ export const NO_RESOURCE_PRICES: Pick<
   freeTier2Requests: Decimal.ZERO,
   queueRequestTiers: [{ upTo: null, price: Decimal.ZERO }],
   freeQueueRequests: Decimal.ZERO,
+  perTopicRequest: Decimal.ZERO,
   cacheGbHour: Decimal.ZERO,
   perEmailRecipient: Decimal.ZERO,
   emailAttachmentsGb: Decimal.ZERO,
@@ -281,7 +288,7 @@ export function priceDocumentProblems(value: unknown): string[] {
   return awsPriceProblems(parsed.data);
 }
 
-/** Customers' databases', buckets', queues', caches' and mail's SKUs and free tiers, which a book may lack, pricing them at nothing. */
+/** Customers' databases', buckets', queues', topics', caches' and mail's SKUs and free tiers, which a book may lack, pricing them at nothing. */
 const STORAGE_PRICES = [
   'databaseStorageGbMonth',
   'databaseMonthlyFee',
@@ -289,6 +296,7 @@ const STORAGE_PRICES = [
   'requestsTier1PerThousand',
   'requestsTier2PerThousand',
   'queueRequestsPerMillion',
+  'topicRequestsPerMillion',
   'cacheGbHour',
   'emailRecipientsPerThousand',
   'emailAttachmentsGb',
@@ -298,7 +306,7 @@ const STORAGE_FREE_TIER = ['databaseStorageGbMonths', 'bucketStorageGbMonths', '
 /**
  * Those of the book before that a new one leaves out, by their paths: a book
  * that follows one with them must have them too, its free tier included, or
- * customers' databases, buckets, queues, caches and mail would be priced at
+ * customers' databases, buckets, queues, topics, caches and mail would be priced at
  * nothing from it on, which no operator means by leaving a field out.
  */
 export function keysLeftOut(before: PriceDocument, after: PriceDocument): string[] {

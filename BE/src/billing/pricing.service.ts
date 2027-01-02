@@ -114,7 +114,7 @@ export class PricingService {
     };
   }
 
-  /** The accounts that used something in the month: a call, an instance sampled, a database or a bucket, or a request to a bucket or a queue that S3 or SQS bills. */
+  /** The accounts that used something in the month: a call, an instance sampled, a database or a bucket, or a request to a bucket, a queue or a topic that is billed. */
   async accountsWithUsage(month: string): Promise<string[]> {
     const { from, to } = monthBounds(month);
     const rows = await this.books.manager.query<Array<{ account_id: string }>>(
@@ -124,6 +124,7 @@ export class PricingService {
        UNION SELECT "account_id" FROM "bucket_samples" WHERE "hour" >= $1 AND "hour" < $2
        UNION SELECT "account_id" FROM "storage_request_counts" WHERE "minute" >= $1 AND "minute" < $2 AND "class" <> 'free'
        UNION SELECT "account_id" FROM "queue_request_counts" WHERE "minute" >= $1 AND "minute" < $2 AND "requests" > 0
+       UNION SELECT "account_id" FROM "topic_request_counts" WHERE "minute" >= $1 AND "minute" < $2 AND "requests" > 0
        ORDER BY 1`,
       [from, to],
     );
@@ -186,11 +187,11 @@ export class PricingService {
   }
 
   /**
-   * The account's databases, buckets, queues and caches in [start, end), as
-   * the rater takes them: from their hourly samples, each one's byte-hours and
+   * The account's databases, buckets, queues, topics and caches in [start, end),
+   * as the rater takes them: from their hourly samples, each one's byte-hours and
    * the hours it was sampled in, a cache's memory its plan's; a bucket's
    * requests by S3's two classes, from the front door's counts; a queue's
-   * requests as SQS bills them; and each domain's or address's mail, its
+   * requests as SQS bills them, a topic's the same way; and each domain's or address's mail, its
    * messages' recipients and their attachments, as SES bills them.
    */
   async resourceUsage(accountId: string, start: Date, end: Date): Promise<ResourceUsage[]> {
@@ -218,6 +219,13 @@ export class PricingService {
          FROM "queue_request_counts"
         WHERE "account_id" = $1 AND "minute" >= $2 AND "minute" < $3
         GROUP BY "queue_id" HAVING sum("requests") > 0`,
+      [accountId, start, end],
+    );
+    const topics = await this.books.manager.query<SampleRow[]>(
+      `SELECT "topic_id" AS "resourceId", '0' AS "byteHours", '0' AS "hours", '0' AS "tier1", '0' AS "tier2", sum("requests")::text AS "requests"
+         FROM "topic_request_counts"
+        WHERE "account_id" = $1 AND "minute" >= $2 AND "minute" < $3
+        GROUP BY "topic_id" HAVING sum("requests") > 0`,
       [accountId, start, end],
     );
     const caches = await this.books.manager.query<SampleRow[]>(
@@ -249,6 +257,7 @@ export class PricingService {
       ...databases.map(usage('database')),
       ...buckets.map(usage('bucket')),
       ...queues.map(usage('queue')),
+      ...topics.map(usage('topic')),
       ...caches.map(usage('cache')),
       ...mail.map(usage('email')),
     ];

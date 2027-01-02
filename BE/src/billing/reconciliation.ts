@@ -27,6 +27,9 @@ export interface ReconciledAccount {
   /** Queues' requests that SQS bills, as resource_usage_hourly sums them and as they were counted. */
   ratedQueueRequests: bigint;
   countedQueueRequests: bigint;
+  /** Topics' requests, as resource_usage_hourly sums them and as they were counted. */
+  ratedTopicRequests: bigint;
+  countedTopicRequests: bigint;
   /** Mail's recipients that SES bills, as resource_usage_hourly sums them and as the messages' billing records count them. */
   ratedEmailRecipients: bigint;
   countedEmailRecipients: bigint;
@@ -39,21 +42,22 @@ export interface Reconciliation {
   accounts: ReconciledAccount[];
 }
 
-/** Whether an account's charges and its usage agree: the parent's criterion, rated usage equals raw usage (B-01), calls, storage, buckets' and queues' requests, mail's recipients. */
+/** Whether an account's charges and its usage agree: the parent's criterion, rated usage equals raw usage (B-01), calls, storage, buckets', queues' and topics' requests, mail's recipients. */
 export const reconciled = (account: ReconciledAccount): boolean =>
   account.chargedMinor === account.estimatedMinor &&
   account.ratedRequests === account.rawRequests &&
   account.ratedByteHours === account.sampledByteHours &&
   account.ratedStorageRequests === account.countedStorageRequests &&
   account.ratedQueueRequests === account.countedQueueRequests &&
+  account.ratedTopicRequests === account.countedTopicRequests &&
   account.ratedEmailRecipients === account.countedEmailRecipients;
 
 /**
  * A month's charges against its raw usage (P-32): per account, what the
  * hourly rating charged, against the month to the end of the last hour rated
  * as P-30's estimate prices it from the usage records and samples, the
- * databases', buckets' and caches' hourly samples, the buckets' and queues' request
- * counts and the account's messages too. They differ only if usage reached the database after its hour
+ * databases', buckets' and caches' hourly samples, the buckets', queues' and topics'
+ * request counts and the account's messages too. They differ only if usage reached the database after its hour
  * was rated: a call's record later than its hour's settle time.
  */
 export async function reconcile(dataSource: DataSource, pricing: PricingService, month: string): Promise<Reconciliation> {
@@ -76,6 +80,8 @@ export async function reconcile(dataSource: DataSource, pricing: PricingService,
       counted_s3: string | null;
       rated_sqs: string | null;
       counted_sqs: string | null;
+      rated_sns: string | null;
+      counted_sns: string | null;
       rated_mail: string | null;
       counted_mail: string | null;
     }>
@@ -88,7 +94,8 @@ export async function reconcile(dataSource: DataSource, pricing: PricingService,
                    WHERE "started_at" >= $1 AND "started_at" < $2 AND ${BILLED_CALL} GROUP BY "account_id"),
           sampled AS (SELECT DISTINCT "account_id" FROM "capacity_samples" WHERE "minute" >= $1 AND "minute" < $2),
           stored AS (SELECT "account_id", sum("byte_hours") AS "byte_hours", sum("tier1_requests" + "tier2_requests") AS "s3",
-                            sum("requests") FILTER (WHERE "kind" <> 'email') AS "sqs", sum("requests") FILTER (WHERE "kind" = 'email') AS "mail"
+                            sum("requests") FILTER (WHERE "kind" = 'queue') AS "sqs", sum("requests") FILTER (WHERE "kind" = 'topic') AS "sns",
+                            sum("requests") FILTER (WHERE "kind" = 'email') AS "mail"
                        FROM "resource_usage_hourly" WHERE "hour" >= $1 AND "hour" < $2 GROUP BY "account_id"),
           measured AS (SELECT "account_id", sum("size_bytes") AS "byte_hours" FROM
                          (SELECT "account_id", "size_bytes" FROM "database_samples" WHERE "hour" >= $1 AND "hour" < $2
@@ -99,15 +106,18 @@ export async function reconcile(dataSource: DataSource, pricing: PricingService,
                        WHERE "minute" >= $1 AND "minute" < $2 AND "class" <> 'free' GROUP BY "account_id"),
           queued AS (SELECT "account_id", sum("requests") AS "sqs" FROM "queue_request_counts"
                       WHERE "minute" >= $1 AND "minute" < $2 GROUP BY "account_id" HAVING sum("requests") > 0),
+          told AS (SELECT "account_id", sum("requests") AS "sns" FROM "topic_request_counts"
+                    WHERE "minute" >= $1 AND "minute" < $2 GROUP BY "account_id" HAVING sum("requests") > 0),
           mailed AS (SELECT "account_id", sum("recipients") AS "mail" FROM "email_sends"
                       WHERE "sent_at" >= $1 AND "sent_at" < $2 GROUP BY "account_id")
      SELECT a."account_id", charged."charged"::text AS "charged", rated."requests"::text AS "rated_requests", raw."requests"::text AS "raw_requests",
             stored."byte_hours"::text AS "rated_storage", measured."byte_hours"::text AS "sampled_storage",
             stored."s3"::text AS "rated_s3", counted."s3"::text AS "counted_s3", stored."sqs"::text AS "rated_sqs", queued."sqs"::text AS "counted_sqs",
+            stored."sns"::text AS "rated_sns", told."sns"::text AS "counted_sns",
             stored."mail"::text AS "rated_mail", mailed."mail"::text AS "counted_mail"
        FROM (SELECT "account_id" FROM charged UNION SELECT "account_id" FROM rated UNION SELECT "account_id" FROM raw
              UNION SELECT "account_id" FROM sampled UNION SELECT "account_id" FROM stored UNION SELECT "account_id" FROM measured
-             UNION SELECT "account_id" FROM counted UNION SELECT "account_id" FROM queued UNION SELECT "account_id" FROM mailed) a
+             UNION SELECT "account_id" FROM counted UNION SELECT "account_id" FROM queued UNION SELECT "account_id" FROM told UNION SELECT "account_id" FROM mailed) a
        LEFT JOIN charged ON charged."account_id" = a."account_id"
        LEFT JOIN rated ON rated."account_id" = a."account_id"
        LEFT JOIN raw ON raw."account_id" = a."account_id"
@@ -115,6 +125,7 @@ export async function reconcile(dataSource: DataSource, pricing: PricingService,
        LEFT JOIN measured ON measured."account_id" = a."account_id"
        LEFT JOIN counted ON counted."account_id" = a."account_id"
        LEFT JOIN queued ON queued."account_id" = a."account_id"
+       LEFT JOIN told ON told."account_id" = a."account_id"
        LEFT JOIN mailed ON mailed."account_id" = a."account_id"
       ORDER BY a."account_id"`,
     [from, ratedUntil],
@@ -137,6 +148,8 @@ export async function reconcile(dataSource: DataSource, pricing: PricingService,
       countedStorageRequests: BigInt(row.counted_s3 ?? '0'),
       ratedQueueRequests: BigInt(row.rated_sqs ?? '0'),
       countedQueueRequests: BigInt(row.counted_sqs ?? '0'),
+      ratedTopicRequests: BigInt(row.rated_sns ?? '0'),
+      countedTopicRequests: BigInt(row.counted_sns ?? '0'),
       ratedEmailRecipients: BigInt(row.rated_mail ?? '0'),
       countedEmailRecipients: BigInt(row.counted_mail ?? '0'),
     });
@@ -157,7 +170,7 @@ export function formatReconciliation({ month, ratedUntil, accounts }: Reconcilia
     const [whole, fraction] = Decimal.ratio(byteHours, BYTES_PER_GB).toFixed(3).split('.');
     return `${BigInt(whole).toLocaleString('en-US')}.${fraction}`;
   };
-  const header = ['Account', 'Charged', 'From usage', 'Requests rated', 'Requests used', 'GB-h rated', 'GB-h sampled', 'S3 requests rated', 'S3 requests counted', 'SQS requests rated', 'SQS requests counted', 'Recipients rated', 'Recipients sent', ''];
+  const header = ['Account', 'Charged', 'From usage', 'Requests rated', 'Requests used', 'GB-h rated', 'GB-h sampled', 'S3 requests rated', 'S3 requests counted', 'SQS requests rated', 'SQS requests counted', 'SNS requests rated', 'SNS requests counted', 'Recipients rated', 'Recipients sent', ''];
   const lines = accounts.map((account) => [
     account.accountId,
     `${formatMinor(account.chargedMinor, account.exponent)} ${account.currency}`,
@@ -170,6 +183,8 @@ export function formatReconciliation({ month, ratedUntil, accounts }: Reconcilia
     account.countedStorageRequests.toLocaleString('en-US'),
     account.ratedQueueRequests.toLocaleString('en-US'),
     account.countedQueueRequests.toLocaleString('en-US'),
+    account.ratedTopicRequests.toLocaleString('en-US'),
+    account.countedTopicRequests.toLocaleString('en-US'),
     account.ratedEmailRecipients.toLocaleString('en-US'),
     account.countedEmailRecipients.toLocaleString('en-US'),
     reconciled(account) ? 'ok' : 'DIFFERENT',

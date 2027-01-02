@@ -12,6 +12,15 @@ export interface FoundBook {
   scheduled: boolean;
 }
 
+/** A book of FF's own prices, as the migrations that made them left it: made by one, or rewritten by one before it started. */
+const ownAsLeft = ({ prices, createdBy }: FoundBook) => prices.source.kind === 'manual' && (createdBy === 'system' || 'replaced' in prices.source);
+
+/** A book of AWS's prices in dinars that has started, as those of 2026: it keeps what it recorded. */
+const startedIn2026 = ({ prices, scheduled }: FoundBook) => prices.source.kind === 'aws-lambda' && !scheduled;
+
+/** Whether every book is FF's own, or of 2026: where an operator has made one of other prices, FF's prices are that operator's, and a migration changes none. */
+export const areFfsOwn = (books: FoundBook[]): boolean => books.every((book) => ownAsLeft(book) || startedIn2026(book));
+
 /** A book that hasn't started, changed: it keeps what it was in its source, for the way back. */
 export const replacedBy = (change: (book: Book) => Book, book: Book): Book => {
   const changed = change(book);

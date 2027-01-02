@@ -9,6 +9,7 @@ import {
   pricesCaches,
   pricesEmail,
   pricesQueues,
+  pricesTopics,
   pricesStorage,
   queueTierLabel,
   sourceLabel,
@@ -56,6 +57,7 @@ const OWN: PriceDocument = {
     requestsTier1PerThousand: '0.01504',
     requestsTier2PerThousand: '0.0012032',
     queueRequestsPerMillion: QUEUE_TIERS,
+    topicRequestsPerMillion: '2',
     cacheGbHour: '0.0770048',
     emailRecipientsPerThousand: '0.3008',
     emailAttachmentsGb: '0.36096',
@@ -92,6 +94,7 @@ describe('a new price book, from the latest one', () => {
         databaseStorageGbMonth: '0.5',
         bucketTiers: ['0.45'],
         queueTiers: ['1.5', '1', '0.5'],
+        topicRequestsPerMillion: '2.5',
         cacheGbHour: '0.08',
         emailRecipientsPerThousand: '0.3',
         emailAttachmentsGb: '0.4',
@@ -123,6 +126,7 @@ describe('a new price book, from the latest one', () => {
             { upToRequests: 200_000_000_000, price: '1' },
             { upToRequests: null, price: '0.5' },
           ],
+          topicRequestsPerMillion: '2.5',
           cacheGbHour: '0.08',
           emailRecipientsPerThousand: '0.3',
           emailAttachmentsGb: '0.4',
@@ -135,9 +139,9 @@ describe('a new price book, from the latest one', () => {
     const draft = draftDocument(formFrom(FIRST, NOW), FIRST);
 
     expect(draft).toEqual({ validFrom: '2026-10-17T11:00:00Z', document: { ...FIRST, source: { kind: 'manual' } } });
-    expect([FIRST, OWN].map((book) => [pricesStorage(book), pricesQueues(book), pricesCaches(book), pricesEmail(book)])).toEqual([
-      [false, false, false, false],
-      [true, true, true, true],
+    expect([FIRST, OWN].map((book) => [pricesStorage(book), pricesQueues(book), pricesTopics(book), pricesCaches(book), pricesEmail(book)])).toEqual([
+      [false, false, false, false, false],
+      [true, true, true, true, true],
     ]);
   });
 
@@ -147,12 +151,13 @@ describe('a new price book, from the latest one', () => {
     expect(draftDocument({ ...form, hour: '24', tiers: ['cheap'], freeRequests: '1e6' }, OWN)).toEqual({
       problems: ['Start: choose a day and an hour', 'Duration: must be a decimal number, such as 0.00006', 'Free requests: must be a whole number'],
     });
-    const empty = { ...form.storage, bucketTiers: [''], requestsTier2PerThousand: '', queueTiers: ['1.2', '', '0.7'], cacheGbHour: '', emailAttachmentsGb: '' };
+    const empty = { ...form.storage, bucketTiers: [''], requestsTier2PerThousand: '', queueTiers: ['1.2', '', '0.7'], topicRequestsPerMillion: 'two', cacheGbHour: '', emailAttachmentsGb: '' };
     expect(draftDocument({ ...form, storage: empty }, OWN)).toEqual({
       problems: [
         'Bucket storage: must be a decimal number, such as 0.00006',
         'GET and other requests, per 1,000: must be a decimal number, such as 0.00006',
         'Queue requests, up to 200,000,000,000 requests: must be a decimal number, such as 0.00006',
+        'Topic requests, per million: must be a decimal number, such as 0.00006',
         'Cache memory, per GB-hour: must be a decimal number, such as 0.00006',
         'E-mail attachments, per GB: must be a decimal number, such as 0.00006',
       ],
@@ -196,6 +201,7 @@ describe('a price book, to read', () => {
       ['Queue requests, up to 200,000,000,000 requests, per million', '0.9024'],
       ['Queue requests, past 200,000,000,000 requests, per million', '0.72192'],
       ['Free tier of queues, a month', '1,000,000 requests'],
+      ['Topic requests, per million', '2'],
       ['Cache memory, per GB-hour', '0.0770048'],
       ['E-mail, per 1,000 recipients', '0.3008'],
       ['E-mail attachments, per GB', '0.36096'],

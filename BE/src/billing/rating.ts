@@ -33,16 +33,17 @@ export interface FunctionUsage {
   reservedMbMs: bigint;
 }
 
-/** What is billed beside functions: customers' databases, buckets, queues and caches, and the mail each of their domains or addresses sent. */
-export const RESOURCE_KINDS = ['database', 'bucket', 'queue', 'cache', 'email'] as const;
+/** What is billed beside functions: customers' databases, buckets, queues, topics and caches, and the mail each of their domains or addresses sent. */
+export const RESOURCE_KINDS = ['database', 'bucket', 'queue', 'cache', 'email', 'topic'] as const;
 export type ResourceKind = (typeof RESOURCE_KINDS)[number];
 
 /**
- * One customer's database's, bucket's, queue's or cache's usage in the part of
- * a month that one book prices (ADR 0008, ADR 0009, ADR 0010, ADR 0013): a
- * database's or a bucket's size summed over the hours sampled, which over the
- * month's hours make its GB-months, as AWS bills storage; a bucket's requests
- * by S3's two classes; a queue's requests, as SQS bills them; a cache's memory
+ * One customer's database's, bucket's, queue's, topic's or cache's usage in the
+ * part of a month that one book prices (ADR 0008, ADR 0009, ADR 0010, ADR 0021,
+ * ADR 0013): a database's or a bucket's size summed over the hours sampled,
+ * which over the month's hours make its GB-months, as AWS bills storage; a
+ * bucket's requests by S3's two classes; a queue's requests, as SQS bills them,
+ * and a topic's, counted the same way; a cache's memory
  * summed over the hours sampled, its GB-hours, as ElastiCache bills a node.
  * And the mail one of its domains or addresses sent (ADR 0012): its messages'
  * recipients, and their attachments, each recipient's copy, as SES bills them.
@@ -56,7 +57,7 @@ export interface ResourceUsage {
   hours: bigint;
   tier1Requests: bigint;
   tier2Requests: bigint;
-  /** A queue's requests, each 64 KB of a request's messages one; mail's recipients, each message's; 0 for the others. */
+  /** A queue's or a topic's requests, each 64 KB of a request's messages one; mail's recipients, each message's; 0 for the others. */
   requests: bigint;
   /** Mail's attachments sent, each recipient's copy; 0 for the others. */
   bytes: bigint;
@@ -66,7 +67,7 @@ export interface ResourceUsage {
 export interface BookSegment {
   book: BookPrices;
   functions: FunctionUsage[];
-  /** Customers' databases, buckets and queues, if the account has any. */
+  /** Customers' databases, buckets, queues and the other kinds, if the account has any. */
   resources?: ResourceUsage[];
 }
 
@@ -82,9 +83,9 @@ export interface FunctionCost {
 }
 
 /**
- * A database's, a bucket's, a queue's or a cache's cost, before the free tier: storage and SQS's requests at their
- * first tier's price, S3's requests, a database's fee; a cache's memory by the GB-hour, as its storage. Mail's
- * recipients, as its requests, and its attachments by the GB, as its storage.
+ * A database's, a bucket's, a queue's, a topic's or a cache's cost, before the free tier: storage and SQS's requests at
+ * their first tier's price, S3's requests and a topic's, a database's fee; a cache's memory by the GB-hour, as its
+ * storage. Mail's recipients, as its requests, and its attachments by the GB, as its storage.
  */
 export interface ResourceCost {
   kind: ResourceKind;
@@ -142,9 +143,9 @@ function aboveFirstTier(from: Decimal, to: Decimal, tiers: PriceTier[], free: De
  * duration, idle time and a monthly fee; and its databases'
  * and buckets' storage by the GB-month, over `hoursInMonth`, S3's requests by
  * its two classes, a database's monthly fee by the hours it existed, its
- * queues' requests by the million, in tiers, and its caches' memory by the
- * GB-hour; its mail by the recipient, and its attachments
- * by the GB, without a free tier. The free tier and the tiers count the
+ * queues' requests by the million, in tiers, its topics' by the million, and
+ * its caches' memory by the GB-hour; its mail by the recipient, and its
+ * attachments by the GB. Topics, caches and mail have no free tier. The free tier and the tiers count the
  * account's usage from the month's start, through every book's part of the
  * month: a book that starts mid-month prices what follows with the counts
  * reached so far.
@@ -193,8 +194,8 @@ export function rateMonth(segments: BookSegment[], feeBook: BookPrices | null, h
     gbSecondsSoFar = gbSecondsEnd;
 
     // Databases and buckets: storage by the GB-month, at the first tier's price; S3's requests; a database's fee by its hours.
-    // Queues: SQS's requests, at the first tier's price. Caches: their memory by the GB-hour, without a free tier. Mail:
-    // its recipients and its attachments' GB, without one either.
+    // Queues: SQS's requests, at the first tier's price. Topics: theirs, at one price. Caches: their memory by the
+    // GB-hour. Mail: its recipients and its attachments' GB. The last three without a free tier.
     if (held.length > 0 && hoursInMonth <= 0) throw new Error("A month's hours are needed to price storage by the GB-month");
     let databaseGbMonths = Decimal.ZERO;
     let bucketGbMonths = Decimal.ZERO;
@@ -204,19 +205,18 @@ export function rateMonth(segments: BookSegment[], feeBook: BookPrices | null, h
     for (const resource of held) {
       const stored = gbMonths(resource.byteHours, hoursInMonth);
       const database = resource.kind === 'database';
-      const mail = resource.kind === 'email';
+      // What one of its `requests` costs: a request to a queue or a topic, or a recipient of mail.
+      const perRequest = resource.kind === 'email' ? book.perEmailRecipient : resource.kind === 'topic' ? book.perTopicRequest : book.queueRequestTiers[0].price;
       // A cache's memory, by the hour, as ElastiCache bills a node: its GB-hours at the book's price. Mail's attachments by the GB.
       const memory = resource.kind === 'cache' ? Decimal.quotient(resource.byteHours, BYTES_PER_GB, GB_MONTH_PLACES).times(book.cacheGbHour) : null;
-      const attachments = mail ? Decimal.quotient(resource.bytes, BYTES_PER_GB, GB_MONTH_PLACES).times(book.emailAttachmentsGb) : null;
+      const attachments = resource.kind === 'email' ? Decimal.quotient(resource.bytes, BYTES_PER_GB, GB_MONTH_PLACES).times(book.emailAttachmentsGb) : null;
       const cost = {
         gbMonths: stored,
         storage: attachments ?? memory ?? stored.times(database ? book.databaseStorageGbMonth : book.bucketStorageTiers[0].price),
-        requests: mail
-          ? Decimal.of(resource.requests).times(book.perEmailRecipient)
-          : Decimal.of(resource.tier1Requests)
-              .times(book.perTier1Request)
-              .plus(Decimal.of(resource.tier2Requests).times(book.perTier2Request))
-              .plus(Decimal.of(resource.requests).times(book.queueRequestTiers[0].price)),
+        requests: Decimal.of(resource.tier1Requests)
+          .times(book.perTier1Request)
+          .plus(Decimal.of(resource.tier2Requests).times(book.perTier2Request))
+          .plus(Decimal.of(resource.requests).times(perRequest)),
         fee: database ? Decimal.quotient(resource.hours, BigInt(hoursInMonth), GB_MONTH_PLACES).times(book.databaseMonthlyFee) : Decimal.ZERO,
       };
       const before = resources.get(resource.resourceId);
@@ -227,7 +227,7 @@ export function rateMonth(segments: BookSegment[], feeBook: BookPrices | null, h
       else if (resource.kind === 'bucket') bucketGbMonths = bucketGbMonths.plus(stored);
       tier1 += resource.tier1Requests;
       tier2 += resource.tier2Requests;
-      if (!mail) queueRequests += resource.requests;
+      if (resource.kind === 'queue') queueRequests += resource.requests;
     }
     const databaseEnd = databaseGbMonthsSoFar.plus(databaseGbMonths);
     freeTier = freeTier.minus(overlap(databaseGbMonthsSoFar, databaseEnd, Decimal.ZERO, book.freeDatabaseGbMonths).times(book.databaseStorageGbMonth));

@@ -25,10 +25,10 @@ const COLUMNS = [
 
 /**
  * GET /usage as CSV (P-22): a header, then one line per function, then one
- * per database, one per bucket, one per queue, one per cache and one per
+ * per database, one per bucket, one per queue, one per topic, one per cache and one per
  * domain or address the account's mail went from, each with its cost, and the
  * columns that aren't its kind's left empty: a queue's requests are SQS's, in
- * the requests column; a cache's memory held is in the GB-months column; mail's
+ * the requests column, as a topic's are; a cache's memory held is in the GB-months column; mail's
  * recipients are in the requests column. No total line, which a spreadsheet's
  * sum would count twice.
  */
@@ -65,6 +65,7 @@ export function usageCsv(view: MonthlyUsageView): string {
     }),
   );
   const queues = view.queues.map((usage) => line({ ...common('queue', usage.queueId, usage.name, usage.deleted, usage.cost), requests: csvField(usage.requests) }));
+  const topics = view.topics.map((usage) => line({ ...common('topic', usage.topicId, usage.name, usage.deleted, usage.cost), requests: csvField(usage.requests) }));
   const caches = view.caches.map((usage) => line({ ...common('cache', usage.cacheId, usage.name, usage.deleted, usage.cost), gb_months: csvField(usage.gbMonths) }));
   const email = view.email.map((usage) =>
     line({
@@ -73,5 +74,5 @@ export function usageCsv(view: MonthlyUsageView): string {
       attachment_bytes: csvField(usage.attachmentBytes),
     }),
   );
-  return csvLines([[...COLUMNS], ...functions, ...databases, ...buckets, ...queues, ...caches, ...email]);
+  return csvLines([[...COLUMNS], ...functions, ...databases, ...buckets, ...queues, ...topics, ...caches, ...email]);
 }

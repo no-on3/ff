@@ -167,6 +167,9 @@ struct Usage {
     /// Absent from an API before customers' queues.
     #[serde(default)]
     queues: Vec<QueueUsage>,
+    /// Absent from an API before customers' topics.
+    #[serde(default)]
+    topics: Vec<TopicUsage>,
     /// Absent from an API before customers' caches.
     #[serde(default)]
     caches: Vec<CacheUsage>,
@@ -212,6 +215,18 @@ struct QueueUsage {
     requests: u64,
     messages_sent: u64,
     messages_received: u64,
+    cost: Option<String>,
+}
+
+/// A topic's month, as its requests were counted: the messages published to it, and the copies its subscriptions got.
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TopicUsage {
+    name: String,
+    deleted: bool,
+    requests: u64,
+    messages_published: u64,
+    notifications_delivered: u64,
     cost: Option<String>,
 }
 
@@ -268,6 +283,17 @@ struct Estimate {
     total: String,
 }
 
+/// A resource's name on the month's bill, said deleted when it was since: its usage stays.
+fn named(name: &str, deleted: bool) -> String {
+    if deleted { format!("{name} (deleted)") } else { name.to_owned() }
+}
+
+/// One kind of resource's table in the month, on a line of its own; nothing for a kind the account didn't use.
+fn resources(head: &[&str], rows: impl Iterator<Item = Vec<String>>) -> String {
+    let rows: Vec<Vec<String>> = rows.collect();
+    if rows.is_empty() { String::new() } else { format!("\n{}", table(head, &rows)) }
+}
+
 pub fn usage(month_asked: Option<&str>, csv: bool, context: &Context) -> Result<(), Error> {
     let month = month_asked.map(month).transpose()?;
     let client = Client::new(&context.settings()?)?;
@@ -287,11 +313,7 @@ pub fn usage(month_asked: Option<&str>, csv: bool, context: &Context) -> Result<
             .iter()
             .map(|function| {
                 vec![
-                    if function.deleted {
-                        format!("{} (deleted)", function.function_name)
-                    } else {
-                        function.function_name.clone()
-                    },
+                    named(&function.function_name, function.deleted),
                     function.amounts.requests.to_string(),
                     function.amounts.gb_seconds.clone(),
                     not_billed(&function.amounts).to_string(),
@@ -313,107 +335,91 @@ pub fn usage(month_asked: Option<&str>, csv: bool, context: &Context) -> Result<
             ),
             None => "no estimate: no price book prices the month".to_owned(),
         };
-        let databases = if usage.databases.is_empty() {
-            String::new()
-        } else {
-            let rows: Vec<Vec<String>> = usage
-                .databases
-                .iter()
-                .map(|database| {
-                    vec![
-                        if database.deleted { format!("{} (deleted)", database.name) } else { database.name.clone() },
-                        database.hours.to_string(),
-                        database.gb_months.clone(),
-                        database.cost.clone().unwrap_or_default(),
-                    ]
-                })
-                .collect();
-            format!("\n{}", table(&["DATABASE", "HOURS", "GB-MONTHS", "COST"], &rows))
-        };
+        let databases = resources(
+            &["DATABASE", "HOURS", "GB-MONTHS", "COST"],
+            usage.databases.iter().map(|database| {
+                vec![
+                    named(&database.name, database.deleted),
+                    database.hours.to_string(),
+                    database.gb_months.clone(),
+                    database.cost.clone().unwrap_or_default(),
+                ]
+            }),
+        );
         // As S3 bills them: storage by the GB-month, PUT, COPY, POST and LIST in its first class, GET and the others in its second;
         // what each sent out, counted and not billed.
-        let buckets = if usage.buckets.is_empty() {
-            String::new()
-        } else {
-            let rows: Vec<Vec<String>> = usage
-                .buckets
-                .iter()
-                .map(|bucket| {
-                    vec![
-                        if bucket.deleted { format!("{} (deleted)", bucket.name) } else { bucket.name.clone() },
-                        bucket.gb_months.clone(),
-                        bucket.tier1_requests.to_string(),
-                        bucket.tier2_requests.to_string(),
-                        super::db::size(Some(bucket.bytes_downloaded)),
-                        bucket.cost.clone().unwrap_or_default(),
-                    ]
-                })
-                .collect();
-            format!("\n{}", table(&["BUCKET", "GB-MONTHS", "PUT, LIST…", "GET…", "SENT OUT", "COST"], &rows))
-        };
+        let buckets = resources(
+            &["BUCKET", "GB-MONTHS", "PUT, LIST…", "GET…", "SENT OUT", "COST"],
+            usage.buckets.iter().map(|bucket| {
+                vec![
+                    named(&bucket.name, bucket.deleted),
+                    bucket.gb_months.clone(),
+                    bucket.tier1_requests.to_string(),
+                    bucket.tier2_requests.to_string(),
+                    super::db::size(Some(bucket.bytes_downloaded)),
+                    bucket.cost.clone().unwrap_or_default(),
+                ]
+            }),
+        );
         // As SQS bills them: each 64 KB of a request's messages a request, a function's batch as the request that would
         // have received it.
-        let queues = if usage.queues.is_empty() {
-            String::new()
-        } else {
-            let rows: Vec<Vec<String>> = usage
-                .queues
-                .iter()
-                .map(|queue| {
-                    vec![
-                        if queue.deleted { format!("{} (deleted)", queue.name) } else { queue.name.clone() },
-                        queue.requests.to_string(),
-                        queue.messages_sent.to_string(),
-                        queue.messages_received.to_string(),
-                        queue.cost.clone().unwrap_or_default(),
-                    ]
-                })
-                .collect();
-            format!("\n{}", table(&["QUEUE", "REQUESTS", "SENT", "RECEIVED", "COST"], &rows))
-        };
+        let queues = resources(
+            &["QUEUE", "REQUESTS", "SENT", "RECEIVED", "COST"],
+            usage.queues.iter().map(|queue| {
+                vec![
+                    named(&queue.name, queue.deleted),
+                    queue.requests.to_string(),
+                    queue.messages_sent.to_string(),
+                    queue.messages_received.to_string(),
+                    queue.cost.clone().unwrap_or_default(),
+                ]
+            }),
+        );
+        // Counted as a queue's: each 64 KB of a publish a request, and each delivery to an HTTPS address. A delivery to a
+        // queue is that queue's request, one to a function that function's call.
+        let topics = resources(
+            &["TOPIC", "REQUESTS", "PUBLISHED", "DELIVERED", "COST"],
+            usage.topics.iter().map(|topic| {
+                vec![
+                    named(&topic.name, topic.deleted),
+                    topic.requests.to_string(),
+                    topic.messages_published.to_string(),
+                    topic.notifications_delivered.to_string(),
+                    topic.cost.clone().unwrap_or_default(),
+                ]
+            }),
+        );
         // As ElastiCache bills a node: its memory by the hour, whatever its keys use.
-        let caches = if usage.caches.is_empty() {
-            String::new()
-        } else {
-            let rows: Vec<Vec<String>> = usage
-                .caches
-                .iter()
-                .map(|cache| {
-                    vec![
-                        if cache.deleted { format!("{} (deleted)", cache.name) } else { cache.name.clone() },
-                        format!("{} MB", cache.memory_mb),
-                        cache.hours.to_string(),
-                        cache.gb_hours.clone(),
-                        cache.cost.clone().unwrap_or_default(),
-                    ]
-                })
-                .collect();
-            format!("\n{}", table(&["CACHE", "MEMORY", "HOURS", "GB-HOURS", "COST"], &rows))
-        };
+        let caches = resources(
+            &["CACHE", "MEMORY", "HOURS", "GB-HOURS", "COST"],
+            usage.caches.iter().map(|cache| {
+                vec![
+                    named(&cache.name, cache.deleted),
+                    format!("{} MB", cache.memory_mb),
+                    cache.hours.to_string(),
+                    cache.gb_hours.clone(),
+                    cache.cost.clone().unwrap_or_default(),
+                ]
+            }),
+        );
         // As SES bills it: each recipient, a suppressed one too, and attachments by the GB, each recipient's copy.
-        let email = if usage.email.is_empty() {
-            String::new()
-        } else {
-            let rows: Vec<Vec<String>> = usage
-                .email
-                .iter()
-                .map(|mail| {
-                    vec![
-                        if mail.deleted { format!("{} (deleted)", mail.identity) } else { mail.identity.clone() },
-                        mail.recipients.to_string(),
-                        if mail.attachment_bytes == 0 {
-                            "-".to_owned()
-                        } else {
-                            super::db::size(Some(mail.attachment_bytes))
-                        },
-                        mail.cost.clone().unwrap_or_default(),
-                    ]
-                })
-                .collect();
-            format!("\n{}", table(&["SENT FROM", "RECIPIENTS", "ATTACHMENTS", "COST"], &rows))
-        };
+        let email = resources(
+            &["SENT FROM", "RECIPIENTS", "ATTACHMENTS", "COST"],
+            usage.email.iter().map(|mail| {
+                let attachments = match mail.attachment_bytes {
+                    0 => "-".to_owned(),
+                    bytes => super::db::size(Some(bytes)),
+                };
+                vec![
+                    named(&mail.identity, mail.deleted),
+                    mail.recipients.to_string(),
+                    attachments,
+                    mail.cost.clone().unwrap_or_default(),
+                ]
+            }),
+        );
         format!(
-            "{}\n{}{databases}{buckets}{queues}{caches}{email}\n{estimate}",
+            "{}\n{}{databases}{buckets}{queues}{topics}{caches}{email}\n{estimate}",
             usage.month,
             table(&["FUNCTION", "REQUESTS", "GB-SECONDS", "NOT BILLED", "COST"], &rows)
         )

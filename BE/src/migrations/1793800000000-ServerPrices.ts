@@ -1,5 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
-import { Book, FoundBook, changePriceBooks, replacedBy, revertPriceBooks } from './price-book-change';
+import { Book, areFfsOwn, changePriceBooks, replacedBy, revertPriceBooks } from './price-book-change';
 
 /**
  * The prices that were still AWS's in dinars, as FF's own: round figures, made from what FF's own server costs a month
@@ -43,12 +43,6 @@ export const withServerPrices = (book: Book): Book => ({
 /** The same for a book that hasn't started, which keeps what it was. */
 export const replacedByServerPrices = (book: Book): Book => replacedBy(withServerPrices, book);
 
-/** A book of FF's own prices, as the migration of its first own prices left it: made by it, or rewritten by it before it started. */
-const ownAsLeft = ({ prices, createdBy }: FoundBook) => prices.source.kind === 'manual' && (createdBy === 'system' || 'replaced' in prices.source);
-
-/** A book of AWS's prices in dinars that has started, as those of 2026: it keeps what it recorded. */
-const startedIn2026 = ({ prices, scheduled }: FoundBook) => prices.source.kind === 'aws-lambda' && !scheduled;
-
 /**
  * Every price FF asks is its own, and running time alone has a free size. Where FF has accounts, a book with these
  * prices and sizes follows the one in force from the next whole hour (UTC); on a new installation they come with the book that starts next; every book that hasn't
@@ -60,7 +54,7 @@ export class ServerPrices1793800000000 implements MigrationInterface {
   name = 'ServerPrices1793800000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
-    await changePriceBooks(queryRunner, (books) => books.every((book) => ownAsLeft(book) || startedIn2026(book)), withServerPrices);
+    await changePriceBooks(queryRunner, areFfsOwn, withServerPrices);
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {

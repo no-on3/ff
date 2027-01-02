@@ -4,15 +4,15 @@ import { PriceBook } from './price-book.entity';
 import { RESOURCE_KINDS, ResourceKind } from './rating';
 
 /**
- * An hour of one customer's database, bucket, queue or cache, as the rater
- * takes it (ADR 0008, ADR 0009, ADR 0010, ADR 0013), beside usage_hourly's
- * functions: its size sampled in the hour, in byte-hours, a cache's its
- * memory; a bucket's requests by S3's two classes, a queue's as SQS bills
- * them; with its name then, which the statement shows. Or the mail one of
+ * An hour of one customer's database, bucket, queue, topic or cache, as the
+ * rater takes it (ADR 0008, ADR 0009, ADR 0010, ADR 0021, ADR 0013), beside
+ * usage_hourly's functions: its size sampled in the hour, in byte-hours, a
+ * cache's its memory; a bucket's requests by S3's two classes, a queue's as
+ * SQS bills them, a topic's the same way; with its name then, which the statement shows. Or the mail one of
  * the account's domains or addresses sent in the hour (ADR 0012): its
  * messages' recipients and their attachments, as SES bills them. Written
- * once, never changed; it outlives its database, bucket, queue, cache or
- * identity.
+ * once, never changed; it outlives its database, bucket, queue, topic, cache
+ * or identity.
  */
 @Entity('resource_usage_hourly')
 @Index(['hour'])
@@ -58,7 +58,7 @@ export class ResourceUsageHourly {
   @Column({ type: 'bigint', transformer: bigintColumn })
   tier2Requests: bigint;
 
-  /** A queue's requests, each 64 KB of a request's messages one; mail's recipients, each message's; 0 for the others. */
+  /** A queue's or a topic's requests, each 64 KB of a request's messages one; mail's recipients, each message's; 0 for the others. */
   @Column({ type: 'bigint', transformer: bigintColumn, default: 0 })
   requests: bigint;
 

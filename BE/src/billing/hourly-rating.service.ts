@@ -181,6 +181,16 @@ export class HourlyRatingService implements OnModuleInit, OnModuleDestroy {
        ON CONFLICT DO NOTHING`,
       [hour, book.id, new Date(hour.getTime() + HOUR_MS)],
     );
+    // Each topic asked something in the hour: its requests, and its name then. What it only delivered in the hour, a
+    // message published before, has no request, and no row.
+    await this.dataSource.query(
+      `INSERT INTO "resource_usage_hourly" ("account_id", "hour", "resource_id", "kind", "name", "price_book_id", "byte_hours", "hours", "tier1_requests", "tier2_requests", "requests")
+       SELECT max("account_id"), $1, "topic_id", 'topic', max("name"), $2, 0, 0, 0, 0, sum("requests")
+         FROM "topic_request_counts" WHERE "minute" >= $1 AND "minute" < $3
+        GROUP BY "topic_id" HAVING sum("requests") > 0
+       ON CONFLICT DO NOTHING`,
+      [hour, book.id, new Date(hour.getTime() + HOUR_MS)],
+    );
     // Each domain or address that sent mail in the hour: its messages' recipients, each one, and their attachments,
     // each recipient's copy, as SES bills them, under the identity's name.
     await this.dataSource.query(

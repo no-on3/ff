@@ -194,6 +194,27 @@ fn usage_shows_each_queue_after_the_buckets_its_requests_as_sqs_bills_them_and_i
 }
 
 #[test]
+fn usage_shows_each_topic_after_the_queues_its_requests_what_was_published_and_what_was_delivered() {
+    let mut month = usage();
+    month["topics"] = json!([
+        { "topicId": "t1", "name": "news", "deleted": false, "requests": 2_310, "messagesPublished": 1_840, "notificationsDelivered": 5_520, "cost": "0.005" },
+        { "topicId": "t2", "name": "old", "deleted": true, "requests": 3, "messagesPublished": 0, "notificationsDelivered": 0, "cost": null }
+    ]);
+    let api = Server::start(vec![Reply::json(200, month)]);
+
+    let output = ff(&with_key(&api.url)).args(["usage", "--month", "2026-10"]).output().unwrap();
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains(
+            "total          15        3.14375     1           0.852\nTOPIC          REQUESTS  PUBLISHED  DELIVERED  COST\n\
+             news           2310      1840       5520       0.005\nold (deleted)  3         0          0\nestimated cost:"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
 fn usage_shows_each_cache_after_the_queues_its_memory_by_the_hour_as_elasticache_bills_a_node() {
     let mut month = usage();
     month["caches"] = json!([

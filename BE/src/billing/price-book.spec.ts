@@ -11,7 +11,7 @@ import { withEmailPrices } from '../migrations/1793345460517-EmailBilling';
 import { withEstimatePrices } from '../migrations/1793486079752-AwsEstimatePrices';
 import { withOwnPrices } from '../migrations/1793780000000-OwnPrices';
 import { PriceDocument, keysLeftOut, priceDocumentProblems, priceDocumentSchema } from './price-book';
-import { FIRST_OWN_BOOK, LAST_AWS_BOOK, OWN_BOOK } from './test-fixtures';
+import { FIRST_OWN_BOOK, LAST_AWS_BOOK, OWN_BOOK, TOPIC_BOOK } from './test-fixtures';
 
 const withPrices = (prices: Partial<PriceDocument['prices']>, source: Record<string, unknown> = FIRST_PRICE_BOOK.source) => ({
   ...FIRST_PRICE_BOOK,
@@ -143,6 +143,13 @@ describe("a price book's problems (L1, P-73)", () => {
         emailAttachmentsGb: '0.4',
       },
     });
+  });
+
+  it("topics' price: one field more in the same book, which a book after it can't leave out, and no free size", () => {
+    expect(TOPIC_BOOK).toEqual({ ...OWN_BOOK, prices: { ...OWN_BOOK.prices, topicRequestsPerMillion: '2' } });
+    expect(priceDocumentProblems(TOPIC_BOOK)).toEqual([]);
+    const [own, topics] = [OWN_BOOK, TOPIC_BOOK].map((book) => priceDocumentSchema.parse(book));
+    expect([keysLeftOut(own, topics), keysLeftOut(topics, own)]).toEqual([[], ['prices.topicRequestsPerMillion']]);
   });
 
   it("names the schema's problems before any of AWS's", () => {

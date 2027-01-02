@@ -27,7 +27,7 @@ export const SAMPLE_SUMS = [
   `sum(GREATEST("instances" - "min_instances", 0)::bigint * "memory_mb" * 60000) AS "reservedMbMs"`,
 ].join(', ');
 
-/** A database's, bucket's, queue's or cache's rated hours with one book, or a domain's or address's mail, summed, as RESOURCE_SUMS selects them. */
+/** A database's, bucket's, queue's, topic's or cache's rated hours with one book, or a domain's or address's mail, summed, as RESOURCE_SUMS selects them. */
 export interface ResourceRow {
   resourceId: string;
   kind: ResourceKind;

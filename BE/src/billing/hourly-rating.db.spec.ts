@@ -35,7 +35,7 @@ import { PriceBook } from './price-book.entity';
 import { PriceDocument } from './price-book';
 import { PricingService } from './pricing.service';
 import { HOUR_MS } from './rating-hours';
-import { reconcile, reconciled } from './reconciliation';
+import { ReconciledAccount, reconcile, reconciled } from './reconciliation';
 import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
@@ -130,6 +130,13 @@ async function ratingWorld() {
         `INSERT INTO queue_request_counts (queue_id, minute, writer, account_id, name, requests, sent, received, deleted, empty_receives, sent_bytes, sent_max_bytes)
          VALUES ($1, $2, gen_random_uuid(), $3, $4, $5, 0, 0, $6, 0, 0, 0)`,
         [queueId, minute, accountId, name, requests, deleted],
+      ),
+    /** A topic's requests in one minute, as one backend counts them. */
+    topicRequests: (accountId: string, topicId: string, name: string, minute: Date, requests: number, delivered = 0) =>
+      query(
+        `INSERT INTO topic_request_counts (topic_id, minute, writer, account_id, name, requests, published, published_bytes, published_max_bytes, delivered, failed)
+         VALUES ($1, $2, gen_random_uuid(), $3, $4, $5, 0, 0, 0, $6, 0)`,
+        [topicId, minute, accountId, name, requests, delivered],
       ),
     sample: (accountId: string, functionId: string, minute: Date, instances: number, minInstances: number, memoryMb: number) =>
       query('INSERT INTO capacity_samples (function_id, minute, account_id, instances, min_instances, memory_mb) VALUES ($1, $2, $3, $4, $5, $6)', [
@@ -689,6 +696,67 @@ run("the hourly rating of customers' queues (L2, ADR 0010)", () => {
     await w.queueRequests(b, randomUUID(), 'drained', at('09-01T03:00:00'), 0, 5);
 
     expect(await w.pricing.accountsWithUsage(`${Y}-09`)).toEqual([a]);
+  });
+});
+
+run("the hourly rating of customers' topics (L2, ADR 0021)", () => {
+  let w: Awaited<ReturnType<typeof ratingWorld>>;
+  const first = at('09-01T00:00:00');
+  const [news, late] = [randomUUID(), randomUUID()];
+  let a: string;
+
+  beforeAll(async () => {
+    w = await ratingWorld();
+    // 2 TND a million requests to a topic, 1 to a queue; calls free: only topics and queues cost here.
+    await w.addBook(first, { ...REQUESTS_ONLY('0'), queueRequestsPerMillion: [{ upToRequests: null, price: '1' }], topicRequestsPerMillion: '2' });
+    a = await w.account();
+    // 00:00: 500,000 requests, two backends counting; 01:00: 250,000, and a queue's 1,000,000. "late" only delivered a
+    // message published before, which costs nothing, and makes no row.
+    await w.topicRequests(a, news, 'news', at('09-01T00:10:00'), 300_000);
+    await w.topicRequests(a, news, 'news', at('09-01T00:10:00'), 200_000);
+    await w.topicRequests(a, news, 'news', at('09-01T01:20:00'), 250_000);
+    await w.topicRequests(a, late, 'late', at('09-01T01:30:00'), 0, 3);
+    await w.queueRequests(a, randomUUID(), 'orders', at('09-01T01:40:00'), 1_000_000);
+    await w.startAt(first);
+    w.state.shadow = false;
+    for (let i = 0; i < 2; i++) await w.rating.rateHour(new Date(first.getTime() + i * HOUR_MS));
+  });
+
+  afterAll(async () => {
+    await w?.db.drop();
+  });
+
+  it("rates each topic's hour by its requests, apart from the queues', and charges them at their own price", async () => {
+    const rows = await w.query(`SELECT hour, kind, name, requests::int AS requests FROM resource_usage_hourly WHERE account_id = $1 ORDER BY hour, kind`, [a]);
+
+    expect(rows).toEqual([
+      { hour: first, kind: 'topic', name: 'news', requests: 500_000 },
+      { hour: at('09-01T01:00:00'), kind: 'queue', name: 'orders', requests: 1_000_000 },
+      { hour: at('09-01T01:00:00'), kind: 'topic', name: 'news', requests: 250_000 },
+    ]);
+    expect(await w.charges(a)).toEqual([
+      ['09-01T00', 1000, 1000, false, true],
+      ['09-01T01', 1500, 2500, false, true],
+    ]);
+  });
+
+  it('reconciles them, apart from the queues\' requests; a count written after its hour was rated shows', async () => {
+    const counts = (account: ReconciledAccount) => [reconciled(account), account.ratedTopicRequests, account.countedTopicRequests, account.ratedQueueRequests, account.countedQueueRequests];
+    const before = await reconcile(w.db.dataSource, w.pricing, `${Y}-09`);
+    expect(before.accounts.map(counts)).toEqual([[true, 750_000n, 750_000n, 1_000_000n, 1_000_000n]]);
+
+    await w.topicRequests(a, news, 'news', at('09-01T00:30:00'), 500);
+
+    const after = await reconcile(w.db.dataSource, w.pricing, `${Y}-09`);
+    expect(after.accounts.map(counts)).toEqual([[false, 750_000n, 750_500n, 1_000_000n, 1_000_000n]]);
+  });
+
+  it('counts an account among those that used something for its topics\' requests alone; not for a delivery alone', async () => {
+    const [asked, told] = [await w.account(), await w.account()];
+    await w.topicRequests(asked, randomUUID(), 'asked', at('09-01T03:00:00'), 1);
+    await w.topicRequests(told, randomUUID(), 'told', at('09-01T03:00:00'), 0, 1);
+
+    expect((await w.pricing.accountsWithUsage(`${Y}-09`)).sort()).toEqual([a, asked].sort());
   });
 });
 

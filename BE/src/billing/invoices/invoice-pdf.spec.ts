@@ -136,6 +136,21 @@ describe('the invoice PDF (L1, P-36)', () => {
     expect(rows.slice(0, 3)).toEqual(["File d'attente | Requêtes | Montant HT", 'orders | 3 000 000 | 3,610 TND', 'Consommation | 51,337 TND']);
   });
 
+  it('lists the topics after the queues, each with its requests and amount, and nothing where there is none', async () => {
+    const none = { gbMonths: '0', hours: 0n, gbHours: '0', tier1Requests: 0n, tier2Requests: 0n, attachmentsGb: '0' };
+    const resources = [
+      { ...none, resourceId: 't-1', kind: 'topic' as const, name: 'news', requests: 1_200_000n, amountMinor: 2_400n },
+      { ...none, resourceId: 'q-1', kind: 'queue' as const, name: 'orders', requests: 3_000_000n, amountMinor: 6_000n },
+    ];
+
+    const [page] = await read(renderStatementPdf({ ...STATEMENT, resources }, SELLER, BUYER));
+    const [without] = await read(renderStatementPdf({ ...STATEMENT, resources: resources.slice(1) }, SELLER, BUYER));
+
+    const rows = page.slice(page.indexOf('orders | 3 000 000 | 6,000 TND') + 1);
+    expect(rows.slice(0, 3)).toEqual(['Sujet (topic) | Requêtes | Montant HT', 'news | 1 200 000 | 2,400 TND', 'Consommation | 51,337 TND']);
+    expect(without.join('\n')).not.toContain('Sujet');
+  });
+
   it('lists the caches after the queues, each with its hours, GB-hours and amount, as ElastiCache bills a node', async () => {
     const resources = [
       { resourceId: 'q-1', kind: 'queue' as const, name: 'orders', gbMonths: '0', hours: 0n, gbHours: '0', tier1Requests: 0n, tier2Requests: 0n, requests: 3_000_000n, attachmentsGb: '0', amountMinor: 3_610n },

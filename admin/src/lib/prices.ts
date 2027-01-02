@@ -1,6 +1,6 @@
 /**
- * Price books, as the admin routes give them: what a function costs, and customers' databases, buckets, queues, caches
- * and mail in the books that have them, in the book's currency. contract.test.ts checks the SKUs against the backend's
+ * Price books, as the admin routes give them: what a function costs, and customers' databases, buckets, queues, topics,
+ * caches and mail in the books that have them, in the book's currency. contract.test.ts checks the SKUs against the backend's
  * priceDocumentSchema.
  */
 export type BookStatus = 'past' | 'active' | 'scheduled';
@@ -23,8 +23,9 @@ export interface QueueTier {
 }
 
 /**
- * The SKUs of customers' databases, buckets, queues, caches and mail: what a database and a bucket store, a bucket's two
- * classes of request, the queues' requests, a cache's memory by the GB-hour, and mail's recipients and attachments.
+ * The SKUs of customers' databases, buckets, queues, topics, caches and mail: what a database and a bucket store, a
+ * bucket's two classes of request, the queues' requests, the topics', a cache's memory by the GB-hour, and mail's
+ * recipients and attachments.
  */
 export interface StoragePrices {
   databaseStorageGbMonth?: string;
@@ -32,6 +33,7 @@ export interface StoragePrices {
   requestsTier1PerThousand?: string;
   requestsTier2PerThousand?: string;
   queueRequestsPerMillion?: QueueTier[];
+  topicRequestsPerMillion?: string;
   cacheGbHour?: string;
   emailRecipientsPerThousand?: string;
   emailAttachmentsGb?: string;
@@ -94,6 +96,7 @@ export const SKUS = [
   'requestsTier1PerThousand',
   'requestsTier2PerThousand',
   'queueRequestsPerMillion',
+  'topicRequestsPerMillion',
   'cacheGbHour',
   'emailRecipientsPerThousand',
   'emailAttachmentsGb',
@@ -124,7 +127,7 @@ export interface DraftForm {
   minimumBilledMs: string;
   idleInstanceGbSecond: string;
   monthlyPlanFee: string;
-  /** Customers' databases', buckets', queues', caches' and mail's prices and free tier, as text; only those the book drafted from has are used. */
+  /** Customers' databases', buckets', queues', topics', caches' and mail's prices and free tier, as text; only those the book drafted from has are used. */
   storage: StorageForm;
 }
 
@@ -134,6 +137,7 @@ export interface StorageForm {
   requestsTier1PerThousand: string;
   requestsTier2PerThousand: string;
   queueTiers: string[];
+  topicRequestsPerMillion: string;
   cacheGbHour: string;
   emailRecipientsPerThousand: string;
   emailAttachmentsGb: string;
@@ -150,6 +154,9 @@ export const pricesStorage = (book: PriceDocument): boolean => book.prices.datab
 
 /** Whether a book prices customers' queues: the page shows the SKU, and a book drafted from it has it too. */
 export const pricesQueues = (book: PriceDocument): boolean => book.prices.queueRequestsPerMillion !== undefined;
+
+/** Whether a book prices customers' topics: the page shows the SKU, and a book drafted from it has it too. */
+export const pricesTopics = (book: PriceDocument): boolean => book.prices.topicRequestsPerMillion !== undefined;
 
 /** Whether a book prices customers' caches: the page shows the SKU, and a book drafted from it has it too. */
 export const pricesCaches = (book: PriceDocument): boolean => book.prices.cacheGbHour !== undefined;
@@ -179,6 +186,7 @@ export function formFrom(book: PriceDocument, now: Date): DraftForm {
       requestsTier1PerThousand: prices.requestsTier1PerThousand ?? '',
       requestsTier2PerThousand: prices.requestsTier2PerThousand ?? '',
       queueTiers: (prices.queueRequestsPerMillion ?? []).map((tier) => tier.price),
+      topicRequestsPerMillion: prices.topicRequestsPerMillion ?? '',
       cacheGbHour: prices.cacheGbHour ?? '',
       emailRecipientsPerThousand: prices.emailRecipientsPerThousand ?? '',
       emailAttachmentsGb: prices.emailAttachmentsGb ?? '',
@@ -195,7 +203,7 @@ export function formFrom(book: PriceDocument, now: Date): DraftForm {
 /**
  * The book a form describes, on the base book's tiers and currency, or what
  * is wrong with it, each named. Customers' databases', buckets', queues',
- * caches' and mail's SKUs and free tier are those the base book has, each as
+ * topics', caches' and mail's SKUs and free tier are those the base book has, each as
  * the form sets it: a book without them would price them at nothing, which
  * the API refuses after a book that has them.
  */
@@ -235,6 +243,7 @@ export function draftDocument(form: DraftForm, base: PriceDocument): { document:
         price: decimal(label('Queue requests', queueTierLabel(all, index)), given.queueTiers[index] ?? ''),
       })),
     }),
+    ...(had.topicRequestsPerMillion !== undefined && { topicRequestsPerMillion: decimal('Topic requests, per million', given.topicRequestsPerMillion) }),
     ...(had.cacheGbHour !== undefined && { cacheGbHour: decimal('Cache memory, per GB-hour', given.cacheGbHour) }),
     ...(had.emailRecipientsPerThousand !== undefined && {
       emailRecipientsPerThousand: decimal('E-mail, per 1,000 recipients', given.emailRecipientsPerThousand),
@@ -307,10 +316,11 @@ export function bookRows(document: PriceDocument): Array<[string, string]> {
       `${freeTier.databaseStorageGbMonths} GB-month of databases, ${freeTier.bucketStorageGbMonths ?? 0} of buckets, ${(freeTier.requestsTier1 ?? 0).toLocaleString('en-US')} PUT and ${(freeTier.requestsTier2 ?? 0).toLocaleString('en-US')} GET requests`,
     ]);
   }
-  // Their queues, caches and mail, in a book that has them.
+  // Their queues, topics, caches and mail, in a book that has them.
   const queueTiers = prices.queueRequestsPerMillion ?? [];
   rows.push(...queueTiers.map((tier, index): [string, string] => [label('Queue requests', queueTierLabel(queueTiers, index), 'per million'), tier.price]));
   if (freeTier.queueRequests !== undefined) rows.push(['Free tier of queues, a month', `${freeTier.queueRequests.toLocaleString('en-US')} requests`]);
+  if (prices.topicRequestsPerMillion !== undefined) rows.push(['Topic requests, per million', prices.topicRequestsPerMillion]);
   if (prices.cacheGbHour !== undefined) rows.push(['Cache memory, per GB-hour', prices.cacheGbHour]);
   if (prices.emailRecipientsPerThousand !== undefined) rows.push(['E-mail, per 1,000 recipients', prices.emailRecipientsPerThousand]);
   if (prices.emailAttachmentsGb !== undefined) rows.push(['E-mail attachments, per GB', prices.emailAttachmentsGb]);

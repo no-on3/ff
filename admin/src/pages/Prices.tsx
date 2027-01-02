@@ -18,6 +18,7 @@ import {
   pricesCaches,
   pricesEmail,
   pricesQueues,
+  pricesTopics,
   pricesStorage,
   queueTierLabel,
   sourceLabel,
@@ -71,7 +72,7 @@ const Field: React.FC<{ id: string; label: string; value: string; onChange: (val
 
 /**
  * FF's price books: what a function costs, and in the books that have them,
- * customers' databases, buckets, queues, caches and mail; each from a whole
+ * customers' databases, buckets, queues, topics, caches and mail; each from a whole
  * hour until the next book's. A new one starts from the latest one, scheduled
  * or active, and can be tried on last month first.
  */
@@ -311,6 +312,14 @@ const Prices: React.FC<{ email: string | undefined }> = ({ email }) => {
                     />
                   ))}
                   <Field id="freeQueueRequests" label="Free queue requests, a month" value={form.storage.freeQueueRequests} onChange={(freeQueueRequests) => setStorage({ freeQueueRequests })} />
+                </div>
+              </fieldset>
+            )}
+            {pricesTopics(latest.document) && (
+              <fieldset className="space-y-3">
+                <legend className="text-sm font-medium text-gray-700">Customers' topics</legend>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field id="topicRequestsPerMillion" label="Topic requests, per million, TND" value={form.storage.topicRequestsPerMillion} onChange={(topicRequestsPerMillion) => setStorage({ topicRequestsPerMillion })} />
                 </div>
               </fieldset>
             )}

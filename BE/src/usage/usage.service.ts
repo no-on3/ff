@@ -7,7 +7,7 @@ import { FunctionInvocation, InvocationStatus } from '../functions/entities/func
 import { PLATFORM_LIMITS } from '../plans/plan-limits';
 import { UsageRecord, UsageStatus } from './usage-record.entity';
 import { usageRecord } from './usage';
-import { BucketMonth, CacheMonth, DatabaseMonth, EmailMonth, QueueMonth, UsageAmountsView, UsageMonth } from './usage.dto';
+import { BucketMonth, CacheMonth, DatabaseMonth, EmailMonth, QueueMonth, ResourceMonths, TopicMonth, UsageAmountsView, UsageMonth } from './usage.dto';
 import { Decimal } from '../billing/decimal';
 import { BYTES_PER_GB, gbMonths, hoursIn } from '../billing/rating';
 import { EMAIL_RESOURCE_ID } from '../billing/usage-sql';
@@ -362,6 +362,50 @@ export class UsageService implements OnModuleInit, OnModuleDestroy {
       messagesSent: Number(row.sent),
       messagesReceived: Number(row.received),
     }));
+  }
+
+  /**
+   * An account's topics in a month by the UTC calendar (ADR 0021), from their
+   * request counts: each one's requests as they are billed, the messages
+   * published to it, and what its subscriptions got. The most requests first;
+   * one that only delivered in the month, a message of the month before, not
+   * listed.
+   */
+  async monthlyTopics(accountId: string, month: string): Promise<TopicMonth[]> {
+    const [year, number] = month.split('-').map(Number);
+    const from = new Date(Date.UTC(year, number - 1, 1));
+    const to = new Date(Date.UTC(year, number, 1));
+    const rows = await this.records.manager.query<Array<{ id: string; name: string; deleted: boolean; requests: string; published: string; delivered: string }>>(
+      `SELECT r."topic_id" AS "id", max(r."name") AS "name", bool_and(t."id" IS NULL) AS "deleted", sum(r."requests")::text AS "requests",
+              sum(r."published")::text AS "published", sum(r."delivered")::text AS "delivered"
+         FROM "topic_request_counts" r
+         LEFT JOIN "topics" t ON t."id" = r."topic_id"
+        WHERE r."account_id" = $1 AND r."minute" >= $2 AND r."minute" < $3
+        GROUP BY r."topic_id" HAVING sum(r."requests") > 0
+        ORDER BY sum(r."requests") DESC, 2, 1`,
+      [accountId, from, to],
+    );
+    return rows.map((row) => ({
+      topicId: row.id,
+      name: row.name,
+      deleted: row.deleted,
+      requests: Number(row.requests),
+      messagesPublished: Number(row.published),
+      notificationsDelivered: Number(row.delivered),
+    }));
+  }
+
+  /** What an account used in a month beside its functions, each kind by its own measure. */
+  async monthlyResources(accountId: string, month: string): Promise<ResourceMonths> {
+    const [databases, buckets, queues, topics, caches, email] = await Promise.all([
+      this.monthlyDatabases(accountId, month),
+      this.monthlyBuckets(accountId, month),
+      this.monthlyQueues(accountId, month),
+      this.monthlyTopics(accountId, month),
+      this.monthlyCaches(accountId, month),
+      this.monthlyEmail(accountId, month),
+    ]);
+    return { databases, buckets, queues, topics, caches, email };
   }
 
   /**

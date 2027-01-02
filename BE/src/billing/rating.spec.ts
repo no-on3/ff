@@ -17,7 +17,7 @@ import { EMAIL_USD_PRICES, withEmailPrices } from '../migrations/1793345460517-E
 import { Decimal } from './decimal';
 import { BookPrices, PriceDocument, awsPriceProblems, bookPrices, priceDocumentSchema } from './price-book';
 import { hoursIn, rateMonth } from './rating';
-import { FIRST_OWN_BOOK, GIB, OWN_BOOK, cached, mailed, mbMs, queued, stored, usage } from './test-fixtures';
+import { FIRST_OWN_BOOK, GIB, OWN_BOOK, TOPIC_BOOK, cached, mailed, mbMs, queued, stored, told, usage } from './test-fixtures';
 
 const d = (text: string) => Decimal.parse(text);
 const RATE = d('3.0080');
@@ -304,6 +304,31 @@ describe("rating a month at FF's own prices (L1)", () => {
     expect(month.freeTier.toString()).toBe('-1.009152');
     // The hours after, billed: 0.5 of calls, 0.1 and 0.1 of storage, 0.01 of uploads, 0.01 of reads, 0.8 of the queue.
     expect(month.total.toString()).toBe('1.52');
+  });
+});
+
+describe("rating a month of customers' topics (L1, ADR 0021)", () => {
+  const WITH_TOPICS = bookPrices({ id: 'with-topics', validFrom: new Date('2027-02-01T00:00:00Z'), prices: TOPIC_BOOK });
+
+  it("prices a topic's requests at 2 TND a million from the first, beside a queue's, each its own", () => {
+    const month = rateMonth([{ book: WITH_TOPICS, functions: [], resources: [told('news', 3_000_000n), queued('orders', 1_000_000n)] }], WITH_TOPICS, OCTOBER);
+
+    const cost = month.resources.get('news');
+    expect([cost?.kind, cost?.gbMonths, cost?.storage, cost?.requests, cost?.fee, cost?.total].map(String)).toEqual(['topic', '0', '0', '6', '0', '6']);
+    expect([month.resources.get('orders')?.total, month.usage, month.freeTier, month.volumeTiers, month.total].map(String)).toEqual(['2', '8', '0', '0', '8']);
+  });
+
+  it("takes nothing from the queues' free requests, nor from their tiers, in a book that has them", () => {
+    const book = { ...WITH_QUEUES, perTopicRequest: d('0.000002') };
+    const month = rateMonth([{ book, functions: [], resources: [told('news', 2_000_000n), queued('orders', 1_000_000n)] }], book, OCTOBER);
+
+    // The queue's million is the free one; the topic's two million are all billed.
+    expect([month.freeTier, month.volumeTiers, month.total].map(String)).toEqual(['-1.2032', '0', '4']);
+  });
+
+  it('prices topics at nothing in a book from before their price, whatever a queue costs in it', () => {
+    const before = bookPrices({ id: 'own', validFrom: new Date('2027-01-02T01:00:00Z'), prices: OWN_BOOK });
+    expect(rateMonth([{ book: before, functions: [], resources: [told('news', 5_000_000n)] }], before, OCTOBER).total.toString()).toBe('0');
   });
 });
 
