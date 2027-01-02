@@ -5,8 +5,8 @@
 # server.sh makes once; its own account, which an operator of the script's own approves, that operator removed
 # after; in that account, with ff as that user, its stack (probe/template.yaml: the canary, a function at its URL;
 # the site's bucket; the queue), then the site's page; the site's own domain, own-domain.<domain>, proved by its
-# CNAME to the site's host as a customer's is; its key, made once, which reaches that bucket, queue and function
-# alone; what probe.sh reads; and copies of probe.sh and render.py outside the checkout, which ff-status can't read.
+# CNAME to the site's host as a customer's is; once its plan has topics, a topic and a queue subscribed to it; its
+# key, made once, which reaches that bucket, those queues, that topic and that function alone; what probe.sh reads; and copies of probe.sh and render.py outside the checkout, which ff-status can't read.
 # server.sh installs its timer after, and starts the page's web server.
 #   /data/ff/src/deploy/dev-server/status/setup.sh       (as root: server.sh runs it, once it has built ff)
 set -euo pipefail
@@ -112,21 +112,44 @@ for try in $(seq 1 40); do
 done
 echo "  that domain served through the proxy, its certificate from Let's Encrypt"
 
-# Its key, made once and kept while the account has it; else any other of its name revoked, and one made.
+# Its topic, and the queue subscribed to it, each the account's own once made: on a server whose plans have no topics,
+# none, and the probe has no check of them.
+topic_arn="" topic_queue_url=""
+api "$probe" GET /me >/dev/null
+if [ "$(jq -r --arg id "$account" '.accounts[] | select(.id == $id) | .plan.limits.topics' "$work/page")" -gt 0 ]; then
+  # <what> <status>...: what the API answered last; refused unless it is one of these.
+  made() { local what=$1 said=$2; shift 2; [[ " $* " == *" $said "* ]] || fail "FF didn't make the probe's $what: $(head -c 300 "$work/page")"; }
+  made topic "$(api "$probe" POST /topics '{"name": "status-probe"}')" 201 409
+  made "topic's queue" "$(api "$probe" POST /queues '{"name": "status-probe-topic"}')" 201 409
+  made topic "$(api "$probe" GET /topics/status-probe)" 200
+  topic_arn="$(jq -r .arn "$work/page")"
+  made "topic's queue" "$(api "$probe" GET /queues/status-probe-topic)" 200
+  topic_queue_url="$(jq -r .url "$work/page")"
+  # Subscribed again, a queue keeps the subscription there is.
+  made subscription "$(api "$probe" POST /topics/status-probe/subscriptions "{\"protocol\": \"sqs\", \"endpoint\": \"$(jq -r .arn "$work/page")\"}")" 201
+  echo "  its topic status-probe, the queue status-probe-topic subscribed to it"
+else
+  echo "  no topic: its plan has none"
+fi
+
+# Its key, made once and kept while the account has it and it reaches the topic; else any other of its name revoked,
+# and one made, the probe stopped meanwhile, so that no minute finds the old one refused: server.sh starts it again.
 key_id="$(sed -n 's/^user = "\([^:]*\):.*/\1/p' "$status/probe-key.curl" 2>/dev/null || true)"
 api "$probe" GET /storage-keys >/dev/null
-if [ -z "$key_id" ] || ! jq -e --arg id "$key_id" 'any(.[]; .id == $id)' "$work/page" >/dev/null; then
+if [ -z "$key_id" ] || ! jq -e --arg id "$key_id" 'any(.[]; .id == $id and (.topics // [] | index("status-probe")))' "$work/page" >/dev/null; then
+  systemctl stop ff-status-probe.timer ff-status-probe.service 2>/dev/null || true
   for old in $(jq -r '.[] | select(.name == "status-probe") | .id' "$work/page"); do api "$probe" DELETE "/storage-keys/$old" >/dev/null; done
   [ "$(ff_as "$probe" "$account" probe keys create --name status-probe --bucket "$bucket" --queue status-probe \
-    --function status-canary --function-access invoke --output json)" = 0 ] || fail "ff didn't make the probe's key: $(tail -c 600 "$work/ff.err")"
+    --queue status-probe-topic --topic status-probe --function status-canary --function-access invoke --output json)" = 0 ] || fail "ff didn't make the probe's key: $(tail -c 600 "$work/ff.err")"
   jq -r '"user = \"\(.id):\(.secretAccessKey)\""' "$work/ff.out" >"$work/probe-key.curl"
   install -o ff-status -g ff-status -m 0600 "$work/probe-key.curl" "$status/probe-key.curl"
-  echo "  its key made, which reaches its bucket, queue and function alone"
+  echo "  its key made, which reaches its bucket, queues, topic and function alone"
 fi
 
 # What probe.sh reads, and probe.sh and render.py themselves.
 printf '%s\n' "domain=$domain" "region=$region" "function=status-canary" "bucket=$bucket" "queue_url=$queue_url" \
-  "canary_url=$canary_url" "site_url=$site_url" "own_domain_url=https://$own_domain/" >"$work/probe.env"
+  "canary_url=$canary_url" "site_url=$site_url" "own_domain_url=https://$own_domain/" "topic_arn=$topic_arn" \
+  "topic_queue_url=$topic_queue_url" >"$work/probe.env"
 install -o ff-status -g ff-status -m 0640 "$work/probe.env" "$status/probe.env"
 install -o ff-status -g ff-status -m 0640 "$work/roots.pem" "$status/roots.pem"
 install -d -m 0755 /usr/local/lib/ff-status

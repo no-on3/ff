@@ -4,7 +4,8 @@
 # administration inside the cluster; each signed in as a browser signs in, the operator setting up a one-time password
 # as at a first login; an account asked for, the operator told by e-mail, and the account approved; a function
 # deployed, invoked inside gVisor and called at its URL; a bucket at its own host, and its site; a queue sent to and
-# read; a database and a cache, reached from a function at the addresses FF gave it; a function made with the AWS CLI
+# read; a topic, once the plan has some, its message received from that queue, and its signature's certificate read; a
+# database and a cache, reached from a function at the addresses FF gave it; a function made with the AWS CLI
 # at FF's Lambda endpoint, two versions of it and an alias moved; a SAM template deployed with ff, which server.sh
 # builds; an address proved by its link, which FF's own mail keeps, and an e-mail from it handed to the server of
 # customers' mail, which gives it to their Mailpit, never FF's own; and the status page's probe run once, every piece
@@ -28,7 +29,7 @@ proxy_roots
 customer="smoke-$run@$domain"
 # FF's realm makes each user's e-mail address its username (registrationEmailAsUsername).
 operator="smoke-operator-$run@$domain"
-account="" function="" bucket="" queue="" database="" cache="" reach="" sender="" lambda_key="" made="" stack=""
+account="" function="" bucket="" queue="" topic="" database="" cache="" reach="" sender="" lambda_key="" made="" stack=""
 cleanup() {
   local status=$?
   set +e
@@ -36,6 +37,7 @@ cleanup() {
     refresh ff-console "$customer" >/dev/null 2>&1
     [ -z "$function" ] || api "$customer" DELETE "/functions/$function" >/dev/null 2>&1
     [ -z "$bucket" ] || api "$customer" DELETE "/buckets/$bucket?force=true" >/dev/null 2>&1
+    [ -z "$topic" ] || api "$customer" DELETE "/topics/$topic" >/dev/null 2>&1
     [ -z "$queue" ] || api "$customer" DELETE "/queues/$queue" >/dev/null 2>&1
     [ -z "$reach" ] || api "$customer" DELETE "/functions/$reach" >/dev/null 2>&1
     [ -z "$database" ] || api "$customer" DELETE "/databases/$database" >/dev/null 2>&1
@@ -113,6 +115,25 @@ check "a queue" 201 "$(api "$customer" POST /queues "{\"name\": \"$queue\"}")"
 api "$customer" POST "/queues/$queue/messages" '{"body": "{\"order\": 42}"}' >/dev/null
 check "a message sent to it, and received" "200 {\"order\": 42}" \
   "$(api "$customer" POST "/queues/$queue/receive" '{"maxMessages": 1, "waitTimeSeconds": 5}') $(jq -r '.[0].body' "$work/page")"
+api "$customer" POST "/queues/$queue/purge" >/dev/null # received, and hidden for its visibility timeout: gone before the topic's
+
+echo "== a topic, once the plan has some"
+api "$customer" GET /me >/dev/null
+if [ "$(jq -r --arg id "$account" '.accounts[] | select(.id == $id) | .plan.limits.topics' "$work/page")" = 0 ]; then
+  echo "  the plan of the customer's account has none: left out"
+else
+  topic="smoke-$run"
+  check "a topic, the queue subscribed to it" "201 201" \
+    "$(api "$customer" POST /topics "{\"name\": \"$topic\"}") $(api "$customer" GET "/queues/$queue" >/dev/null
+      api "$customer" POST "/topics/$topic/subscriptions" "$(jq -c '{protocol: "sqs", endpoint: .arn}' "$work/page")")"
+  check "a message published to it, received from the queue in SNS's JSON" "201 200 Notification {\"order\": 43}" \
+    "$(api "$customer" POST "/topics/$topic/publish" '{"message": "{\"order\": 43}"}') $(
+      api "$customer" POST "/queues/$queue/receive" '{"maxMessages": 1, "waitTimeSeconds": 5}') $(jq -r '.[0].body | fromjson | "\(.Type) \(.Message)"' "$work/page")"
+  certificate="$(jq -r '.[0].body | fromjson | .SigningCertURL' "$work/page")"
+  check "its signature's certificate, at the SNS endpoint through the proxy" "true 200 true" \
+    "$([[ "$certificate" == "https://sns.$domain/SimpleNotificationService-"*.pem ]] && echo true || echo "false ($certificate)") $(at "sns.$domain" "$certificate") $(
+      openssl x509 -in "$work/page" -noout 2>/dev/null && echo true || echo false)"
+fi
 
 echo "== a database and a cache, from a function"
 check "a database" 201 "$(api "$customer" POST /databases "{\"name\": \"smoke-$run\"}")"

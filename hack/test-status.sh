@@ -2,7 +2,7 @@
 # The status page (deploy/dev-server/status). Its probe, probe.sh, against a stand-in for FF behind the server's proxy:
 # one TLS server for all of FF's names, its certificate from an authority of the test's own and five days from its
 # end, which answers each as FF does when it is up, and as the test says otherwise: an answer of the wrong status, the
-# wrong body, or both, one too slow, a message SQS loses or refuses. It checks the signature of each request signed
+# wrong body, or both, one too slow, a message SQS or SNS loses or refuses, a server whose plans have no topics. It checks the signature of each request signed
 # with the probe's key, as FF would. Then nothing listening, the minutes kept 90 days, and settings without the
 # probe's names. Then its renderer, render.py, against 90 days of minutes made from those the probe recorded: up,
 # down, down a while, slow, a certificate about to end, a day with no minutes, the month's uptime; the state now in
@@ -25,25 +25,27 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=api.$domain" -keyout "$work/server.key" 2>/dev/null |
   openssl x509 -req -CA "$status/roots.pem" -CAkey "$work/ca.key" -days 5 -out "$work/server.pem" 2>/dev/null -extfile <(
     printf 'subjectAltName=%s\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' \
-      "$(printf 'DNS:%s.'"$domain"',' api console login lambda s3 sqs email own-domain)DNS:*.fn.$domain,DNS:*.site.$domain")
+      "$(printf 'DNS:%s.'"$domain"',' api console login lambda s3 sqs sns email own-domain)DNS:*.fn.$domain,DNS:*.site.$domain")
 # A certificate's days left are whole days, rounded down: 4 for this one, from the second after it was made.
 made="$(date +%s)"
 key_id=AKFFSTATUSPROBE00001
 printf 'user = "%s:%s"\n' "$key_id" "the-probe's-secret" >"$status/probe-key.curl"
-settings() {
+settings() { # [none]: with the probe's topic, or as on a server whose plans have none
   printf '%s\n' "domain=$domain" region=tn-tunis-1 function=status-canary "bucket=ff-status-$account" \
     "queue_url=https://sqs.$domain/$account/status-probe" "canary_url=https://c4n4ry.fn.$domain/" \
-    "site_url=https://ff-status-$account.site.$domain/" "own_domain_url=https://own-domain.$domain/" >"$status/probe.env"
+    "site_url=https://ff-status-$account.site.$domain/" "own_domain_url=https://own-domain.$domain/" \
+    "topic_arn=${1:-arn:aws:sns:tn-tunis-1:$account:status-probe}" "topic_queue_url=https://sqs.$domain/$account/status-probe-topic" |
+    sed 's/^topic_arn=none$/topic_arn=/' >"$status/probe.env"
 }
 settings
 
 # FF behind the proxy: each name as FF answers it, unless modes/<check> says down (503), failing (FF's answer with
-# 500), wrong (another body), slow, lose (SQS dropping what it is sent) or unsendable (SQS refusing it). Each request
+# 500), wrong (another body), slow, lose (SQS or SNS dropping what it is sent) or unsendable (refusing it). Each request
 # in requests.log: its host, its path, and how it was signed, its signature checked with the probe's key.
 cat >"$work/ff.py" <<'PY'
 import datetime, hashlib, hmac, http.server, json, os, re, ssl, sys, threading, time, urllib.parse
 work, domain, account, key_id, secret = sys.argv[1:6]
-queue, lock = [], threading.Lock()
+queues, lock = {"status-probe": [], "status-probe-topic": []}, threading.Lock()
 SITE = b"<!doctype html><title>FF's status probe</title><p>FF's status probe: this page is read each minute.</p>\n"
 CANARY = "FF's status canary\n"
 
@@ -134,16 +136,19 @@ class Ff(http.server.BaseHTTPRequestHandler):
             return 200, SITE, "text/html", {}
         if check == "sqs" and mine:
             return self.sqs(headers.get("x-amz-target", ""), json.loads(body or b"{}"))
+        if check == "sns" and mine:
+            return self.sns(dict(urllib.parse.parse_qsl(body.decode())))
         if check == "ses" and url.path == "/v2/email/account" and signed == "unsigned":
             return 403, b'{"message":"Missing Authentication Token"}', "application/json", {"x-amzn-errortype": "MissingAuthenticationTokenException"}
         if check == "canary" and url.path == "/":
             return 200, CANARY.encode(), "text/plain", {}
         if check in ("site", "own-domain") and url.path == "/":
             return 200, SITE, "text/html", {}
-        return 403 if signed != "unsigned" or check in ("lambda", "s3", "sqs") else 404, f"refused: {signed}\n".encode(), "text/plain", {}
+        return 403 if signed != "unsigned" or check in ("lambda", "s3", "sqs", "sns") else 404, f"refused: {signed}\n".encode(), "text/plain", {}
 
     def sqs(self, target, given):
-        if given.get("QueueUrl") != f"https://sqs.{domain}/{account}/status-probe":
+        queue = queues.get(given.get("QueueUrl", "").removeprefix(f"https://sqs.{domain}/{account}/"))
+        if queue is None:
             return 400, b'{"__type":"com.amazonaws.sqs#QueueDoesNotExist"}', "application/x-amz-json-1.0", {}
         with lock:
             if target == "AmazonSQS.SendMessage":
@@ -158,6 +163,18 @@ class Ff(http.server.BaseHTTPRequestHandler):
                 queue[:] = [message for message in queue if message["ReceiptHandle"] != given.get("ReceiptHandle")]
                 return 200, b"{}", "application/x-amz-json-1.0", {}
         return 400, b'{"__type":"com.amazonaws.sqs#InvalidAction"}', "application/x-amz-json-1.0", {}
+
+    def sns(self, given):
+        """Publish alone: the message to the queue subscribed, in SNS's JSON."""
+        if given.get("Action") != "Publish" or given.get("TopicArn") != f"arn:aws:sns:tn-tunis-1:{account}:status-probe":
+            return 404, b"<ErrorResponse><Error><Code>NotFound</Code></Error></ErrorResponse>", "text/xml", {}
+        if mode("sns") == "unsendable":
+            return 403, b"<ErrorResponse><Error><Code>AuthorizationError</Code></Error></ErrorResponse>", "text/xml", {}
+        if mode("sns") != "lose":
+            with lock:
+                notification = json.dumps({"Type": "Notification", "TopicArn": given["TopicArn"], "Message": given["Message"]})
+                queues["status-probe-topic"].append({"MessageId": "n", "ReceiptHandle": os.urandom(8).hex(), "Body": notification})
+        return 200, b"<PublishResponse><PublishResult><MessageId>1</MessageId></PublishResult></PublishResponse>", "text/xml", {}
 
     def answer(self, status, body, kind, extra=None):
         self.send_response(status)
@@ -174,11 +191,11 @@ class Ff(http.server.BaseHTTPRequestHandler):
         pass
 
 class Queue(http.server.BaseHTTPRequestHandler):
-    """The test's view of the queue, on a port of its own: GET lists its messages' bodies, POST adds one."""
+    """The test's view of the queues, on a port of its own: GET lists their messages' bodies, POST adds one to the first."""
 
     def do_GET(self):
         with lock:
-            body = "".join(message["Body"] + "\n" for message in queue).encode()
+            body = "".join(message["Body"] + "\n" for queue in queues.values() for message in queue).encode()
         self.send_response(200)
         self.send_header("content-length", str(len(body)))
         self.end_headers()
@@ -187,7 +204,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         text = self.rfile.read(int(self.headers.get("content-length") or 0)).decode()
         with lock:
-            queue.append({"MessageId": "left", "ReceiptHandle": os.urandom(8).hex(), "Body": text})
+            queues["status-probe"].append({"MessageId": "left", "ReceiptHandle": os.urandom(8).hex(), "Body": text})
         self.send_response(204)
         self.end_headers()
 
@@ -231,17 +248,17 @@ until [ "$(date +%s)" -gt "$made" ]; do sleep 0.1; done
 check "the probe ends well, saying nothing" "0 " "$(probed) $(cat "$work/out")"
 check "one line in the minutes, for this minute, in UTC" "1 true" \
   "$(wc -l <"$status/minutes.log") $(minute | jq --arg now "$(date -u +%Y-%m-%dT%H:%M)" '.at | startswith($now) and endswith(":00Z")')"
-check "each check, ok" "api true, canary true, console true, lambda true, login true, own-domain true, s3 true, ses true, site true, sqs true" "$(each .ok)"
+check "each check, ok" "api true, canary true, console true, lambda true, login true, own-domain true, s3 true, ses true, site true, sns true, sqs true" "$(each .ok)"
 check "each one's status: SES's refusal of an unsigned request is FF's answer" \
-  "api 200, canary 200, console 200, lambda 200, login 200, own-domain 200, s3 200, ses 403, site 200, sqs 200" "$(each .code)"
+  "api 200, canary 200, console 200, lambda 200, login 200, own-domain 200, s3 200, ses 403, site 200, sns 200, sqs 200" "$(each .code)"
 check "each one's time in milliseconds, and no error" "true" \
   "$(minute | jq '[.checks[] | (.ms | type == "number" and . >= 0) and (has("error") | not)] | all')"
 check "each one's certificate: 4 days left, a certificate about to expire" \
-  "api 4, canary 4, console 4, lambda 4, login 4, own-domain 4, s3 4, ses 4, site 4, sqs 4" "$(each .days)"
-check "Lambda, S3 and SQS signed with the probe's key, for their service in FF's region, each signature right; the rest not signed" \
-  "api unsigned,canary unsigned,console unsigned,lambda $key_id/tn-tunis-1/lambda,login unsigned,own-domain unsigned,s3 $key_id/tn-tunis-1/s3,ses unsigned,site unsigned,sqs $key_id/tn-tunis-1/sqs" \
+  "api 4, canary 4, console 4, lambda 4, login 4, own-domain 4, s3 4, ses 4, site 4, sns 4, sqs 4" "$(each .days)"
+check "Lambda, S3, SQS and SNS signed with the probe's key, for their service in FF's region, each signature right; the rest not signed" \
+  "api unsigned,canary unsigned,console unsigned,lambda $key_id/tn-tunis-1/lambda,login unsigned,own-domain unsigned,s3 $key_id/tn-tunis-1/s3,ses unsigned,site unsigned,sns $key_id/tn-tunis-1/sns,sqs $key_id/tn-tunis-1/sqs" \
   "$(requests)"
-check "SQS: the message sent, received, then deleted: the queue empty" "" "$(in_queue)"
+check "SQS and SNS: the message sent or published, received, then deleted: both queues empty" "" "$(in_queue)"
 minute >"$work/recorded/up.json"
 
 section "a message an earlier minute left in the queue: deleted with the minute's own"
@@ -257,7 +274,7 @@ mode lambda down
 mode ses wrong
 check "the probe ends well: it says what it found in the minutes, not in its status" "0 3" "$(probed) $(wc -l <"$status/minutes.log")"
 check "the checks answered wrong, not ok, with their status; the others ok" \
-  "api false 503, canary true 200, console false 200, lambda false 503, login false 500, own-domain true 200, s3 true 200, ses false 403, site false 503, sqs true 200" \
+  "api false 503, canary true 200, console false 200, lambda false 503, login false 500, own-domain true 200, s3 true 200, ses false 403, site false 503, sns true 200, sqs true 200" \
   "$(each '"\(.ok) \(.code)"')"
 minute >"$work/recorded/wrong.json"
 modes_cleared
@@ -281,11 +298,25 @@ mode sqs unsendable
 check "not sent: SQS not ok, with the send's status" "0 false 403" "$(probed) $(minute | jq -r '.checks.sqs | "\(.ok) \(.code)"')"
 modes_cleared
 
+section "SNS losing the message, or refusing it: the topic's check not ok, the queue's still"
+mode sns lose
+check "published, not received: SNS not ok, with the receive's status" "0 false 200 true" "$(probed) $(minute | jq -r '.checks | "\(.sns.ok) \(.sns.code) \(.sqs.ok)"')"
+mode sns unsendable
+check "not published: SNS not ok, with the publish's status" "0 false 403 true" "$(probed) $(minute | jq -r '.checks | "\(.sns.ok) \(.sns.code) \(.sqs.ok)"')"
+modes_cleared
+
+section "a server whose plans have no topics: no check of one, the others as before"
+settings none
+check "the probe ends well, with a check less, each ok, and nothing asked of SNS" "0 10 false true 0" \
+  "$(probed) $(minute | jq -r '.checks | "\(length) \(has("sns")) \([.[].ok] | all)"') $(grep -c '^sns ' "$work/requests.log")"
+minute >"$work/recorded/no-topics.json"
+settings
+
 section "nothing listening: each check not ok, the minute written all the same"
 closed="$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
-check "the probe ends well, a line more" "0 7" "$(probed "$closed") $(wc -l <"$status/minutes.log")"
+check "the probe ends well, a line more" "0 10" "$(probed "$closed") $(wc -l <"$status/minutes.log")"
 check "each check not ok, without a status or a certificate, with curl's error" "true" \
-  "$(minute | jq '[.checks[] | .ok == false and .code == 0 and .days == null and (.error | test("connect|Connection refused"; "i"))] | all and (length == 10)')"
+  "$(minute | jq '[.checks[] | .ok == false and .code == 0 and .days == null and (.error | test("connect|Connection refused"; "i"))] | all and (length == 11)')"
 minute >"$work/recorded/down.json"
 
 section "the minutes kept 90 days, by whole days"
@@ -409,7 +440,7 @@ day() { seen "[.checks[\"$1\"].bars[] | select(.[1] | startswith(\"$2\"))][0] | 
 section "the page: FF up, from 90 days of the minutes the probe recorded"
 check "made, saying nothing; FF up now, in the banner" "0 up All of FF is up." "$(rendered up) $(cat "$work/out")$(seen '.banner | join(" ")')"
 check "every check, in order, up now" \
-  "All of FF up, API up, Console up, Login up, Lambda endpoint up, S3 endpoint up, SQS endpoint up, SES endpoint up, Function URLs up, Sites up, Own domains up" \
+  "All of FF up, API up, Console up, Login up, Lambda endpoint up, S3 endpoint up, SQS endpoint up, SNS endpoint up, SES endpoint up, Function URLs up, Sites up, Own domains up" \
   "$(seen '.checks | to_entries | map("\(.key) \(.value.now[1])") | join(", ")')"
 check "a bar a day for 90 days, each check, from the first day of the 90: the day before them left out" "90 2026-08-13: up, 100% of 24 minutes up" \
   "$(seen '[.checks[].bars | length] | unique | join(" ")') $(seen '.checks.API.bars[0][1]')"
@@ -427,9 +458,9 @@ check "the month's uptime, rounded down, its minutes alone: FF's, the API's, the
   "99.07% up this month, 99.07% up this month, 99.49% up this month" \
   "$(seen '[.checks["All of FF"], .checks.API, .checks["Function URLs"]] | map(.month) | join(", ")')"
 check "the certificates about to end, 4 days left: FF's fixed names', the site's own domain's, and the one of function URLs, buckets and sites" \
-  "api console login lambda s3 sqs email own-domain The certificate of function URLs, buckets and sites ends in 4 days: ends in 4 days." \
+  "api console login lambda s3 sqs sns email own-domain The certificate of function URLs, buckets and sites ends in 4 days: ends in 4 days." \
   "$(seen '.warnings | map(split(".")[0]) | join(" ")'): $(seen '.warnings[0] | split("certificate ")[1]')"
-check "function URLs' certificate the proxy's own, which lasts hours and is renewed as it goes: no warning of it" "8 0" \
+check "function URLs' certificate the proxy's own, which lasts hours and is renewed as it goes: no warning of it" "9 0" \
   "$(rendered own-authority >/dev/null; seen '.warnings | length') $(seen '.warnings | map(select(contains("function URLs"))) | length')"
 rendered up >/dev/null
 check "the line that says the probe runs on the server itself, and the minute the page is made from" "true true" \
@@ -439,6 +470,13 @@ check "written whole, readable by all, no incident written; its script parses" "
 check "its own Content-Security-Policy: nothing loads or runs but its style and script, each named by its hash, and its empty icon" \
   "'none' true true data: 'none' 'none' base-uri default-src form-action img-src script-src style-src" \
   "$(seen '.policy["default-src"]') $(seen '.policy["style-src"] == .inline.style') $(seen '.policy["script-src"] == .inline.script') $(seen '.policy["img-src"], .policy["base-uri"], .policy["form-action"]' | paste -sd' ') $(seen '.policy | keys | join(" ")')"
+
+section "the page of a server whose plans have no topics: their check not on it, rather than never probed"
+mkdir "$work/no-topics"
+cp "$status/probe.env" "$work/no-topics/"
+jq -c '.at = "2026-11-10T12:00:00Z"' "$work/recorded/no-topics.json" >"$work/no-topics/minutes.log"
+check "every check but the topics', FF up" "0 up 10 false" \
+  "$(FF_STATUS_HOME="$work/no-topics" FF_STATUS_NOW="$now" python3 -I "$render"; echo $?) $(python3 -I "$work/page.py" "$work/no-topics/page/index.html" >"$work/page.json"; seen '.banner[0]') $(seen '.checks | length - 1') $(seen '.checks | has("SNS endpoint")')"
 
 section "the page: the state now, from the last minute"
 check "checks answered wrong: part of FF down, each named; the others up" \

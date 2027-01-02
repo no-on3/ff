@@ -33,10 +33,11 @@ STALE = dt.timedelta(minutes=5)
 # under 14, renewing is failing. Function URLs, buckets and sites share one, looked at where the canary answers; on a
 # server without it, the proxy's own authority signs them for hours and renews them as they go: 0 days, no warning.
 CERTIFICATE_DAYS = 14
-LETS_ENCRYPTS = {"api": "api", "console": "console", "login": "login", "lambda": "lambda", "s3": "s3", "sqs": "sqs", "ses": "email",
-                 "own-domain": "own-domain"}
+LETS_ENCRYPTS = {"api": "api", "console": "console", "login": "login", "lambda": "lambda", "s3": "s3", "sqs": "sqs", "sns": "sns",
+                 "ses": "email", "own-domain": "own-domain"}
 
-# Each check, in the page's order: its name, and what the probe does, {domain} the server's.
+# Each check, in the page's order: its name, and what the probe does, {domain} the server's. One that no minute has,
+# as a topic's on a server whose plans have none, isn't on the page.
 CHECKS = {
     "api": ("API", "FF's API answering at api.{domain}"),
     "console": ("Console", "the console's page at console.{domain}"),
@@ -44,6 +45,7 @@ CHECKS = {
     "lambda": ("Lambda endpoint", "a function invoked at lambda.{domain}, as AWS's tools invoke one"),
     "s3": ("S3 endpoint", "a bucket's file read at s3.{domain}"),
     "sqs": ("SQS endpoint", "a message sent and received at sqs.{domain}"),
+    "sns": ("SNS endpoint", "a message published to a topic at sns.{domain}, and received from the queue subscribed to it"),
     "ses": ("SES endpoint", "email.{domain} answering, as it answers a request that isn't signed"),
     "canary": ("Function URLs", "a function called at its URL"),
     "site": ("Sites", "a bucket's site"),
@@ -289,6 +291,8 @@ def page(now: dt.datetime) -> str:
     window = [(today - dt.timedelta(days=back)).isoformat() for back in range(DAYS - 1, -1, -1)]
     days, last = read_minutes(window)
     month = today.isoformat()[:7]
+    probed = {name for day in days.values() for name in day}
+    shown = {name: check for name, check in CHECKS.items() if name in probed or not probed}
 
     def this_month(tally: Tally) -> str:
         return "No minutes this month" if tally.minutes == 0 else f"{tally.uptime()} up this month"
@@ -304,7 +308,7 @@ def page(now: dt.datetime) -> str:
     stale = last is None or now - dt.datetime.fromisoformat(last["at"].replace("Z", "+00:00")) > STALE
     checks = {} if stale else last["checks"]
     now_state = {}
-    for name in CHECKS:
+    for name in shown:
         check = checks.get(name)
         if check is None:
             now_state[name] = "none"
@@ -317,7 +321,7 @@ def page(now: dt.datetime) -> str:
     if stale:
         since = f"since {clock(last['at'])}" if last else "yet"
         banner = ("none", f"The probe hasn't written a minute {since}: what FF is doing now isn't known.")
-    elif len(down) == len(CHECKS):
+    elif len(down) == len(shown):
         banner = ("down", "FF is down.")
     elif down:
         banner = ("down", f"Part of FF is down: {', '.join(down)}.")
@@ -336,7 +340,7 @@ def page(now: dt.datetime) -> str:
         warnings.append(f"The certificate of function URLs, buckets and sites ends in {days_text(left)}.")
 
     rows = []
-    for name, (title, what) in {"": ("All of FF", "every check up in the same minute"), **CHECKS}.items():
+    for name, (title, what) in {"": ("All of FF", "every check up in the same minute"), **shown}.items():
         tallies = [(day, days[day][name] if day in days else Tally()) for day in window]
         state = banner[0] if name == "" else now_state[name]
         rows.append(
