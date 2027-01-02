@@ -158,6 +158,7 @@ export const BUCKET_FIELDS = ['name', 'storeName', 'status', 'sizeBytes', 'objec
 /** One of the account's queues: its messages counted now, what they hold, and where its dead letters go. */
 export interface AccountQueue {
   name: string;
+  fifo: boolean;
   messages: { available: number; inFlight: number; delayed: number };
   sizeBytes: number;
   /** The queue its messages go to after too many receives; null for none. */
@@ -166,7 +167,7 @@ export interface AccountQueue {
 }
 
 /** The fields the API gives for each of them, and for their messages. */
-export const QUEUE_FIELDS = ['name', 'messages', 'sizeBytes', 'deadLetterQueue', 'createdAt'] as const;
+export const QUEUE_FIELDS = ['name', 'fifo', 'messages', 'sizeBytes', 'deadLetterQueue', 'createdAt'] as const;
 export const QUEUE_MESSAGES_FIELDS = ['available', 'inFlight', 'delayed'] as const;
 
 /** One of the account's access keys, as its owners see it: never its secret. */

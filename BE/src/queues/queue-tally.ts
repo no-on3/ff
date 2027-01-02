@@ -15,6 +15,8 @@ export interface QueueUse {
   requests: number;
   /** The size of each message kept, body and attributes. */
   sentSizes?: number[];
+  /** Messages that repeated one a FIFO queue had, and weren't kept. */
+  repeated?: number;
   received?: number;
   deleted?: number;
   /** 1 for a receive that answered no message. */
@@ -34,6 +36,7 @@ export interface TalliedQueueMinute {
   emptyReceives: number;
   sentBytes: bigint;
   sentMaxBytes: number;
+  repeated: number;
 }
 
 const keyOf = (queueId: string, minute: Date) => `${queueId}|${minute.toISOString()}`;
@@ -47,7 +50,7 @@ export class QueueTally {
     const id = keyOf(use.queueId, minute);
     let row = this.minutes.get(id);
     if (!row) {
-      row = { queueId: use.queueId, minute, accountId: use.accountId, name: use.queueName, requests: 0, sent: 0, received: 0, deleted: 0, emptyReceives: 0, sentBytes: 0n, sentMaxBytes: 0 };
+      row = { queueId: use.queueId, minute, accountId: use.accountId, name: use.queueName, requests: 0, sent: 0, received: 0, deleted: 0, emptyReceives: 0, sentBytes: 0n, sentMaxBytes: 0, repeated: 0 };
       this.minutes.set(id, row);
     }
     const sizes = use.sentSizes ?? [];
@@ -56,6 +59,7 @@ export class QueueTally {
     row.received += use.received ?? 0;
     row.deleted += use.deleted ?? 0;
     row.emptyReceives += use.emptyReceives ?? 0;
+    row.repeated += use.repeated ?? 0;
     for (const size of sizes) {
       row.sentBytes += BigInt(size);
       row.sentMaxBytes = Math.max(row.sentMaxBytes, size);
@@ -87,6 +91,7 @@ export class QueueTally {
       current.received += row.received;
       current.deleted += row.deleted;
       current.emptyReceives += row.emptyReceives;
+      current.repeated += row.repeated;
       current.sentBytes += row.sentBytes;
       current.sentMaxBytes = Math.max(current.sentMaxBytes, row.sentMaxBytes);
     }

@@ -537,8 +537,8 @@ const Account: React.FC<{ email: string | undefined }> = ({ email }) => {
           <EmptyState>No queue.</EmptyState>
         ) : (
           <Table
-            head={['Name', 'Messages', 'Holding', 'Dead letters to', 'Created']}
-            rows={view.queues.map((q) => [q.name, queueMessagesLabel(q.messages), formatBytes(q.sizeBytes), q.deadLetterQueue ?? '–', whenUtc(q.createdAt)])}
+            head={['Name', 'Type', 'Messages', 'Holding', 'Dead letters to', 'Created']}
+            rows={view.queues.map((q) => [q.name, q.fifo ? 'FIFO' : 'Standard', queueMessagesLabel(q.messages), formatBytes(q.sizeBytes), q.deadLetterQueue ?? '–', whenUtc(q.createdAt)])}
           />
         )}
       </section>

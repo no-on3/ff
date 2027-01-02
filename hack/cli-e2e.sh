@@ -365,7 +365,7 @@ check "ff whoami: development mode, acting as account A" "0 $account_a" "$(code)
 # The sections run one after another, with no wait between them to spread their changes, and A's pass its plan's 60 a
 # minute, after which the rate limit holds the account a minute: A is on a plan of the test's own, with the default plan's limits
 # but that one.
-sql "INSERT INTO plans (id, name, limits) SELECT 'cli-e2e', 'CLI e2e', limits || '{\"writesPerMinute\": 10000}' FROM plans WHERE id = '$default_plan'"
+sql "INSERT INTO plans (id, name, limits) SELECT 'cli-e2e', 'CLI e2e', limits || '{\"writesPerMinute\": 10000, \"fifoQueues\": 5}' FROM plans WHERE id = '$default_plan'"
 sql "UPDATE accounts SET plan_id = 'cli-e2e' WHERE id = '$account_a'"
 
 for example in hello.ts hello.py; do
@@ -2054,6 +2054,27 @@ check "ff queues set changes what it is given, and removes the dead-letter queue
   "$(code) $(out | head -1) $(out | grep '^dead letters  *none' >/dev/null && echo true || echo false)"
 check "  ... as the AWS CLI sees it" "3600" \
   "$(aws_sqs get-queue-attributes --queue-url "$queue_url" --attribute-names MessageRetentionPeriod 2>/dev/null | jq -r .Attributes.MessageRetentionPeriod)"
+# A FIFO queue: two messages of a group, the first sent twice and held: the second waits for it.
+ff queues create cli-steps --fifo --content-based-deduplication --visibility-timeout 1m
+check "ff queues create --fifo makes a FIFO queue, its name with the ending" "0 cli-steps.fifo made" "$(code) $(out | head -1)"
+ff queues send cli-steps.fifo one --group shop
+step="$(out)"
+ff queues send cli-steps.fifo one --group shop
+check "ff queues send, the same message again: answered as the first, with its number, and not kept twice" "true" \
+  "$([ "$(out)" = "$step" ] && grep -E '^sent [0-9a-f-]{36} to cli-steps.fifo, number 1[0-9]{19}$' <<<"$step" >/dev/null && echo true)"
+ff queues send cli-steps.fifo two --group shop --deduplication-id step-2
+ff queues receive cli-steps.fifo --output json
+check "ff queues receive gets the group's first message, with its group and its number" "0 one shop true" \
+  "$(code) $(out | jq -r --arg sent "$step" '.[0] | "\(.body) \(.messageGroupId) \(.sequenceNumber as $number | $sent | endswith($number))"')"
+ff queues receive cli-steps.fifo --max 10 --output json
+check "  ... and none more while it is in flight" "0 0" "$(code) $(out | jq length)"
+ff queues get cli-steps.fifo
+check "ff queues get says its type, its messages and its groups" "0 type FIFO|messages 1 waiting, 1 in flight|groups 1, 1 with a message in flight" \
+  "$(code) $(out | sed -n 2,4p | tr -s ' ' | paste -sd'|')"
+ff queues create cli-plain --deduplication-scope queue
+check "  ... and a standard queue is refused a FIFO queue's settings before any call" "2 true" \
+  "$(code) $(err | grep 'cli-plain is a standard one' >/dev/null && echo true || echo false)"
+ff queues delete cli-steps.fifo --yes
 ff queues list --profile b
 check "the other account has none of them" "0 The account has no queue: \`ff queues create <name>\` makes one" "$(code) $(out)"
 # Its key's last use is above: revoked now, so that the sections after find the account's keys as they left them.

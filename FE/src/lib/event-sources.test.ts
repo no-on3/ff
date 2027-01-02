@@ -73,6 +73,8 @@ describe("a mapping's form", () => {
     [{ batchSize: '1.5' }, 'A batch: from 1 to 10,000 messages'],
     [{ window: '301' }, 'The batching window: a whole number of seconds, from 0 to 300'],
     [{ batchSize: '11' }, 'Over 10 messages a batch, a batching window is needed to gather them, as on Lambda'],
+    [{ queue: 'orders.fifo', batchSize: '11', window: '5' }, 'From a FIFO queue, 10 messages a batch at most and no batching window, as on Lambda'],
+    [{ queue: 'orders.fifo', window: '1' }, 'From a FIFO queue, 10 messages a batch at most and no batching window, as on Lambda'],
     [{ maximumConcurrency: '1' }, "Batches at once: from 2 to 1,000, or none for as many as the function's instances"],
   ])('refuses %j, saying why, before anything is sent', (values, problem) => {
     expect(eventSourceBody({ ...eventSourceForm(), ...values })).toEqual({ problem });

@@ -324,10 +324,11 @@ export class AdminAccountsService {
   private async queuesOf(accountId: string): Promise<AdminQueueView[]> {
     const { queues } = await this.customerQueues.list(accountId, '', 1000);
     const [counts, bytes] = await Promise.all([this.customerQueues.countsOf(accountId, new Date()), this.customerQueues.bytesOf(accountId)]);
-    return queues.map(({ id, name, redrivePolicy, createdAt }) => {
+    return queues.map(({ id, name, fifo, redrivePolicy, createdAt }) => {
       const count = counts.get(id) ?? { visible: 0, notVisible: 0, delayed: 0 };
       return {
         name,
+        fifo,
         messages: { available: count.visible, inFlight: count.notVisible, delayed: count.delayed },
         sizeBytes: bytes.get(id) ?? 0,
         deadLetterQueue: redrivePolicy ? (parseQueueArn(redrivePolicy.deadLetterTargetArn)?.name ?? null) : null,

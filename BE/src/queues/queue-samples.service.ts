@@ -7,7 +7,8 @@ import { nextSampleDelay } from '../usage/capacity.service';
  * Customers' queues sampled once a minute (ADR 0010), as CloudWatch has SQS's
  * approximate metrics: every queue holding a message gets a row with its
  * messages that can be received, those received and hidden, those waiting for
- * their delay, and the age of its oldest, in one statement over the messages.
+ * their delay, the age of its oldest, and a FIFO queue's groups with a message
+ * hidden, in one statement over the messages.
  * A queue with none has no row: its metrics read a minute without one as an
  * empty queue. Runs in every backend: a minute sampled twice keeps its first
  * row.
@@ -49,12 +50,13 @@ export class QueueSamples implements OnModuleInit, OnModuleDestroy {
   async sample(at?: Date): Promise<number> {
     const written = await this.dataSource.query<Array<{ queue_id: string }>>(
       `WITH "now" AS (SELECT coalesce($1::timestamptz, now()) AS "at")
-       INSERT INTO "queue_samples" ("queue_id", "minute", "account_id", "visible", "not_visible", "delayed", "oldest_age_seconds")
+       INSERT INTO "queue_samples" ("queue_id", "minute", "account_id", "visible", "not_visible", "delayed", "oldest_age_seconds", "groups_in_flight")
        SELECT m."queue_id", date_trunc('minute', n."at" AT TIME ZONE 'UTC') AT TIME ZONE 'UTC', q."account_id",
               count(*) FILTER (WHERE m."visible_at" <= n."at"),
               count(*) FILTER (WHERE m."visible_at" > n."at" AND m."receive_count" > 0),
               count(*) FILTER (WHERE m."visible_at" > n."at" AND m."receive_count" = 0),
-              greatest(floor(extract(epoch FROM n."at" - min(m."sent_at"))), 0)::int
+              greatest(floor(extract(epoch FROM n."at" - min(m."sent_at"))), 0)::int,
+              count(DISTINCT m."message_group_id") FILTER (WHERE q."fifo" AND m."visible_at" > n."at" AND m."receive_count" > 0)
          FROM "queue_messages" m JOIN "queues" q ON q."id" = m."queue_id" AND q."kind" = 'customer', "now" n
         WHERE m."expires_at" > n."at"
         GROUP BY m."queue_id", q."account_id", n."at"

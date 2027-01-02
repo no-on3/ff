@@ -56,11 +56,13 @@ export const STATISTICS = {
   ApproximateNumberOfMessagesVisible: ['Maximum', 'Average'],
   ApproximateNumberOfMessagesNotVisible: ['Maximum', 'Average'],
   ApproximateNumberOfMessagesDelayed: ['Maximum', 'Average'],
+  ApproximateNumberOfGroupsWithInflightMessages: ['Maximum', 'Average'],
   ApproximateAgeOfOldestMessage: ['Maximum'],
   NumberOfMessagesSent: ['Sum'],
   NumberOfMessagesReceived: ['Sum'],
   NumberOfMessagesDeleted: ['Sum'],
   NumberOfEmptyReceives: ['Sum'],
+  NumberOfDeduplicatedSentMessages: ['Sum'],
   SentMessageSize: ['Average', 'Maximum'],
   // A customer's cache's, a point an hour, as CloudWatch names ElastiCache's: what its keys use, its connections, and its hour's hits, misses and evictions.
   BytesUsedForCache: ['Maximum', 'Average'],
@@ -102,6 +104,8 @@ export const BUCKET_METRICS: readonly Metric[] = [
   'BytesUploaded',
   ...SITE_ALARM_METRICS,
 ];
+/** A FIFO queue's alone, of a queue's: a standard queue has neither groups that wait nor repeats, and its alarm would never ring. */
+export const FIFO_QUEUE_METRICS: readonly Metric[] = ['ApproximateNumberOfGroupsWithInflightMessages', 'NumberOfDeduplicatedSentMessages'];
 /** A queue's: the alarm names it. */
 export const QUEUE_METRICS: readonly Metric[] = [
   'ApproximateNumberOfMessagesVisible',
@@ -113,6 +117,7 @@ export const QUEUE_METRICS: readonly Metric[] = [
   'NumberOfMessagesDeleted',
   'NumberOfEmptyReceives',
   'SentMessageSize',
+  ...FIFO_QUEUE_METRICS,
 ];
 
 /**
@@ -320,6 +325,7 @@ export function queueDatapointsOf(view: QueueMetricsView, metric: Metric, statis
     case 'ApproximateNumberOfMessagesVisible':
     case 'ApproximateNumberOfMessagesNotVisible':
     case 'ApproximateNumberOfMessagesDelayed':
+    case 'ApproximateNumberOfGroupsWithInflightMessages':
       return m[metric][statistic as 'Maximum' | 'Average'];
     case 'ApproximateAgeOfOldestMessage':
       return m.ApproximateAgeOfOldestMessage.Maximum;
@@ -327,6 +333,7 @@ export function queueDatapointsOf(view: QueueMetricsView, metric: Metric, statis
     case 'NumberOfMessagesReceived':
     case 'NumberOfMessagesDeleted':
     case 'NumberOfEmptyReceives':
+    case 'NumberOfDeduplicatedSentMessages':
       return m[metric].Sum;
     case 'SentMessageSize':
       return m.SentMessageSize[statistic as 'Average' | 'Maximum'];

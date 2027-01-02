@@ -494,10 +494,15 @@ export function siteMetricsView(window: MetricsWindow, periods: SitePeriodRow[])
 }
 
 /** A queue's approximate counts, sampled each minute: each period's most and its mean over its minutes, as CloudWatch's Maximum and Average. */
-export const QUEUE_GAUGES = ['ApproximateNumberOfMessagesVisible', 'ApproximateNumberOfMessagesNotVisible', 'ApproximateNumberOfMessagesDelayed'] as const;
+export const QUEUE_GAUGES = [
+  'ApproximateNumberOfMessagesVisible',
+  'ApproximateNumberOfMessagesNotVisible',
+  'ApproximateNumberOfMessagesDelayed',
+  'ApproximateNumberOfGroupsWithInflightMessages',
+] as const;
 export type QueueGauge = (typeof QUEUE_GAUGES)[number];
 /** A queue's counts of messages and receives, each period's Sum. */
-export const QUEUE_COUNTS = ['NumberOfMessagesSent', 'NumberOfMessagesReceived', 'NumberOfMessagesDeleted', 'NumberOfEmptyReceives'] as const;
+export const QUEUE_COUNTS = ['NumberOfMessagesSent', 'NumberOfMessagesReceived', 'NumberOfMessagesDeleted', 'NumberOfEmptyReceives', 'NumberOfDeduplicatedSentMessages'] as const;
 export type QueueCount = (typeof QUEUE_COUNTS)[number];
 
 /**
@@ -506,7 +511,9 @@ export type QueueCount = (typeof QUEUE_COUNTS)[number];
  * a minute without a sample an empty queue's; its oldest message's age, the
  * most of the period's minutes; and from its requests' counts by the minute,
  * the messages sent, received and deleted, the receives that found none, and
- * the size of the messages sent, null in a period without one.
+ * the size of the messages sent, null in a period without one. A FIFO queue's
+ * groups with a message in flight, and the messages sent that repeated one,
+ * are 0 for a standard queue, which CloudWatch has no such metric of.
  */
 export interface QueueMetricsView {
   period: Period;

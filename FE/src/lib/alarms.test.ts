@@ -105,6 +105,12 @@ describe('the alarm form', () => {
       'NumberOfEmptyReceives',
       'SentMessageSize',
     ]);
+    // A FIFO queue's two more, which a standard queue's alarm can't watch.
+    const fifoOnly = ['ApproximateNumberOfGroupsWithInflightMessages', 'NumberOfDeduplicatedSentMessages'];
+    expect(metricsFor('', '', '', 'orders.fifo').slice(-2)).toEqual(fifoOnly);
+    const groups = withMetric({ ...emptyForm('', '', '', 'orders.fifo'), name: 'Stuck groups' }, 'ApproximateNumberOfGroupsWithInflightMessages');
+    expect([formProblem(groups), formProblem({ ...groups, queueName: 'orders' })]).toEqual([null, "ApproximateNumberOfGroupsWithInflightMessages is a FIFO queue's: orders is a standard one"]);
+    expect(withScope(groups, 'queue:orders')).toMatchObject({ queueName: 'orders', metric: 'ApproximateNumberOfMessagesVisible' });
     expect([metricsFor(''), metricsFor(FN)].some((metrics) => metrics.includes('NumberOfMessagesSent'))).toBe(false);
     expect(toBody(deadLetters)).toMatchObject({ functionId: null, databaseId: null, bucketName: null, queueName: 'orders-dlq', metric: 'ApproximateNumberOfMessagesVisible' });
     expect(withMetric(deadLetters, 'NumberOfMessagesSent')).toMatchObject({ queueName: 'orders-dlq', statistic: 'Sum' });

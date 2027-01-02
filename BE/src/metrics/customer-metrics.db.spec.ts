@@ -278,7 +278,7 @@ run('metrics (L2)', () => {
 
   it("samples each queue holding a message each minute, as SQS's approximate counts, and gives its metrics by its name, with its requests' counts, no other account's", async () => {
     const queues = customerQueuesOf(db.dataSource);
-    const made = async (accountId: string, name: string) => (await queues.create(accountId, name, {}, { limit: 10, name: DEFAULT_PLAN_NAME }, 'tn-tunis-1')).queue;
+    const made = async (accountId: string, name: string) => (await queues.create(accountId, name, {}, { limit: 10, fifoLimit: 10, name: DEFAULT_PLAN_NAME }, 'tn-tunis-1')).queue;
     const [orders, , theirs] = [await made(A, 'm-orders'), await made(A, 'm-empty'), await made(B, 'm-theirs')];
     const message = (body: string, delaySeconds = 0) => ({ messageId: randomUUID(), body, meta: {}, sizeBytes: Buffer.byteLength(body), delaySeconds });
     const now = new Date();
@@ -303,16 +303,44 @@ run('metrics (L2)', () => {
       ApproximateNumberOfMessagesVisible: { Maximum: [2], Average: [2] },
       ApproximateNumberOfMessagesNotVisible: { Maximum: [1], Average: [1] },
       ApproximateNumberOfMessagesDelayed: { Maximum: [1], Average: [1] },
+      // A standard queue's: none, whatever is in flight.
+      ApproximateNumberOfGroupsWithInflightMessages: { Maximum: [0], Average: [0] },
       ApproximateAgeOfOldestMessage: { Maximum: [90] },
       NumberOfMessagesSent: { Sum: [4] },
       NumberOfMessagesReceived: { Sum: [1] },
       NumberOfMessagesDeleted: { Sum: [0] },
       NumberOfEmptyReceives: { Sum: [2] },
+      NumberOfDeduplicatedSentMessages: { Sum: [0] },
       SentMessageSize: { Average: [4], Maximum: [5] },
     });
     const quiet = (await metrics.forQueue(A, 'm-empty', window)).metrics;
     expect([quiet.ApproximateNumberOfMessagesVisible, quiet.SentMessageSize]).toEqual([{ Maximum: [0], Average: [0] }, { Average: [null], Maximum: [null] }]);
     await expect(metrics.forQueue(A, 'm-theirs', window)).rejects.toThrow(new NotFoundException('The account has no queue m-theirs'));
+  });
+
+  it("samples a FIFO queue's groups with a message in flight, each once however many it has there, and gives the messages sent that repeated one", async () => {
+    const queues = customerQueuesOf(db.dataSource);
+    const { queue } = await queues.create(A, 'm-orders.fifo', {}, { limit: 10, fifoLimit: 10, name: DEFAULT_PLAN_NAME }, 'tn-tunis-1');
+    const message = (messageGroupId: string, body: string) => ({ messageId: randomUUID(), body, messageGroupId, deduplicationId: `${messageGroupId}-${body}`, meta: {}, sizeBytes: 1, delaySeconds: 0 });
+    const now = new Date();
+    await queues.send(queue, [message('a', '1'), message('a', '2'), message('b', '1'), message('b', '2'), message('c', '1')], now);
+    // Two of a's in flight, one of b's; c's waits.
+    expect((await queues.receive(queue, 3, 30, now)).map(({ messageGroupId, body }) => `${messageGroupId}${body}`)).toEqual(['a1', 'a2', 'b1']);
+    await new QueueSamples(db.dataSource).sample(now);
+    const minute = new Date(Math.floor(now.getTime() / 60_000) * 60_000);
+    await query(
+      `INSERT INTO queue_request_counts (queue_id, minute, writer, account_id, name, requests, sent, received, deleted, empty_receives, sent_bytes, sent_max_bytes, repeated)
+       VALUES ($1, $2, gen_random_uuid(), $3, 'm-orders.fifo', 2, 5, 3, 0, 0, 5, 1, 4)`,
+      [queue.id, minute, A],
+    );
+
+    const view = (await metrics.forQueue(A, 'm-orders.fifo', { start: minute, end: new Date(minute.getTime() + 60_000), period: 60 })).metrics;
+    expect([view.ApproximateNumberOfGroupsWithInflightMessages, view.ApproximateNumberOfMessagesNotVisible.Maximum, view.NumberOfDeduplicatedSentMessages, view.NumberOfMessagesSent]).toEqual([
+      { Maximum: [2], Average: [2] },
+      [3],
+      { Sum: [4] },
+      { Sum: [5] },
+    ]);
   });
 
   it("gives a cache's memory and connections from each hour's sample, and the hour's hits, misses and evictions from the next hour's, by its name, and no other account's", async () => {

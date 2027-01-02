@@ -716,7 +716,7 @@ describe("SQS's operations on an account's queues", () => {
   });
 
   describe('what each request counts, as SQS bills it and CloudWatch counts its messages', () => {
-    const counted = (extra: object = {}) => ({ queueId: 'queue-orders', accountId: ACCOUNT, queueName: 'orders', requests: 1, sentSizes: [], received: 0, deleted: 0, emptyReceives: 0, ...extra });
+    const counted = (extra: object = {}) => ({ queueId: 'queue-orders', accountId: ACCOUNT, queueName: 'orders', requests: 1, sentSizes: [], repeated: 0, received: 0, deleted: 0, emptyReceives: 0, ...extra });
 
     it('bills a send each 64 KB of its messages, and counts the messages kept with their sizes, a failed entry none', async () => {
       const { operations, counts } = setup();
@@ -724,6 +724,15 @@ describe("SQS's operations on an account's queues", () => {
       await operations.run('SendMessageBatch', { QueueUrl: URL_, Entries: [{ Id: 'a', MessageBody: 'one' }, { Id: 'b', MessageBody: '' }, { Id: 'c', MessageBody: 'three' }] }, caller());
 
       expect(counts.count.mock.calls).toEqual([[counted({ requests: 2, sentSizes: [70_000] })], [counted({ sentSizes: [3, 5] })]]);
+    });
+
+    it("bills a message that repeats one a FIFO queue had, and counts it apart, as it wasn't kept", async () => {
+      const { operations, counts, queues } = setup({ queue: { name: 'orders.fifo', fifo: true, contentBasedDeduplication: true } });
+      queues.send.mockImplementationOnce(async (_queue, messages) => messages.map(({ messageId }, place) => ({ messageId, sequenceNumber: '10000000000000000001', repeated: place > 0 })));
+      const entry = (Id: string, MessageBody: string) => ({ Id, MessageBody, MessageGroupId: 'customer-42' });
+      await operations.run('SendMessageBatch', { QueueUrl: `${URL_}.fifo`, Entries: [entry('a', 'x'.repeat(40_000)), entry('b', 'x'.repeat(40_000)), entry('c', 'x'.repeat(40_000))] }, caller());
+
+      expect(counts.count.mock.calls).toEqual([[counted({ queueName: 'orders.fifo', requests: 2, sentSizes: [40_000], repeated: 2 })]]);
     });
 
     it("bills a receive each 64 KB of the messages it answers, counts them, and counts one that answers none as an empty receive", async () => {

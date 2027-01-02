@@ -568,6 +568,7 @@ run('accounts, for operators (L2, P-71)', () => {
       `INSERT INTO queues (account_id, name, kind, redrive_policy, created_at) VALUES ($1, 'orders', 'customer', $2, '2026-10-20T10:00:00Z') RETURNING id`,
       [id, { deadLetterTargetArn: `arn:aws:sqs:tn-tunis-1:${id}:orders-dlq`, maxReceiveCount: 3 }],
     );
+    await query(`INSERT INTO queues (account_id, name, kind, fifo, created_at) VALUES ($1, 'payments.fifo', 'customer', true, '2026-10-22T10:00:00Z')`, [id]);
     // One waiting, one received and hidden, one delayed; and one expired, which no count has, but whose bytes are held until retention's sweep deletes it.
     for (const [visibleAt, receives, expiresAt] of [
       ['-1 minute', 0, '+1 day'],
@@ -584,8 +585,9 @@ run('accounts, for operators (L2, P-71)', () => {
     const page = await service.detail(id);
 
     expect(page.queues).toEqual([
-      { name: 'orders', messages: { available: 1, inFlight: 1, delayed: 1 }, sizeBytes: 400, deadLetterQueue: 'orders-dlq', createdAt: new Date('2026-10-20T10:00:00Z') },
-      { name: 'orders-dlq', messages: { available: 0, inFlight: 0, delayed: 0 }, sizeBytes: 0, deadLetterQueue: null, createdAt: new Date('2026-10-21T10:00:00Z') },
+      { name: 'orders', fifo: false, messages: { available: 1, inFlight: 1, delayed: 1 }, sizeBytes: 400, deadLetterQueue: 'orders-dlq', createdAt: new Date('2026-10-20T10:00:00Z') },
+      { name: 'orders-dlq', fifo: false, messages: { available: 0, inFlight: 0, delayed: 0 }, sizeBytes: 0, deadLetterQueue: null, createdAt: new Date('2026-10-21T10:00:00Z') },
+      { name: 'payments.fifo', fifo: true, messages: { available: 0, inFlight: 0, delayed: 0 }, sizeBytes: 0, deadLetterQueue: null, createdAt: new Date('2026-10-22T10:00:00Z') },
     ]);
     expect(page.queueStorage).toEqual({ bytes: 400, limitMb: DEFAULT_LIMITS.queueStorageMb });
   });

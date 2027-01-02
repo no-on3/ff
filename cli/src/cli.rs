@@ -1402,6 +1402,10 @@ pub enum QueuesCommand {
         /// the plan's
         name: String,
 
+        /// A FIFO queue, the messages of each group received in the order they were sent: its name gets its .fifo ending
+        #[arg(long)]
+        fifo: bool,
+
         #[command(flatten)]
         attributes: QueueAttributeArgs,
     },
@@ -1459,9 +1463,15 @@ pub enum QueuesCommand {
         #[arg(long = "attribute", value_name = "NAME=VALUE")]
         attributes: Vec<String>,
 
-        /// The message's group, as SQS's MessageGroupId: given back when it is received, with no effect on the order
+        /// The message's group, as SQS's MessageGroupId: a FIFO queue's message has one, and its group's are received in
+        /// order; on a standard queue it is given back when the message is received, with no effect on the order
         #[arg(long)]
         group: Option<String>,
+
+        /// On a FIFO queue, what a repeat of the message is known by for five minutes, as SQS's MessageDeduplicationId;
+        /// its body's SHA-256 without it, on a queue with --content-based-deduplication
+        #[arg(long, value_name = "ID")]
+        deduplication_id: Option<String>,
     },
 
     /// Receive messages, as SQS's ReceiveMessage: each hidden from other receives for the visibility timeout, then
@@ -1675,6 +1685,33 @@ pub struct QueueAttributeArgs {
     /// The receives a message may have before it goes to the dead-letter queue, from 1 to 1000 [default: 5]
     #[arg(long, value_name = "COUNT", requires = "dead_letter_queue", value_parser = clap::value_parser!(u16).range(1..=1000))]
     pub max_receive_count: Option<u16>,
+
+    /// On a FIFO queue, whether a message sent without a deduplication ID is known by its body's SHA-256
+    /// (ContentBasedDeduplication; false); =false turns it off
+    #[arg(long, value_name = "true|false", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    pub content_based_deduplication: Option<bool>,
+
+    /// On a FIFO queue, where one deduplication ID is one message: in the whole queue, or in each group
+    /// (DeduplicationScope; queue)
+    #[arg(long, value_enum, value_name = "SCOPE")]
+    pub deduplication_scope: Option<DeduplicationScope>,
+}
+
+/// SQS's DeduplicationScope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum DeduplicationScope {
+    Queue,
+    MessageGroup,
+}
+
+impl DeduplicationScope {
+    /// As SQS and the API name it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DeduplicationScope::Queue => "queue",
+            DeduplicationScope::MessageGroup => "messageGroup",
+        }
+    }
 }
 
 /// Where the connection string goes besides the terminal: functions' secrets.

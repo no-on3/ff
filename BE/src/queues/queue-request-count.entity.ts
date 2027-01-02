@@ -55,4 +55,8 @@ export class QueueRequestCount {
 
   @Column({ type: 'int' })
   sentMaxBytes: number;
+
+  /** Messages sent to a FIFO queue that repeated one of the last five minutes, and so weren't kept (NumberOfDeduplicatedSentMessages); a standard queue's 0. */
+  @Column({ type: 'int', default: 0 })
+  repeated: number;
 }

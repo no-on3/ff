@@ -63,10 +63,19 @@ interface Usage {
   queue?: Queue;
   /** The bytes of the messages it carried, sent or received. */
   payloadBytes: number;
+  /** The size of each message kept, and how many weren't, as they repeated one. */
   sentSizes: number[];
+  repeated: number;
   received: number;
   deleted: number;
   emptyReceives: number;
+}
+
+/** What a send did to its queue: every message it carried is billed, and one that repeats another isn't kept, so not counted as sent. */
+function countSent(usage: Usage, messages: Outgoing[], sent: Sent[]): void {
+  usage.payloadBytes = messages.reduce((sum, { sizeBytes }) => sum + sizeBytes, 0);
+  usage.sentSizes = messages.filter((_, place) => !sent[place].repeated).map(({ sizeBytes }) => sizeBytes);
+  usage.repeated = messages.length - usage.sentSizes.length;
 }
 
 /** The operations a read-only key may call, as IAM's read access level has them. */
@@ -169,7 +178,7 @@ export class SqsOperations {
     const handler = this.handlers[operation];
     if (!handler) throw unsupportedOperation(`The operation ${operation || '(none)'} is not one of SQS's that FF offers.`);
     if (caller.readOnly && !READ_OPERATIONS.has(operation)) throw accessDenied(`The access key is read-only: it can't call ${operation}.`);
-    const usage: Usage = { payloadBytes: 0, sentSizes: [], received: 0, deleted: 0, emptyReceives: 0 };
+    const usage: Usage = { payloadBytes: 0, sentSizes: [], repeated: 0, received: 0, deleted: 0, emptyReceives: 0 };
     try {
       return await handler(input, caller, usage);
     } finally {
@@ -183,6 +192,7 @@ export class SqsOperations {
           queueName: queue.name,
           requests: billedRequests(usage.payloadBytes),
           sentSizes: usage.sentSizes,
+          repeated: usage.repeated,
           received: usage.received,
           deleted: usage.deleted,
           emptyReceives: usage.emptyReceives,
@@ -484,8 +494,7 @@ export class SqsOperations {
     const message = this.outgoing(queue, input, caller, false);
     await this.checkRoom(caller, message.sizeBytes);
     const [sent] = await this.queues.send(queue, [message], new Date());
-    usage.payloadBytes = message.sizeBytes;
-    usage.sentSizes = [message.sizeBytes];
+    countSent(usage, [message], [sent]);
     return this.sent(message, sent);
   }
 
@@ -508,8 +517,7 @@ export class SqsOperations {
     }
     await this.checkRoom(caller, bytes);
     const sent = await this.queues.send(queue, kept.map(({ message }) => message), new Date());
-    usage.payloadBytes = bytes;
-    usage.sentSizes = kept.map(({ message }) => message.sizeBytes);
+    countSent(usage, kept.map(({ message }) => message), sent);
     return { Successful: kept.map(({ id, message }, place) => ({ Id: id, ...this.sent(message, sent[place]) })), Failed: failed };
   }
 

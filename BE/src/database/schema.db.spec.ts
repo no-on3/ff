@@ -88,6 +88,7 @@ async function migrateUpTo(dataSource: DataSource, name: string): Promise<void> 
   }
 }
 const BASELINE = migrationNames[0];
+const FIFO_QUEUES = migrationNames.find((name) => /^FifoQueues\d/.test(name)) as string;
 const SCALING_MODEL = migrationNames.find((name) => name.startsWith('ScalingModel')) as string;
 const API_KEYS = migrationNames.find((name) => name.startsWith('ApiKeys')) as string;
 const AUDIT_LOG = migrationNames.find((name) => name.startsWith('AuditLog')) as string;
@@ -785,6 +786,35 @@ run('database schema (L2, real PostgreSQL)', () => {
       // The alarms the code before it doesn't know go; the others stay.
       expect(await dataSource.query(`SELECT metric FROM alarms`)).toEqual([{ metric: 'Errors' }]);
       expect(await dataSource.query(`SELECT to_regclass('queue_samples') AS s, to_regclass('async_event_counts') AS c`)).toEqual([{ s: null, c: null }]);
+      await dataSource.runMigrations({ transaction: 'each' });
+      expect(await schemaDrift(dataSource)).toEqual([]);
+    });
+  });
+
+  it("the FIFO queues' metrics come with 0 in the samples and counts there are, and revert dropping the alarms on them alone", async () => {
+    await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
+      await migrateUpTo(dataSource, FIFO_QUEUES);
+      await addAccount(dataSource);
+      const [{ id }] = await dataSource.query(`INSERT INTO queues (account_id, name, kind, fifo) VALUES ($1, 'orders.fifo', 'customer', true) RETURNING id`, [ACCOUNT]);
+      const minute = `date_trunc('minute', now())`;
+      // As the backend before it writes them, which an install keeps running while the migration does.
+      const sampled = (at: string) =>
+        dataSource.query(`INSERT INTO queue_samples (queue_id, minute, account_id, visible, not_visible, delayed, oldest_age_seconds) VALUES ($1, ${at}, $2, 1, 0, 0, 5)`, [id, ACCOUNT]);
+      await sampled(minute);
+
+      await dataSource.runMigrations({ transaction: 'each' });
+      await sampled(`${minute} + interval '1 minute'`);
+
+      expect(await dataSource.query(`SELECT groups_in_flight AS n FROM queue_samples`)).toEqual([{ n: 0 }, { n: 0 }]);
+      for (const metric of ['ApproximateNumberOfGroupsWithInflightMessages', 'NumberOfDeduplicatedSentMessages', 'NumberOfMessagesSent']) {
+        await dataSource.query(
+          `INSERT INTO alarms (account_id, queue_id, name, metric, statistic, period, comparison, threshold, evaluation_periods, datapoints_to_alarm, actions)
+           VALUES ($1, $2, $3, $3, 'Sum', 60, 'GreaterThanThreshold', 0, 1, 1, '{"email": true, "webhookUrls": []}')`,
+          [ACCOUNT, id, metric],
+        );
+      }
+      await migrateDownTo(dataSource, FIFO_QUEUES);
+      expect(await dataSource.query(`SELECT metric FROM alarms`)).toEqual([{ metric: 'NumberOfMessagesSent' }]);
       await dataSource.runMigrations({ transaction: 'each' });
       expect(await schemaDrift(dataSource)).toEqual([]);
     });

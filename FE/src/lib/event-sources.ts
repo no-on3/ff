@@ -1,9 +1,10 @@
 import { functionOfArn, nameOfArn } from './arns';
+import { isFifoName } from './queues';
 import { LATEST } from './versions';
 import type { EventSource, EventSourceSettings } from '../services/api';
 
 /** Lambda's bounds for a mapping of an SQS queue, which the API holds them to: contract.test.ts checks them against the API's. */
-export const BATCH_SIZE = { min: 1, max: 10_000, withoutWindow: 10, byDefault: 10 } as const;
+export const BATCH_SIZE = { min: 1, max: 10_000, withoutWindow: 10, fifo: 10, byDefault: 10 } as const;
 export const BATCHING_WINDOW = { min: 0, max: 300 } as const;
 export const MAXIMUM_CONCURRENCY = { min: 2, max: 1000 } as const;
 export const REPORT_BATCH_ITEM_FAILURES = 'ReportBatchItemFailures';
@@ -46,6 +47,7 @@ export function eventSourceBody(form: EventSourceForm): { body: EventSourceSetti
   const batchSize = whole(form.batchSize, BATCH_SIZE.min, BATCH_SIZE.max);
   if (batchSize === undefined) return { problem: `A batch: from ${BATCH_SIZE.min} to ${BATCH_SIZE.max.toLocaleString('en-US')} messages` };
   const window = whole(form.window, BATCHING_WINDOW.min, BATCHING_WINDOW.max);
+  if (isFifoName(form.queue) && (batchSize > BATCH_SIZE.fifo || window !== 0)) return { problem: `From a FIFO queue, ${BATCH_SIZE.fifo} messages a batch at most and no batching window, as on Lambda` };
   if (window === undefined) return { problem: `The batching window: a whole number of seconds, from ${BATCHING_WINDOW.min} to ${BATCHING_WINDOW.max}` };
   if (batchSize > BATCH_SIZE.withoutWindow && window === 0) {
     return { problem: `Over ${BATCH_SIZE.withoutWindow} messages a batch, a batching window is needed to gather them, as on Lambda` };

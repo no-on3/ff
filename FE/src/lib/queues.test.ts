@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Queue, QueueMetrics } from '../services/api';
-import { ageText, bytesText, cliCommands, deadLetterText, durationText, endpointOf, messagesText, moveBody, moveText, nameOfQueueArn, queueAttributesBody, queueForm, queueHours, queueNameProblem, usedByText } from './queues';
+import { ageText, bytesText, cliCommands, deadLetterText, durationText, endpointOf, messagesText, moveBody, moveText, nameOfQueueArn, nameToMake, ofItsType, queueAttributesBody, queueForm, queueHours, queueNameProblem, usedByText } from './queues';
 
 const ARN = 'arn:aws:sqs:tn-tunis-1:000000000001';
 const queue = (values: Partial<Queue> = {}): Queue => ({
@@ -38,6 +38,48 @@ describe("a queue's name, as the API takes it", () => {
     [`${'x'.repeat(76)}.fifo`, NAME_RULE],
   ])('refuses %j, saying why', (name, problem) => {
     expect(queueNameProblem(name)).toBe(problem);
+  });
+});
+
+const fifoQueue = (values: Partial<Queue> = {}): Queue =>
+  queue({
+    name: 'orders.fifo',
+    url: 'https://sqs.ffunc.cloud/000000000001/orders.fifo',
+    arn: `${ARN}:orders.fifo`,
+    fifoQueue: true,
+    contentBasedDeduplication: false,
+    deduplicationScope: 'queue',
+    fifoThroughputLimit: 'perQueue',
+    ...values,
+  });
+
+describe('a FIFO queue', () => {
+  it("is made under a name with its ending, typed or not, a standard queue's left as typed", () => {
+    expect([nameToMake('orders', true), nameToMake('orders.fifo', true), nameToMake('', true), nameToMake('orders', false)]).toEqual(['orders.fifo', 'orders.fifo', '', 'orders']);
+  });
+
+  it('is offered the queues of its type alone, as its dead-letter queue and where its messages are moved', () => {
+    const others = [queue({ name: 'jobs' }), fifoQueue({ name: 'dead.fifo' })];
+    expect([ofItsType(fifoQueue(), others), ofItsType(queue(), others)].map((found) => found.map(({ name }) => name))).toEqual([['dead.fifo'], ['jobs']]);
+  });
+
+  it('sends its three attributes when they change, and refuses a limit for each group without repeats known in the group, as SQS', () => {
+    const changed = (form: object) => queueAttributesBody({ ...queueForm(fifoQueue()), ...form }, fifoQueue());
+    expect(changed({})).toEqual({ body: {} });
+    expect(changed({ contentBasedDeduplication: true, deduplicationScope: 'messageGroup', fifoThroughputLimit: 'perMessageGroupId' })).toEqual({
+      body: { contentBasedDeduplication: true, deduplicationScope: 'messageGroup', fifoThroughputLimit: 'perMessageGroupId' },
+    });
+    expect(changed({ fifoThroughputLimit: 'perMessageGroupId' })).toEqual({
+      problem: 'A throughput limit for each group needs a message known by its deduplication ID in its group, as on SQS',
+    });
+    // A standard queue's form sends none of them.
+    expect(queueAttributesBody({ ...queueForm(queue()), contentBasedDeduplication: true }, queue())).toEqual({ body: {} });
+  });
+
+  it("gives the AWS CLI's send a group and a deduplication ID", () => {
+    expect(cliCommands(fifoQueue()).split('\n')[0]).toBe(
+      "aws sqs send-message --queue-url https://sqs.ffunc.cloud/000000000001/orders.fifo --message-body '{\"hello\": \"world\"}' --message-group-id customer-42 --message-deduplication-id order-1",
+    );
   });
 });
 
@@ -179,19 +221,21 @@ describe("a queue's last hours, from its metrics", () => {
       ApproximateNumberOfMessagesVisible: gauge([2, 0, 0]),
       ApproximateNumberOfMessagesNotVisible: gauge([1, 0, 0]),
       ApproximateNumberOfMessagesDelayed: gauge([0, 0, 0]),
+      ApproximateNumberOfGroupsWithInflightMessages: gauge([1, 0, 0]),
       ApproximateAgeOfOldestMessage: { Maximum: [240, 0, 0] },
       NumberOfMessagesSent: { Sum: [3, 0, 0] },
       NumberOfMessagesReceived: { Sum: [1, 0, 2] },
       NumberOfMessagesDeleted: { Sum: [0, 0, 2] },
       NumberOfEmptyReceives: { Sum: [0, 0, 0] },
+      NumberOfDeduplicatedSentMessages: { Sum: [5, 0, 0] },
       SentMessageSize: { Average: [12, null, null], Maximum: [20, null, null] },
     },
   };
 
   it('gives each hour it held a message in or was asked something, newest first, a quiet hour left out', () => {
     expect(queueHours(metrics)).toEqual([
-      { at: '2026-10-24T09:00:00.000Z', waiting: 0, inFlight: 0, oldestSeconds: 0, sent: 0, received: 2, deleted: 2 },
-      { at: '2026-10-24T07:00:00.000Z', waiting: 2, inFlight: 1, oldestSeconds: 240, sent: 3, received: 1, deleted: 0 },
+      { at: '2026-10-24T09:00:00.000Z', waiting: 0, inFlight: 0, oldestSeconds: 0, sent: 0, received: 2, deleted: 2, groupsInFlight: 0, repeated: 0 },
+      { at: '2026-10-24T07:00:00.000Z', waiting: 2, inFlight: 1, oldestSeconds: 240, sent: 3, received: 1, deleted: 0, groupsInFlight: 1, repeated: 5 },
     ]);
     expect(queueHours(metrics, 1)).toHaveLength(1);
   });

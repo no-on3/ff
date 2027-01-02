@@ -1923,11 +1923,13 @@ export const QUEUE_METRIC_NAMES = [
   'ApproximateNumberOfMessagesVisible',
   'ApproximateNumberOfMessagesNotVisible',
   'ApproximateNumberOfMessagesDelayed',
+  'ApproximateNumberOfGroupsWithInflightMessages',
   'ApproximateAgeOfOldestMessage',
   'NumberOfMessagesSent',
   'NumberOfMessagesReceived',
   'NumberOfMessagesDeleted',
   'NumberOfEmptyReceives',
+  'NumberOfDeduplicatedSentMessages',
   'SentMessageSize',
 ] as const;
 
@@ -1942,12 +1944,16 @@ export interface QueueMetrics {
     ApproximateNumberOfMessagesVisible: { Maximum: number[]; Average: number[] };
     ApproximateNumberOfMessagesNotVisible: { Maximum: number[]; Average: number[] };
     ApproximateNumberOfMessagesDelayed: { Maximum: number[]; Average: number[] };
+    /** A FIFO queue's groups with a message in flight, which no other receive gets; a standard queue's 0. */
+    ApproximateNumberOfGroupsWithInflightMessages: { Maximum: number[]; Average: number[] };
     /** Seconds: its oldest message's age, the most of the period's minutes. */
     ApproximateAgeOfOldestMessage: { Maximum: number[] };
     NumberOfMessagesSent: { Sum: number[] };
     NumberOfMessagesReceived: { Sum: number[] };
     NumberOfMessagesDeleted: { Sum: number[] };
     NumberOfEmptyReceives: { Sum: number[] };
+    /** Messages sent to a FIFO queue that repeated one, and weren't kept; a standard queue's 0. */
+    NumberOfDeduplicatedSentMessages: { Sum: number[] };
     /** Bytes; null for a period without a message sent. */
     SentMessageSize: { Average: Array<number | null>; Maximum: Array<number | null> };
   };

@@ -120,7 +120,7 @@ export class MetricsController {
   @ApiOperation({
     summary: "A queue's messages and requests, as CloudWatch names SQS's: a point per period",
     description:
-      "Its messages that can be received, in flight and delayed, and its oldest message's age, sampled each minute: each period's Maximum and Average, a minute without a sample an empty queue's. From its requests' counts by the minute, each period's Sum: NumberOfMessagesSent, NumberOfMessagesReceived (a function's batches among them), NumberOfMessagesDeleted and NumberOfEmptyReceives; and SentMessageSize's Average and Maximum, null in a period without a message sent.",
+      "Its messages that can be received, in flight and delayed, and its oldest message's age, sampled each minute: each period's Maximum and Average, a minute without a sample an empty queue's. From its requests' counts by the minute, each period's Sum: NumberOfMessagesSent, NumberOfMessagesReceived (a function's batches among them), NumberOfMessagesDeleted and NumberOfEmptyReceives; and SentMessageSize's Average and Maximum, null in a period without a message sent. A FIFO queue's two: its groups with a message in flight, sampled as its messages are, and NumberOfDeduplicatedSentMessages, those sent that repeated one and weren't kept; both 0 for a standard queue.",
   })
   @ApiResponse({ status: 200, type: QueueMetricsView })
   @ApiResponse({ status: 404, description: 'No such queue in the account' })

@@ -8,7 +8,7 @@ import { webhookUrlProblem } from '../notifications/webhook-target';
 import { Queue, QueueKind } from '../queues/queue.entity';
 import { Bucket } from '../storage/bucket.entity';
 import { Alarm } from './alarm.entity';
-import { AlarmRule, MAX_ALARMS, alarmProblem } from './alarm-rules';
+import { AlarmRule, FIFO_QUEUE_METRICS, MAX_ALARMS, alarmProblem } from './alarm-rules';
 import { AlarmDto, AlarmView } from './alarms.dto';
 import { functionNotFound } from '../functions/function-not-found';
 import { qualifierText, routeNamed } from '../functions/qualifier';
@@ -192,8 +192,9 @@ export class AlarmsService {
     }
     let queueId: string | null = null;
     if (queueName) {
-      const queue = await manager.getRepository(Queue).findOne({ where: { name: queueName, accountId, kind: QueueKind.CUSTOMER }, select: { id: true } });
+      const queue = await manager.getRepository(Queue).findOne({ where: { name: queueName, accountId, kind: QueueKind.CUSTOMER }, select: { id: true, fifo: true } });
       if (!queue) throw new NotFoundException(`The account has no queue ${queueName}`);
+      if (!queue.fifo && FIFO_QUEUE_METRICS.includes(alarm.metric)) throw new BadRequestException(`${alarm.metric} is a FIFO queue's: ${queueName} is a standard one`);
       queueId = queue.id;
     }
     let cacheId: string | null = null;

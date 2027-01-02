@@ -110,10 +110,10 @@ run('alarms (L2)', () => {
     return unique;
   };
   let queues = 0;
-  /** A customer's queue of the account, as its row. Answers its ID and name. */
-  const queue = async (accountId: string, name: string) => {
-    const unique = `${name}-${++queues}`;
-    const [{ id }] = await query<Array<{ id: string }>>(`INSERT INTO queues (account_id, name, kind) VALUES ($1, $2, 'customer') RETURNING id`, [accountId, unique]);
+  /** A customer's queue of the account, as its row, a FIFO one with that suffix. Answers its ID and name. */
+  const queue = async (accountId: string, name: string, suffix: '' | '.fifo' = '') => {
+    const unique = `${name}-${++queues}${suffix}`;
+    const [{ id }] = await query<Array<{ id: string }>>(`INSERT INTO queues (account_id, name, kind, fifo) VALUES ($1, $2, 'customer', $3) RETURNING id`, [accountId, unique, suffix !== '']);
     return { id, name: unique };
   };
   let caches = 0;
@@ -544,6 +544,26 @@ run('alarms (L2)', () => {
       // No sample the next minute: the queue was empty.
       await evaluator.tick(new Date('2026-10-20T15:02:05Z'));
       expect((await stateOf(waiting.id)).state).toBe('OK');
+    });
+
+    it("watches a FIFO queue's groups in flight and its repeats, and refuses both on a standard queue, which has neither", async () => {
+      const fifo = await queue(A, 'orders', '.fifo');
+      const stuck = (queueName: string) =>
+        alarm({ name: 'Groups waiting', functionId: null, queueName, metric: 'ApproximateNumberOfGroupsWithInflightMessages', statistic: 'Maximum', period: 60, threshold: 2, actions: { email: false, webhookUrls: [] } });
+      const waiting = await alarms.create(A, stuck(fifo.name));
+      await query(
+        `INSERT INTO queue_samples (queue_id, minute, account_id, visible, not_visible, delayed, oldest_age_seconds, groups_in_flight) VALUES ($1, '2026-10-20T15:00:00Z', $2, 0, 9, 0, 40, 3)`,
+        [fifo.id, A],
+      );
+
+      await evaluator.tick(new Date('2026-10-20T15:01:05Z'));
+      expect((await stateOf(waiting.id)).stateReason).toBe('1 of the last 1 period(s) of 60 s breaching ApproximateNumberOfGroupsWithInflightMessages Maximum > 2 (1 needed); latest 3');
+
+      const standard = await queue(A, 'orders');
+      await expect(alarms.create(A, stuck(standard.name))).rejects.toThrow(`ApproximateNumberOfGroupsWithInflightMessages is a FIFO queue's: ${standard.name} is a standard one`);
+      await expect(alarms.create(A, { ...stuck(standard.name), metric: 'NumberOfDeduplicatedSentMessages', statistic: 'Sum' })).rejects.toThrow(
+        `NumberOfDeduplicatedSentMessages is a FIFO queue's: ${standard.name} is a standard one`,
+      );
     });
 
     it("fires on a function's asynchronous calls dropped, as Lambda's AsyncEventsDropped counts them", async () => {

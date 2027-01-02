@@ -223,7 +223,9 @@ describe("an alarm on a customer's queue", () => {
       alarmProblem({ ...waiting, metric: 'ApproximateAgeOfOldestMessage' }),
       alarmProblem({ ...waiting, metric: 'NumberOfEmptyReceives', statistic: 'Sum', period: 3600, evaluationPeriods: 24, datapointsToAlarm: 1 }),
       alarmProblem({ ...waiting, metric: 'SentMessageSize', statistic: 'Average' }),
-    ]).toEqual([null, null, null, null, null]);
+      alarmProblem({ ...waiting, metric: 'ApproximateNumberOfGroupsWithInflightMessages' }),
+      alarmProblem({ ...waiting, metric: 'NumberOfDeduplicatedSentMessages', statistic: 'Sum' }),
+    ]).toEqual([null, null, null, null, null, null, null]);
     expect([
       alarmProblem({ ...waiting, queueId: null }),
       alarmProblem({ ...waiting, functionId: RULE.functionId }),
@@ -237,7 +239,7 @@ describe("an alarm on a customer's queue", () => {
       "A bucketName goes with a bucket's metrics only: BucketSizeBytes, NumberOfObjects, AllRequests, GetRequests, PutRequests, 4xxErrors, 5xxErrors, BytesDownloaded, BytesUploaded, Requests, 4xxErrorRate, 5xxErrorRate, TotalErrorRate",
       'ApproximateAgeOfOldestMessage has the statistic Maximum, not Average',
       'NumberOfMessagesSent has the statistic Sum, not Maximum',
-      "A queueName goes with a queue's metrics only: ApproximateNumberOfMessagesVisible, ApproximateNumberOfMessagesNotVisible, ApproximateNumberOfMessagesDelayed, ApproximateAgeOfOldestMessage, NumberOfMessagesSent, NumberOfMessagesReceived, NumberOfMessagesDeleted, NumberOfEmptyReceives, SentMessageSize",
+      "A queueName goes with a queue's metrics only: ApproximateNumberOfMessagesVisible, ApproximateNumberOfMessagesNotVisible, ApproximateNumberOfMessagesDelayed, ApproximateAgeOfOldestMessage, NumberOfMessagesSent, NumberOfMessagesReceived, NumberOfMessagesDeleted, NumberOfEmptyReceives, SentMessageSize, ApproximateNumberOfGroupsWithInflightMessages, NumberOfDeduplicatedSentMessages",
     ]);
   });
 
@@ -247,8 +249,8 @@ describe("an alarm on a customer's queue", () => {
     const gauge = { maximum: 4, minuteSum: 10 };
     const view = queueMetricsView(
       window,
-      [{ bucket: nine, ApproximateNumberOfMessagesVisible: gauge, ApproximateNumberOfMessagesNotVisible: gauge, ApproximateNumberOfMessagesDelayed: gauge, oldestAgeSeconds: 90 }],
-      [{ bucket: nine + 300, NumberOfMessagesSent: 2, NumberOfMessagesReceived: 1, NumberOfMessagesDeleted: 1, NumberOfEmptyReceives: 0, sentBytes: 300, sentMaxBytes: 200 }],
+      [{ bucket: nine, ApproximateNumberOfMessagesVisible: gauge, ApproximateNumberOfMessagesNotVisible: gauge, ApproximateNumberOfMessagesDelayed: gauge, ApproximateNumberOfGroupsWithInflightMessages: gauge, oldestAgeSeconds: 90 }],
+      [{ bucket: nine + 300, NumberOfMessagesSent: 2, NumberOfMessagesReceived: 1, NumberOfMessagesDeleted: 1, NumberOfEmptyReceives: 0, NumberOfDeduplicatedSentMessages: 3, sentBytes: 300, sentMaxBytes: 200 }],
     );
 
     expect([
@@ -257,12 +259,16 @@ describe("an alarm on a customer's queue", () => {
       queueDatapointsOf(view, 'ApproximateAgeOfOldestMessage', 'Maximum'),
       queueDatapointsOf(view, 'NumberOfMessagesSent', 'Sum'),
       queueDatapointsOf(view, 'SentMessageSize', 'Maximum'),
+      queueDatapointsOf(view, 'ApproximateNumberOfGroupsWithInflightMessages', 'Maximum'),
+      queueDatapointsOf(view, 'NumberOfDeduplicatedSentMessages', 'Sum'),
     ]).toEqual([
       [0, 4, 0],
       [0, 2, 0],
       [0, 90, 0],
       [0, 0, 2],
       [null, null, 200],
+      [0, 4, 0],
+      [0, 0, 3],
     ]);
     expect(() => queueDatapointsOf(view, 'Errors', 'Sum')).toThrow("Errors isn't a queue's metric");
   });

@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use super::Context;
 use crate::api::{Call, Client};
-use crate::cli::QueueAttributeArgs;
+use crate::cli::{DeduplicationScope, QueueAttributeArgs};
 use crate::config::{is_fifo_queue_name, is_queue_name};
 use crate::error::{Error, Kind};
 use crate::table::{table, time};
@@ -237,6 +237,11 @@ fn messages_text(messages: &Messages) -> String {
     parts.join(", ")
 }
 
+/// A FIFO queue's groups, in a line of their own after its messages.
+fn groups_text(groups: &Groups) -> String {
+    format!("\ngroups              {}, {} with a message in flight", groups.total, groups.in_flight)
+}
+
 /// Where the queue is reached: its URL, its ARN for a function's destination, and the endpoint AWS's tools take.
 fn reach(queue: &Queue) -> String {
     format!(
@@ -263,13 +268,28 @@ fn attributes_text(queue: &Queue) -> String {
         None => String::new(),
     };
     format!(
-        "visibility timeout  {}\nretention           {}\ndelivery delay      {}\nreceive wait        {}\nlargest message     {} bytes\ndead letters        {dead_letters}{taken}",
+        "visibility timeout  {}\nretention           {}\ndelivery delay      {}\nreceive wait        {}\nlargest message     {} bytes\ndead letters        {dead_letters}{taken}{}",
         words(queue.visibility_timeout),
         words(queue.message_retention_period),
         words(queue.delay_seconds),
         words(queue.receive_message_wait_time_seconds),
-        queue.maximum_message_size
+        queue.maximum_message_size,
+        repeats_known(queue).map(|how| format!("\nrepeats known       {how}")).unwrap_or_default()
     )
+}
+
+/// How a FIFO queue knows a message sent again, in words; none for a standard queue, which keeps each one.
+fn repeats_known(queue: &Queue) -> Option<String> {
+    if !queue.fifo_queue {
+        return None;
+    }
+    let by = if queue.content_based_deduplication == Some(true) {
+        "by their deduplication ID, or their body when sent without one"
+    } else {
+        "by their deduplication ID, which each message is sent with"
+    };
+    let group = queue.deduplication_scope.as_deref() == Some(DeduplicationScope::MessageGroup.as_str());
+    Some(format!("{by}, in {}", if group { "their group" } else { "the whole queue" }))
 }
 
 impl Queue {
@@ -313,6 +333,18 @@ fn attributes_body(name: &str, args: &QueueAttributeArgs) -> Result<Map<String, 
     {
         return Err(Error::usage("A queue can't be its own dead-letter queue"));
     }
+    if let Some(by_content) = args.content_based_deduplication {
+        body.insert("contentBasedDeduplication".to_owned(), json!(by_content));
+    }
+    if let Some(scope) = args.deduplication_scope {
+        body.insert("deduplicationScope".to_owned(), json!(scope.as_str()));
+    }
+    if (args.content_based_deduplication.is_some() || args.deduplication_scope.is_some()) && !is_fifo_queue_name(name) {
+        return Err(Error::usage(format!(
+            "--content-based-deduplication and --deduplication-scope are a FIFO queue's, whose name ends with .fifo: \
+             {name} is a standard one"
+        )));
+    }
     Ok(body)
 }
 
@@ -330,8 +362,9 @@ fn arn_of(client: &Client, name: &str) -> Result<String, Error> {
     Ok(queue.arn)
 }
 
-pub fn create(name: &str, args: &QueueAttributeArgs, context: &Context) -> Result<(), Error> {
-    let name = checked_name(name)?;
+pub fn create(name: &str, fifo: bool, args: &QueueAttributeArgs, context: &Context) -> Result<(), Error> {
+    let name = if fifo && !name.ends_with(".fifo") { format!("{name}.fifo") } else { name.to_owned() };
+    let name = checked_name(&name)?;
     let mut body = attributes_body(name, args)?;
     let client = Client::new(&context.settings()?)?;
     if let Some(policy) = redrive_policy(&client, args)? {
@@ -349,6 +382,11 @@ pub fn create(name: &str, args: &QueueAttributeArgs, context: &Context) -> Resul
     })
 }
 
+/// A queue's type, in a word.
+fn kind(queue: &Queue) -> &'static str {
+    if queue.fifo_queue { "FIFO" } else { "standard" }
+}
+
 pub fn list(context: &Context) -> Result<(), Error> {
     let client = Client::new(&context.settings()?)?;
     let queues: Vec<Queue> = client.json(&Call::get("/queues"))?;
@@ -361,6 +399,7 @@ pub fn list(context: &Context) -> Result<(), Error> {
             .map(|queue| {
                 vec![
                     queue.name.clone(),
+                    kind(queue).to_owned(),
                     queue.messages.available.to_string(),
                     queue.messages.in_flight.to_string(),
                     queue.messages.delayed.to_string(),
@@ -375,7 +414,10 @@ pub fn list(context: &Context) -> Result<(), Error> {
                 ]
             })
             .collect();
-        table(&["NAME", "WAITING", "IN FLIGHT", "DELAYED", "HOLDING", "DEAD LETTERS TO", "CREATED (UTC)"], &rows)
+        table(
+            &["NAME", "TYPE", "WAITING", "IN FLIGHT", "DELAYED", "HOLDING", "DEAD LETTERS TO", "CREATED (UTC)"],
+            &rows,
+        )
     })
 }
 
@@ -385,9 +427,11 @@ pub fn get(name: &str, context: &Context) -> Result<(), Error> {
     let queue: Queue = client.json(&Call::get(format!("/queues/{name}")))?;
     context.out.result(&queue, || {
         format!(
-            "{}\nmessages            {}\nholding             {}\n{}\n{}\ncreated             {} UTC",
+            "{}\ntype                {}\nmessages            {}{}\nholding             {}\n{}\n{}\ncreated             {} UTC",
             queue.name,
+            kind(&queue),
             messages_text(&queue.messages),
+            queue.groups.as_ref().map(groups_text).unwrap_or_default(),
             bytes(queue.size_bytes),
             reach(&queue),
             attributes_text(&queue),
@@ -421,6 +465,9 @@ struct QueueSeries {
     number_of_messages_received: Total,
     number_of_messages_deleted: Total,
     number_of_empty_receives: Total,
+    /// A FIFO queue's two: an API from before them gives neither.
+    approximate_number_of_groups_with_inflight_messages: Option<Most>,
+    number_of_deduplicated_sent_messages: Option<Total>,
 }
 
 #[derive(Deserialize)]
@@ -431,7 +478,8 @@ struct QueueMetrics {
 }
 
 /// A queue's metrics over the last `since`, a row per period: what it held at most and its oldest message, as
-/// sampled each minute, and the messages sent, received and deleted, and the receives that found none.
+/// sampled each minute, and the messages sent, received and deleted, and the receives that found none; a FIFO queue's
+/// groups with a message in flight and its repeats too.
 pub fn metrics(name: &str, period: u32, since: &str, context: &Context) -> Result<(), Error> {
     let name = checked_name(name)?;
     let start = super::account::start_of(since, SystemTime::now())?;
@@ -441,13 +489,18 @@ pub fn metrics(name: &str, period: u32, since: &str, context: &Context) -> Resul
     let metrics: QueueMetrics = serde_json::from_value(answer.clone())
         .map_err(|error| Error::new(Kind::Failed, format!("the API answered metrics ff can't read: {error}")))?;
     let series = &metrics.metrics;
+    let fifo = series
+        .approximate_number_of_groups_with_inflight_messages
+        .as_ref()
+        .zip(series.number_of_deduplicated_sent_messages.as_ref())
+        .filter(|_| is_fifo_queue_name(name));
     let rows: Vec<Vec<String>> = metrics
         .timestamps
         .iter()
         .enumerate()
         .map(|(index, timestamp)| {
             let oldest = series.approximate_age_of_oldest_message.maximum[index];
-            vec![
+            let mut row = vec![
                 time(timestamp),
                 series.approximate_number_of_messages_visible.maximum[index].to_string(),
                 series.approximate_number_of_messages_not_visible.maximum[index].to_string(),
@@ -456,12 +509,17 @@ pub fn metrics(name: &str, period: u32, since: &str, context: &Context) -> Resul
                 series.number_of_messages_received.sum[index].to_string(),
                 series.number_of_messages_deleted.sum[index].to_string(),
                 series.number_of_empty_receives.sum[index].to_string(),
-            ]
+            ];
+            if let Some((groups, repeats)) = fifo {
+                row.extend([groups.maximum[index].to_string(), repeats.sum[index].to_string()]);
+            }
+            row
         })
         .collect();
     let total = |values: &[u64]| values.iter().sum::<u64>();
+    let repeats = fifo.map(|(_, repeats)| format!(", repeats {}", total(&repeats.sum))).unwrap_or_default();
     let summary = format!(
-        "{name} for {}, a point each {}: sent {}, received {}, deleted {}, empty receives {}; at most {} waiting",
+        "{name} for {}, a point each {}: sent {}, received {}, deleted {}, empty receives {}{repeats}; at most {} waiting",
         humantime::format_duration(Duration::from_secs(u64::from(period) * metrics.timestamps.len() as u64)),
         humantime::format_duration(Duration::from_secs(metrics.period)),
         total(&series.number_of_messages_sent.sum),
@@ -470,12 +528,11 @@ pub fn metrics(name: &str, period: u32, since: &str, context: &Context) -> Resul
         total(&series.number_of_empty_receives.sum),
         series.approximate_number_of_messages_visible.maximum.iter().max().copied().unwrap_or(0)
     );
-    context.out.result(&answer, || {
-        format!(
-            "{}\n{summary}",
-            table(&["TIME (UTC)", "WAITING", "IN FLIGHT", "OLDEST", "SENT", "RECEIVED", "DELETED", "EMPTY"], &rows)
-        )
-    })
+    let mut head = vec!["TIME (UTC)", "WAITING", "IN FLIGHT", "OLDEST", "SENT", "RECEIVED", "DELETED", "EMPTY"];
+    if fifo.is_some() {
+        head.extend(["GROUPS IN FLIGHT", "REPEATS"]);
+    }
+    context.out.result(&answer, || format!("{}\n{summary}", table(&head, &rows)))
 }
 
 pub fn set(name: &str, args: &QueueAttributeArgs, no_dead_letter_queue: bool, context: &Context) -> Result<(), Error> {
@@ -484,7 +541,8 @@ pub fn set(name: &str, args: &QueueAttributeArgs, no_dead_letter_queue: bool, co
     if body.is_empty() && args.dead_letter_queue.is_none() && !no_dead_letter_queue {
         return Err(Error::usage(
             "Say what changes: --visibility-timeout, --retention, --delay, --receive-wait, --max-message-size, \
-             --dead-letter-queue or --no-dead-letter-queue",
+             --dead-letter-queue or --no-dead-letter-queue; a FIFO queue's --content-based-deduplication or \
+             --deduplication-scope",
         ));
     }
     let client = Client::new(&context.settings()?)?;
@@ -510,12 +568,18 @@ fn message_attributes(attributes: &[String]) -> Result<Map<String, Value>, Error
     Ok(map)
 }
 
+/// Where a message goes in a queue: its group, and what a repeat of it is known by, on a FIFO queue.
+pub struct Place<'a> {
+    pub group: Option<&'a str>,
+    pub deduplication_id: Option<&'a str>,
+}
+
 pub fn send(
     name: &str,
     body: &str,
     delay: Option<&str>,
     attributes: &[String],
-    group: Option<&str>,
+    place: Place,
     context: &Context,
 ) -> Result<(), Error> {
     let name = checked_name(name)?;
@@ -531,11 +595,17 @@ pub fn send(
     if !attributes.is_empty() {
         request["attributes"] = Value::Object(attributes);
     }
-    if let Some(group) = group {
+    if let Some(group) = place.group {
         request["messageGroupId"] = json!(group);
     }
+    if let Some(deduplication_id) = place.deduplication_id {
+        request["messageDeduplicationId"] = json!(deduplication_id);
+    }
     let sent: Value = client.json(&Call::post(format!("/queues/{name}/messages"), request))?;
-    context.out.result(&sent, || format!("sent {} to {name}", sent["messageId"].as_str().unwrap_or_default()))
+    context.out.result(&sent, || {
+        let number = sent["sequenceNumber"].as_str().map(|number| format!(", number {number}")).unwrap_or_default();
+        format!("sent {} to {name}{number}", sent["messageId"].as_str().unwrap_or_default())
+    })
 }
 
 /// A message attribute as people read it: NAME=value, or the size of its bytes.
@@ -564,6 +634,8 @@ fn received_text(name: &str, messages: &[Received]) -> String {
                 message.sender_id
             )];
             lines.extend(message.message_group_id.iter().map(|group| format!("group {group}")));
+            lines.extend(message.sequence_number.iter().map(|number| format!("number {number}")));
+            lines.extend(message.message_deduplication_id.iter().map(|id| format!("deduplication ID {id}")));
             lines.extend(message.source_queue_arn.iter().map(|arn| format!("a dead letter of {}", name_of(arn))));
             lines.extend(
                 message
@@ -759,6 +831,8 @@ mod tests {
             max_message_size: None,
             dead_letter_queue: None,
             max_receive_count: None,
+            content_based_deduplication: None,
+            deduplication_scope: None,
         }
     }
 
@@ -854,12 +928,11 @@ mod tests {
             *flag = Some("10m".into());
         }
         args.max_message_size = Some(2048);
-        let mut body = attributes_body("orders", &args).unwrap();
-        for policy in ["redrivePolicy", "redriveAllowPolicy", "policy"] {
-            body.insert(policy.into(), Value::Null);
-        }
-        for fifo in ["contentBasedDeduplication", "deduplicationScope", "fifoThroughputLimit"] {
-            body.insert(fifo.into(), Value::Null);
+        args.content_based_deduplication = Some(true);
+        args.deduplication_scope = Some(DeduplicationScope::MessageGroup);
+        let mut body = attributes_body("orders.fifo", &args).unwrap();
+        for given_elsewhere in ["redrivePolicy", "redriveAllowPolicy", "policy", "fifoThroughputLimit"] {
+            body.insert(given_elsewhere.into(), Value::Null);
         }
         assert_eq!(sorted_keys(&body), sorted(api_fields("QueueAttributesDto")));
         assert_eq!(api_fields("CreateQueueDto"), ["name"]);
@@ -929,6 +1002,48 @@ mod tests {
         args.dead_letter_queue = Some("dead.letters".into());
         assert_eq!(attributes_body("orders", &args).unwrap_err().exit_code(), 2);
         assert!(attributes_body("orders", &attributes()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_fifo_queues_flags_give_sqss_two_attributes_and_a_standard_queue_has_neither() {
+        let mut args = attributes();
+        args.content_based_deduplication = Some(false);
+        args.deduplication_scope = Some(DeduplicationScope::MessageGroup);
+        assert_eq!(
+            Value::Object(attributes_body("orders.fifo", &args).unwrap()),
+            json!({ "contentBasedDeduplication": false, "deduplicationScope": "messageGroup" })
+        );
+        let refused = attributes_body("orders", &args).unwrap_err();
+        assert_eq!(refused.exit_code(), 2);
+        assert!(
+            refused.message.ends_with("whose name ends with .fifo: orders is a standard one"),
+            "{}",
+            refused.message
+        );
+    }
+
+    #[test]
+    fn a_fifo_queue_says_how_it_knows_a_repeat_and_its_groups() {
+        let mut queue = queue();
+        assert_eq!((kind(&queue), repeats_known(&queue)), ("standard", None));
+        queue.fifo_queue = true;
+        queue.content_based_deduplication = Some(false);
+        queue.deduplication_scope = Some("queue".into());
+        assert_eq!(kind(&queue), "FIFO");
+        assert_eq!(
+            repeats_known(&queue).as_deref(),
+            Some("by their deduplication ID, which each message is sent with, in the whole queue")
+        );
+        queue.content_based_deduplication = Some(true);
+        queue.deduplication_scope = Some("messageGroup".into());
+        assert_eq!(
+            repeats_known(&queue).as_deref(),
+            Some("by their deduplication ID, or their body when sent without one, in their group")
+        );
+        assert_eq!(
+            groups_text(&Groups { total: 7, in_flight: 2 }),
+            "\ngroups              7, 2 with a message in flight"
+        );
     }
 
     #[test]

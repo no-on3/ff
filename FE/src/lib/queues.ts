@@ -11,6 +11,15 @@ export function queueNameProblem(name: string): string | null {
   return null;
 }
 
+/** Whether a name is a FIFO queue's: its ending alone says so, as SQS's. */
+export const isFifoName = (name: string): boolean => name.endsWith('.fifo');
+
+/** The name a queue is made with: a FIFO queue's gets its ending, typed or not. */
+export const nameToMake = (typed: string, fifo: boolean): string => (fifo && typed !== '' && !isFifoName(typed) ? `${typed}.fifo` : typed);
+
+/** The queues of the same type as one: its dead-letter queue, and where its messages are moved, must be of its own. */
+export const ofItsType = (queue: Pick<Queue, 'fifoQueue'>, others: Queue[]): Queue[] => others.filter((other) => other.fifoQueue === queue.fifoQueue);
+
 const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'}`;
 
 /** A number of seconds as people read it: days, hours or minutes when it is whole ones, else seconds. */
@@ -65,6 +74,10 @@ export interface QueueForm {
   usedByQueues: string[];
   /** Its policy's JSON, '' for none. */
   policy: string;
+  /** A FIFO queue's three, which a standard queue's form neither shows nor sends. */
+  contentBasedDeduplication: boolean;
+  deduplicationScope: NonNullable<Queue['deduplicationScope']>;
+  fifoThroughputLimit: NonNullable<Queue['fifoThroughputLimit']>;
 }
 
 /** The name a queue's ARN ends with: arn:aws:sqs:<region>:<account>:<name>. */
@@ -106,6 +119,9 @@ export function queueForm(queue: Queue): QueueForm {
     usedBy: queue.redriveAllowPolicy?.redrivePermission ?? 'allowAll',
     usedByQueues: usedByQueues(queue),
     policy: policyText(queue),
+    contentBasedDeduplication: queue.contentBasedDeduplication ?? false,
+    deduplicationScope: queue.deduplicationScope ?? 'queue',
+    fifoThroughputLimit: queue.fifoThroughputLimit ?? 'perQueue',
   };
 }
 
@@ -149,6 +165,14 @@ export function queueAttributesBody(form: QueueForm, queue: Queue): { body: Queu
     if (policy === undefined) return { problem: "Policy: a JSON object with a Statement, as SQS's; empty for none" };
     body.policy = policy;
   }
+  if (queue.fifoQueue) {
+    if (form.fifoThroughputLimit === 'perMessageGroupId' && form.deduplicationScope !== 'messageGroup') {
+      return { problem: "A throughput limit for each group needs a message known by its deduplication ID in its group, as on SQS" };
+    }
+    if (form.contentBasedDeduplication !== queue.contentBasedDeduplication) body.contentBasedDeduplication = form.contentBasedDeduplication;
+    if (form.deduplicationScope !== queue.deduplicationScope) body.deduplicationScope = form.deduplicationScope;
+    if (form.fifoThroughputLimit !== queue.fifoThroughputLimit) body.fifoThroughputLimit = form.fifoThroughputLimit;
+  }
   return { body };
 }
 
@@ -181,9 +205,10 @@ export function moveText(move: Pick<QueueMove, 'status' | 'destinationArn' | 'mo
 }
 
 /** The AWS CLI's commands for the queue, with an access key in the environment and AWS_ENDPOINT_URL_SQS the endpoint. */
-export function cliCommands(queue: Pick<Queue, 'url'>): string {
+export function cliCommands(queue: Pick<Queue, 'url' | 'fifoQueue'>): string {
+  const place = queue.fifoQueue ? ' --message-group-id customer-42 --message-deduplication-id order-1' : '';
   return [
-    `aws sqs send-message --queue-url ${queue.url} --message-body '{"hello": "world"}'`,
+    `aws sqs send-message --queue-url ${queue.url} --message-body '{"hello": "world"}'${place}`,
     `aws sqs receive-message --queue-url ${queue.url} --wait-time-seconds 10`,
   ].join('\n');
 }
@@ -191,7 +216,7 @@ export function cliCommands(queue: Pick<Queue, 'url'>): string {
 /** The SQS endpoint a queue's URL is under: AWS_ENDPOINT_URL_SQS. */
 export const endpointOf = (queue: Pick<Queue, 'url'>): string => new URL(queue.url).origin;
 
-/** One hour of a queue, as its page lists it: the most messages waiting and in flight, its oldest message's age, and its messages sent, received and deleted. */
+/** One hour of a queue, as its page lists it: the most messages waiting and in flight, its oldest message's age, and its messages sent, received and deleted; a FIFO queue's groups in flight at most, and its messages sent that repeated one. */
 export interface QueueHour {
   at: string;
   waiting: number;
@@ -200,6 +225,8 @@ export interface QueueHour {
   sent: number;
   received: number;
   deleted: number;
+  groupsInFlight: number;
+  repeated: number;
 }
 
 /** The hours of a queue's metrics, a point an hour, newest first: those it held a message in, or was asked something; quiet ones left out. */
@@ -215,9 +242,11 @@ export function queueHours(metrics: QueueMetrics, count = 12): QueueHour[] {
       sent: m.NumberOfMessagesSent.Sum[index],
       received: m.NumberOfMessagesReceived.Sum[index],
       deleted: m.NumberOfMessagesDeleted.Sum[index],
+      groupsInFlight: m.ApproximateNumberOfGroupsWithInflightMessages.Maximum[index],
+      repeated: m.NumberOfDeduplicatedSentMessages.Sum[index],
     };
     const delayed = m.ApproximateNumberOfMessagesDelayed.Maximum[index];
-    if (hour.waiting || hour.inFlight || delayed || hour.sent || hour.received || hour.deleted || m.NumberOfEmptyReceives.Sum[index]) hours.push(hour);
+    if (hour.waiting || hour.inFlight || delayed || hour.sent || hour.received || hour.deleted || hour.repeated || m.NumberOfEmptyReceives.Sum[index]) hours.push(hour);
   }
   return hours;
 }

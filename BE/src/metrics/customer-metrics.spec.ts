@@ -216,12 +216,13 @@ describe('queueMetricsView', () => {
           ApproximateNumberOfMessagesVisible: gauge(9, 12),
           ApproximateNumberOfMessagesNotVisible: gauge(2, 3),
           ApproximateNumberOfMessagesDelayed: gauge(1, 1),
+          ApproximateNumberOfGroupsWithInflightMessages: gauge(2, 5),
           oldestAgeSeconds: 240,
         },
       ],
       [
-        { bucket: at('2026-10-24T09:00:00Z'), NumberOfMessagesSent: 4, NumberOfMessagesReceived: 3, NumberOfMessagesDeleted: 3, NumberOfEmptyReceives: 7, sentBytes: 1000, sentMaxBytes: 700 },
-        { bucket: at('2026-10-24T09:10:00Z'), NumberOfMessagesSent: 0, NumberOfMessagesReceived: 0, NumberOfMessagesDeleted: 2, NumberOfEmptyReceives: 0, sentBytes: 0, sentMaxBytes: 0 },
+        { bucket: at('2026-10-24T09:00:00Z'), NumberOfMessagesSent: 4, NumberOfMessagesReceived: 3, NumberOfMessagesDeleted: 3, NumberOfEmptyReceives: 7, NumberOfDeduplicatedSentMessages: 2, sentBytes: 1000, sentMaxBytes: 700 },
+        { bucket: at('2026-10-24T09:10:00Z'), NumberOfMessagesSent: 0, NumberOfMessagesReceived: 0, NumberOfMessagesDeleted: 2, NumberOfEmptyReceives: 0, NumberOfDeduplicatedSentMessages: 0, sentBytes: 0, sentMaxBytes: 0 },
       ],
     );
 
@@ -231,11 +232,13 @@ describe('queueMetricsView', () => {
       ApproximateNumberOfMessagesVisible: { Maximum: [0, 9, 0], Average: [0, 2.4, 0] },
       ApproximateNumberOfMessagesNotVisible: { Maximum: [0, 2, 0], Average: [0, 0.6, 0] },
       ApproximateNumberOfMessagesDelayed: { Maximum: [0, 1, 0], Average: [0, 0.2, 0] },
+      ApproximateNumberOfGroupsWithInflightMessages: { Maximum: [0, 2, 0], Average: [0, 1, 0] },
       ApproximateAgeOfOldestMessage: { Maximum: [0, 240, 0] },
       NumberOfMessagesSent: { Sum: [4, 0, 0] },
       NumberOfMessagesReceived: { Sum: [3, 0, 0] },
       NumberOfMessagesDeleted: { Sum: [3, 0, 2] },
       NumberOfEmptyReceives: { Sum: [7, 0, 0] },
+      NumberOfDeduplicatedSentMessages: { Sum: [2, 0, 0] },
       SentMessageSize: { Average: [250, null, null], Maximum: [700, null, null] },
     });
   });

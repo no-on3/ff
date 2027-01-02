@@ -1,5 +1,6 @@
 import type { Alarm, AlarmBody, AlarmState } from '../services/api';
 import { testUrlProblem } from './notifications';
+import { isFifoName } from './queues';
 import { CallsPick, EVERY_CALL, pickOf } from './versions';
 
 /** The metrics an alarm watches and the statistics each has, as the API takes them; contract.test.ts checks them against its own. */
@@ -32,11 +33,13 @@ export const STATISTICS = {
   ApproximateNumberOfMessagesVisible: ['Maximum', 'Average'],
   ApproximateNumberOfMessagesNotVisible: ['Maximum', 'Average'],
   ApproximateNumberOfMessagesDelayed: ['Maximum', 'Average'],
+  ApproximateNumberOfGroupsWithInflightMessages: ['Maximum', 'Average'],
   ApproximateAgeOfOldestMessage: ['Maximum'],
   NumberOfMessagesSent: ['Sum'],
   NumberOfMessagesReceived: ['Sum'],
   NumberOfMessagesDeleted: ['Sum'],
   NumberOfEmptyReceives: ['Sum'],
+  NumberOfDeduplicatedSentMessages: ['Sum'],
   SentMessageSize: ['Average', 'Maximum'],
   BytesUsedForCache: ['Maximum', 'Average'],
   CurrConnections: ['Maximum', 'Average'],
@@ -73,6 +76,8 @@ export const BUCKET_METRICS: readonly Metric[] = [
   'BytesUploaded',
   ...SITE_ALARM_METRICS,
 ];
+/** A FIFO queue's alone: its groups with a message in flight, and the messages sent that repeated one. */
+export const FIFO_QUEUE_METRICS: readonly Metric[] = ['ApproximateNumberOfGroupsWithInflightMessages', 'NumberOfDeduplicatedSentMessages'];
 /** A customer's queue's, as CloudWatch names SQS's: its messages, their age and size, and its requests. */
 export const QUEUE_METRICS: readonly Metric[] = [
   'ApproximateNumberOfMessagesVisible',
@@ -84,6 +89,7 @@ export const QUEUE_METRICS: readonly Metric[] = [
   'NumberOfMessagesDeleted',
   'NumberOfEmptyReceives',
   'SentMessageSize',
+  ...FIFO_QUEUE_METRICS,
 ];
 /** A customer's cache's, an hour at a time, as CloudWatch names ElastiCache's: what its keys use, its connections, and its hits, misses and evictions. */
 export const CACHE_METRICS: readonly Metric[] = ['BytesUsedForCache', 'CurrConnections', 'CacheHits', 'CacheMisses', 'Evictions'];
@@ -126,11 +132,13 @@ export const UNITS: Record<Metric, string> = {
   ApproximateNumberOfMessagesVisible: 'messages',
   ApproximateNumberOfMessagesNotVisible: 'messages',
   ApproximateNumberOfMessagesDelayed: 'messages',
+  ApproximateNumberOfGroupsWithInflightMessages: 'groups',
   ApproximateAgeOfOldestMessage: 's',
   NumberOfMessagesSent: 'messages',
   NumberOfMessagesReceived: 'messages',
   NumberOfMessagesDeleted: 'messages',
   NumberOfEmptyReceives: 'receives',
+  NumberOfDeduplicatedSentMessages: 'messages',
   SentMessageSize: 'bytes',
   BytesUsedForCache: 'bytes',
   CurrConnections: 'connections',
@@ -250,12 +258,12 @@ export const formFromAlarm = (alarm: Alarm): AlarmForm => ({
   webhookUrls: alarm.actions.webhookUrls.join('\n'),
 });
 
-/** The metrics a scope offers: a function's calls, durations and instances; the account's too, its money and its mail; a database's, a bucket's, a queue's and a cache's their own. */
+/** The metrics a scope offers: a function's calls, durations and instances; the account's too, its money and its mail; a database's, a bucket's, a queue's and a cache's their own, a FIFO queue's two more than a standard one's. */
 export const metricsFor = (functionId: string, databaseId = '', bucketName = '', queueName = '', cacheName = ''): Metric[] =>
   cacheName
     ? [...CACHE_METRICS]
     : queueName
-      ? [...QUEUE_METRICS]
+      ? QUEUE_METRICS.filter((metric) => isFifoName(queueName) || !FIFO_QUEUE_METRICS.includes(metric))
       : bucketName
         ? [...BUCKET_METRICS]
         : databaseId
@@ -345,6 +353,8 @@ export function formProblem(form: AlarmForm): string | null {
     return `${form.metric} is a bucket's: choose the bucket it watches`;
   } else if (QUEUE_METRICS.includes(form.metric) && !form.queueName) {
     return `${form.metric} is a queue's: choose the queue it watches`;
+  } else if (FIFO_QUEUE_METRICS.includes(form.metric) && !isFifoName(form.queueName)) {
+    return `${form.metric} is a FIFO queue's: ${form.queueName} is a standard one`;
   } else if (form.period * n > 86_400) {
     return 'The periods judged look back more than a day: take fewer, or shorter ones';
   }

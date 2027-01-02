@@ -2293,6 +2293,18 @@ aws_sqs create-queue --queue-name e2e-waiting >/dev/null
 for body in one two; do aws_sqs send-message --queue-url "$sqs_endpoint/$tenant/e2e-waiting" --message-body "$body" >/dev/null; done
 waiting_alarm="$(http POST /alarms '{"name": "e2e-waiting", "queueName": "e2e-waiting", "metric": "ApproximateNumberOfMessagesVisible", "statistic": "Maximum", "period": 60, "comparison": "GreaterThanThreshold", "threshold": 1, "evaluationPeriods": 3, "datapointsToAlarm": 1, "actions": {"email": false, "webhookUrls": []}}' | jq -r .id)"
 check "an alarm on a queue's messages, naming the queue as CloudWatch's QueueName" "201 e2e-waiting" "$(status) $(http GET "/alarms/$waiting_alarm" | jq -r .queueName)"
+# A FIFO queue with two groups held by a message in flight, and a message sent twice: what the later section finds sampled.
+groups_url="$(aws_sqs create-queue --queue-name e2e-groups.fifo --attributes FifoQueue=true,ContentBasedDeduplication=true --query QueueUrl --output text)"
+for sent in "shop-1 a1" "shop-1 a2" "shop-2 b1" "shop-1 a1"; do
+  aws_sqs send-message --queue-url "$groups_url" --message-group-id "${sent% *}" --message-body "${sent#* }" >/dev/null
+done
+aws_sqs receive-message --queue-url "$groups_url" --max-number-of-messages 10 --visibility-timeout 3600 >/dev/null
+groups_alarm_of() {
+  http POST /alarms "$(jq -cn --arg queue "$1" '{name: "e2e-groups", queueName: $queue, metric: "ApproximateNumberOfGroupsWithInflightMessages", statistic: "Maximum", period: 60, comparison: "GreaterThanThreshold", threshold: 1, evaluationPeriods: 1, datapointsToAlarm: 1, actions: {email: false, webhookUrls: []}}')" | jq -r '.id // .message'
+}
+check "an alarm on a FIFO queue's groups in flight is refused on a standard queue, which has none" \
+  "ApproximateNumberOfGroupsWithInflightMessages is a FIFO queue's: e2e-waiting is a standard one" "$(groups_alarm_of e2e-waiting)"
+groups_alarm="$(groups_alarm_of e2e-groups.fifo)"
 # Functions as on AWS Lambda with a role: AWS's SDK for JavaScript v3 and boto3 with no setting at all, in packages
 # as npm and pip install them; FF gives their pods the function's own key, the region and the endpoint.
 aws_sqs create-queue --queue-name e2e-fn-orders >/dev/null
@@ -2952,6 +2964,9 @@ section "queues and sites, minutes on: the queue's alarm fired, the messages and
 for _ in $(seq 150); do [ "$(http GET "/alarms/$waiting_alarm" | jq -r .state)" = ALARM ] && break; sleep 1; done
 check "the alarm fires once a minute has sampled the two messages waiting, naming the queue" "ALARM e2e-waiting true" \
   "$(http GET "/alarms/$waiting_alarm" | jq -r '"\(.state) \(.queueName) \(.stateReason | test("breaching ApproximateNumberOfMessagesVisible Maximum > 1"))"')"
+for _ in $(seq 90); do [ "$(http GET "/alarms/$groups_alarm" | jq -r .state)" = ALARM ] && break; sleep 1; done
+check "  ... and the one on a FIFO queue's groups, two of them held by a message in flight" "ALARM e2e-groups.fifo true" \
+  "$(http GET "/alarms/$groups_alarm" | jq -r '"\(.state) \(.queueName) \(.stateReason | test("latest 2$"))"')"
 site_visits() { env_q "SELECT coalesce(sum(requests), 0) || ' ' || coalesce(sum(gets), 0) || ' ' || coalesce(sum(bytes_out), 0) FROM storage_request_counts WHERE name = 'e2e-site' AND class = 'website'"; }
 # Each minute, the website server writes the minutes that are over, as the front door does: the visits within two.
 for _ in $(seq 150); do [ "$(site_visits | cut -d' ' -f1)" -ge 12 ] && break; sleep 1; done
@@ -2967,7 +2982,9 @@ since="$(date -u -d '-1 hour' +%Y-%m-%dT%H:00:00Z)"
 for _ in $(seq 90); do [ "$(http GET "/queues/e2e-waiting/metrics?period=3600&start=$since" | jq '[.metrics.NumberOfMessagesSent.Sum[]] | add')" = 2 ] && break; sleep 1; done
 check "its metrics, as CloudWatch names SQS's: the two messages sampled waiting, the two sent as counted, three bytes each at most" "2 2 3" \
   "$(http GET "/queues/e2e-waiting/metrics?period=3600&start=$since" | jq -r '"\([.metrics.ApproximateNumberOfMessagesVisible.Maximum[]] | max) \([.metrics.NumberOfMessagesSent.Sum[]] | add) \([.metrics.SentMessageSize.Maximum[] | select(. != null)] | max)"')"
-for queue in e2e-removals e2e-batch e2e-batch-dlq e2e-cli-orders e2e-fn-orders e2e-fn-records e2e-waiting; do aws_sqs delete-queue --queue-url "$sqs_endpoint/$tenant/$queue"; done
+check "  ... and a FIFO queue's: the three messages kept, and the one that repeated another" "3 1 2" \
+  "$(http GET "/queues/e2e-groups.fifo/metrics?period=3600&start=$since" | jq -r '"\([.metrics.NumberOfMessagesSent.Sum[]] | add) \([.metrics.NumberOfDeduplicatedSentMessages.Sum[]] | add) \([.metrics.ApproximateNumberOfGroupsWithInflightMessages.Maximum[]] | max)"')"
+for queue in e2e-removals e2e-batch e2e-batch-dlq e2e-cli-orders e2e-fn-orders e2e-fn-records e2e-waiting e2e-groups.fifo; do aws_sqs delete-queue --queue-url "$sqs_endpoint/$tenant/$queue"; done
 check "  ... the alarm gone with its queue" 404 "$(http GET "/alarms/$waiting_alarm" >/dev/null; status)"
 as_other_sqs aws_sqs delete-queue --queue-url "$other_url"
 check "the queues deleted, their messages with them" "0 0" \

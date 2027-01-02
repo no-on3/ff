@@ -178,6 +178,7 @@ export class AdminBucketView {
 /** One of the account's queues (ADR 0010): its messages counted now, and what they hold. */
 export class AdminQueueView {
   @ApiProperty({ example: 'orders' }) name: string;
+  @ApiProperty({ description: "Whether it is a FIFO queue, its name ending with .fifo" }) fifo: boolean;
   @ApiProperty({ type: QueueMessagesView }) messages: QueueMessagesView;
   @ApiProperty({ example: 2_048, description: 'What its messages hold together, in bytes, as the plan counts them' }) sizeBytes: number;
   @ApiProperty({ nullable: true, type: String, example: 'orders-dlq', description: "The queue its messages go to after too many receives; null for none" }) deadLetterQueue: string | null;

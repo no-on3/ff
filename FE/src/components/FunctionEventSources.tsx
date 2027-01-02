@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { functionOfArn, nameOfArn } from '../lib/arns';
 import { BATCH_SIZE, BATCHING_WINDOW, EventSourceForm, MAXIMUM_CONCURRENCY, eventSourceBody, eventSourceForm, eventSourceText } from '../lib/event-sources';
 import { apiErrorMessage } from '../lib/functions';
+import { isFifoName } from '../lib/queues';
 import { runsText } from '../lib/versions';
 import { EventSource, Function, Queue, eventSourcesApi, queuesApi } from '../services/api';
 import { Callout, Panel } from './Panel';
@@ -80,6 +81,8 @@ export const FunctionEventSources: React.FC<{ func: Function; mayChange: boolean
     }
   };
 
+  const fifo = isFifoName(form.queue);
+  const mostInBatch = fifo ? BATCH_SIZE.fifo : BATCH_SIZE.max;
   const reading = new Set((mappings ?? []).map((mapping) => nameOfArn(mapping.eventSourceArn)));
   const number = (field: 'batchSize' | 'window' | 'maximumConcurrency', label: string, min: number, max: number, placeholder?: string) => (
     <label className="flex flex-col gap-1 text-[13px] text-gray-700">
@@ -194,10 +197,17 @@ export const FunctionEventSources: React.FC<{ func: Function; mayChange: boolean
                 </select>
               </label>
             )}
-            {number('batchSize', `Messages a batch, at most (${BATCH_SIZE.min} to ${BATCH_SIZE.max.toLocaleString('en-US')})`, BATCH_SIZE.min, BATCH_SIZE.max)}
-            {number('window', `Batching window, in seconds (${BATCHING_WINDOW.min} to ${BATCHING_WINDOW.max}): how long to gather a batch`, BATCHING_WINDOW.min, BATCHING_WINDOW.max)}
+            {number('batchSize', `Messages a batch, at most (${BATCH_SIZE.min} to ${mostInBatch.toLocaleString('en-US')})`, BATCH_SIZE.min, mostInBatch)}
+            {/* A FIFO queue's mapping has none; one typed before the queue was chosen stays in sight, to be put back to 0. */}
+            {(!fifo || form.window !== '0') &&
+              number('window', `Batching window, in seconds (${BATCHING_WINDOW.min} to ${BATCHING_WINDOW.max}): how long to gather a batch`, BATCHING_WINDOW.min, BATCHING_WINDOW.max)}
             {number('maximumConcurrency', `Batches at once, at most (${MAXIMUM_CONCURRENCY.min} to ${MAXIMUM_CONCURRENCY.max.toLocaleString('en-US')})`, MAXIMUM_CONCURRENCY.min, MAXIMUM_CONCURRENCY.max, `As many as its instances, ${func.maxInstances}`)}
           </div>
+          {fifo && (
+            <p className="text-[13px] text-gray-600">
+              A FIFO queue: while a batch is in a call, no other batch has messages of its groups. When one fails, stop there, and name it and every one after it in the answer, so that each group&apos;s order holds.
+            </p>
+          )}
           <label className="flex items-start gap-2 text-[13px] text-gray-700">
             <input type="checkbox" className="mt-0.5" checked={form.reportFailures} onChange={(e) => setForm({ ...form, reportFailures: e.target.checked })} />
             <span>

@@ -110,9 +110,9 @@ fn list_shows_each_queue_its_messages_what_they_hold_and_its_dead_letters() {
     let dir = with_key(&api.url);
 
     ff(&dir).args(["queues", "list"]).assert().success().stdout(
-        "NAME        WAITING  IN FLIGHT  DELAYED  HOLDING  DEAD LETTERS TO  CREATED (UTC)\n\
-         orders      3        1          2        1.5 KB   orders-dlq       2026-10-24 08:00:00\n\
-         orders-dlq  0        0          0        0 bytes  -                2026-10-24 08:00:00\n",
+        "NAME        TYPE      WAITING  IN FLIGHT  DELAYED  HOLDING  DEAD LETTERS TO  CREATED (UTC)\n\
+         orders      standard  3        1          2        1.5 KB   orders-dlq       2026-10-24 08:00:00\n\
+         orders-dlq  standard  0        0          0        0 bytes  -                2026-10-24 08:00:00\n",
     );
     ff(&dir)
         .args(["queues", "list"])
@@ -129,7 +129,7 @@ fn get_shows_its_messages_where_it_is_reached_and_its_attributes_in_words() {
     let api = Server::start(vec![Reply::json(200, orders)]);
 
     ff(&with_key(&api.url)).args(["queues", "get", "orders"]).assert().success().stdout(format!(
-        "orders\nmessages            3 waiting, 1 in flight\nholding             2 KB\n\
+        "orders\ntype                standard\nmessages            3 waiting, 1 in flight\nholding             2 KB\n\
          url                 https://sqs.example.tn/{ACCOUNT}/orders\narn                 arn:aws:sqs:tn-tunis-1:{ACCOUNT}:orders\n\
          endpoint            https://sqs.example.tn (AWS_ENDPOINT_URL_SQS)\n\
          visibility timeout  1 minute\nretention           4 days\ndelivery delay      0 seconds\nreceive wait        0 seconds\n\
@@ -224,6 +224,98 @@ fn receive_prints_each_message_and_with_delete_deletes_each_by_its_handle() {
     assert_eq!(body(&api, 1), json!({ "maxMessages": 1 }));
 }
 
+fn fifo_queue(name: &str) -> Value {
+    let mut queue = queue(name);
+    queue["fifoQueue"] = json!(true);
+    queue["contentBasedDeduplication"] = json!(true);
+    queue["deduplicationScope"] = json!("messageGroup");
+    queue["fifoThroughputLimit"] = json!("perQueue");
+    queue
+}
+
+#[test]
+fn a_fifo_queue_is_made_by_its_flag_or_its_name_with_its_attributes_and_shown_with_its_groups() {
+    let mut orders = fifo_queue("orders.fifo");
+    orders["groups"] = json!({ "total": 3, "inFlight": 1 });
+    let api = Server::start(vec![
+        Reply::json(201, fifo_queue("orders.fifo")),
+        Reply::json(201, fifo_queue("orders.fifo")),
+        Reply::json(200, fifo_queue("orders.fifo")),
+        Reply::json(200, orders),
+        Reply::json(200, json!([fifo_queue("orders.fifo")])),
+    ]);
+    let dir = with_key(&api.url);
+
+    ff(&dir)
+        .args([
+            "queues",
+            "create",
+            "orders",
+            "--fifo",
+            "--content-based-deduplication",
+            "--deduplication-scope",
+            "message-group",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("orders.fifo made\n"));
+    ff(&dir).args(["queues", "create", "orders.fifo", "--fifo"]).assert().success();
+    ff(&dir).args(["queues", "set", "orders.fifo", "--content-based-deduplication=false"]).assert().success();
+    assert_eq!(
+        [body(&api, 0), body(&api, 1), body(&api, 2)],
+        [
+            json!({ "name": "orders.fifo", "contentBasedDeduplication": true, "deduplicationScope": "messageGroup" }),
+            json!({ "name": "orders.fifo" }),
+            json!({ "contentBasedDeduplication": false })
+        ]
+    );
+    ff(&dir).args(["queues", "get", "orders.fifo"]).assert().success().stdout(
+        predicate::str::contains("type                FIFO\nmessages            0 waiting\ngroups              3, 1 with a message in flight\n")
+            .and(predicate::str::contains("repeats known       by their deduplication ID, or their body when sent without one, in their group\n")),
+    );
+    ff(&dir).args(["queues", "list"]).assert().success().stdout(predicate::str::contains("orders.fifo  FIFO  0"));
+    for args in [
+        ["queues", "create", "orders", "--content-based-deduplication"],
+        ["queues", "set", "orders", "--deduplication-scope=queue"],
+    ] {
+        ff(&dir).args(args).assert().code(2).stderr(predicate::str::contains("orders is a standard one"));
+    }
+    assert_eq!(api.requests().len(), 5);
+}
+
+#[test]
+fn a_fifo_queues_message_is_sent_with_its_group_and_its_deduplication_id_and_received_with_its_number() {
+    let number = "10000000000000000007";
+    let api = Server::start(vec![
+        Reply::json(
+            201,
+            json!({ "messageId": "7e4d1c2a-0000-4000-8000-000000000001", "md5OfBody": "x", "sequenceNumber": number }),
+        ),
+        Reply::json(
+            200,
+            json!([{
+                "messageId": "7e4d1c2a-0000-4000-8000-000000000001", "receiptHandle": "MTo6MTo3ZTRk", "body": "42", "attributes": {},
+                "messageGroupId": "customer-42", "messageDeduplicationId": "order-42", "sequenceNumber": number,
+                "receiveCount": 1, "senderId": "AKFF7Q2MLKX4RTZB3W5N", "sentAt": "2026-10-24T08:00:00.000Z"
+            }]),
+        ),
+    ]);
+    let dir = with_key(&api.url);
+
+    ff(&dir)
+        .args(["queues", "send", "orders.fifo", "42", "--group", "customer-42", "--deduplication-id", "order-42"])
+        .assert()
+        .success()
+        .stdout(format!("sent 7e4d1c2a-0000-4000-8000-000000000001 to orders.fifo, number {number}\n"));
+    assert_eq!(
+        body(&api, 0),
+        json!({ "body": "42", "messageGroupId": "customer-42", "messageDeduplicationId": "order-42" })
+    );
+    ff(&dir).args(["queues", "receive", "orders.fifo"]).assert().success().stdout(predicate::str::contains(format!(
+        "\ngroup customer-42\nnumber {number}\ndeduplication ID order-42\nhandle MTo6MTo3ZTRk\n42\n"
+    )));
+}
+
 #[test]
 fn a_message_is_deleted_by_its_receipt_handle() {
     let api = Server::start(vec![Reply::json(204, json!(null))]);
@@ -303,7 +395,10 @@ fn metrics_show_a_row_per_period_what_the_queue_held_and_its_messages_and_the_ap
             "SentMessageSize": { "Average": [12.0, null], "Maximum": [20, null] }
         }
     });
-    let api = Server::start(vec![Reply::json(200, answer.clone()), Reply::json(200, answer)]);
+    let mut fifo = answer.clone();
+    fifo["metrics"]["ApproximateNumberOfGroupsWithInflightMessages"] = json!({ "Maximum": [2, 0], "Average": [1, 0] });
+    fifo["metrics"]["NumberOfDeduplicatedSentMessages"] = json!({ "Sum": [0, 5] });
+    let api = Server::start(vec![Reply::json(200, answer.clone()), Reply::json(200, answer), Reply::json(200, fifo)]);
     let dir = with_key(&api.url);
 
     ff(&dir).args(["queues", "metrics", "orders", "--period", "3600", "--since", "2h"]).assert().success().stdout(
@@ -320,7 +415,14 @@ fn metrics_show_a_row_per_period_what_the_queue_held_and_its_messages_and_the_ap
         .assert()
         .success()
         .stdout(predicate::str::contains("\"SentMessageSize\""));
+    // A FIFO queue's two columns more.
+    ff(&dir).args(["queues", "metrics", "orders.fifo", "--period", "3600", "--since", "2h"]).assert().success().stdout(
+        "TIME (UTC)           WAITING  IN FLIGHT  OLDEST  SENT  RECEIVED  DELETED  EMPTY  GROUPS IN FLIGHT  REPEATS\n\
+         2026-10-24 07:00:00  2        1          4m      3     1         0        4      2                 0\n\
+         2026-10-24 08:00:00  0        0          -       0     2         2        0      0                 5\n\
+         orders.fifo for 2h, a point each 1h: sent 3, received 3, deleted 2, empty receives 4, repeats 5; at most 2 waiting\n",
+    );
     ff(&dir).args(["queues", "metrics", "my orders"]).assert().code(2);
     ff(&dir).args(["queues", "metrics", "orders", "--period", "120"]).assert().code(2);
-    assert_eq!(api.requests().len(), 2);
+    assert_eq!(api.requests().len(), 3);
 }

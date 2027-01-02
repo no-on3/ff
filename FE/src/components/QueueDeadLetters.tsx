@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { formatWhen } from '../lib/accounts';
 import { apiErrorMessage } from '../lib/functions';
-import { moveBody, moveText } from '../lib/queues';
+import { moveBody, moveText, ofItsType } from '../lib/queues';
 import { DeadLetterSource, Queue, QueueMove, queuesApi } from '../services/api';
 import { Panel } from './Panel';
 
@@ -89,7 +89,7 @@ export const QueueDeadLetters: React.FC<{ queue: Queue; others: Queue[]; mayMove
             <span>Send them to</span>
             <select className="select max-w-xs" value={to} onChange={(e) => setTo(e.target.value)}>
               <option value="">The queue each came from</option>
-              {others.map((other) => (
+              {ofItsType(queue, others).map((other) => (
                 <option key={other.name} value={other.name}>
                   {other.name}
                 </option>

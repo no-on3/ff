@@ -237,11 +237,15 @@ class QueueMetricSeries {
   @ApiProperty({ type: QueueGaugeSeries, description: 'Messages that can be received' }) ApproximateNumberOfMessagesVisible: QueueGaugeSeries;
   @ApiProperty({ type: QueueGaugeSeries, description: 'Messages received and hidden for their visibility timeout' }) ApproximateNumberOfMessagesNotVisible: QueueGaugeSeries;
   @ApiProperty({ type: QueueGaugeSeries, description: 'Messages waiting for their delay' }) ApproximateNumberOfMessagesDelayed: QueueGaugeSeries;
+  @ApiProperty({ type: QueueGaugeSeries, description: "A FIFO queue's groups with a message received and hidden, which no other receive gets; 0 for a standard queue" })
+  ApproximateNumberOfGroupsWithInflightMessages: QueueGaugeSeries;
   @ApiProperty({ type: QueueAgeSeries }) ApproximateAgeOfOldestMessage: QueueAgeSeries;
   @ApiProperty({ type: QueueCountSeries, description: 'Messages kept in it' }) NumberOfMessagesSent: QueueCountSeries;
   @ApiProperty({ type: QueueCountSeries, description: "Messages received from it, a function's batches among them" }) NumberOfMessagesReceived: QueueCountSeries;
   @ApiProperty({ type: QueueCountSeries, description: 'Messages deleted by a valid receipt handle' }) NumberOfMessagesDeleted: QueueCountSeries;
   @ApiProperty({ type: QueueCountSeries, description: 'Receives that found no message' }) NumberOfEmptyReceives: QueueCountSeries;
+  @ApiProperty({ type: QueueCountSeries, description: "Messages sent to a FIFO queue that repeated a deduplication ID of the last five minutes, and weren't kept; 0 for a standard queue" })
+  NumberOfDeduplicatedSentMessages: QueueCountSeries;
   @ApiProperty({ type: QueueSizeSeries, description: 'The size of the messages kept' }) SentMessageSize: QueueSizeSeries;
 }
 

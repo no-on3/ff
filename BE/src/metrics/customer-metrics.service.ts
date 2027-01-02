@@ -311,7 +311,8 @@ export class CustomerMetricsService {
       this.dataSource.query<Array<Record<string, string>>>(
         `SELECT floor(extract(epoch FROM "minute") / $3)::bigint * $3 AS "bucket",
                 max("visible") AS "visible_max", sum("visible") AS "visible_sum", max("not_visible") AS "not_visible_max", sum("not_visible") AS "not_visible_sum",
-                max("delayed") AS "delayed_max", sum("delayed") AS "delayed_sum", max("oldest_age_seconds") AS "oldest_age"
+                max("delayed") AS "delayed_max", sum("delayed") AS "delayed_sum", max("oldest_age_seconds") AS "oldest_age",
+                max("groups_in_flight") AS "groups_max", sum("groups_in_flight") AS "groups_sum"
            FROM "queue_samples"
           WHERE "minute" >= $1 AND "minute" < $2 AND "account_id" = $4 AND "queue_id" = $5
           GROUP BY 1`,
@@ -319,7 +320,8 @@ export class CustomerMetricsService {
       ),
       this.dataSource.query<Array<Record<string, string>>>(
         `SELECT floor(extract(epoch FROM "minute") / $3)::bigint * $3 AS "bucket", sum("sent")::text AS "sent", sum("received")::text AS "received",
-                sum("deleted")::text AS "deleted", sum("empty_receives")::text AS "empty_receives", sum("sent_bytes")::text AS "sent_bytes", max("sent_max_bytes") AS "sent_max_bytes"
+                sum("deleted")::text AS "deleted", sum("empty_receives")::text AS "empty_receives", sum("sent_bytes")::text AS "sent_bytes", max("sent_max_bytes") AS "sent_max_bytes",
+                sum("repeated")::text AS "repeated"
            FROM "queue_request_counts"
           WHERE "minute" >= $1 AND "minute" < $2 AND "account_id" = $4 AND "queue_id" = $5
           GROUP BY 1`,
@@ -334,6 +336,7 @@ export class CustomerMetricsService {
         ApproximateNumberOfMessagesVisible: gauge(row, 'visible'),
         ApproximateNumberOfMessagesNotVisible: gauge(row, 'not_visible'),
         ApproximateNumberOfMessagesDelayed: gauge(row, 'delayed'),
+        ApproximateNumberOfGroupsWithInflightMessages: gauge(row, 'groups'),
         oldestAgeSeconds: Number(row.oldest_age),
       })),
       counts.map((row) => ({
@@ -342,6 +345,7 @@ export class CustomerMetricsService {
         NumberOfMessagesReceived: Number(row.received),
         NumberOfMessagesDeleted: Number(row.deleted),
         NumberOfEmptyReceives: Number(row.empty_receives),
+        NumberOfDeduplicatedSentMessages: Number(row.repeated),
         sentBytes: Number(row.sent_bytes),
         sentMaxBytes: Number(row.sent_max_bytes),
       })),

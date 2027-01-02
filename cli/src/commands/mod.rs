@@ -276,7 +276,9 @@ pub fn run(command: Command, context: &Context) -> Result<(), Error> {
             (None, true) => bucket_notifications::clear(&bucket, yes, context),
             (None, false) => bucket_notifications::list(&bucket, context),
         },
-        Command::Queues(QueuesCommand::Create { name, attributes }) => queues::create(&name, &attributes, context),
+        Command::Queues(QueuesCommand::Create { name, fifo, attributes }) => {
+            queues::create(&name, fifo, &attributes, context)
+        }
         Command::Queues(QueuesCommand::List) => queues::list(context),
         Command::Queues(QueuesCommand::Get { name }) => queues::get(&name, context),
         Command::Queues(QueuesCommand::Metrics { name, period, since }) => {
@@ -285,8 +287,9 @@ pub fn run(command: Command, context: &Context) -> Result<(), Error> {
         Command::Queues(QueuesCommand::Set { name, attributes, no_dead_letter_queue }) => {
             queues::set(&name, &attributes, no_dead_letter_queue, context)
         }
-        Command::Queues(QueuesCommand::Send { name, body, delay, attributes, group }) => {
-            queues::send(&name, &body, delay.as_deref(), &attributes, group.as_deref(), context)
+        Command::Queues(QueuesCommand::Send { name, body, delay, attributes, group, deduplication_id }) => {
+            let place = queues::Place { group: group.as_deref(), deduplication_id: deduplication_id.as_deref() };
+            queues::send(&name, &body, delay.as_deref(), &attributes, place, context)
         }
         Command::Queues(QueuesCommand::Receive { name, max, wait, visibility_timeout, delete }) => {
             queues::receive(&name, max, wait.as_deref(), visibility_timeout.as_deref(), delete, context)
