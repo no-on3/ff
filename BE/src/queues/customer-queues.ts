@@ -209,20 +209,27 @@ export class CustomerQueues {
     return { total: Number(row.total), inFlight: Number(row.in_flight) };
   }
 
-  /**
-   * Keeps the messages, in one statement, in the transaction given: each
-   * visible after its delay, kept for the queue's retention from now. Its
-   * readers are told once that transaction has committed. Answers each
-   * message's ID, in the order given.
-   */
-  async send(queue: Queue, messages: Outgoing[], now: Date, manager: EntityManager = this.dataSource.manager): Promise<Sent[]> {
-    if (queue.fifo && messages.length > 0) return this.fifo.send(queue, messages, now, manager);
-    await this.sendToEach([{ queue, messages }], now, manager);
-    return messages.map(({ messageId }) => ({ messageId, repeated: false }));
+  /** Keeps messages in one queue, as `sendToEach` does in several. */
+  async send(queue: Queue, messages: Outgoing[], now: Date, manager?: EntityManager): Promise<Sent[]> {
+    return (await this.sendToEach([{ queue, messages }], now, manager))[0];
   }
 
-  /** Keeps messages in several standard queues at once, as `send` does in one: in one statement, so that a topic's publish costs one whatever its queues. */
-  async sendToEach(sends: ReadonlyArray<{ queue: Queue; messages: Outgoing[] }>, now: Date, manager: EntityManager): Promise<void> {
+  /**
+   * Keeps messages in several queues, each given once, in the transaction
+   * given: each visible after its delay, kept for its queue's retention from
+   * now. One statement for the standard queues and one for the FIFO ones, so
+   * that a topic's publish costs no more for having many. Their readers are
+   * told once that transaction has committed. Answers each queue's messages'
+   * IDs, in the order given.
+   */
+  async sendToEach(sends: ReadonlyArray<{ queue: Queue; messages: Outgoing[] }>, now: Date, manager: EntityManager = this.dataSource.manager): Promise<Sent[][]> {
+    const fifo = sends.filter(({ queue }) => queue.fifo);
+    await this.sendToStandard(sends.filter(({ queue }) => !queue.fifo), now, manager);
+    const inOrder = await this.fifo.sendToEach(fifo, now, manager);
+    return sends.map((send) => (send.queue.fifo ? inOrder[fifo.indexOf(send)] : send.messages.map(({ messageId }) => ({ messageId, repeated: false }))));
+  }
+
+  private async sendToStandard(sends: ReadonlyArray<{ queue: Queue; messages: Outgoing[] }>, now: Date, manager: EntityManager): Promise<void> {
     const values: unknown[] = [now];
     const rows = sends.flatMap(({ queue, messages }) => {
       const expiresAt = new Date(now.getTime() + queue.messageRetentionSeconds * 1000);

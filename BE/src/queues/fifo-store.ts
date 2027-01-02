@@ -3,14 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { DataSource, EntityManager } from 'typeorm';
 import { afterCommit } from '../database/after-commit';
 import { Outgoing, RECEIVED_COLUMNS, Received, ReceivedRow, Sent, Taken, receivedOf, sequenceNumberText, takenOf } from './customer-messages';
+import { REMEMBERED_MS, firstKept, forgetEnded } from './deduplication';
 import { QueueEvents } from './queue-events';
 import { AttemptReceipt } from './queue-receive-attempt.entity';
 import { Queue } from './queue.entity';
 import { parseQueueArn, queueArn } from './sqs-attributes';
 import { Receipt } from './sqs-messages';
 
-/** How long a deduplication ID is remembered, and a receive's attempt, SQS's: five minutes. */
-export const REMEMBERED_MS = 5 * 60_000;
 /** How many of a group's first messages are looked at together for those to move to the dead-letter queue, once a receive met one. */
 const SPENT_LOOK = 100;
 
@@ -81,58 +80,68 @@ export class FifoStore {
     private readonly locked = true,
   ) {}
 
+  /** Keeps messages in one queue, as `sendToEach` does in several. */
+  async send(queue: Queue, messages: Outgoing[], now: Date, manager?: EntityManager): Promise<Sent[]> {
+    return (await this.sendToEach([{ queue, messages }], now, manager))[0];
+  }
+
   /**
-   * Keeps the messages, in one statement, in the transaction given: each
-   * group's row held, a number for each message in the order given, and each
-   * message but those that repeat a deduplication ID of the last five minutes,
-   * or an earlier message's here. Answers, for each, the ID and the number of
-   * the message kept: for a repeat, the first one's.
+   * Keeps messages in several queues, each given once, in one statement, in
+   * the transaction given: every group's row held, in the one order, before
+   * anything is written, so that it never has what one waits for that has a
+   * group it waits for; a number for each message in the order given; and each
+   * message but those that repeat a deduplication ID of their queue's last
+   * five minutes, or an earlier message's here. Answers, for each queue and
+   * each of its messages, the ID and the number of the message kept: for a
+   * repeat, the first one's.
    */
-  async send(queue: Queue, messages: Outgoing[], now: Date, manager: EntityManager = this.dataSource.manager): Promise<Sent[]> {
-    if (messages.some(({ messageGroupId, deduplicationId }) => messageGroupId === undefined || deduplicationId === undefined)) {
-      throw new Error(`A message to the FIFO queue ${queue.name} has no group or no deduplication ID`);
+  async sendToEach(sends: ReadonlyArray<{ queue: Queue; messages: Outgoing[] }>, now: Date, manager: EntityManager = this.dataSource.manager): Promise<Sent[][]> {
+    const messages = sends.flatMap((send) => send.messages.map((message) => ({ ...message, queue: send.queue })));
+    if (messages.length === 0) return sends.map(() => []);
+    for (const { queue, messageGroupId, deduplicationId } of messages) {
+      if (messageGroupId === undefined || deduplicationId === undefined) throw new Error(`A message to the FIFO queue ${queue.name} has no group or no deduplication ID`);
     }
+    const queues = sends.map(({ queue }) => queue);
     const rows = await manager.query<Array<{ message_id: string; sequence_number: string }>>(
       `WITH "sent" AS (
-         SELECT *, CASE WHEN $2 THEN "group_id" ELSE '' END AS "scope"
-           FROM unnest($3::text[], $4::text[], $5::uuid[], $6::text[], $7::text[], $8::integer[])
-                WITH ORDINALITY AS e("group_id", "deduplication_id", "message_id", "body", "attributes", "size_bytes", "place")),
+         SELECT e.*, CASE WHEN q."by_group" THEN e."group_id" ELSE '' END AS "scope", q."visible_at", q."expires_at"
+           FROM unnest($1::uuid[], $2::text[], $3::text[], $4::uuid[], $5::text[], $6::text[], $7::integer[])
+                WITH ORDINALITY AS e("queue_id", "group_id", "deduplication_id", "message_id", "body", "attributes", "size_bytes", "place")
+           JOIN unnest($8::uuid[], $9::boolean[], $10::timestamptz[], $11::timestamptz[]) AS q("queue_id", "by_group", "visible_at", "expires_at") USING ("queue_id")),
        "held" AS MATERIALIZED (
          INSERT INTO "queue_groups" AS g ("queue_id", "group_id", "free_at")
-         SELECT $1::uuid, "group_id", $10::timestamptz FROM (SELECT DISTINCT "group_id" FROM "sent" ORDER BY "group_id") o
+         SELECT "queue_id", "group_id", "visible_at" FROM (SELECT DISTINCT "queue_id", "group_id", "visible_at" FROM "sent" ORDER BY "queue_id", "group_id") o
          ON CONFLICT ("queue_id", "group_id") DO UPDATE SET "group_id" = g."group_id"
-         RETURNING "group_id"),
+         RETURNING "queue_id", "group_id"),
        "numbered" AS MATERIALIZED (
          SELECT o.*, nextval('queue_message_numbers') AS "sequence_number"
-           FROM (SELECT s.* FROM "sent" s JOIN "held" h USING ("group_id") ORDER BY s."place") o),
+           FROM (SELECT s.* FROM "sent" s JOIN "held" h USING ("queue_id", "group_id") ORDER BY s."place") o),
        "remembered" AS (
          INSERT INTO "queue_deduplications" AS d ("queue_id", "scope", "deduplication_id", "message_id", "sequence_number", "ends_at")
-         SELECT DISTINCT ON ("scope", "deduplication_id") $1::uuid, "scope", "deduplication_id", "message_id", "sequence_number", $12::timestamptz
-           FROM "numbered" ORDER BY "scope", "deduplication_id", "place"
-         ON CONFLICT ("queue_id", "scope", "deduplication_id") DO UPDATE
-            SET "message_id" = CASE WHEN d."ends_at" > $9 THEN d."message_id" ELSE EXCLUDED."message_id" END,
-                "sequence_number" = CASE WHEN d."ends_at" > $9 THEN d."sequence_number" ELSE EXCLUDED."sequence_number" END,
-                "ends_at" = CASE WHEN d."ends_at" > $9 THEN d."ends_at" ELSE EXCLUDED."ends_at" END
-         RETURNING "scope", "deduplication_id", "message_id", "sequence_number"),
+         SELECT DISTINCT ON ("queue_id", "scope", "deduplication_id") "queue_id", "scope", "deduplication_id", "message_id", "sequence_number", $13::timestamptz
+           FROM "numbered" ORDER BY "queue_id", "scope", "deduplication_id", "place"
+         ON CONFLICT ("queue_id", "scope", "deduplication_id") ${firstKept('$12')}
+         RETURNING "queue_id", "scope", "deduplication_id", "message_id", "sequence_number"),
        "kept" AS (
          INSERT INTO "queue_messages" ("queue_id", "message_group_id", "deduplication_id", "message_id", "body", "attributes", "size_bytes", "sequence_number", "sent_at", "visible_at", "expires_at")
-         SELECT $1::uuid, n."group_id", n."deduplication_id", n."message_id", n."body", n."attributes"::jsonb, n."size_bytes", n."sequence_number", $9::timestamptz, $10::timestamptz, $11::timestamptz
-           FROM "numbered" n JOIN "remembered" r ON r."message_id" = n."message_id")
+         SELECT n."queue_id", n."group_id", n."deduplication_id", n."message_id", n."body", n."attributes"::jsonb, n."size_bytes", n."sequence_number", $12::timestamptz, n."visible_at", n."expires_at"
+           FROM "numbered" n JOIN "remembered" r ON r."queue_id" = n."queue_id" AND r."message_id" = n."message_id")
        SELECT r."message_id", r."sequence_number"
-         FROM "numbered" n JOIN "remembered" r USING ("scope", "deduplication_id") ORDER BY n."place"`,
+         FROM "numbered" n JOIN "remembered" r USING ("queue_id", "scope", "deduplication_id") ORDER BY n."place"`,
       [
-        queue.id,
-        queue.deduplicationScope === 'messageGroup',
+        messages.map(({ queue }) => queue.id),
         messages.map(({ messageGroupId }) => messageGroupId),
         messages.map(({ deduplicationId }) => deduplicationId),
         messages.map(({ messageId }) => messageId),
         messages.map(({ body }) => body),
         messages.map(({ meta }) => JSON.stringify(meta)),
         messages.map(({ sizeBytes }) => sizeBytes),
-        now,
+        queues.map(({ id }) => id),
+        queues.map(({ deduplicationScope }) => deduplicationScope === 'messageGroup'),
         // SQS takes no delay of one message's on a FIFO queue: each waits for the queue's.
-        after(now, queue.delaySeconds * 1000),
-        after(now, queue.messageRetentionSeconds * 1000),
+        queues.map(({ delaySeconds }) => after(now, delaySeconds * 1000)),
+        queues.map(({ messageRetentionSeconds }) => after(now, messageRetentionSeconds * 1000)),
+        now,
         after(now, REMEMBERED_MS),
       ],
     );
@@ -141,8 +150,10 @@ export class FifoStore {
       sequenceNumber: sequenceNumberText(row.sequence_number),
       repeated: row.message_id !== messages[place].messageId,
     }));
-    if (sent.some(({ repeated }) => !repeated)) afterCommit(manager, () => this.events.messageCame(queue.id));
-    return sent;
+    const came = new Set(messages.filter((_, place) => !sent[place].repeated).map(({ queue }) => queue.id));
+    if (came.size > 0) afterCommit(manager, () => came.forEach((queueId) => this.events.messageCame(queueId)));
+    let from = 0;
+    return sends.map((send) => sent.slice(from, (from += send.messages.length)));
   }
 
   /**
@@ -439,15 +450,7 @@ export class FifoStore {
    * past their five minutes. Returns how many messages.
    */
   async purgeExpired(now = new Date(), batch = 1000): Promise<number> {
-    for (const table of ['queue_deduplications', 'queue_receive_attempts']) {
-      let ended: number;
-      do {
-        [, ended] = await this.dataSource.query<[unknown[], number]>(
-          `DELETE FROM "${table}" WHERE ctid = ANY(ARRAY(SELECT ctid FROM "${table}" WHERE "ends_at" <= $1 LIMIT $2 FOR UPDATE SKIP LOCKED))`,
-          [now, batch],
-        );
-      } while (ended === batch);
-    }
+    for (const table of ['queue_deduplications', 'queue_receive_attempts'] as const) await forgetEnded(this.dataSource, table, now, batch);
     let deleted = 0;
     for (;;) {
       const count = await this.dataSource.transaction((manager) => this.purgeBatch(manager, now, batch));
