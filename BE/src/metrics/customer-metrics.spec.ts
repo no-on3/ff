@@ -1,6 +1,6 @@
 import { DataSource } from 'typeorm';
 import { Logger } from '@nestjs/common';
-import { MAX_POINTS, MetricsWindow, bucketMetricsView, callMetricsView, databaseMetricsView, metricsView, metricsWindow, queueMetricsView, siteMetricsView } from './customer-metrics';
+import { MAX_POINTS, MetricsWindow, bucketMetricsView, callMetricsView, databaseMetricsView, metricsView, metricsWindow, queueMetricsView, siteMetricsView, topicMetricsView } from './customer-metrics';
 import { MAX_HELD, RefusedInvocationsService } from './refused-invocations.service';
 
 const NOW = new Date('2026-10-19T10:07:30Z');
@@ -240,6 +240,35 @@ describe('queueMetricsView', () => {
       NumberOfEmptyReceives: { Sum: [7, 0, 0] },
       NumberOfDeduplicatedSentMessages: { Sum: [2, 0, 0] },
       SentMessageSize: { Average: [250, null, null], Maximum: [700, null, null] },
+    });
+  });
+});
+
+describe('topicMetricsView', () => {
+  it("gives SNS's metrics a point per period: what was published and what became of its copies, a quiet period's 0, and the size of the messages, none where none was published", () => {
+    const window: MetricsWindow = { start: new Date('2027-01-02T09:00:00Z'), end: new Date('2027-01-02T09:15:00Z'), period: 300 };
+    const counted = (iso: string, published: number, delivered: number, publishedBytes: number, publishedMaxBytes: number) => ({
+      bucket: Date.parse(iso) / 1000,
+      NumberOfMessagesPublished: published,
+      NumberOfNotificationsDelivered: delivered,
+      NumberOfNotificationsFailed: 1,
+      NumberOfNotificationsFilteredOut: 2,
+      NumberOfNotificationsRedrivenToDlq: 0,
+      publishedBytes,
+      publishedMaxBytes,
+    });
+
+    // The last period: an address took a message published before it.
+    const view = topicMetricsView(window, [counted('2027-01-02T09:00:00Z', 3, 9, 1_000, 700), counted('2027-01-02T09:10:00Z', 0, 1, 0, 0)]);
+
+    expect(view.timestamps).toEqual([new Date('2027-01-02T09:00:00Z'), new Date('2027-01-02T09:05:00Z'), new Date('2027-01-02T09:10:00Z')]);
+    expect(view.metrics).toEqual({
+      NumberOfMessagesPublished: { Sum: [3, 0, 0] },
+      NumberOfNotificationsDelivered: { Sum: [9, 0, 1] },
+      NumberOfNotificationsFailed: { Sum: [1, 0, 1] },
+      NumberOfNotificationsFilteredOut: { Sum: [2, 0, 2] },
+      NumberOfNotificationsRedrivenToDlq: { Sum: [0, 0, 0] },
+      PublishSize: { Average: [333.333, null, null], Maximum: [700, null, null] },
     });
   });
 });

@@ -5,6 +5,7 @@ import { Database } from '../databases/database.entity';
 import { Function } from '../functions/entities/function.entity';
 import { Queue } from '../queues/queue.entity';
 import { Bucket } from '../storage/bucket.entity';
+import { Topic } from '../topics/topic.entity';
 import type { AlarmState, Comparison, Evaluation, Metric, MissingData, Statistic } from './alarm-rules';
 
 /** Who an alarm tells when its state changes: the owners' e-mail, each in their language, and signed webhooks. */
@@ -82,6 +83,15 @@ export class Alarm {
   @ManyToOne(() => Cache, { onDelete: 'CASCADE', nullable: true })
   @JoinColumn({ name: 'cache_id' })
   cache?: Cache;
+
+  /** A customer's topic, for its messages and their deliveries; null otherwise. */
+  @Index()
+  @Column({ type: 'uuid', nullable: true })
+  topicId: string | null;
+
+  @ManyToOne(() => Topic, { onDelete: 'CASCADE', nullable: true })
+  @JoinColumn({ name: 'topic_id' })
+  topic?: Topic;
 
   /** The calls of its function it watches by what they named: an alias, a version, or $LATEST for those naming neither; null: all of them. */
   @Column({ type: 'varchar', length: 128, nullable: true })

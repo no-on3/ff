@@ -795,6 +795,11 @@ for route in "${routes[@]}" "DELETE /functions/{id} (last)"; do
       check "$route: B gets 404 for A's queue's metrics" '404 The account has no queue l5-orders-a' "$(status) $(message)"
       check "  ... which A reads" "true 200" "$(as_a GET /queues/l5-orders-a/metrics | jq '.metrics.NumberOfMessagesSent.Sum | type == "array"') $(status)"
       ;;
+    "GET /topics/{name}/metrics")
+      as_b GET /topics/l5-news-a/metrics >/dev/null
+      check "$route: B gets 404 for A's topic's metrics" '404 The account has no topic l5-news-a' "$(status) $(message)"
+      check "  ... which A reads" "true 200" "$(as_a GET /topics/l5-news-a/metrics | jq '.metrics.NumberOfMessagesPublished.Sum | type == "array"') $(status)"
+      ;;
     "GET /topics")
       listed="$(as_b GET /topics | jq 'map(select(.name == "l5-news-a")) | length')"
       check "$route: B's list doesn't show A's topic" "200 0" "$(status) $listed"
@@ -1005,6 +1010,8 @@ for route in "${routes[@]}" "DELETE /functions/{id} (last)"; do
       check "  ... nor A's queue" "404 The account has no queue l5-orders-a" "$(status) $(message)"
       as_b POST /alarms '{"name": "l5", "cacheName": "l5-sessions", "metric": "BytesUsedForCache", "statistic": "Maximum", "period": 3600, "comparison": "GreaterThanThreshold", "threshold": 0, "evaluationPeriods": 1, "datapointsToAlarm": 1, "actions": {"email": false, "webhookUrls": []}}' >/dev/null
       check "  ... nor A's cache" "404 The account has no cache l5-sessions" "$(status) $(message)"
+      as_b POST /alarms '{"name": "l5", "topicName": "l5-news-a", "metric": "NumberOfNotificationsFailed", "statistic": "Sum", "period": 60, "comparison": "GreaterThanThreshold", "threshold": 0, "evaluationPeriods": 1, "datapointsToAlarm": 1, "actions": {"email": false, "webhookUrls": []}}' >/dev/null
+      check "  ... nor A's topic" "404 The account has no topic l5-news-a" "$(status) $(message)"
       as_b POST /alarms "$(alarm_body)" >/dev/null
       check "  ... but makes its own account's alarm" 201 "$(status)"
       ;;
@@ -1738,6 +1745,11 @@ for route in "${routes[@]}" "DELETE /functions/{id} (last)"; do
       check "$route: account 2 gets 404 for account 1's queue's metrics" '404 The account has no queue l5-orders-1' "$(status) $(message)"
       check "  ... which account 1 reads" "true 200" "$(as_user_1 GET /queues/l5-orders-1/metrics | jq '.metrics.NumberOfMessagesSent.Sum | type == "array"') $(status)"
       ;;
+    "GET /topics/{name}/metrics")
+      as_user_2 GET /topics/l5-news-1/metrics >/dev/null
+      check "$route: account 2 gets 404 for account 1's topic's metrics" '404 The account has no topic l5-news-1' "$(status) $(message)"
+      check "  ... which account 1 reads" "true 200" "$(as_user_1 GET /topics/l5-news-1/metrics | jq '.metrics.NumberOfMessagesPublished.Sum | type == "array"') $(status)"
+      ;;
     "GET /topics")
       listed="$(as_user_2 GET /topics | jq 'map(select(.name == "l5-news-1")) | length')"
       check "$route: account 2's list doesn't show account 1's topic" "200 0" "$(status) $listed"
@@ -1932,6 +1944,8 @@ for route in "${routes[@]}" "DELETE /functions/{id} (last)"; do
       check "  ... nor account 1's queue" "404 The account has no queue l5-orders-1" "$(status) $(message)"
       as_user_2 POST /alarms '{"name": "l5", "cacheName": "l5-one", "metric": "BytesUsedForCache", "statistic": "Maximum", "period": 3600, "comparison": "GreaterThanThreshold", "threshold": 0, "evaluationPeriods": 1, "datapointsToAlarm": 1, "actions": {"email": false, "webhookUrls": []}}' >/dev/null
       check "  ... nor account 1's cache" "404 The account has no cache l5-one" "$(status) $(message)"
+      as_user_2 POST /alarms '{"name": "l5", "topicName": "l5-news-1", "metric": "NumberOfNotificationsFailed", "statistic": "Sum", "period": 60, "comparison": "GreaterThanThreshold", "threshold": 0, "evaluationPeriods": 1, "datapointsToAlarm": 1, "actions": {"email": false, "webhookUrls": []}}' >/dev/null
+      check "  ... nor account 1's topic" "404 The account has no topic l5-news-1" "$(status) $(message)"
       ;;
     "POST /packages")
       upload_package "$api_oidc" "$work/package-b.zip" -H "Authorization: Bearer $token_2" -H "X-FF-Account: ${account_2:-}" >/dev/null

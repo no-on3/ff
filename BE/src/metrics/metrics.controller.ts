@@ -4,7 +4,7 @@ import { Principal } from '../auth/principal';
 import { RequireScope } from '../auth/route-rules';
 import { CustomerMetricsService } from './customer-metrics.service';
 import { CACHE_PERIOD, DATABASE_PERIOD, EMAIL_PERIOD, MetricsWindow, metricsWindow } from './customer-metrics';
-import { BucketMetricsView, CacheMetricsView, DatabaseMetricsView, EmailMetricsView, FunctionMetricsQuery, MetricsQuery, MetricsView, QueueMetricsView, SiteMetricsView } from './dto/metrics-query.dto';
+import { BucketMetricsView, CacheMetricsView, DatabaseMetricsView, EmailMetricsView, FunctionMetricsQuery, MetricsQuery, MetricsView, QueueMetricsView, SiteMetricsView, TopicMetricsView } from './dto/metrics-query.dto';
 import { isFiltered } from '../functions/qualifier';
 
 /** A window the request names, or 400 saying why it can't be. */
@@ -126,5 +126,18 @@ export class MetricsController {
   @ApiResponse({ status: 404, description: 'No such queue in the account' })
   forQueue(@Param('name') name: string, @Query() query: MetricsQuery, @Principal() principal: Principal) {
     return this.metrics.forQueue(principal.accountId, name, windowOf(query));
+  }
+
+  @Get('topics/:name/metrics')
+  @RequireScope('metrics:read')
+  @ApiOperation({
+    summary: "A topic's messages and their deliveries, as CloudWatch names SNS's: a point per period",
+    description:
+      "From its counts by the minute, each period's Sum: NumberOfMessagesPublished; and of their copies, one for each subscription, NumberOfNotificationsDelivered, NumberOfNotificationsFailed (an address's every failed try), NumberOfNotificationsFilteredOut and NumberOfNotificationsRedrivenToDlq. PublishSize's Average and Maximum, null in a period without a message published.",
+  })
+  @ApiResponse({ status: 200, type: TopicMetricsView })
+  @ApiResponse({ status: 404, description: 'No such topic in the account' })
+  forTopic(@Param('name') name: string, @Query() query: MetricsQuery, @Principal() principal: Principal) {
+    return this.metrics.forTopic(principal.accountId, name, windowOf(query));
   }
 }

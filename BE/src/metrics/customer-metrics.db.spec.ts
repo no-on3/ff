@@ -318,6 +318,37 @@ run('metrics (L2)', () => {
     await expect(metrics.forQueue(A, 'm-theirs', window)).rejects.toThrow(new NotFoundException('The account has no queue m-theirs'));
   });
 
+  it("gives a topic's metrics by SNS's names, the backends' counts of a minute added up, and a quiet one's or another account's nothing", async () => {
+    const topic = async (accountId: string, name: string) => (await query<Array<{ id: string }>>(`INSERT INTO topics (account_id, name) VALUES ($1, $2) RETURNING id`, [accountId, name]))[0].id;
+    const news = await topic(A, 'm-news');
+    await topic(A, 'm-quiet');
+    await topic(B, 'm-told');
+    const minute = new Date(Math.floor(Date.now() / 60_000) * 60_000);
+    for (const [published, bytes, most, delivered, failed, filteredOut, redriven] of [
+      [3, 900, 400, 6, 1, 2, 0],
+      [1, 100, 100, 2, 0, 0, 1],
+    ]) {
+      await query(
+        `INSERT INTO topic_request_counts (topic_id, minute, writer, account_id, name, requests, published, published_bytes, published_max_bytes, delivered, failed, filtered_out, redriven)
+         VALUES ($1, $2, gen_random_uuid(), $3, 'm-news', 9, $4, $5, $6, $7, $8, $9, $10)`,
+        [news, minute, A, published, bytes, most, delivered, failed, filteredOut, redriven],
+      );
+    }
+    const window: MetricsWindow = { start: minute, end: new Date(minute.getTime() + 60_000), period: 60 };
+
+    expect((await metrics.forTopic(A, 'm-news', window)).metrics).toEqual({
+      NumberOfMessagesPublished: { Sum: [4] },
+      NumberOfNotificationsDelivered: { Sum: [8] },
+      NumberOfNotificationsFailed: { Sum: [1] },
+      NumberOfNotificationsFilteredOut: { Sum: [2] },
+      NumberOfNotificationsRedrivenToDlq: { Sum: [1] },
+      PublishSize: { Average: [250], Maximum: [400] },
+    });
+    const quiet = (await metrics.forTopic(A, 'm-quiet', window)).metrics;
+    expect([quiet.NumberOfMessagesPublished, quiet.PublishSize]).toEqual([{ Sum: [0] }, { Average: [null], Maximum: [null] }]);
+    await expect(metrics.forTopic(A, 'm-told', window)).rejects.toThrow(new NotFoundException('The account has no topic m-told'));
+  });
+
   it("samples a FIFO queue's groups with a message in flight, each once however many it has there, and gives the messages sent that repeated one", async () => {
     const queues = customerQueuesOf(db.dataSource);
     const { queue } = await queues.create(A, 'm-orders.fifo', {}, { limit: 10, fifoLimit: 10, name: DEFAULT_PLAN_NAME }, 'tn-tunis-1');

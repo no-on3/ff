@@ -8,6 +8,7 @@ import type {
   MetricsView,
   QueueMetricsView,
   SiteMetricsView,
+  TopicMetricsView,
 } from '../metrics/customer-metrics';
 import { LATEST, callsKept } from '../functions/qualifier';
 import { CACHE_PERIOD, DATABASE_PERIOD, EMAIL_PERIOD } from '../metrics/customer-metrics';
@@ -16,8 +17,8 @@ import { CACHE_PERIOD, DATABASE_PERIOD, EMAIL_PERIOD } from '../metrics/customer
  * An alarm's rules, as CloudWatch's: a metric and its statistic over a
  * period, compared with a threshold, "M out of N" periods breaching, and what
  * a period without a datapoint counts as. The metrics are those of the
- * metrics API, a database's, a bucket's, a queue's, a cache's and the
- * account's mail's among them, and two of the account's money, read as they
+ * metrics API, a database's, a bucket's, a queue's, a cache's, a topic's and
+ * the account's mail's among them, and two of the account's money, read as they
  * are.
  */
 
@@ -70,6 +71,13 @@ export const STATISTICS = {
   CacheHits: ['Sum'],
   CacheMisses: ['Sum'],
   Evictions: ['Sum'],
+  // A customer's topic's, as CloudWatch names SNS's: the messages published to it, what became of their copies, and their size.
+  NumberOfMessagesPublished: ['Sum'],
+  NumberOfNotificationsDelivered: ['Sum'],
+  NumberOfNotificationsFailed: ['Sum'],
+  NumberOfNotificationsFilteredOut: ['Sum'],
+  NumberOfNotificationsRedrivenToDlq: ['Sum'],
+  PublishSize: ['Average', 'Maximum'],
   // The account's mail's, a point an hour, as CloudWatch names SES's: its recipients sent, taken, bounced and complained of, and its reputation, a fraction.
   Send: ['Sum'],
   Delivery: ['Sum'],
@@ -132,6 +140,16 @@ export const CALL_METRICS: readonly Metric[] = ['Invocations', 'Errors', 'Thrott
 /** A cache's: the alarm names it, and judges hours. */
 export const CACHE_METRICS: readonly Metric[] = ['BytesUsedForCache', 'CurrConnections', 'CacheHits', 'CacheMisses', 'Evictions'];
 
+/** A topic's: the alarm names it. */
+export const TOPIC_METRICS: readonly Metric[] = [
+  'NumberOfMessagesPublished',
+  'NumberOfNotificationsDelivered',
+  'NumberOfNotificationsFailed',
+  'NumberOfNotificationsFilteredOut',
+  'NumberOfNotificationsRedrivenToDlq',
+  'PublishSize',
+];
+
 /**
  * What an alarm may name besides a function: each kind's ID in the rule, its name in the API (a database goes by its
  * ID), its metrics, which no other kind has, and its one period when its metrics have a point an hour.
@@ -141,6 +159,7 @@ export const WATCHED = [
   { kind: 'bucket', id: 'bucketId', named: 'bucketName', metrics: BUCKET_METRICS, period: null },
   { kind: 'queue', id: 'queueId', named: 'queueName', metrics: QUEUE_METRICS, period: null },
   { kind: 'cache', id: 'cacheId', named: 'cacheName', metrics: CACHE_METRICS, period: CACHE_PERIOD },
+  { kind: 'topic', id: 'topicId', named: 'topicName', metrics: TOPIC_METRICS, period: null },
 ] as const;
 export type WatchedKind = (typeof WATCHED)[number]['kind'];
 
@@ -173,6 +192,8 @@ export interface AlarmRule {
   queueId: string | null;
   /** The cache it names, if any. */
   cacheId: string | null;
+  /** The topic it names, if any. */
+  topicId: string | null;
   /** The calls it watches by what they named, as CloudWatch's Resource dimension: an alias, a version, or $LATEST for those naming neither; null for all of them. */
   resource: string | null;
   /** The calls it watches by what ran them, as CloudWatch's ExecutedVersion dimension: a version, or $LATEST; null for all of them. */
@@ -356,6 +377,22 @@ export function cacheDatapointsOf(view: CacheMetricsView, metric: Metric, statis
       return m[metric].Sum;
     default:
       throw new Error(`${metric} isn't a cache's metric`);
+  }
+}
+
+/** A topic's metric's datapoints, oldest first: its messages and their copies every period, a quiet one's 0; the size of messages published null where none was. */
+export function topicDatapointsOf(view: TopicMetricsView, metric: Metric, statistic: Statistic): Array<number | null> {
+  switch (metric) {
+    case 'NumberOfMessagesPublished':
+    case 'NumberOfNotificationsDelivered':
+    case 'NumberOfNotificationsFailed':
+    case 'NumberOfNotificationsFilteredOut':
+    case 'NumberOfNotificationsRedrivenToDlq':
+      return view.metrics[metric].Sum;
+    case 'PublishSize':
+      return view.metrics.PublishSize[statistic as 'Average' | 'Maximum'];
+    default:
+      throw new Error(`${metric} isn't a topic's metric`);
   }
 }
 

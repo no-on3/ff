@@ -42,6 +42,7 @@ import {
   databasesApi,
   functionsApi,
   queuesApi,
+  topicsApi,
 } from '../services/api';
 import StatusPill from './StatusPill';
 import { hasRoutes, useFunctionRoutes } from './useFunctionRoutes';
@@ -74,8 +75,10 @@ const AlarmEditor: React.FC<{
   buckets: Bucket[];
   queues: Queue[];
   caches: Cache[];
+  /** The account's topics' names. */
+  topics: string[];
   onDone(saved: boolean): void;
-}> = ({ editing, initial, functions, databases, buckets, queues, caches, onDone }) => {
+}> = ({ editing, initial, functions, databases, buckets, queues, caches, topics, onDone }) => {
   const [form, setForm] = useState<AlarmForm>(initial);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -137,6 +140,11 @@ const AlarmEditor: React.FC<{
             {caches.map((cache) => (
               <option key={cache.name} value={`cache:${cache.name}`}>
                 The cache {cache.name}
+              </option>
+            ))}
+            {topics.map((topic) => (
+              <option key={topic} value={`topic:${topic}`}>
+                The topic {topic}
               </option>
             ))}
           </select>
@@ -260,6 +268,7 @@ const Alarms: React.FC = () => {
   const [buckets, setBuckets] = useState<Bucket[]>([]);
   const [queues, setQueues] = useState<Queue[]>([]);
   const [caches, setCaches] = useState<Cache[]>([]);
+  const [topics, setTopics] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ alarm: Alarm | null; form: AlarmForm } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
@@ -295,11 +304,15 @@ const Alarms: React.FC = () => {
       .list()
       .then(({ data }) => setCaches(data))
       .catch(() => setCaches([]));
+    topicsApi
+      .list()
+      .then(({ data }) => setTopics(data.map(({ name }) => name)))
+      .catch(() => setTopics([]));
     const timer = setInterval(() => void load(), REFRESH_MS);
     return () => clearInterval(timer);
   }, [load, account?.id]);
 
-  // A function's page, a database's, a bucket's, a queue's, the caches' and the mail's link here to make an alarm on it.
+  // A function's page, a database's, a bucket's, a queue's, a topic's, the caches' and the mail's link here to make an alarm on it.
   const scope = params.get('function') ?? WATCHED.map(({ kind }) => params.get(kind) && `${kind}:${params.get(kind)}`).find(Boolean) ?? '';
   const forMail = !!params.get('mail');
   useEffect(() => {
@@ -338,9 +351,8 @@ const Alarms: React.FC = () => {
         )}
       </div>
       <p className="mb-6 text-gray-600">
-        Each alarm watches a metric of a function, of a database, of a bucket, of a queue, of a cache or of the account, or its money, and is judged every minute, a
-        database's and a cache's hour by hour.
-        Going into alarm, and out of it, it tells the account's owners and its webhooks.
+        Each alarm watches a metric of a function, of a database, of a bucket, of a queue, of a cache, of a topic or of the account, or its money, and is judged every
+        minute, a database's and a cache's hour by hour. Going into alarm, and out of it, it tells the account's owners and its webhooks.
       </p>
       {editing && (
         <AlarmEditor
@@ -352,6 +364,7 @@ const Alarms: React.FC = () => {
           buckets={buckets}
           queues={queues}
           caches={caches}
+          topics={topics}
           onDone={done}
         />
       )}
@@ -392,6 +405,10 @@ const Alarms: React.FC = () => {
                   ) : alarm.cacheName ? (
                     <>
                       on the cache <Link to="/caches">{alarm.cacheName}</Link>
+                    </>
+                  ) : alarm.topicName ? (
+                    <>
+                      on the topic <Link to={`/topics/${alarm.topicName}`}>{alarm.topicName}</Link>
                     </>
                   ) : (
                     'on the account'

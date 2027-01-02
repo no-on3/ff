@@ -257,3 +257,31 @@ export class QueueMetricsView {
   @ApiProperty({ type: [Date], description: "Each period's start" }) timestamps: Date[];
   @ApiProperty({ type: QueueMetricSeries }) metrics: QueueMetricSeries;
 }
+
+class TopicCountSeries {
+  @ApiProperty({ type: [Number], description: "The period's total; 0 for a quiet period" }) Sum: number[];
+}
+
+class TopicSizeSeries {
+  @ApiProperty({ type: [Number], nullable: true, description: 'Bytes, the message and its attributes; null for a period without a message published' }) Average: Array<number | null>;
+  @ApiProperty({ type: [Number], nullable: true }) Maximum: Array<number | null>;
+}
+
+class TopicMetricSeries {
+  @ApiProperty({ type: TopicCountSeries, description: 'Messages published to it' }) NumberOfMessagesPublished: TopicCountSeries;
+  @ApiProperty({ type: TopicCountSeries, description: 'Their copies delivered, one for each subscription: in its queue, given to its function, taken by its address' })
+  NumberOfNotificationsDelivered: TopicCountSeries;
+  @ApiProperty({ type: TopicCountSeries, description: "Copies that couldn't be delivered, each failed try of an address one" }) NumberOfNotificationsFailed: TopicCountSeries;
+  @ApiProperty({ type: TopicCountSeries, description: "Copies a subscription's filter policy left out" }) NumberOfNotificationsFilteredOut: TopicCountSeries;
+  @ApiProperty({ type: TopicCountSeries, description: "Copies that failed for good and went to their subscription's dead-letter queue" }) NumberOfNotificationsRedrivenToDlq: TopicCountSeries;
+  @ApiProperty({ type: TopicSizeSeries, description: 'The size of the messages published' }) PublishSize: TopicSizeSeries;
+}
+
+/** A topic's metrics: a point per period of the window, oldest first. */
+export class TopicMetricsView {
+  @ApiProperty({ enum: PERIODS }) period: number;
+  @ApiProperty() start: Date;
+  @ApiProperty({ description: 'Excluded' }) end: Date;
+  @ApiProperty({ type: [Date], description: "Each period's start" }) timestamps: Date[];
+  @ApiProperty({ type: TopicMetricSeries }) metrics: TopicMetricSeries;
+}

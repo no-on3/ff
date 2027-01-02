@@ -82,6 +82,16 @@ export class AlarmDto {
 
   @ApiPropertyOptional({
     nullable: true,
+    example: 'news',
+    description: "The topic watched, by its name, as CloudWatch's TopicName: for the messages published to it, their deliveries and their size; none otherwise",
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(256)
+  topicName?: string | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
     example: 'live',
     description:
       "The function's calls that named this alias or this version, or $LATEST for those naming neither, as CloudWatch's Resource dimension: for Invocations, Errors, Throttles, ColdStarts and Duration; none for all of them",
@@ -106,7 +116,7 @@ export class AlarmDto {
   @ApiProperty({
     enum: ALL_STATISTICS,
     description:
-      "Sum for the counts, a bucket's and a queue's requests among them; Average, Maximum, p50, p95 or p99 for Duration; Maximum or Average for Instances, a database's metrics, a queue's messages and an asynchronous call's age; Average for a bucket's storage; Average or Maximum for a queue's message size, Maximum for its oldest message's age; Latest for the money",
+      "Sum for the counts, a bucket's and a queue's requests and a topic's messages among them; Average, Maximum, p50, p95 or p99 for Duration; Maximum or Average for Instances, a database's metrics, a queue's messages and an asynchronous call's age; Average for a bucket's storage; Average or Maximum for a queue's and a topic's message size, Maximum for its oldest message's age; Latest for the money",
   })
   @IsIn(ALL_STATISTICS, { message: `statistic must be one of ${ALL_STATISTICS.join(', ')}` })
   statistic: Statistic;
@@ -159,6 +169,7 @@ export class AlarmView {
   @ApiProperty({ nullable: true, type: String }) bucketName: string | null;
   @ApiProperty({ nullable: true, type: String }) queueName: string | null;
   @ApiProperty({ nullable: true, type: String }) cacheName: string | null;
+  @ApiProperty({ nullable: true, type: String }) topicName: string | null;
   @ApiProperty({ nullable: true, type: String, description: "The calls it watches by what they named, as CloudWatch's Resource dimension; null: all of them" }) resource: string | null;
   @ApiProperty({ nullable: true, type: String, description: "The calls it watches by what ran them, as CloudWatch's ExecutedVersion dimension; null: all of them" }) executedVersion: string | null;
   @ApiProperty({ enum: METRICS }) metric: Metric;

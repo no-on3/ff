@@ -41,6 +41,12 @@ export const STATISTICS = {
   NumberOfEmptyReceives: ['Sum'],
   NumberOfDeduplicatedSentMessages: ['Sum'],
   SentMessageSize: ['Average', 'Maximum'],
+  NumberOfMessagesPublished: ['Sum'],
+  NumberOfNotificationsDelivered: ['Sum'],
+  NumberOfNotificationsFailed: ['Sum'],
+  NumberOfNotificationsFilteredOut: ['Sum'],
+  NumberOfNotificationsRedrivenToDlq: ['Sum'],
+  PublishSize: ['Average', 'Maximum'],
   BytesUsedForCache: ['Maximum', 'Average'],
   CurrConnections: ['Maximum', 'Average'],
   CacheHits: ['Sum'],
@@ -91,6 +97,15 @@ export const QUEUE_METRICS: readonly Metric[] = [
   'SentMessageSize',
   ...FIFO_QUEUE_METRICS,
 ];
+/** A customer's topic's, as CloudWatch names SNS's: what was published to it, and what became of each message's copies. */
+export const TOPIC_METRICS: readonly Metric[] = [
+  'NumberOfMessagesPublished',
+  'NumberOfNotificationsDelivered',
+  'NumberOfNotificationsFailed',
+  'NumberOfNotificationsFilteredOut',
+  'NumberOfNotificationsRedrivenToDlq',
+  'PublishSize',
+];
 /** A customer's cache's, an hour at a time, as CloudWatch names ElastiCache's: what its keys use, its connections, and its hits, misses and evictions. */
 export const CACHE_METRICS: readonly Metric[] = ['BytesUsedForCache', 'CurrConnections', 'CacheHits', 'CacheMisses', 'Evictions'];
 /**
@@ -105,13 +120,14 @@ export const EMAIL_METRICS: readonly Metric[] = ['Send', 'Delivery', 'Bounce', '
 /**
  * What an alarm may watch besides a function and the account: each kind's field in the form, its metrics, which no
  * other kind has, and the alarm a new one starts as: a database's storage; a bucket's 5xx errors; a queue's messages
- * waiting, as a dead-letter queue's are watched; a cache's memory used. `hourly`: its metrics have a point an hour.
+ * waiting, as a dead-letter queue's are watched; a cache's memory used; a topic's copies not delivered. `hourly`: its metrics have a point an hour.
  */
 export const WATCHED = [
   { kind: 'database', field: 'databaseId', metrics: DATABASE_METRICS, hourly: true, starts: { metric: 'VolumeBytesUsed', statistic: 'Maximum', period: 3600 } },
   { kind: 'bucket', field: 'bucketName', metrics: BUCKET_METRICS, hourly: false, starts: { metric: '5xxErrors', statistic: 'Sum', period: 300 } },
   { kind: 'queue', field: 'queueName', metrics: QUEUE_METRICS, hourly: false, starts: { metric: 'ApproximateNumberOfMessagesVisible', statistic: 'Maximum', period: 60 } },
   { kind: 'cache', field: 'cacheName', metrics: CACHE_METRICS, hourly: true, starts: { metric: 'BytesUsedForCache', statistic: 'Maximum', period: 3600 } },
+  { kind: 'topic', field: 'topicName', metrics: TOPIC_METRICS, hourly: false, starts: { metric: 'NumberOfNotificationsFailed', statistic: 'Sum', period: 60 } },
 ] as const satisfies ReadonlyArray<{ kind: string; field: keyof AlarmForm; metrics: readonly Metric[]; hourly: boolean; starts: Pick<AlarmForm, 'metric' | 'statistic' | 'period'> }>;
 /** The kind whose metric it is; none for a function's, the account's money and its mail's. */
 const kindOf = (metric: Metric) => WATCHED.find(({ metrics }) => metrics.includes(metric));
@@ -160,6 +176,12 @@ export const UNITS: Record<Metric, string> = {
   NumberOfEmptyReceives: 'receives',
   NumberOfDeduplicatedSentMessages: 'messages',
   SentMessageSize: 'bytes',
+  NumberOfMessagesPublished: 'messages',
+  NumberOfNotificationsDelivered: 'copies',
+  NumberOfNotificationsFailed: 'copies',
+  NumberOfNotificationsFilteredOut: 'copies',
+  NumberOfNotificationsRedrivenToDlq: 'copies',
+  PublishSize: 'bytes',
   BytesUsedForCache: 'bytes',
   CurrConnections: 'connections',
   CacheHits: 'reads',
@@ -213,6 +235,8 @@ export interface AlarmForm {
   queueName: string;
   /** '': none; a cache's name, for its own metrics. */
   cacheName: string;
+  /** '': none; a topic's name, for its own metrics. */
+  topicName: string;
   /** The function's calls it watches, by what they named and what ran them: '' for each, all of them. */
   resource: string;
   executedVersion: string;
@@ -231,11 +255,11 @@ export interface AlarmForm {
 
 /** What the form watches, as its fields hold it: all empty for the account. */
 type Watches = Pick<AlarmForm, 'functionId' | (typeof WATCHED)[number]['field']>;
-const THE_ACCOUNT: Watches = { functionId: '', databaseId: '', bucketName: '', queueName: '', cacheName: '' };
+const THE_ACCOUNT: Watches = { functionId: '', databaseId: '', bucketName: '', queueName: '', cacheName: '', topicName: '' };
 
 /**
  * A scope, as the scope select names it: '' for the account, a function's ID, or a kind and its ID or name
- * ("database:<id>", "bucket:photos", "queue:orders", "cache:sessions").
+ * ("database:<id>", "bucket:photos", "queue:orders", "cache:sessions", "topic:news").
  */
 function readScope(scope: string): { watches: Watches; kind: (typeof WATCHED)[number] | undefined } {
   const kind = WATCHED.find((each) => scope.startsWith(`${each.kind}:`));
@@ -268,6 +292,7 @@ export const formFromAlarm = (alarm: Alarm): AlarmForm => ({
   bucketName: alarm.bucketName ?? '',
   queueName: alarm.queueName ?? '',
   cacheName: alarm.cacheName ?? '',
+  topicName: alarm.topicName ?? '',
   resource: alarm.resource ?? '',
   executedVersion: alarm.executedVersion ?? '',
   metric: alarm.metric as Metric,
@@ -302,7 +327,7 @@ export function withCalls(form: AlarmForm, value: string): AlarmForm {
   return metricsOf(next).includes(next.metric) ? next : withMetric(next, 'Errors');
 }
 
-/** The form once the metric changes: a statistic it has; for the money the account's, one datapoint; for a database's, a cache's or the mail's, an hour a period; for a bucket's, a queue's or a cache's, it alone. */
+/** The form once the metric changes: a statistic it has; for the money the account's, one datapoint; for a database's, a cache's or the mail's, an hour a period; for a bucket's, a queue's, a cache's or a topic's, it alone. */
 export function withMetric(form: AlarmForm, metric: Metric): AlarmForm {
   const statistics = STATISTICS[metric] as readonly string[];
   const next = { ...form, metric, statistic: statistics.includes(form.statistic) ? form.statistic : statistics[0] };
@@ -369,6 +394,7 @@ export const toBody = (form: AlarmForm): AlarmBody => ({
   bucketName: form.bucketName || null,
   queueName: form.queueName || null,
   cacheName: form.cacheName || null,
+  topicName: form.topicName || null,
   // Some of a function's calls: the form's other scopes keep none.
   resource: (form.functionId && form.resource) || null,
   executedVersion: (form.functionId && form.executedVersion) || null,

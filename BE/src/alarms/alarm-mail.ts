@@ -11,7 +11,7 @@ export interface AlarmChange {
   functionName: string | null;
   /** The version that ran the calls it watches, or $LATEST; null or absent for all of them. */
   executedVersion?: string | null;
-  /** The database, bucket, queue or cache it names; null or absent when it names none. */
+  /** The database, bucket, queue, cache or topic it names; null or absent when it names none. */
   watched?: { kind: WatchedKind; name: string } | null;
   from: AlarmState;
   to: AlarmState;
@@ -22,7 +22,7 @@ export interface AlarmChange {
 
 const FRENCH_STATES: Record<AlarmState, string> = { OK: 'OK', ALARM: 'ALARME', INSUFFICIENT_DATA: 'DONNÉES INSUFFISANTES' };
 /** What an alarm names, in French, with its article. */
-const FRENCH_KINDS: Record<WatchedKind, string> = { database: 'la base de données', bucket: 'le bucket', queue: "la file d'attente", cache: 'le cache' };
+const FRENCH_KINDS: Record<WatchedKind, string> = { database: 'la base de données', bucket: 'le bucket', queue: "la file d'attente", cache: 'le cache', topic: 'le sujet' };
 const frenchNumber = (value: number | null) => (value === null ? 'aucune' : frenchDecimal(String(value)));
 
 /** The e-mail of an alarm's change, in the owner's language: what changed, when, why, and the alarm's rule. */

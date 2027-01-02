@@ -116,6 +116,13 @@ run('alarms (L2)', () => {
     const [{ id }] = await query<Array<{ id: string }>>(`INSERT INTO queues (account_id, name, kind, fifo) VALUES ($1, $2, 'customer', $3) RETURNING id`, [accountId, unique, suffix !== '']);
     return { id, name: unique };
   };
+  let topics = 0;
+  /** A topic of the account; answers its ID and name. */
+  const topic = async (accountId: string, name: string) => {
+    const unique = `${name}-${++topics}`;
+    const [{ id }] = await query<Array<{ id: string }>>(`INSERT INTO topics (account_id, name) VALUES ($1, $2) RETURNING id`, [accountId, unique]);
+    return { id, name: unique };
+  };
   let caches = 0;
   /** A customer's cache of the account, as its row: the server isn't asked here. Answers its ID and name. */
   const cache = async (accountId: string, name: string) => {
@@ -251,6 +258,21 @@ run('alarms (L2)', () => {
       await expect(alarms.create(A, { ...waiting, metric: 'Errors', statistic: 'Sum' })).rejects.toThrow(BadRequestException);
       expect(await alarms.update(A, watching.id, { ...waiting, metric: 'ApproximateAgeOfOldestMessage', threshold: 600 })).toMatchObject({ queueName: mine.name, metric: 'ApproximateAgeOfOldestMessage' });
       await query(`DELETE FROM queues WHERE id = $1`, [mine.id]);
+      await expect(alarms.get(A, watching.id)).rejects.toThrow(NotFoundException);
+    });
+
+    it("watch the account's own topic, by its name, and go with it", async () => {
+      const mine = await topic(A, 'news');
+      const theirs = await topic(B, 'news');
+      const failing = alarm({ functionId: null, topicName: mine.name, metric: 'NumberOfNotificationsFailed', statistic: 'Sum', period: 60 });
+
+      const watching = await alarms.create(A, failing);
+      expect(watching).toMatchObject({ functionId: null, queueName: null, topicName: mine.name, metric: 'NumberOfNotificationsFailed' });
+      expect((await alarms.list(A)).map((listed) => listed.topicName)).toEqual([mine.name]);
+      await expect(alarms.create(A, { ...failing, topicName: theirs.name })).rejects.toThrow(new NotFoundException(`The account has no topic ${theirs.name}`));
+      await expect(alarms.create(A, { ...failing, metric: 'Errors' })).rejects.toThrow(BadRequestException);
+      expect(await alarms.update(A, watching.id, { ...failing, metric: 'PublishSize', statistic: 'Maximum', threshold: 200_000 })).toMatchObject({ topicName: mine.name, metric: 'PublishSize' });
+      await query(`DELETE FROM topics WHERE id = $1`, [mine.id]);
       await expect(alarms.get(A, watching.id)).rejects.toThrow(NotFoundException);
     });
 
@@ -544,6 +566,27 @@ run('alarms (L2)', () => {
       // No sample the next minute: the queue was empty.
       await evaluator.tick(new Date('2026-10-20T15:02:05Z'));
       expect((await stateOf(waiting.id)).state).toBe('OK');
+    });
+
+    it("fires on a topic's deliveries that failed, the e-mail naming the topic, and recovers in the next quiet minute", async () => {
+      const news = await topic(A, 'news');
+      const failing = await alarms.create(
+        A,
+        alarm({ name: 'News lost', functionId: null, topicName: news.name, metric: 'NumberOfNotificationsFailed', statistic: 'Sum', period: 60, actions: { email: true, webhookUrls: [] } }),
+      );
+      await query(
+        `INSERT INTO topic_request_counts (topic_id, minute, writer, account_id, name, requests, published, published_bytes, published_max_bytes, delivered, failed)
+         VALUES ($1, '2026-10-20T15:00:00Z', gen_random_uuid(), $2, $3, 1, 1, 10, 10, 0, 2)`,
+        [news.id, A, news.name],
+      );
+
+      await evaluator.tick(new Date('2026-10-20T15:01:05Z'));
+      expect((await stateOf(failing.id)).stateReason).toBe('1 of the last 1 period(s) of 60 s breaching NumberOfNotificationsFailed Sum > 0 (1 needed); latest 2');
+      const [told] = await db.dataSource.getRepository(NotificationDelivery).find({ where: { kind: 'alarm', channel: DeliveryChannel.EMAIL } });
+      expect((told.payload as { text: string }).text).toMatch(/sur le sujet « news-\d+ » du compte « Alarmed »/);
+
+      await evaluator.tick(new Date('2026-10-20T15:02:05Z'));
+      expect((await stateOf(failing.id)).state).toBe('OK');
     });
 
     it("watches a FIFO queue's groups in flight and its repeats, and refuses both on a standard queue, which has neither", async () => {

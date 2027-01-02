@@ -1244,6 +1244,8 @@ export interface AlarmBody {
   queueName?: string | null;
   /** The cache watched, by its name, for its memory, connections, hits, misses and evictions, an hour at a time; null otherwise. */
   cacheName?: string | null;
+  /** The topic watched, by its name, for its messages and what became of their copies; null otherwise. */
+  topicName?: string | null;
   /** The function's calls watched by what they named, as CloudWatch's Resource dimension: an alias, a version, or $LATEST for those naming neither; null for all of them. */
   resource?: string | null;
   /** The function's calls watched by what ran them, as CloudWatch's ExecutedVersion dimension: a version, or $LATEST; null for all of them. */
@@ -1270,6 +1272,7 @@ export const ALARM_FIELDS = [
   'bucketName',
   'queueName',
   'cacheName',
+  'topicName',
   'resource',
   'executedVersion',
   'metric',
@@ -1966,6 +1969,16 @@ export const queuesApi = {
 export const topicsApi = {
   list: () => api.get<Array<{ name: string; arn: string; fifoTopic: boolean }>>('/topics'),
 };
+
+/** A topic's metrics series, as the API's DTO names them after CloudWatch's SNS metrics: contract.test.ts checks them. */
+export const TOPIC_METRIC_NAMES = [
+  'NumberOfMessagesPublished',
+  'NumberOfNotificationsDelivered',
+  'NumberOfNotificationsFailed',
+  'NumberOfNotificationsFilteredOut',
+  'NumberOfNotificationsRedrivenToDlq',
+  'PublishSize',
+] as const;
 
 /** A queue's metrics series, as the API's DTO names them after CloudWatch's SQS metrics: contract.test.ts checks them. */
 export const QUEUE_METRIC_NAMES = [

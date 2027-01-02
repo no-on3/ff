@@ -18,9 +18,11 @@ import {
   notifies,
   queueDatapointsOf,
   siteDatapointsOf,
+  TOPIC_METRICS,
+  topicDatapointsOf,
   stateReason,
 } from './alarm-rules';
-import { bucketMetricsView, cacheMetricsView, databaseMetricsView, emailMetricsView, queueMetricsView, siteMetricsView, type MetricsView } from '../metrics/customer-metrics';
+import { bucketMetricsView, cacheMetricsView, databaseMetricsView, emailMetricsView, queueMetricsView, siteMetricsView, topicMetricsView, type MetricsView } from '../metrics/customer-metrics';
 
 const RULE: AlarmRule = {
   functionId: '3f9c2a1e-8b7d-4c6a-9e5f-1a2b3c4d5e6f',
@@ -28,6 +30,7 @@ const RULE: AlarmRule = {
   bucketId: null,
   queueId: null,
   cacheId: null,
+  topicId: null,
   resource: null,
   executedVersion: null,
   metric: 'Errors',
@@ -274,6 +277,60 @@ describe("an alarm on a customer's queue", () => {
   });
 });
 
+describe("an alarm on a customer's topic", () => {
+  const topicId = '7c1e0b5a-2d4f-4a6c-9e8b-3f2a1d0c9b8e';
+  const failing = { ...RULE, functionId: null, topicId, metric: 'NumberOfNotificationsFailed' as const };
+
+  it('names the topic, takes the Sum of its messages and of their copies, and the Average or Maximum of their size, in any period', () => {
+    expect([
+      alarmProblem(failing),
+      alarmProblem({ ...failing, metric: 'NumberOfMessagesPublished', period: 300 }),
+      alarmProblem({ ...failing, metric: 'NumberOfNotificationsRedrivenToDlq', period: 3600 }),
+      alarmProblem({ ...failing, metric: 'PublishSize', statistic: 'Maximum' }),
+    ]).toEqual([null, null, null, null]);
+    expect([
+      alarmProblem({ ...failing, topicId: null }),
+      alarmProblem({ ...failing, functionId: RULE.functionId }),
+      alarmProblem({ ...failing, cacheId: '9b2e4c1a-7d3f-4a6b-8c5e-0f1a2b3c4d5e' }),
+      alarmProblem({ ...failing, metric: 'PublishSize' }),
+      alarmProblem({ ...RULE, topicId }),
+    ]).toEqual([
+      "NumberOfNotificationsFailed is a topic's: the alarm names a topicName, and no function, database, bucket, queue or cache",
+      "NumberOfNotificationsFailed is a topic's: the alarm names a topicName, and no function, database, bucket, queue or cache",
+      "A cacheName goes with a cache's metrics only: BytesUsedForCache, CurrConnections, CacheHits, CacheMisses, Evictions",
+      'PublishSize has the statistics Average, Maximum, not Sum',
+      "A topicName goes with a topic's metrics only: NumberOfMessagesPublished, NumberOfNotificationsDelivered, NumberOfNotificationsFailed, NumberOfNotificationsFilteredOut, NumberOfNotificationsRedrivenToDlq, PublishSize",
+    ]);
+  });
+
+  it("reads its datapoints from the topic's metrics: its counts every period, a quiet one's 0, no size where nothing was published", () => {
+    const window = { start: new Date('2027-01-02T08:55:00Z'), end: new Date('2027-01-02T09:05:00Z'), period: 300 as const };
+    const view = topicMetricsView(window, [
+      {
+        bucket: Date.parse('2027-01-02T09:00:00Z') / 1000,
+        NumberOfMessagesPublished: 2,
+        NumberOfNotificationsDelivered: 5,
+        NumberOfNotificationsFailed: 3,
+        NumberOfNotificationsFilteredOut: 1,
+        NumberOfNotificationsRedrivenToDlq: 1,
+        publishedBytes: 300,
+        publishedMaxBytes: 200,
+      },
+    ]);
+
+    expect([...TOPIC_METRICS].map((metric) => topicDatapointsOf(view, metric, metric === 'PublishSize' ? 'Average' : 'Sum'))).toEqual([
+      [0, 2],
+      [0, 5],
+      [0, 3],
+      [0, 1],
+      [0, 1],
+      [null, 150],
+    ]);
+    expect(topicDatapointsOf(view, 'PublishSize', 'Maximum')).toEqual([null, 200]);
+    expect(() => topicDatapointsOf(view, 'Errors', 'Sum')).toThrow("Errors isn't a topic's metric");
+  });
+});
+
 describe("an alarm on the account's mail", () => {
   const bounces = { ...RULE, functionId: null, metric: 'Reputation.BounceRate' as const, statistic: 'Average' as const, period: 3600, threshold: 0.05, evaluationPeriods: 1, datapointsToAlarm: 1 };
 
@@ -290,7 +347,7 @@ describe("an alarm on the account's mail", () => {
       alarmProblem({ ...bounces, metric: 'Bounce' }),
       alarmProblem({ ...bounces, metric: 'Send', statistic: 'Sum', evaluationPeriods: 25 }),
     ]).toEqual([
-      "Reputation.BounceRate is the account's mail's: the alarm names no function, database, bucket, queue or cache",
+      "Reputation.BounceRate is the account's mail's: the alarm names no function, database, bucket, queue, cache or topic",
       "A cacheName goes with a cache's metrics only: BytesUsedForCache, CurrConnections, CacheHits, CacheMisses, Evictions",
       "Mail's metrics have a point an hour: period must be 3600",
       'Bounce has the statistic Sum, not Average',
@@ -552,6 +609,13 @@ describe("an alarm's e-mail", () => {
     expect(alarmMail(full, 'fr').text.split('\n')[0]).toBe(
       'Votre alarme « Bounces » sur le courrier du compte « Tunis Labs » (000000000042) est passée de OK à ALARME le 20 octobre 2026 à 10:07 UTC.',
     );
+  });
+
+  it("names an alarm's topic, in both languages", () => {
+    const failing = { ...change, alarm: { ...RULE, metric: 'NumberOfNotificationsFailed' as const, name: 'News lost' }, functionName: null, watched: { kind: 'topic' as const, name: 'news' } };
+
+    expect(alarmMail(failing, 'en').text.split('\n')[0]).toBe('Your alarm "News lost" on the topic "news" of the account "Tunis Labs" (000000000042) went from OK to ALARM at 2026-10-20 10:07 UTC.');
+    expect(alarmMail(failing, 'fr').text.split('\n')[0]).toContain('Votre alarme « News lost » sur le sujet « news » du compte « Tunis Labs » (000000000042)');
   });
 
   it("names a cache's alarm by the cache, in both languages", () => {

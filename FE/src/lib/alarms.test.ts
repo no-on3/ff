@@ -14,6 +14,7 @@ describe('the alarm form', () => {
       bucketName: null,
       queueName: null,
       cacheName: null,
+      topicName: null,
       resource: null,
       executedVersion: null,
       metric: 'Errors',
@@ -120,6 +121,28 @@ describe('the alarm form', () => {
     expect(scopeOf(deadLetters)).toBe('queue:orders-dlq');
     expect(conditionText({ ...toBody(deadLetters), threshold: 0 })).toBe('ApproximateNumberOfMessagesVisible Maximum > 0 messages, in the last period of 1 minute');
     expect(formFromAlarm({ ...toBody(deadLetters), id: 'a', state: 'OK', stateReason: null, stateChangedAt: null, evaluatedAt: null, createdAt: '', updatedAt: '' } as Alarm).queueName).toBe('orders-dlq');
+  });
+
+  it("watches a topic's messages and what became of their copies, by its name alone, starting on those not delivered", () => {
+    const lost = { ...emptyForm('topic:news'), name: 'News lost' };
+
+    expect(lost).toMatchObject({ functionId: '', queueName: '', cacheName: '', topicName: 'news', metric: 'NumberOfNotificationsFailed', statistic: 'Sum', period: 60 });
+    expect(metricsFor('topic:news')).toEqual([
+      'NumberOfMessagesPublished',
+      'NumberOfNotificationsDelivered',
+      'NumberOfNotificationsFailed',
+      'NumberOfNotificationsFilteredOut',
+      'NumberOfNotificationsRedrivenToDlq',
+      'PublishSize',
+    ]);
+    expect(metricsFor('')).not.toContain('PublishSize');
+    expect(toBody(lost)).toMatchObject({ functionId: null, queueName: null, cacheName: null, topicName: 'news', metric: 'NumberOfNotificationsFailed', period: 60 });
+    expect([formProblem(lost), formProblem({ ...lost, topicName: '' })]).toEqual([null, "NumberOfNotificationsFailed is a topic's: choose the topic it watches"]);
+
+    expect(withMetric(lost, 'PublishSize')).toMatchObject({ topicName: 'news', statistic: 'Average', period: 60 });
+    expect(withScope(lost, 'queue:orders')).toMatchObject({ topicName: '', queueName: 'orders', metric: 'ApproximateNumberOfMessagesVisible' });
+    expect(withScope({ ...emptyForm(FN), name: 'News' }, 'topic:news')).toMatchObject({ functionId: '', topicName: 'news', metric: 'NumberOfNotificationsFailed' });
+    expect(scopeOf(lost)).toBe('topic:news');
   });
 
   it("watches a cache's memory, connections, hits, misses or evictions, an hour at a time, by its name alone", () => {

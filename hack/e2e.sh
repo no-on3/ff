@@ -2638,10 +2638,20 @@ env "${sns_env[@]}" MODULES="$sns_clients/node_modules" node "$FF_REPO_ROOT/hack
 client_checks "$work/sns-validators.jsonl" 6
 env "${sns_env[@]}" "$(boto3_python)" "$FF_REPO_ROOT/hack/lib/sns-clients/boto3_checks.py" >"$work/sns-boto3.jsonl" 2>"$work/sns-boto3.log" || true
 client_checks "$work/sns-boto3.jsonl" 6
+# One topic stays until its minutes are counted (section_topics_counted): a message published to it is in its queue, and
+# its other queue doesn't exist. Its alarm looks back an hour: the copy that failed is in it, however long the run.
+watched_topic="$(aws_sns create-topic --name e2e-watched --query TopicArn --output text)"
+for reader in stock none; do
+  aws_sns subscribe --topic-arn "$watched_topic" --protocol sqs --notification-endpoint "arn:aws:sqs:tn-tunis-1:$tenant:e2e-news-$reader" >/dev/null
+done
+watched_alarm="$(http POST /alarms '{"name": "e2e-watched", "topicName": "e2e-watched", "metric": "NumberOfNotificationsFailed", "statistic": "Sum", "period": 60, "comparison": "GreaterThanThreshold", "threshold": 0, "evaluationPeriods": 60, "datapointsToAlarm": 1, "actions": {"email": false, "webhookUrls": []}}')"
+aws_sns publish --topic-arn "$watched_topic" --message counted >/dev/null
+check "an alarm watches what a topic couldn't deliver, by the topic's name" "e2e-watched NumberOfNotificationsFailed counted" \
+  "$(jq -r '"\(.topicName) \(.metric)"' <<<"$watched_alarm") $(news_of stock '.Body | fromjson | .Message')"
 aws_sns delete-topic --topic-arn "$topic_arn"
 check "the CLI deletes the topic, its subscriptions with it, and the audit log names each change, whichever way it came" \
   "0 topic.create|topic.subscribe|topic.subscribe|topic.update_subscription|topic.unsubscribe|topic.delete" \
-  "$(aws_sns list-subscriptions --query 'length(Subscriptions)' --output text) $(env_q "SELECT string_agg(action, '|' ORDER BY at) FROM audit_log WHERE account_id = '$tenant' AND resource = 'topic:e2e-news'")"
+  "$(aws_sns list-subscriptions --query "length(Subscriptions[?TopicArn=='$topic_arn'])" --output text) $(env_q "SELECT string_agg(action, '|' ORDER BY at) FROM audit_log WHERE account_id = '$tenant' AND resource = 'topic:e2e-news'")"
 topic_sqs delete-queue --queue-url "${news_url[stock]}"
 http DELETE "/storage-keys/$(jq -r .id <<<"$topic_key")" >/dev/null
 }
@@ -3285,6 +3295,29 @@ check "the queues deleted, their messages with them" "0 0" \
 http DELETE "/storage-keys/$queue_key_id" >/dev/null
 }
 section_def sites_counted section_sites_counted sites budget=45
+
+section_topics_counted() {
+section "a topic, minutes on: its message and its copies counted, its alarm fired, its requests in the month"
+watched_since="$(date -u -d '-1 hour' +%Y-%m-%dT%H:00:00Z)"
+watched_metrics() { http GET "/topics/e2e-watched/metrics?period=3600&start=$watched_since"; }
+# Each backend writes its minutes once they are over: by now they are; run alone, they are waited for.
+for _ in $(seq 150); do [ "$(watched_metrics | jq '[.metrics.NumberOfMessagesPublished.Sum[]] | add')" = 1 ] && break; sleep 1; done
+check "its metrics, as CloudWatch names SNS's: the message, seven bytes, the copy in its queue, and the one whose queue isn't there" "1 1 1 0 0 7" \
+  "$(watched_metrics | jq -r '.metrics | "\([.NumberOfMessagesPublished.Sum[]] | add) \([.NumberOfNotificationsDelivered.Sum[]] | add) \([.NumberOfNotificationsFailed.Sum[]] | add) \([.NumberOfNotificationsFilteredOut.Sum[]] | add) \([.NumberOfNotificationsRedrivenToDlq.Sum[]] | add) \([.PublishSize.Maximum[] | select(. != null)] | max)"')"
+watched_id="$(jq -r .id <<<"$watched_alarm")"
+for _ in $(seq 150); do [ "$(http GET "/alarms/$watched_id" | jq -r .state)" = ALARM ] && break; sleep 1; done
+check "its alarm fires, naming it" "ALARM e2e-watched true" \
+  "$(http GET "/alarms/$watched_id" | jq -r '"\(.state) \(.topicName) \(.stateReason | test("breaching NumberOfNotificationsFailed Sum > 0"))"')"
+# Its minutes are all written, and nothing asks it anything more: made, subscribed to twice, and published to once.
+watched_month="$(http GET /usage | jq -c '.topics[] | select(.name == "e2e-watched")')"
+check "GET /usage has its requests this month as SNS bills them, its message and the copy delivered" "4 1 1 false" \
+  "$(jq -r '"\(.requests) \(.messagesPublished) \(.notificationsDelivered) \(.deleted)"' <<<"$watched_month")"
+http DELETE /topics/e2e-watched >/dev/null
+check "a topic deleted: 204, its alarm with it, and its month kept, as a deleted topic's, in the CSV too" "204 404 true" \
+  "$(status) $(http GET "/alarms/$watched_id" >/dev/null; status) \
+$(curl -sS -H 'accept: text/csv' "$api/usage" | tr -d '\r' | grep -E "^topic,$(jq -r .topicId <<<"$watched_month"),e2e-watched,true,[45],,,,,,,,,,,,[0-9.]+$" >/dev/null && echo true || echo false)"
+}
+section_def topics_counted section_topics_counted topics budget=10
 
 section_versions_idle() {
 section "a version idle past its plan's window: its pods removed, as \$LATEST's are scaled to zero"

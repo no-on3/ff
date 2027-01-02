@@ -563,3 +563,48 @@ export function queueMetricsView(window: MetricsWindow, samples: QueueSampleRow[
   }
   return view;
 }
+
+/** A topic's counts of messages and of their copies, each period's Sum. */
+export const TOPIC_COUNTS = [
+  'NumberOfMessagesPublished',
+  'NumberOfNotificationsDelivered',
+  'NumberOfNotificationsFailed',
+  'NumberOfNotificationsFilteredOut',
+  'NumberOfNotificationsRedrivenToDlq',
+] as const;
+export type TopicCount = (typeof TOPIC_COUNTS)[number];
+
+/**
+ * A customer's topic's metrics, as CloudWatch names SNS's (ADR 0021), from
+ * its counts by the minute: the messages published to it, and of their
+ * copies, one for each subscription, those delivered, those that failed (an
+ * address's every failed try), those a filter policy left out, and those that
+ * went to a dead-letter queue; and the size of the messages published, null in
+ * a period without one.
+ */
+export interface TopicMetricsView {
+  period: Period;
+  start: Date;
+  end: Date;
+  timestamps: Date[];
+  metrics: Record<TopicCount, { Sum: number[] }> & { PublishSize: { Average: Array<number | null>; Maximum: Array<number | null> } };
+}
+
+/** A period's counts of a topic, as the query adds them up; a quiet period has no row. */
+export type TopicCountRow = { bucket: number; publishedBytes: number; publishedMaxBytes: number } & Record<TopicCount, number>;
+
+/** The series of the window, a point per period: zeros where the topic was quiet, no message size where none was published. */
+export function topicMetricsView(window: MetricsWindow, counts: TopicCountRow[]): TopicMetricsView {
+  const byPeriod = new Map(counts.map((row) => [row.bucket, row]));
+  const sums = Object.fromEntries(TOPIC_COUNTS.map((metric) => [metric, { Sum: [] as number[] }])) as Record<TopicCount, { Sum: number[] }>;
+  const view: TopicMetricsView = { period: window.period, start: window.start, end: window.end, timestamps: [], metrics: { ...sums, PublishSize: { Average: [], Maximum: [] } } };
+  for (let start = window.start.getTime() / 1000; start < window.end.getTime() / 1000; start += window.period) {
+    const count = byPeriod.get(start);
+    view.timestamps.push(new Date(start * 1000));
+    for (const metric of TOPIC_COUNTS) view.metrics[metric].Sum.push(count?.[metric] ?? 0);
+    const sized = count && count.NumberOfMessagesPublished > 0 ? count : undefined;
+    view.metrics.PublishSize.Average.push(sized ? round3(sized.publishedBytes / sized.NumberOfMessagesPublished) : null);
+    view.metrics.PublishSize.Maximum.push(sized ? sized.publishedMaxBytes : null);
+  }
+  return view;
+}

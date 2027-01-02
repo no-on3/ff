@@ -94,6 +94,7 @@ async function migrateUpTo(dataSource: DataSource, name: string): Promise<void> 
 }
 const BASELINE = migrationNames[0];
 const FIFO_TOPICS = migrationNames.find((name) => name.startsWith('FifoTopics')) as string;
+const TOPIC_PRICE = migrationNames.find((name) => name.startsWith('TopicPrice')) as string;
 const FIFO_QUEUES = migrationNames.find((name) => /^FifoQueues\d/.test(name)) as string;
 const SCALING_MODEL = migrationNames.find((name) => name.startsWith('ScalingModel')) as string;
 const API_KEYS = migrationNames.find((name) => name.startsWith('ApiKeys')) as string;
@@ -2232,6 +2233,7 @@ run('database schema (L2, real PostgreSQL)', () => {
            SELECT $1, date_trunc('hour', now()), gen_random_uuid(), 'topic', 'news', id, 0, 0, 0, 0, 1 FROM price_books ORDER BY valid_from DESC LIMIT 1`,
           [ACCOUNT],
         );
+        await migrateDownTo(dataSource, TOPIC_PRICE);
         await expect(dataSource.undoLastMigration({ transaction: 'each' })).rejects.toThrow('1 hour(s) of topics were rated');
       });
     });

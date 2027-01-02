@@ -7,6 +7,7 @@ import { Function } from '../functions/entities/function.entity';
 import { webhookUrlProblem } from '../notifications/webhook-target';
 import { Queue, QueueKind } from '../queues/queue.entity';
 import { Bucket } from '../storage/bucket.entity';
+import { Topic } from '../topics/topic.entity';
 import { Alarm } from './alarm.entity';
 import { NAMED, namesOf } from './alarm-names';
 import { AlarmRule, FIFO_QUEUE_METRICS, MAX_ALARMS, WatchedKind, alarmProblem } from './alarm-rules';
@@ -39,9 +40,9 @@ export const alarmView = (alarm: Alarm): AlarmView => ({
 });
 
 /** What a request names by its name, where the alarm keeps an ID. */
-type Names = Pick<AlarmDto, 'bucketName' | 'queueName' | 'cacheName'>;
+type Names = Pick<AlarmDto, 'bucketName' | 'queueName' | 'cacheName' | 'topicName'>;
 
-/** What an alarm is: the rule, its name and its actions; a bucket, a queue or a cache by its ID, once its name is found. */
+/** What an alarm is: the rule, its name and its actions; a bucket, a queue, a cache or a topic by its ID, once its name is found. */
 type AlarmDefinition = Pick<
   Alarm,
   | 'name'
@@ -50,6 +51,7 @@ type AlarmDefinition = Pick<
   | 'bucketId'
   | 'queueId'
   | 'cacheId'
+  | 'topicId'
   | 'resource'
   | 'executedVersion'
   | 'metric'
@@ -63,7 +65,7 @@ type AlarmDefinition = Pick<
   | 'actions'
 >;
 
-/** An alarm's definition, from the request; the bucket's, the queue's or the cache's ID comes once its name is found (AlarmsService.check). */
+/** An alarm's definition, from the request; the bucket's, the queue's, the cache's or the topic's ID comes once its name is found (AlarmsService.check). */
 function definition(dto: AlarmDto): AlarmDefinition {
   return {
     name: dto.name.trim(),
@@ -72,6 +74,7 @@ function definition(dto: AlarmDto): AlarmDefinition {
     bucketId: null,
     queueId: null,
     cacheId: null,
+    topicId: null,
     resource: dto.resource ?? null,
     executedVersion: dto.executedVersion ?? null,
     metric: dto.metric,
@@ -142,7 +145,7 @@ export class AlarmsService {
     });
   }
 
-  /** The account's alarm, with its bucket, queue and cache; locked, without them, as a row locked can't be read with an outer join. */
+  /** The account's alarm, with its bucket, queue, cache and topic; locked, without them, as a row locked can't be read with an outer join. */
   private async find(manager: EntityManager, accountId: string, id: string, lock = false): Promise<Alarm> {
     const alarm = await manager
       .getRepository(Alarm)
@@ -152,10 +155,10 @@ export class AlarmsService {
   }
 
   /**
-   * The rule's own problems, a function, database, bucket, queue or cache
-   * the account doesn't have, an alias or a version its function hasn't, and
+   * The rule's own problems, a function, database, bucket, queue, cache or
+   * topic the account doesn't have, an alias or a version its function hasn't, and
    * a webhook URL the notifications wouldn't take. Answers the IDs of the
-   * bucket, the queue and the cache it names, if it names one.
+   * bucket, the queue, the cache and the topic it names, if it names one.
    */
   private async check(
     manager: EntityManager,
@@ -163,9 +166,9 @@ export class AlarmsService {
     alarm: AlarmRule & { actions: { webhookUrls: string[] } },
     names: Names,
     before?: Pick<Alarm, 'functionId' | 'resource' | 'executedVersion'>,
-  ): Promise<Pick<Alarm, 'bucketId' | 'queueId' | 'cacheId'>> {
-    const { bucketName = null, queueName = null, cacheName = null } = names;
-    const problem = alarmProblem({ ...alarm, bucketId: bucketName, queueId: queueName, cacheId: cacheName }) ?? alarm.actions.webhookUrls.map(webhookUrlProblem).find(Boolean);
+  ): Promise<Pick<Alarm, 'bucketId' | 'queueId' | 'cacheId' | 'topicId'>> {
+    const { bucketName = null, queueName = null, cacheName = null, topicName = null } = names;
+    const problem = alarmProblem({ ...alarm, bucketId: bucketName, queueId: queueName, cacheId: cacheName, topicId: topicName }) ?? alarm.actions.webhookUrls.map(webhookUrlProblem).find(Boolean);
     if (problem) throw new BadRequestException(problem);
     if (alarm.functionId && !(await manager.getRepository(Function).existsBy({ id: alarm.functionId, accountId }))) {
       throw functionNotFound(alarm.functionId);
@@ -199,6 +202,7 @@ export class AlarmsService {
     const cache = await named('cache', cacheName, (name) =>
       manager.getRepository(Cache).findOne({ where: { name, accountId, status: Not(CacheStatus.DELETING) }, select: { id: true } }),
     );
-    return { bucketId: bucket?.id ?? null, queueId: queue?.id ?? null, cacheId: cache?.id ?? null };
+    const topic = await named('topic', topicName, (name) => manager.getRepository(Topic).findOne({ where: { name, accountId }, select: { id: true } }));
+    return { bucketId: bucket?.id ?? null, queueId: queue?.id ?? null, cacheId: cache?.id ?? null, topicId: topic?.id ?? null };
   }
 }

@@ -13,6 +13,7 @@ import {
   MetricsWindow,
   PeriodRow,
   QueueMetricsView,
+  TopicMetricsView,
   SiteMetricsView,
   bucketMetricsView,
   cacheMetricsView,
@@ -21,6 +22,7 @@ import {
   emailMetricsView,
   metricsView,
   queueMetricsView,
+  topicMetricsView,
   siteMetricsView,
 } from './customer-metrics';
 import { functionNotFound } from '../functions/function-not-found';
@@ -215,6 +217,13 @@ export class CustomerMetricsService {
     return this.queueMetrics(accountId, found.id, window);
   }
 
+  /** A topic's, by its name, for its own account only: another account's topic, or one deleted, is not found. */
+  async forTopic(accountId: string, name: string, window: MetricsWindow): Promise<TopicMetricsView> {
+    const [found] = await this.dataSource.query<Array<{ id: string }>>('SELECT "id" FROM "topics" WHERE "name" = $1 AND "account_id" = $2', [name, accountId]);
+    if (!found) throw new NotFoundException(`The account has no topic ${name}`);
+    return this.topicMetrics(accountId, found.id, window);
+  }
+
   /** A cache's, by its name, for its own account only: another account's cache, or one deleted, is not found. */
   async forCache(accountId: string, name: string, window: MetricsWindow): Promise<CacheMetricsView> {
     const [found] = await this.dataSource.query<Array<{ id: string }>>(`SELECT "id" FROM "caches" WHERE "name" = $1 AND "account_id" = $2 AND "status" <> 'deleting'`, [
@@ -348,6 +357,32 @@ export class CustomerMetricsService {
         NumberOfDeduplicatedSentMessages: Number(row.repeated),
         sentBytes: Number(row.sent_bytes),
         sentMaxBytes: Number(row.sent_max_bytes),
+      })),
+    );
+  }
+
+  /** A topic's, by its ID, as an alarm names it: none found answers a quiet topic. */
+  async topicMetrics(accountId: string, topicId: string, window: MetricsWindow): Promise<TopicMetricsView> {
+    const counts = await this.dataSource.query<Array<Record<string, string>>>(
+      `SELECT floor(extract(epoch FROM "minute") / $3)::bigint * $3 AS "bucket", sum("published")::text AS "published", sum("published_bytes")::text AS "published_bytes",
+              max("published_max_bytes") AS "published_max_bytes", sum("delivered")::text AS "delivered", sum("failed")::text AS "failed",
+              sum("filtered_out")::text AS "filtered_out", sum("redriven")::text AS "redriven"
+         FROM "topic_request_counts"
+        WHERE "minute" >= $1 AND "minute" < $2 AND "account_id" = $4 AND "topic_id" = $5
+        GROUP BY 1`,
+      [window.start, window.end, window.period, accountId, topicId],
+    );
+    return topicMetricsView(
+      window,
+      counts.map((row) => ({
+        bucket: Number(row.bucket),
+        NumberOfMessagesPublished: Number(row.published),
+        NumberOfNotificationsDelivered: Number(row.delivered),
+        NumberOfNotificationsFailed: Number(row.failed),
+        NumberOfNotificationsFilteredOut: Number(row.filtered_out),
+        NumberOfNotificationsRedrivenToDlq: Number(row.redriven),
+        publishedBytes: Number(row.published_bytes),
+        publishedMaxBytes: Number(row.published_max_bytes),
       })),
     );
   }

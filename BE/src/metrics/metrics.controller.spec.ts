@@ -29,6 +29,7 @@ describe('GET /functions/:id/metrics and GET /metrics (L1)', () => {
   const forDatabase = jest.fn(async (_accountId: string, _id: string, _window: MetricsWindow) => ({ metrics: {} }));
   const forBucket = jest.fn(async (_accountId: string, _name: string, _window: MetricsWindow) => ({ metrics: {} }));
   const forQueue = jest.fn(async (_accountId: string, _name: string, _window: MetricsWindow) => ({ metrics: {} }));
+  const forTopic = jest.fn(async (_accountId: string, _name: string, _window: MetricsWindow) => ({ metrics: {} }));
   const forSite = jest.fn(async (_accountId: string, _name: string, _window: MetricsWindow) => ({ metrics: {} }));
   const forCache = jest.fn(async (_accountId: string, _name: string, _window: MetricsWindow) => ({ metrics: {} }));
   const emailMetrics = jest.fn(async (_accountId: string, _window: MetricsWindow) => ({ metrics: {} }));
@@ -42,7 +43,7 @@ describe('GET /functions/:id/metrics and GET /metrics (L1)', () => {
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
       controllers: [MetricsController],
-      providers: [{ provide: CustomerMetricsService, useValue: { forFunction, forCalls, forAccount, forDatabase, forBucket, forQueue, forSite, forCache, emailMetrics } }],
+      providers: [{ provide: CustomerMetricsService, useValue: { forFunction, forCalls, forAccount, forDatabase, forBucket, forQueue, forTopic, forSite, forCache, emailMetrics } }],
     }).compile();
     app = moduleRef.createNestApplication({ logger: false });
     app.use((req: { principal?: Principal }, _res: unknown, next: () => void) => {
@@ -66,6 +67,7 @@ describe('GET /functions/:id/metrics and GET /metrics (L1)', () => {
       MetricsController.prototype.forBucket,
       MetricsController.prototype.forSite,
       MetricsController.prototype.forQueue,
+      MetricsController.prototype.forTopic,
       MetricsController.prototype.forCache,
       MetricsController.prototype.forEmail,
     ]) {
@@ -165,6 +167,13 @@ describe('GET /functions/:id/metrics and GET /metrics (L1)', () => {
     expect(forQueue).toHaveBeenCalledWith(ACCOUNT, 'orders', { start: new Date('2026-10-24T09:30:00Z'), end: new Date('2026-10-24T12:10:00Z'), period: 300 });
     expect(await refusal('/queues/orders/metrics?period=86400')).toEqual([400, ['period must be one of 60, 300, 3600 seconds']]);
     expect(forQueue).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for the caller's account's topic by its name, in any of the periods, over the window named", async () => {
+    expect((await get('/topics/news.fifo/metrics?start=2027-01-02T09:30:00Z&end=2027-01-02T12:10:00Z&period=300')).status).toBe(200);
+    expect(forTopic).toHaveBeenCalledWith(ACCOUNT, 'news.fifo', { start: new Date('2027-01-02T09:30:00Z'), end: new Date('2027-01-02T12:10:00Z'), period: 300 });
+    expect(await refusal('/topics/news/metrics?period=86400')).toEqual([400, ['period must be one of 60, 300, 3600 seconds']]);
+    expect(forTopic).toHaveBeenCalledTimes(1);
   });
 
   it("refuses a function's ID that isn't one", async () => {
