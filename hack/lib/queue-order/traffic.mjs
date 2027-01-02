@@ -1,17 +1,20 @@
 #!/usr/bin/env node
-// The order test's traffic (hack/e2e-order.sh): several senders into the groups of one FIFO queue, and several
-// consumers, as careless as real ones. Senders repeat one send in ten, the two at once, through two front doors.
+// The order test's traffic (hack/e2e-order.sh): several senders into the groups of one FIFO queue, or of a FIFO topic
+// that several FIFO queues are subscribed to, each getting the messages alone; and several consumers of each queue, as
+// careless as real ones. Senders repeat one send in ten, the two at once, through two front doors.
 // Consumers stop between a receive and its delete, have a connection cut in the middle of a receive, delete a batch
 // one message at a time, and never delete a poisoned message, which goes to the dead-letter queue. Every request is
-// asked again until one front door answers it, as an SDK does. Once the senders have ended and the queue is empty, it
-// reads the dead-letter queue and writes what everyone saw, the history judge.mjs reads, in the file named.
-//   ENDPOINTS=http://localhost:<port>[,…] ACCOUNT=<12 digits> QUEUE=<name>.fifo DEAD=<name>.fifo KEY=… SECRET=… \
-//   [SENDING_SECONDS=60] [SENDERS=4] [CONSUMERS=6] [GROUPS=8] node traffic.mjs <history.json>
+// asked again until one front door answers it, as an SDK does. Once the senders have ended and the queues are empty, it
+// reads their dead-letter queues, <name>-dead.fifo, and writes what everyone saw in the file named, for report.mjs.
+//   ENDPOINTS=http://localhost:<port>[,…] ACCOUNT=<12 digits> QUEUES=<name>[,…] KEY=… SECRET=… \
+//   [TOPIC=<name> SNS_ENDPOINTS=http://localhost:<port>[,…]] [SENDING_SECONDS=60] [SENDERS=4] [CONSUMERS=6] [GROUPS=8] \
+//   node traffic.mjs <history.json>                        # each name without its .fifo; CONSUMERS are each queue's
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
-import { sqsClient } from '../sqs-request.mjs';
+import { snsClient, sqsClient } from '../aws-request.mjs';
 
-const { ENDPOINTS, ACCOUNT, QUEUE, DEAD, KEY, SECRET } = process.env;
+const { ENDPOINTS, SNS_ENDPOINTS, ACCOUNT, QUEUES, TOPIC, KEY, SECRET } = process.env;
+const REGION = 'tn-tunis-1';
 const number = (name, byDefault) => Number(process.env[name] ?? byDefault);
 const SENDING_MS = number('SENDING_SECONDS', 60) * 1000;
 /** What a consumer asks: shorter than the queue's own, so that what one leaves comes back soon. */
@@ -21,20 +24,32 @@ const PATIENCE_MS = 60_000;
 const DRAIN_MS = 180_000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const chance = (share) => Math.random() < share;
-const doors = ENDPOINTS.split(',').map((endpoint) => ({ ...sqsClient({ endpoint, key: KEY, secret: SECRET, region: 'tn-tunis-1', timeout: 10_000 }), endpoint }));
+const reach = (client, endpoint) => client({ endpoint, key: KEY, secret: SECRET, region: REGION, timeout: 10_000 });
+/** Each backend's endpoints: a request names a queue by its URL there, a topic by its ARN. */
+const doors = ENDPOINTS.split(',').map((endpoint, at) => {
+  const sqs = reach(sqsClient, endpoint);
+  const sns = TOPIC ? reach(snsClient, SNS_ENDPOINTS.split(',')[at]) : undefined;
+  return {
+    ask: (operation, { queue, ...input }, options) =>
+      queue ? sqs.ask(operation, { QueueUrl: `${endpoint}/${ACCOUNT}/${queue}.fifo`, ...input }, options) : sns.ask(operation, { TopicArn: `arn:aws:sns:${REGION}:${ACCOUNT}:${TOPIC}.fifo`, ...input }, options),
+    close: () => [sqs, sns].forEach((client) => client?.close()),
+  };
+});
 const aDoor = () => doors[Math.floor(Math.random() * doors.length)];
 
-const history = { sent: [], received: [], dead: [] };
+/** What was sent, and what each queue gave; through a topic, the numbers sent are the topic's (report.mjs). */
+const queues = QUEUES.split(',').map((name) => ({ name, received: [], dead: [] }));
+const history = { topic: Boolean(TOPIC), sent: [], queues };
 const counts = { sent: 0, repeats: 0, batches: 0, empty: 0, stopped: 0, cut: 0, asked_again: 0, asked_again_for: {}, deletes_too_late: 0 };
 
 /** One request, asked again of a front door after the other while FF is away, throttles or fails: its document. */
-async function ask(operation, queue, input, door = aDoor()) {
+async function ask(operation, input, door = aDoor()) {
   const until = Date.now() + PATIENCE_MS;
   for (;;) {
     let said;
     let why;
     try {
-      const { status, document } = await door.ask(operation, { QueueUrl: `${door.endpoint}/${ACCOUNT}/${queue}`, ...input });
+      const { status, document } = await door.ask(operation, input);
       if (status === 200) return document;
       said = `${status} ${document.__type ?? ''} ${document.message ?? ''}`;
       why = String(status);
@@ -52,15 +67,27 @@ async function ask(operation, queue, input, door = aDoor()) {
   }
 }
 
+/** A batch of messages, each with its body, sent to the queue or published to the topic: each one's ID and number. */
+async function sendBatch(messages, door) {
+  const entries = messages.map(({ key, group, body }, Id) => ({ Id: String(Id), MessageGroupId: group, MessageDeduplicationId: key, [TOPIC ? 'Message' : 'MessageBody']: body }));
+  const operation = TOPIC ? 'PublishBatch' : 'SendMessageBatch';
+  const { Successful = [], Failed = [] } = await ask(operation, TOPIC ? { PublishBatchRequestEntries: entries } : { queue: queues[0].name, Entries: entries }, door);
+  if (Failed.length > 0) throw new Error(`${operation} refused ${JSON.stringify(Failed)}`);
+  return Successful;
+}
+
 const sendingUntil = Date.now() + SENDING_MS;
 async function sender(name) {
   for (let n = 0; Date.now() < sendingUntil; ) {
-    const messages = Array.from({ length: 1 + Math.floor(Math.random() * 3) }, () => ({ key: `${name}-${n}`, sender: name, n: n++, group: `g${Math.floor(Math.random() * number('GROUPS', 8))}` }));
-    const Entries = messages.map(({ key, group }, Id) => ({ Id: String(Id), MessageGroupId: group, MessageDeduplicationId: key, MessageBody: JSON.stringify({ key, poison: chance(0.003) }) }));
+    const messages = Array.from({ length: 1 + Math.floor(Math.random() * 3) }, () => {
+      const key = `${name}-${n}`;
+      return { key, sender: name, n: n++, group: `g${Math.floor(Math.random() * number('GROUPS', 8))}`, body: JSON.stringify({ key, poison: chance(0.003) }) };
+    });
     const sending = async (door) => {
-      const { Successful = [], Failed = [] } = await ask('SendMessageBatch', QUEUE, { Entries }, door);
-      if (Failed.length > 0) throw new Error(`SendMessageBatch refused ${JSON.stringify(Failed)}`);
-      for (const { Id, MessageId, SequenceNumber } of Successful) history.sent.push({ ...messages[Id], id: MessageId, number: SequenceNumber });
+      for (const { Id, MessageId, SequenceNumber } of await sendBatch(messages, door)) {
+        const { body: _, ...message } = messages[Id];
+        history.sent.push({ ...message, id: MessageId, number: SequenceNumber });
+      }
     };
     const repeated = chance(0.1);
     await Promise.all([sending(doors[0]), ...(repeated ? [sending(doors.at(-1))] : [])]);
@@ -71,19 +98,18 @@ async function sender(name) {
 }
 
 let emptied = false;
-async function consumer(name) {
+async function consumer(queue, name) {
   while (!emptied) {
-    const input = { MaxNumberOfMessages: 10, VisibilityTimeout: VISIBILITY, WaitTimeSeconds: 1, AttributeNames: ['All'], ReceiveRequestAttemptId: randomUUID() };
+    const input = { queue: queue.name, MaxNumberOfMessages: 10, VisibilityTimeout: VISIBILITY, WaitTimeSeconds: 1, AttributeNames: ['All'], ReceiveRequestAttemptId: randomUUID() };
     // Counted from the first time it is asked: an attempt asked again may give what the first one took, hidden since.
     const asked = Date.now();
     if (chance(0.04)) {
       counts.cut += 1;
-      const door = aDoor();
-      await door.ask('ReceiveMessage', { QueueUrl: `${door.endpoint}/${ACCOUNT}/${QUEUE}`, ...input }, { signal: AbortSignal.timeout(Math.ceil(Math.random() * 25)) }).catch(() => undefined);
+      await aDoor().ask('ReceiveMessage', input, { signal: AbortSignal.timeout(Math.ceil(Math.random() * 25)) }).catch(() => undefined);
       // Half ask again under the same attempt; what the others' took, if anything, comes back after its timeout.
       if (chance(0.5)) continue;
     }
-    const { Messages = [] } = await ask('ReceiveMessage', QUEUE, input);
+    const { Messages = [] } = await ask('ReceiveMessage', input);
     const answered = Date.now();
     if (Messages.length === 0) {
       counts.empty += 1;
@@ -93,7 +119,7 @@ async function consumer(name) {
     const messages = Messages.map(({ MessageId, Body, Attributes, ReceiptHandle }) => ({
       ...JSON.parse(Body), id: MessageId, number: Attributes.SequenceNumber, group: Attributes.MessageGroupId, count: Number(Attributes.ApproximateReceiveCount), receipt: ReceiptHandle,
     }));
-    history.received.push({ by: name, asked, answered, visibility: VISIBILITY * 1000, messages });
+    queue.received.push({ by: name, asked, answered, visibility: VISIBILITY * 1000, messages });
     if (chance(0.05)) {
       counts.stopped += 1;
       continue;
@@ -105,44 +131,48 @@ async function consumer(name) {
       return !poisoned.has(group);
     });
     const size = chance(0.3) ? 1 : 10;
-    for (let from = 0; from < handled.length; from += size) await remove(handled.slice(from, from + size));
+    for (let from = 0; from < handled.length; from += size) await remove(queue, handled.slice(from, from + size));
   }
 }
 /** Deletes what a consumer has handled, each message marked with when that was asked, and when it was done. */
-async function remove(messages) {
+async function remove({ name }, messages) {
   if (messages.length === 0) return;
   for (const message of messages) message.deleteAsked = Date.now();
-  const { Successful = [], Failed = [] } = await ask('DeleteMessageBatch', QUEUE, { Entries: messages.map(({ receipt }, Id) => ({ Id: String(Id), ReceiptHandle: receipt })) });
+  const { Successful = [], Failed = [] } = await ask('DeleteMessageBatch', { queue: name, Entries: messages.map(({ receipt }, Id) => ({ Id: String(Id), ReceiptHandle: receipt })) });
   for (const { Id } of Successful) messages[Id].deleted = Date.now();
   counts.deletes_too_late += Failed.length;
 }
 
-/** Ends the consumers once the senders have ended and nothing is left, twice in a row, in the queue. */
+/** Ends the consumers once the senders have ended and nothing is left, twice in a row, in the queues. */
 async function untilEmpty() {
   const until = Date.now() + DRAIN_MS;
   for (let quiet = 0; quiet < 2; ) {
     await sleep(500);
-    const { Attributes } = await ask('GetQueueAttributes', QUEUE, { AttributeNames: ['All'] });
-    const left = ['', 'NotVisible', 'Delayed'].reduce((sum, which) => sum + Number(Attributes[`ApproximateNumberOfMessages${which}`]), 0);
+    let left = 0;
+    for (const { name } of queues) {
+      const { Attributes } = await ask('GetQueueAttributes', { queue: name, AttributeNames: ['All'] });
+      for (const which of ['', 'NotVisible', 'Delayed']) left += Number(Attributes[`ApproximateNumberOfMessages${which}`]);
+    }
     quiet = left === 0 ? quiet + 1 : 0;
-    if (Date.now() > until) throw new Error(`the queue still holds ${left} messages ${DRAIN_MS / 1000} s after the last was sent`);
+    if (Date.now() > until) throw new Error(`${QUEUES} still hold ${left} messages ${DRAIN_MS / 1000} s after the last was sent`);
   }
 }
-async function readDeadLetters() {
+async function readDeadLetters({ name, dead }) {
+  const queue = `${name}-dead`;
   for (;;) {
-    const { Messages = [] } = await ask('ReceiveMessage', DEAD, { MaxNumberOfMessages: 10, VisibilityTimeout: 60, WaitTimeSeconds: 1, AttributeNames: ['All'] });
+    const { Messages = [] } = await ask('ReceiveMessage', { queue, MaxNumberOfMessages: 10, VisibilityTimeout: 60, WaitTimeSeconds: 1, AttributeNames: ['All'] });
     if (Messages.length === 0) return;
-    for (const { Body, Attributes } of Messages) history.dead.push({ key: JSON.parse(Body).key, group: Attributes.MessageGroupId, number: Attributes.SequenceNumber });
-    await ask('DeleteMessageBatch', DEAD, { Entries: Messages.map(({ ReceiptHandle }, Id) => ({ Id: String(Id), ReceiptHandle })) });
+    for (const { Body, Attributes } of Messages) dead.push({ key: JSON.parse(Body).key, group: Attributes.MessageGroupId, number: Attributes.SequenceNumber });
+    await ask('DeleteMessageBatch', { queue, Entries: Messages.map(({ ReceiptHandle }, Id) => ({ Id: String(Id), ReceiptHandle })) });
   }
 }
 
 const crew = (size, work, prefix) => Array.from({ length: size }, (_, at) => work(`${prefix}${at}`));
 try {
-  const consuming = Promise.all(crew(number('CONSUMERS', 6), consumer, 'consumer '));
+  const consuming = Promise.all(queues.flatMap((queue) => crew(number('CONSUMERS', 6), (name) => consumer(queue, name), `${queue.name}'s consumer `)));
   const sendingThenEmpty = Promise.all(crew(number('SENDERS', 4), sender, 's')).then(untilEmpty).finally(() => (emptied = true));
   await Promise.all([consuming, sendingThenEmpty]);
-  await readDeadLetters();
+  for (const queue of queues) await readDeadLetters(queue);
 } catch (error) {
   history.stopped = error.message;
 } finally {

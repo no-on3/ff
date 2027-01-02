@@ -240,7 +240,7 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # A FIFO queue's order, which a test tries to break, and the same test without the locks that keep it, which must fail.
+  # A FIFO queue's order, and a FIFO topic's, which a test tries to break, and the same test without the locks that keep it, which must fail.
   order:
     if: >-
       github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.jobs == 'all' ||

@@ -1944,7 +1944,7 @@ hack/e2e.sh --only queues                                # one of its sections, 
 hack/e2e-tenancy.sh                                      # every route as another account and anonymously, about 7 min
 hack/cli-e2e.sh                                          # the ff command on the stack, and in Docker, about 15 min
 hack/e2e-aws-tools.sh                                    # ff init's Terraform project applied by OpenTofu and Terraform's CLI, about 11 min
-hack/e2e-order.sh                                        # a FIFO queue's order, which backends killed and connections cut must not break, then without its locks, which must, about 6 min
+hack/e2e-order.sh                                        # a FIFO queue's order, and a FIFO topic's in two queues, which backends killed and connections cut must not break, then without the locks, which must, about 5 min
 hack/test-images.sh                                      # the backend's, console's and admin app's images, run as the cluster runs them, and the status page's web server, about 3 min
 hack/k8s/test-platform-manifests.sh                      # deploy/k8s/platform checked without deploying it, about 1 min
 hack/e2e-platform.sh                                     # FF deployed from deploy/k8s on a cluster of its own, through its edge, about 15 min
@@ -1967,7 +1967,7 @@ hack/ci.sh aws-tools         # AWS's tools on the stack: ff init's Terraform pro
 hack/ci.sh images            # the platform's images, run as the cluster runs them, and its manifests without deploying them, about 8 min
 hack/ci.sh advisories        # the last security run's SBOMs and the lockfiles, checked again with the day's advisories: nightly on the CI server, under 1 min
 hack/ci.sh tools             # the latest release of each AWS tool the tests pin, and Rust's stable, tried as the pinned ones run: nightly on the CI server
-hack/ci.sh order             # hack/e2e-order.sh: nightly on the CI server, and before a release, about 6 min
+hack/ci.sh order             # hack/e2e-order.sh: nightly on the CI server, and before a release, about 5 min
 hack/ci.sh platform          # hack/e2e-platform.sh: nightly on the CI server, about 15 min
 hack/ci.sh all               # static, unit, db, security and cluster
 hack/ci.sh suggest           # runs nothing: what the working tree's changes need, and the commands that run it, in order

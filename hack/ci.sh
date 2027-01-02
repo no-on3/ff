@@ -34,8 +34,8 @@
 #   tools     the latest release of each tool the tests pin (the AWS CLI, the SDK for JavaScript, boto3, OpenTofu,
 #             Terraform and its AWS provider, the SAM CLI, Rust's stable toolchain), tried as the pinned ones run,
 #             and what changed said: nightly
-#   order     a FIFO queue's order under everything that could break it, and without the locks that keep it, which must
-#             fail (hack/e2e-order.sh): nightly, and before a release
+#   order     a FIFO queue's order, and a FIFO topic's, under everything that could break it, and without the locks
+#             that keep it, which must fail (hack/e2e-order.sh): nightly, and before a release
 #   suggest   [<commit>] runs nothing: what the working tree's changes need, the stages and the suites' sections that
 #             cover the paths changed (hack/suggest.map), and the commands that run them, one at a time; since a
 #             commit too, when one is named (hack/lib/suggest.sh)
@@ -454,7 +454,7 @@ stage_images() {
 }
 stage_cluster() { stage_l3; stage_l4; stage_l5; stage_cli; stage_aws_tools; stage_images; }
 
-stage_order() { cluster_ready; step "a FIFO queue's order, which backends killed and connections cut must not break" hack/e2e-order.sh; }
+stage_order() { cluster_ready; step "a FIFO queue's order, and a FIFO topic's, which backends killed and connections cut must not break" hack/e2e-order.sh; }
 
 stage_platform() {
   prepare "kubectl and k3d, pinned and checked" hack/install-tools.sh

@@ -15,6 +15,23 @@
 //             batch whose receive time isn't known has no `asked`, and proves no hold.
 //   dead      { key, group, number }: the dead-letter queue's messages, with the numbers it gave them
 const byNumber = (a, b) => (BigInt(a.number) < BigInt(b.number) ? -1 : 1);
+/**
+ * What a queue gave of a topic's messages, as a history whose numbers are the topic's. The queue gives each copy an ID
+ * and a number of its own, so a message is known by its key: the first copy seen is the topic's message, and another,
+ * with another ID or number, stays what it is, which is a fault. So the queue's order is held against the topic's.
+ */
+export function throughTopic({ sent, received, dead }) {
+  const published = new Map(sent.map((message) => [message.key, message]));
+  const copies = new Map();
+  const asPublished = (taken) => {
+    const message = published.get(taken.key);
+    if (!copies.has(taken.key)) copies.set(taken.key, taken);
+    const copy = copies.get(taken.key);
+    return message && copy.id === taken.id && copy.number === taken.number ? { ...taken, id: message.id, number: message.number } : taken;
+  };
+  return { sent, dead, received: received.map((batch) => ({ ...batch, messages: batch.messages.map(asPublished) })) };
+}
+
 /** More than the clock's own grain: two things this close are taken as at once. */
 const GRAIN_MS = 2;
 

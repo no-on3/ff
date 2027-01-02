@@ -2,7 +2,7 @@
 // each fault is found, by its name and alone.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { judge } from './judge.mjs';
+import { judge, throughTopic } from './judge.mjs';
 
 const number = (n) => `1${String(n).padStart(19, '0')}`;
 /** A message of the group g, the n-th of its sender s, whose number is `at`. */
@@ -75,4 +75,17 @@ test('what was held is counted from the request, so a timeout that has just pass
   const received = (asked, answered) => [batch('one', 0, 300, [taken(1)]), batch('two', asked, answered, [taken(1, 1500)])];
   assert.deepEqual(kinds({ sent: [sent(1)], received: received(990, 1001) }), []);
   assert.deepEqual(kinds({ sent: [sent(1)], received: received(900, 950) }), ['held by two']);
+});
+
+test("a topic's queue is held against the topic's order, its copies' IDs and numbers its own", () => {
+  /** The copy of the n-th message a queue keeps, under a number of its own. */
+  const copy = (n, at, deleteAsked) => ({ ...taken(n, deleteAsked, undefined, 1000 + at), id: `copy-${n}` });
+  const through = (received) => kinds(throughTopic({ sent: [sent(1), sent(2), sent(3)], received, dead: [] }));
+
+  assert.deepEqual(through([batch('one', 0, 10, [copy(1, 1, 50), copy(2, 2, 50)]), batch('two', 60, 70, [copy(3, 3, 90)])]), []);
+  // The queue put the second before the first: in order by its own numbers, and not by the topic's.
+  assert.deepEqual(through([batch('one', 0, 10, [copy(2, 1, 50), copy(1, 2, 50)]), batch('two', 60, 70, [copy(3, 3, 90)])]), ['received out of order']);
+  assert.deepEqual(through([batch('one', 0, 10, [copy(2, 1, 50)]), batch('two', 60, 70, [copy(1, 2, 90), copy(3, 3, 90)])]), ['passed over']);
+  // A message published once, and kept twice.
+  assert.deepEqual(through([batch('one', 0, 10, [copy(1, 1, 50), copy(2, 2, 50), copy(3, 3, 50), { ...copy(3, 4, 50), id: 'again' }])]), ['repeat delivered']);
 });

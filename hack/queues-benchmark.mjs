@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // How many requests a second FF's queues carry, through their endpoint as a customer's code reaches it: HTTPS, AWS's
-// signature, one request at a time on each connection (lib/sqs-request.mjs, beside which it runs).
+// signature, one request at a time on each connection (lib/aws-request.mjs, beside which it runs).
 // One JSON line for each measure and number of connections: requests and messages a second, and the time of a request.
 //   AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… node hack/queues-benchmark.mjs --endpoint https://sqs.example.com
 //     [--region tn-tunis-1] [--measures send,send-batch,cycle,cycle-batch,idle-receive] [--connections 1,16,64] [--seconds 8]
@@ -9,7 +9,7 @@
 // key's account must allow the rate: a refusal for going too fast is counted apart, as `throttled`.
 import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
-import { sqsClient } from './lib/sqs-request.mjs';
+import { sqsClient } from './lib/aws-request.mjs';
 
 const { values: options } = parseArgs({
   options: {
