@@ -16,9 +16,10 @@ import { Queue } from '../queues/queue.entity';
 import { messageSize } from '../queues/sqs-messages';
 import { subscriptionArn, topicArn } from './sns-attributes';
 import { overLimit } from './sns-error';
-import { Notification, NotificationEvent, Publication } from './sns-messages';
+import { Notification, NotificationEvent, Publication, textFor } from './sns-messages';
 import { SigningKey, signatureOf } from './sns-signing';
 import { SubscribedFunction, subscribedFunctions, subscribedQueues } from './topic-endpoints';
+import { SubscriptionFilters } from './subscription-filters';
 import { TopicRequestCounts } from './topic-request-counts.service';
 import { TopicSigningKeys } from './topic-signing-keys.service';
 import { TopicSubscription } from './topic-subscription.entity';
@@ -35,27 +36,50 @@ export interface PublishContext {
   manager?: EntityManager;
 }
 
-/**
- * A message published, as its subscribers get it: whole, in SNS's JSON,
- * signed, or SNS's event for a function, each null when no subscription needs
- * it; or raw, its text with its attributes.
- */
-interface Published {
-  publication: Publication;
-  notification: Notification | null;
-  event: NotificationEvent | null;
-  raw: { sent: Pick<Outgoing, 'body' | 'sizeBytes'>; isSendable: boolean };
+/** How a topic's messages say where they are from, when, and by whom they are signed. */
+type MessageContext = Parameters<typeof Notification.of>[2];
+
+/** A message published, in each of the shapes its subscribers get it in, each made once, when the first of them wants it. */
+class Published {
+  private whole?: Promise<Notification>;
+  private forFunctions?: Promise<NotificationEvent>;
+  private alone?: { sent: Pick<Outgoing, 'body' | 'sizeBytes'>; isSendable: boolean };
+
+  constructor(
+    readonly publication: Publication,
+    private readonly context: MessageContext,
+  ) {}
+
+  /** In SNS's JSON, signed. */
+  notification(): Promise<Notification> {
+    return (this.whole ??= Notification.of(this.publication, textFor('sqs', this.publication), this.context));
+  }
+
+  /** SNS's event, signed. */
+  event(): Promise<NotificationEvent> {
+    return (this.forFunctions ??= NotificationEvent.of(this.publication, textFor('lambda', this.publication), this.context));
+  }
+
+  /** Its text, its attributes beside it; whether a queue takes them. */
+  get raw(): { sent: Pick<Outgoing, 'body' | 'sizeBytes'>; isSendable: boolean } {
+    const { attributes } = this.publication;
+    const text = textFor('sqs', this.publication);
+    return (this.alone ??= {
+      sent: { body: text, sizeBytes: messageSize(text, attributes) },
+      isSendable: [text, ...Object.values(attributes).map(({ StringValue }) => StringValue ?? '')].every(isXmlText),
+    });
+  }
 }
 
 /**
  * Publishes messages to a topic (ADR 0021): every delivery is a row written
  * before the publish answers, all of them in one transaction, so that a
  * message is with each of its subscribers, or the publish failed and it is
- * with none. A subscription whose queue or function is gone fails alone, and
- * is counted. Each message in a queue is a request to that queue, as the one
- * SNS makes to SQS; each to a function is a call that doesn't wait, which its
- * worker runs with the function's own retries and destinations, as SNS calls
- * Lambda.
+ * with none. A subscription gets the messages its filter policy wants; one
+ * whose queue or function is gone fails alone; both are counted. Each message
+ * in a queue is a request to that queue, as the one SNS makes to SQS; each to
+ * a function is a call that doesn't wait, which its worker runs with the
+ * function's own retries and destinations, as SNS calls Lambda.
  */
 @Injectable()
 export class TopicPublisher {
@@ -90,19 +114,25 @@ export class TopicPublisher {
     const subscriptions = await manager.find(TopicSubscription, { where: { topicId: topic.id }, order: { id: 'ASC' } });
     const queues = await subscribedQueues(topic.accountId, subscriptions, manager);
     const functions = await subscribedFunctions(topic.accountId, subscriptions, manager);
-    const shapes = {
-      notification: subscriptions.some(({ endpoint, rawDelivery }) => !rawDelivery && queues.has(endpoint)),
-      event: functions.size > 0,
+    const context = {
+      topicArn: arn,
+      at: now,
+      unsubscribeUrl: (subscription: string) => `${this.base}/?Action=Unsubscribe&SubscriptionArn=${subscription}`,
+      sign: (fields: Parameters<typeof signatureOf>[0]) => signatureOf(fields, topic.signatureVersion ?? '1', key),
     };
-    const published = await Promise.all(publications.map((publication) => this.published(publication, topic, shapes, key, arn, now)));
+    const published = publications.map((publication) => new Published(publication, context));
+    const filters = new SubscriptionFilters();
     const sends: Array<{ queue: Queue; messages: Outgoing[] }> = [];
     const calls: KeptCall[] = [];
     for (const subscription of subscriptions) {
+      const wanted = published.filter(({ publication }) => filters.want(subscription, publication));
       const queue = queues.get(subscription.endpoint);
       const called = functions.get(subscription.endpoint);
-      const messages = queue ? published.flatMap((one) => this.messageTo(subscription, queue, one, arn, trace)) : [];
-      if (queue && messages.length > 0) sends.push({ queue, messages });
-      if (called) calls.push(...published.flatMap((one) => this.callOf(subscription, called, one, arn, topic.name, trace)));
+      if (queue) {
+        const messages = (await Promise.all(wanted.map((one) => this.messageTo(subscription, queue, one, arn, trace)))).filter((message) => message !== null);
+        if (messages.length > 0) sends.push({ queue, messages });
+      }
+      if (called) calls.push(...(await Promise.all(wanted.map((one) => this.callOf(subscription, called, one, arn, topic.name, trace)))).filter((call) => call !== null));
     }
     const queued = sends.reduce((sum, { messages }) => sum + messages.length, 0);
     await this.checkRoom(topic.accountId, plan, [...sends.flatMap(({ messages }) => messages.map(({ sizeBytes }) => sizeBytes)), ...calls.map(({ body }) => Buffer.byteLength(body))], manager);
@@ -115,26 +145,10 @@ export class TopicPublisher {
         this.queueCounts.count({ queueId: queue.id, accountId: queue.accountId, queueName: queue.name, requests: sentSizes.reduce((sum, size) => sum + billedRequests(size), 0), sentSizes });
       }
       const delivered = queued + calls.length;
-      this.counts.count({ topic, publishedSizes: publications.map(({ sizeBytes }) => sizeBytes), delivered, failed: publications.length * subscriptions.length - delivered });
+      const { filteredOut } = filters;
+      const failed = publications.length * subscriptions.length - delivered - filteredOut;
+      this.counts.count({ topic, publishedSizes: publications.map(({ sizeBytes }) => sizeBytes), delivered, failed, filteredOut });
     });
-  }
-
-  /** A message as its subscribers get it, in the shapes they need, what doesn't change from one to the next made once. */
-  private async published(publication: Publication, { signatureVersion }: Topic, shapes: { notification: boolean; event: boolean }, key: SigningKey, arn: string, now: Date): Promise<Published> {
-    const { attributes, message, perProtocol } = publication;
-    const text = perProtocol.sqs ?? message;
-    const context = {
-      topicArn: arn,
-      at: now,
-      unsubscribeUrl: (subscription: string) => `${this.base}/?Action=Unsubscribe&SubscriptionArn=${subscription}`,
-      sign: (fields: Parameters<typeof signatureOf>[0]) => signatureOf(fields, signatureVersion ?? '1', key),
-    };
-    return {
-      publication,
-      notification: shapes.notification ? await Notification.of(publication, text, context) : null,
-      event: shapes.event ? await NotificationEvent.of(publication, perProtocol.lambda ?? message, context) : null,
-      raw: { sent: { body: text, sizeBytes: messageSize(text, attributes) }, isSendable: [text, ...Object.values(attributes).map(({ StringValue }) => StringValue ?? '')].every(isXmlText) },
-    };
   }
 
   /**
@@ -142,30 +156,28 @@ export class TopicPublisher {
    * doesn't bound it, as on AWS; one with a character no queue takes goes to
    * none.
    */
-  private messageTo({ id, rawDelivery }: TopicSubscription, queue: Queue, { publication, notification, raw }: Published, arn: string, trace: string | undefined): Outgoing[] {
-    const sent = rawDelivery ? raw.isSendable && raw.sent : notification?.isSendable && notification.for(subscriptionArn(arn, id));
-    if (!sent) return [];
-    const { attributes, messageGroupId } = publication;
-    return [
-      {
-        messageId: randomUUID(),
-        ...sent,
-        ...(messageGroupId === undefined ? {} : { messageGroupId }),
-        meta: {
-          senderId: arn,
-          ...(rawDelivery && Object.keys(attributes).length > 0 ? { messageAttributes: attributes } : {}),
-          ...(trace ? { systemAttributes: traceSystemAttributes(trace) } : {}),
-        },
-        delaySeconds: queue.delaySeconds,
+  private async messageTo({ id, rawDelivery }: TopicSubscription, queue: Queue, one: Published, arn: string, trace: string | undefined): Promise<Outgoing | null> {
+    const notification = rawDelivery ? null : await one.notification();
+    if (!(notification ?? one.raw).isSendable) return null;
+    const { attributes, messageGroupId } = one.publication;
+    return {
+      messageId: randomUUID(),
+      ...(notification ? notification.for(subscriptionArn(arn, id)) : one.raw.sent),
+      ...(messageGroupId === undefined ? {} : { messageGroupId }),
+      meta: {
+        senderId: arn,
+        ...(rawDelivery && Object.keys(attributes).length > 0 ? { messageAttributes: attributes } : {}),
+        ...(trace ? { systemAttributes: traceSystemAttributes(trace) } : {}),
       },
-    ];
+      delaySeconds: queue.delaySeconds,
+    };
   }
 
-  /** The call a subscription's function gets: SNS's event, in the trace the publish came with, else one of its own; none for an event larger than a call that doesn't wait takes. */
-  private callOf({ id }: TopicSubscription, { fn, qualifier }: SubscribedFunction, { event }: Published, arn: string, topic: string, trace: string | undefined): KeptCall[] {
-    const sent = event?.for(subscriptionArn(arn, id));
-    if (!sent || sent.sizeBytes > MAX_ASYNC_INPUT_BYTES) return [];
-    return [{ fn, requestId: randomUUID(), body: sent.body, attributes: { ...qualifierAttributes(qualifier), ...topicAttributes(topic), ...traceAttributes(trace ?? newTraceId()) } }];
+  /** The call a subscription's function gets: SNS's event, in the trace the publish came with, else one of its own; null for an event larger than a call that doesn't wait takes. */
+  private async callOf({ id }: TopicSubscription, { fn, qualifier }: SubscribedFunction, one: Published, arn: string, topic: string, trace: string | undefined): Promise<KeptCall | null> {
+    const { body, sizeBytes } = (await one.event()).for(subscriptionArn(arn, id));
+    if (sizeBytes > MAX_ASYNC_INPUT_BYTES) return null;
+    return { fn, requestId: randomUUID(), body, attributes: { ...qualifierAttributes(qualifier), ...topicAttributes(topic), ...traceAttributes(trace ?? newTraceId()) } };
   }
 
   /** Whether the account's messages have room for these sizes together, within the plan's. */

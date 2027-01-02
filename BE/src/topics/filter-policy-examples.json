@@ -1,0 +1,1046 @@
+{
+  "about": "SNS's filter policies as FF reads them (filter-policy.ts), for the backend's tests and, once it has topics, ff local's, so that both leave out the same messages. `cases` are policies, each with the messages it wants and those it leaves out: of the scope MessageAttributes, a message's attributes by name, as SNS's Publish sends them; of MessageBody, a body's JSON. `refused` are policies SNS refuses, with what it says after \"Invalid parameter: \", without the place in the JSON that it adds; `taken` are policies as large as they may be, and others it takes. `{151 values}` in place of a key's values stands for that many. `source` says where each is from; where there is none, it is FF's own, in the words of the library that SNS's refusals are from (EventBridge's, event-ruler).",
+  "cases": [
+    {
+      "title": "a value listed, alone or in an array",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageAttributes",
+      "policy": {"customer_interests": ["rugby", "tennis"]},
+      "wanted": [
+        {"customer_interests": {"DataType": "String", "StringValue": "rugby"}},
+        {"customer_interests": {"DataType": "String", "StringValue": "tennis"}},
+        {"customer_interests": {"DataType": "String.Array", "StringValue": "[\"rugby\", \"tennis\"]"}}
+      ],
+      "unwanted": [
+        {"customer_interests": {"DataType": "String", "StringValue": "baseball"}},
+        {"customer_interests": {"DataType": "String.Array", "StringValue": "[\"baseball\"]"}},
+        {"customer_interests": {"DataType": "String", "StringValue": "Rugby"}},
+        {"other": {"DataType": "String", "StringValue": "rugby"}},
+        {}
+      ]
+    },
+    {
+      "title": "a value listed, in a body",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageBody",
+      "policy": {"customer_interests": ["rugby", "tennis"]},
+      "wanted": [
+        {"customer_interests": "rugby"},
+        {"customer_interests": "tennis"},
+        {"customer_interests": ["football", "tennis"]}
+      ],
+      "unwanted": [
+        {"customer_interests": "baseball"},
+        {"customer_interests": {"rugby": "tennis"}},
+        {}
+      ]
+    },
+    {
+      "title": "an array of an attribute holds one of the values listed, or not",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_exists_filter_policy_attributes_array",
+      "scope": "MessageAttributes",
+      "policy": {"store": ["value1"]},
+      "wanted": [
+        {"store": {"DataType": "String", "StringValue": "value1"}},
+        {"store": {"DataType": "String.Array", "StringValue": "[\"value1\", \"value2\"]"}}
+      ],
+      "unwanted": [
+        {"store": {"DataType": "String.Array", "StringValue": "[\"value2\", \"value3\"]"}}
+      ]
+    },
+    {
+      "title": "anything-but, of a list: one value that is not in it is enough",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageAttributes",
+      "policy": {"customer_interests": [{"anything-but": ["rugby", "tennis"]}]},
+      "wanted": [
+        {"customer_interests": {"DataType": "String", "StringValue": "baseball"}},
+        {"customer_interests": {"DataType": "String.Array", "StringValue": "[\"rugby\", \"baseball\"]"}}
+      ],
+      "unwanted": [
+        {"customer_interests": {"DataType": "String", "StringValue": "rugby"}},
+        {"customer_interests": {"DataType": "String.Array", "StringValue": "[\"rugby\"]"}},
+        {"other": {"DataType": "String", "StringValue": "baseball"}}
+      ]
+    },
+    {
+      "title": "anything-but, in a body",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageBody",
+      "policy": {"customer_interests": [{"anything-but": ["rugby", "tennis"]}]},
+      "wanted": [
+        {"customer_interests": "football"},
+        {"customer_interests": ["rugby", "baseball"]}
+      ],
+      "unwanted": [
+        {"customer_interests": ["rugby"]},
+        {"customer_interests": null},
+        {"other": "football"}
+      ]
+    },
+    {
+      "title": "anything-but a prefix, on attributes",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageAttributes",
+      "policy": {"event": [{"anything-but": {"prefix": "order-"}}]},
+      "wanted": [
+        {"event": {"DataType": "String", "StringValue": "data-entry"}},
+        {"event": {"DataType": "String", "StringValue": "order_number"}}
+      ],
+      "unwanted": [
+        {"event": {"DataType": "String", "StringValue": "order-cancelled"}}
+      ]
+    },
+    {
+      "title": "anything-but a prefix, on a body",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageBody",
+      "policy": {"event": [{"anything-but": {"prefix": "order-"}}]},
+      "wanted": [
+        {"event": "data-entry"},
+        {"event": "order_number"}
+      ],
+      "unwanted": [
+        {"event": "order-cancelled"}
+      ]
+    },
+    {
+      "title": "anything-but a suffix, on attributes",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageAttributes",
+      "policy": {"customer_interests": [{"anything-but": {"suffix": "ball"}}]},
+      "wanted": [
+        {"customer_interests": {"DataType": "String", "StringValue": "hockey"}},
+        {"customer_interests": {"DataType": "String", "StringValue": "ballet"}}
+      ],
+      "unwanted": [
+        {"customer_interests": {"DataType": "String", "StringValue": "baseball"}}
+      ]
+    },
+    {
+      "title": "anything-but a suffix, on a body",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageBody",
+      "policy": {"customer_interests": [{"anything-but": {"suffix": "ball"}}]},
+      "wanted": [
+        {"customer_interests": "hockey"},
+        {"customer_interests": "ballet"}
+      ],
+      "unwanted": [
+        {"customer_interests": "baseball"}
+      ]
+    },
+    {
+      "title": "anything-but a wildcard, on attributes",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageAttributes",
+      "policy": {"customer_interests": [{"anything-but": {"wildcard": "*ball"}}]},
+      "wanted": [
+        {"customer_interests": {"DataType": "String", "StringValue": "rugby"}}
+      ],
+      "unwanted": [
+        {"customer_interests": {"DataType": "String", "StringValue": "basketball"}}
+      ]
+    },
+    {
+      "title": "anything-but a wildcard, on a body",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageBody",
+      "policy": {"customer_interests": [{"anything-but": {"wildcard": "*ball"}}]},
+      "wanted": [
+        {"customer_interests": "rugby"}
+      ],
+      "unwanted": [
+        {"customer_interests": "basketball"}
+      ]
+    },
+    {
+      "title": "null or anything-but: an attribute that is not there is neither",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_filter_policy",
+      "scope": "MessageAttributes",
+      "policy": {"attr1": [null, {"anything-but": "whatever"}]},
+      "wanted": [
+        {"attr1": {"DataType": "String", "StringValue": "something"}}
+      ],
+      "unwanted": [
+        {},
+        {"attr2": {"DataType": "String", "StringValue": "something"}},
+        {"attr1": {"DataType": "String", "StringValue": "whatever"}}
+      ]
+    },
+    {
+      "title": "equals-ignore-case, on attributes",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageAttributes",
+      "policy": {"customer_interests": [{"equals-ignore-case": "tennis"}]},
+      "wanted": [
+        {"customer_interests": {"DataType": "String", "StringValue": "TENNIS"}},
+        {"customer_interests": {"DataType": "String", "StringValue": "teNnis"}}
+      ],
+      "unwanted": [
+        {"customer_interests": {"DataType": "String", "StringValue": "tennis club"}}
+      ]
+    },
+    {
+      "title": "equals-ignore-case, on a body",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageBody",
+      "policy": {"customer_interests": [{"equals-ignore-case": "tennis"}]},
+      "wanted": [
+        {"customer_interests": "TENNIS"},
+        {"customer_interests": "teNnis"}
+      ],
+      "unwanted": [
+        {"customer_interests": "tennis club"}
+      ]
+    },
+    {
+      "title": "prefix, on attributes",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageAttributes",
+      "policy": {"customer_interests": [{"prefix": "bas"}]},
+      "wanted": [
+        {"customer_interests": {"DataType": "String", "StringValue": "baseball"}},
+        {"customer_interests": {"DataType": "String", "StringValue": "basketball"}}
+      ],
+      "unwanted": [
+        {"customer_interests": {"DataType": "String", "StringValue": "rugby"}}
+      ]
+    },
+    {
+      "title": "prefix, on a body",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageBody",
+      "policy": {"customer_interests": [{"prefix": "bas"}]},
+      "wanted": [
+        {"customer_interests": "baseball"},
+        {"customer_interests": "basketball"}
+      ],
+      "unwanted": [
+        {"customer_interests": "rugby"}
+      ]
+    },
+    {
+      "title": "suffix, on attributes",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageAttributes",
+      "policy": {"customer_interests": [{"suffix": "ball"}]},
+      "wanted": [
+        {"customer_interests": {"DataType": "String", "StringValue": "baseball"}},
+        {"customer_interests": {"DataType": "String", "StringValue": "basketball"}}
+      ],
+      "unwanted": [
+        {"customer_interests": {"DataType": "String", "StringValue": "rugby"}}
+      ]
+    },
+    {
+      "title": "suffix, on a body",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageBody",
+      "policy": {"customer_interests": [{"suffix": "ball"}]},
+      "wanted": [
+        {"customer_interests": "baseball"},
+        {"customer_interests": "basketball"}
+      ],
+      "unwanted": [
+        {"customer_interests": "rugby"}
+      ]
+    },
+    {
+      "title": "wildcard, each any characters or none, on attributes",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageAttributes",
+      "policy": {"customer_interests": [{"wildcard": "*ball"}, {"wildcard": "a*b*c"}]},
+      "wanted": [
+        {"customer_interests": {"DataType": "String", "StringValue": "baseball"}},
+        {"customer_interests": {"DataType": "String", "StringValue": "ball"}},
+        {"customer_interests": {"DataType": "String", "StringValue": "abc"}},
+        {"customer_interests": {"DataType": "String", "StringValue": "a-b-b-c"}}
+      ],
+      "unwanted": [
+        {"customer_interests": {"DataType": "String", "StringValue": "ballet"}},
+        {"customer_interests": {"DataType": "String", "StringValue": "ac"}},
+        {"customer_interests": {"DataType": "String", "StringValue": "acb"}},
+        {"customer_interests": {"DataType": "String", "StringValue": "xabc"}}
+      ]
+    },
+    {
+      "title": "wildcard, each any characters or none, on a body",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageBody",
+      "policy": {"customer_interests": [{"wildcard": "*ball"}, {"wildcard": "a*b*c"}]},
+      "wanted": [
+        {"customer_interests": "baseball"},
+        {"customer_interests": "ball"},
+        {"customer_interests": "abc"},
+        {"customer_interests": "a-b-b-c"}
+      ],
+      "unwanted": [
+        {"customer_interests": "ballet"},
+        {"customer_interests": "ac"},
+        {"customer_interests": "acb"},
+        {"customer_interests": "xabc"}
+      ]
+    },
+    {
+      "title": "a wildcard whose characters are escaped are themselves",
+      "source": "EventBridge's patterns, which SNS's wildcards are",
+      "scope": "MessageBody",
+      "policy": {"path": [{"wildcard": "a\\*b\\\\*"}]},
+      "wanted": [
+        {"path": "a*b\\"},
+        {"path": "a*b\\c"}
+      ],
+      "unwanted": [
+        {"path": "axb\\"},
+        {"path": "a*bc"}
+      ]
+    },
+    {
+      "title": "an address in a network, on attributes",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageAttributes",
+      "policy": {"source_ip": [{"cidr": "10.0.0.0/24"}]},
+      "wanted": [
+        {"source_ip": {"DataType": "String", "StringValue": "10.0.0.0"}},
+        {"source_ip": {"DataType": "String", "StringValue": "10.0.0.255"}}
+      ],
+      "unwanted": [
+        {"source_ip": {"DataType": "String", "StringValue": "10.1.1.0"}},
+        {"source_ip": {"DataType": "String", "StringValue": "::ffff:10.0.0.1"}},
+        {"source_ip": {"DataType": "String", "StringValue": "ten"}}
+      ]
+    },
+    {
+      "title": "an address in a network, on a body",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageBody",
+      "policy": {"source_ip": [{"cidr": "10.0.0.0/24"}]},
+      "wanted": [
+        {"source_ip": "10.0.0.0"},
+        {"source_ip": "10.0.0.255"}
+      ],
+      "unwanted": [
+        {"source_ip": "10.1.1.0"},
+        {"source_ip": "::ffff:10.0.0.1"},
+        {"source_ip": "ten"}
+      ]
+    },
+    {
+      "title": "an address of either version",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_filter_policy_ip_address_condition",
+      "scope": "MessageBody",
+      "policy": {"detail": {"$or": [{"sourceIPAddress": [{"cidr": "10.0.0.0/24"}]}, {"sourceIPAddressV6": [{"cidr": "2001:db8:1234:1a00::/64"}]}]}},
+      "wanted": [
+        {"id": "1", "detail": {"sourceIPAddress": "10.0.0.255"}},
+        {"id": "3", "detail": {"sourceIPAddressV6": "2001:0db8:1234:1a00:0000:0000:0000:0000"}}
+      ],
+      "unwanted": [
+        {"id": "2", "detail": {"sourceIPAddress": "10.0.0.256"}},
+        {"id": "4", "detail": {"sourceIPAddressV6": "2001:0db8:123f:1a01:0000:0000:0000:0000"}}
+      ]
+    },
+    {
+      "title": "a number, however it is written",
+      "source": "the SNS Developer Guide, numeric value matching",
+      "scope": "MessageAttributes",
+      "policy": {"price_usd": [{"numeric": ["=", 301.5]}]},
+      "wanted": [
+        {"price_usd": {"DataType": "Number", "StringValue": "301.5"}},
+        {"price_usd": {"DataType": "Number", "StringValue": "3.015e2"}}
+      ],
+      "unwanted": [
+        {"price_usd": {"DataType": "Number", "StringValue": "301.6"}},
+        {"price_usd": {"DataType": "String", "StringValue": "301.5"}}
+      ]
+    },
+    {
+      "title": "a number of a body",
+      "source": "the SNS Developer Guide, numeric value matching",
+      "scope": "MessageBody",
+      "policy": {"price_usd": [{"numeric": ["=", 301.5]}]},
+      "wanted": [
+        {"price_usd": 301.5},
+        {"price_usd": 301.5}
+      ],
+      "unwanted": [
+        {"price_usd": 301},
+        {"price_usd": "301.5"}
+      ]
+    },
+    {
+      "title": "anything-but numbers",
+      "source": "the SNS Developer Guide, numeric value matching",
+      "scope": "MessageAttributes",
+      "policy": {"price": [{"anything-but": [100, 500]}]},
+      "wanted": [
+        {"price": {"DataType": "Number", "StringValue": "101"}},
+        {"price": {"DataType": "Number", "StringValue": "100.1"}},
+        {"price": {"DataType": "Number.Array", "StringValue": "[100, 50]"}}
+      ],
+      "unwanted": [
+        {"price": {"DataType": "Number", "StringValue": "100"}}
+      ]
+    },
+    {
+      "title": "anything-but numbers, in a body",
+      "source": "the SNS Developer Guide, numeric value matching",
+      "scope": "MessageBody",
+      "policy": {"price": [{"anything-but": [100, 500]}]},
+      "wanted": [
+        {"price": 101},
+        {"price": [100, 50]}
+      ],
+      "unwanted": [
+        {"price": 100},
+        {"price": 100.0}
+      ]
+    },
+    {
+      "title": "a range of numbers",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_filter_policy, test_filter_policy_for_batch",
+      "scope": "MessageAttributes",
+      "policy": {"attr1": [{"numeric": [">", 0, "<=", 100]}]},
+      "wanted": [
+        {"attr1": {"DataType": "Number", "StringValue": "99"}},
+        {"attr1": {"DataType": "Number", "StringValue": "100"}}
+      ],
+      "unwanted": [
+        {"attr1": {"DataType": "Number", "StringValue": "111"}},
+        {"attr1": {"DataType": "Number", "StringValue": "0"}},
+        {}
+      ]
+    },
+    {
+      "title": "five digits after the point, and no more",
+      "source": "the SNS Developer Guide, filter policy constraints",
+      "scope": "MessageBody",
+      "policy": {"price": [1.00001]},
+      "wanted": [
+        {"price": 1.00001},
+        {"price": 1.000012}
+      ],
+      "unwanted": [
+        {"price": 1.00002},
+        {"price": 1}
+      ]
+    },
+    {
+      "title": "a number, true, false and null are themselves, not their text",
+      "source": "the SNS Developer Guide, filter policy constraints",
+      "scope": "MessageBody",
+      "policy": {"value": [5, true, null]},
+      "wanted": [
+        {"value": 5},
+        {"value": 5.0},
+        {"value": true},
+        {"value": null},
+        {"value": [false, true]}
+      ],
+      "unwanted": [
+        {"value": "5"},
+        {"value": "true"},
+        {"value": false},
+        {"value": "null"},
+        {"value": 0}
+      ]
+    },
+    {
+      "title": "exists",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_exists_filter_policy",
+      "scope": "MessageAttributes",
+      "policy": {"store": [{"exists": true}]},
+      "wanted": [
+        {"store": {"DataType": "Number", "StringValue": "99"}, "def": {"DataType": "Number", "StringValue": "99"}}
+      ],
+      "unwanted": [
+        {"attr1": {"DataType": "Number", "StringValue": "111"}},
+        {}
+      ]
+    },
+    {
+      "title": "exists: false, for a message that has another attribute",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_exists_filter_policy; the SNS Developer Guide, key matching, for one that has none",
+      "scope": "MessageAttributes",
+      "policy": {"store": [{"exists": false}]},
+      "wanted": [
+        {"def": {"DataType": "Number", "StringValue": "99"}}
+      ],
+      "unwanted": [
+        {"store": {"DataType": "Number", "StringValue": "99"}, "def": {"DataType": "Number", "StringValue": "99"}},
+        {},
+        {"picture": {"DataType": "Binary", "BinaryValue": "AAEC"}}
+      ]
+    },
+    {
+      "title": "exists in a body: a value that is neither null nor empty, of a key that holds no other",
+      "source": "the SNS Developer Guide, key matching",
+      "scope": "MessageBody",
+      "policy": {"store": [{"exists": true}]},
+      "wanted": [
+        {"store": "fans"},
+        {"store": 0},
+        {"store": false}
+      ],
+      "unwanted": [
+        {"store": null},
+        {"store": ""},
+        {"store": []},
+        {"store": {"name": "fans"}},
+        {"customer_interests": ["baseball"]}
+      ]
+    },
+    {
+      "title": "exists: false in a body",
+      "source": "the SNS Developer Guide, key matching",
+      "scope": "MessageBody",
+      "policy": {"store": [{"exists": false}]},
+      "wanted": [
+        {"customer_interests": ["baseball", "basketball"]}
+      ],
+      "unwanted": [
+        {"store": "fans", "customer_interests": ["baseball", "basketball"]},
+        {}
+      ]
+    },
+    {
+      "title": "anything-but, or not there at all",
+      "source": "the SNS Developer Guide, string value matching",
+      "scope": "MessageBody",
+      "policy": {"store": [{"anything-but": "fans"}, {"exists": false}]},
+      "wanted": [
+        {"store": "other"},
+        {"event": "sale"}
+      ],
+      "unwanted": [
+        {"store": "fans"}
+      ]
+    },
+    {
+      "title": "every key at once",
+      "source": "the SNS Developer Guide, AND/OR logic",
+      "scope": "MessageAttributes",
+      "policy": {"customer_interests": ["rugby"], "price_usd": [{"numeric": [">", 100]}]},
+      "wanted": [
+        {"customer_interests": {"DataType": "String", "StringValue": "rugby"}, "price_usd": {"DataType": "Number", "StringValue": "101"}}
+      ],
+      "unwanted": [
+        {"customer_interests": {"DataType": "String", "StringValue": "rugby"}},
+        {"customer_interests": {"DataType": "String", "StringValue": "rugby"}, "price_usd": {"DataType": "Number", "StringValue": "100"}},
+        {"price_usd": {"DataType": "Number", "StringValue": "101"}}
+      ]
+    },
+    {
+      "title": "$or, of two keys",
+      "source": "the SNS Developer Guide, AND/OR logic",
+      "scope": "MessageAttributes",
+      "policy": {"source": ["aws.cloudwatch"], "$or": [{"metricName": ["CPUUtilization"]}, {"namespace": ["AWS/EC2"]}]},
+      "wanted": [
+        {"source": {"DataType": "String", "StringValue": "aws.cloudwatch"}, "metricName": {"DataType": "String", "StringValue": "CPUUtilization"}},
+        {"source": {"DataType": "String", "StringValue": "aws.cloudwatch"}, "namespace": {"DataType": "String", "StringValue": "AWS/EC2"}}
+      ],
+      "unwanted": [
+        {"source": {"DataType": "String", "StringValue": "aws.cloudwatch"}},
+        {"metricName": {"DataType": "String", "StringValue": "CPUUtilization"}}
+      ]
+    },
+    {
+      "title": "$or under a key and beside it",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_filter_policy_on_message_body_or_attribute",
+      "scope": "MessageBody",
+      "policy": {"$or": [{"metricName": ["CPUUtilization", "ReadLatency"]}, {"namespace": ["AWS/EC2", "AWS/ES"]}], "detail": {"scope": ["Service"], "$or": [{"source": ["aws.cloudwatch"]}, {"type": ["CloudWatch Alarm State Change"]}]}},
+      "wanted": [
+        {"metricName": "CPUUtilization", "detail": {"scope": "Service", "source": "aws.cloudwatch"}},
+        {"metricName": "ReadLatency", "detail": {"scope": "Service", "source": "aws.cloudwatch"}},
+        {"namespace": "AWS/EC2", "detail": {"scope": "Service", "source": "aws.cloudwatch"}},
+        {"namespace": "AWS/ES", "detail": {"scope": "Service", "source": "aws.cloudwatch"}},
+        {"metricName": "CPUUtilization", "detail": {"scope": "Service", "type": "CloudWatch Alarm State Change"}}
+      ],
+      "unwanted": [
+        {"metricName": "CPUUtilization", "detail": {"scope": "aws.cloudwatch", "type": "CloudWatch Alarm State Change"}},
+        {"metricName": "CPUUtilization", "detail": {"scope": "Service", "type": "CPUUtilization"}},
+        {"metricName": "CPUUtilization", "detail": {"type": "CloudWatch Alarm State Change"}},
+        {"metricName": "CPUUtilization", "detail": {"scope": "Service"}},
+        {"metricName": "CPUUtilization", "scope": "Service"},
+        {"metricName": "AWS/EC2", "detail": {"scope": "Service", "type": "CloudWatch Alarm State Change"}},
+        {"namespace": "CPUUtilization", "detail": {"scope": "Service", "type": "CloudWatch Alarm State Change"}}
+      ]
+    },
+    {
+      "title": "$or of one object is a key of that name, as one that lists operators",
+      "source": "the SNS Developer Guide, AND/OR logic",
+      "scope": "MessageAttributes",
+      "policy": {"$or": [{"prefix": "abc"}, {"suffix": "xyz"}]},
+      "wanted": [
+        {"$or": {"DataType": "String", "StringValue": "abcd"}},
+        {"$or": {"DataType": "String", "StringValue": "wxyz"}}
+      ],
+      "unwanted": [
+        {"prefix": {"DataType": "String", "StringValue": "abc"}},
+        {"other": {"DataType": "String", "StringValue": "abcd"}}
+      ]
+    },
+    {
+      "title": "keys under keys",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_filter_policy_on_message_body",
+      "scope": "MessageBody",
+      "policy": {"object": {"key": [{"prefix": "auto-"}, "hardcodedvalue"], "nested_key": [{"exists": false}]}, "test": [{"exists": false}]},
+      "wanted": [
+        {"object": {"key": "auto-test"}},
+        {"object": {"key": "hardcodedvalue"}}
+      ],
+      "unwanted": [
+        {"object": {"key": "test-auto"}},
+        {"object": {"key": "auto-test"}, "test": "just-exists"},
+        {"object": {"key": "auto-test", "nested_key": "just-exists"}},
+        {"object": {"test": "auto-test"}},
+        {"test": "auto-test"},
+        "Regular string message"
+      ]
+    },
+    {
+      "title": "a dot in a name says a key under another",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_filter_policy_on_message_body_dot_attribute",
+      "scope": "MessageBody",
+      "policy": {"object.nested.test": ["string.value"]},
+      "wanted": [
+        {"object": {"nested": {"test": "string.value"}}},
+        {"object.nested.test": "string.value"},
+        {"object.nested": {"test": "string.value"}},
+        {"object": {"nested.test": "string.value"}}
+      ],
+      "unwanted": [
+        {"object": {"nested": {"test": "string.notvalue"}}}
+      ]
+    },
+    {
+      "title": "an array of a body, under a key",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_filter_policy_on_message_body_array_attributes",
+      "scope": "MessageBody",
+      "policy": {"headers": {"route-to": ["queue1"]}},
+      "wanted": [
+        {"headers": {"route-to": ["queue1"]}},
+        {"headers": {"route-to": ["queue1", "queue2"]}}
+      ],
+      "unwanted": [
+        {"headers": {"route-to": ["queue3"]}},
+        {"headers": {"route-to": ["queue2"]}}
+      ]
+    },
+    {
+      "title": "objects in an array, however deep: the keys hold for one of them together",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_filter_policy_on_message_body_array_of_object_attributes; the last of those left out is FF's own, as EventBridge's patterns say it",
+      "scope": "MessageBody",
+      "policy": {"Records": {"s3": {"object": {"key": [{"prefix": "auto-"}]}}, "eventName": [{"prefix": "ObjectCreated:"}]}},
+      "wanted": [
+        {"Records": [{"eventName": "ObjectCreated:Put", "s3": {"object": {"key": "auto-insurance-2314.xml", "size": 17}}}]},
+        {"Records": [{"eventName": "ObjectCreated:Put", "s3": {"object": [[{"key": "auto-insurance-2314.xml", "size": 17}]]}}, {"eventName": "ObjectRemoved:Delete", "s3": {"object": {"key": "home-insurance-2314.xml", "size": 17}}}]}
+      ],
+      "unwanted": [
+        {"Records": [{"eventName": "ObjectRemoved:Delete", "s3": {"object": {"key": "auto-insurance-2314.xml"}}}]},
+        {"Records": [{"eventName": "ObjectCreated:Put", "s3": {"object": {"key": "home-insurance-2314.xml"}}}]},
+        {"Records": [{"eventName": "ObjectRemoved:Delete", "s3": {"object": {"key": "auto-insurance-2314.xml"}}}, {"eventName": "ObjectCreated:Put", "s3": {"object": {"key": "home-insurance-2314.xml"}}}]}
+      ]
+    },
+    {
+      "title": "an empty array beside, and an empty text wanted",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_filter_policy_empty_array_payload",
+      "scope": "MessageBody",
+      "policy": {"detail": {"eventVersion": [""]}},
+      "wanted": [
+        {"version": "0", "resources": [], "detail": {"eventVersion": "", "responseElements": null}}
+      ],
+      "unwanted": [
+        {"resources": [], "detail": {"eventVersion": []}}
+      ]
+    },
+    {
+      "title": "a quote and a backslash of an attribute, escaped once more than in JSON",
+      "source": "the SNS Developer Guide, filter policy constraints",
+      "scope": "MessageAttributes",
+      "policy": {"title": ["say \\\"hi\\\"", "C:\\\\"]},
+      "wanted": [
+        {"title": {"DataType": "String", "StringValue": "say \"hi\""}},
+        {"title": {"DataType": "String", "StringValue": "C:\\"}}
+      ],
+      "unwanted": [
+        {"title": {"DataType": "String", "StringValue": "say \\\"hi\\\""}}
+      ]
+    },
+    {
+      "title": "a quote and a backslash of a body, as in any JSON",
+      "source": "the SNS Developer Guide, filter policy constraints",
+      "scope": "MessageBody",
+      "policy": {"title": ["say \"hi\"", "C:\\"]},
+      "wanted": [
+        {"title": "say \"hi\""},
+        {"title": "C:\\"}
+      ],
+      "unwanted": [
+        {"title": "say \\\"hi\\\""}
+      ]
+    },
+    {
+      "title": "the example message, wanted",
+      "source": "the SNS Developer Guide, example filter policies",
+      "scope": "MessageAttributes",
+      "policy": {"store": ["example_corp"], "event": [{"anything-but": "order_cancelled"}], "customer_interests": ["rugby", "football", "baseball"], "price_usd": [{"numeric": [">=", 100]}]},
+      "wanted": [
+        {"customer_interests": {"DataType": "String.Array", "StringValue": "[\"soccer\", \"rugby\", \"hockey\"]"}, "store": {"DataType": "String", "StringValue": "example_corp"}, "event": {"DataType": "String", "StringValue": "order_placed"}, "price_usd": {"DataType": "Number", "StringValue": "210.75"}}
+      ],
+      "unwanted": []
+    },
+    {
+      "title": "the example message, left out",
+      "source": "the SNS Developer Guide, example filter policies",
+      "scope": "MessageBody",
+      "policy": {"store": ["example_corp"], "event": ["order_cancelled"], "encrypted": [false], "customer_interests": ["basketball", "baseball"]},
+      "wanted": [],
+      "unwanted": [
+        {"customer_interests": ["soccer", "rugby", "hockey"], "store": "example_corp", "event": "order_placed", "price_usd": 210.75}
+      ]
+    }
+  ],
+  "refused": [
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy",
+      "scope": "MessageAttributes",
+      "policy": {"key": [["value"]]},
+      "message": "FilterPolicy: Match value must be String, number, true, false, or null"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"wrong-operator": true}]},
+      "message": "FilterPolicy: Unrecognized match type wrong-operator"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"suffix": "value", "prefix": "value2"}]},
+      "message": "FilterPolicy: Only one key allowed in match expression"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_string_operators",
+      "scope": "MessageAttributes",
+      "policy": {"key": []},
+      "message": "FilterPolicy: Empty arrays are not allowed"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_string_operators",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"suffix": 100}]},
+      "message": "FilterPolicy: suffix match pattern must be a string"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_string_operators",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"suffix": null}]},
+      "message": "FilterPolicy: suffix match pattern must be a string"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_string_operators",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"suffix": []}]},
+      "message": "FilterPolicy: suffix match pattern must be a string"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_string_operators",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"suffix": ["test", "test2"]}]},
+      "message": "FilterPolicy: suffix match pattern must be a string"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_string_operators",
+      "scope": "MessageAttributes",
+      "policy": {"key": {"suffix": "value"}},
+      "message": "FilterPolicy: \"suffix\" must be an object or an array"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_string_operators",
+      "scope": "MessageAttributes",
+      "policy": {"key": {"not-an-operator": "value"}},
+      "message": "FilterPolicy: \"not-an-operator\" must be an object or an array"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_string_operators",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"cidr": ["bad-filter"]}]},
+      "message": "FilterPolicy: prefix match pattern must be a string"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_string_operators",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"cidr": "bad-filter"}]},
+      "message": "FilterPolicy: Malformed CIDR, one '/' required"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_string_operators",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"cidr": "bad-filter/64"}]},
+      "message": "FilterPolicy: Nonstandard IP address: bad-filter"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_string_operators",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"cidr": "bad-/64filter"}]},
+      "message": "FilterPolicy: Malformed CIDR, mask bits must be an integer"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_string_operators",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"cidr": "xx.11.xx/8"}]},
+      "message": "FilterPolicy: Nonstandard IP address: xx.11.xx"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_string_operators",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"cidr": "xxxx:db8:1234:1a00::/64"}]},
+      "message": "FilterPolicy: Nonstandard IP address: xxxx:db8:1234:1a00::"
+    },
+    {
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"cidr": "10.0.0.0/33"}]},
+      "message": "FilterPolicy: Malformed CIDR, mask bits must be at most 32 for an IPv4 address"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_numeric_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"numeric": []}]},
+      "message": "FilterPolicy: Invalid member in numeric match: ]"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_numeric_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"numeric": ["operator"]}]},
+      "message": "FilterPolicy: Unrecognized numeric range operator: operator"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_numeric_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"numeric": [1, "<="]}]},
+      "message": "FilterPolicy: Invalid member in numeric match: 1"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_numeric_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"numeric": ["=", "000"]}]},
+      "message": "FilterPolicy: Value of equals must be numeric"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_numeric_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"numeric": [">="]}]},
+      "message": "FilterPolicy: Value of >= must be numeric"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_numeric_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"numeric": ["<", 100, ">", 10]}]},
+      "message": "FilterPolicy: Too many elements in numeric expression"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_numeric_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"numeric": [">=", 1, ">", 2]}]},
+      "message": "FilterPolicy: Bad numeric range operator: >"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_numeric_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"numeric": [">", 3, "<", 1]}]},
+      "message": "FilterPolicy: Bottom must be less than top"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_numeric_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"numeric": [">", 20, "<="]}]},
+      "message": "FilterPolicy: Value of <= must be numeric"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_numeric_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"numeric": [">", 20, 30]}]},
+      "message": "FilterPolicy: Bad value in numeric range: 30"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_numeric_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"numeric": [">", 20, "test"]}]},
+      "message": "FilterPolicy: Bad numeric range operator: test"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_numeric_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"numeric": [">", "20", "<", "30"]}]},
+      "message": "FilterPolicy: Value of > must be numeric"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_numeric_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"numeric": [">", 20, "<", "30"]}]},
+      "message": "FilterPolicy: Value of < must be numeric"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_numeric_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"numeric": [">", 20, "<", 30, "<", 50]}]},
+      "message": "FilterPolicy: Too many terms in numeric range expression"
+    },
+    {
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"numeric": [">", 1000000001]}]},
+      "message": "FilterPolicy: Value must be between -1000000000 and 1000000000, inclusive"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_exists_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"exists": null}]},
+      "message": "FilterPolicy: exists match pattern must be either true or false."
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_exists_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"exists": "no"}]},
+      "message": "FilterPolicy: exists match pattern must be either true or false."
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_nested_anything_but_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"anything-but": {"wrong-operator": null}}]},
+      "message": "FilterPolicy: Unsupported anything-but pattern: wrong-operator"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_nested_anything_but_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"anything-but": {"exists": false}}]},
+      "message": "FilterPolicy: Unsupported anything-but pattern: exists"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_nested_anything_but_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"anything-but": {"prefix": false}}]},
+      "message": "FilterPolicy: prefix match pattern must be a string"
+    },
+    {
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"anything-but": ["a", 1]}]},
+      "message": "FilterPolicy: Inside anything but list, either all values are number or string, mixed type is not supported"
+    },
+    {
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"anything-but": null}]},
+      "message": "FilterPolicy: Value of anything-but must be an array or single string/number value."
+    },
+    {
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"wildcard": "a**"}]},
+      "message": "FilterPolicy: Consecutive wildcard characters at pos 1"
+    },
+    {
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"wildcard": "a\\b"}]},
+      "message": "FilterPolicy: Invalid escape character at pos 1"
+    },
+    {
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"wildcard": "*a*b*c*"}]},
+      "message": "FilterPolicy: wildcard match pattern can not have more than 3 wildcards"
+    },
+    {
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"wildcard": "*a*b*"}, {"wildcard": "*c*d*"}, {"wildcard": "*e*f*"}, {"wildcard": "*g*h*"}]},
+      "message": "FilterPolicy: Filter policy is too complex"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_policy_complexity",
+      "scope": "MessageAttributes",
+      "policy": {"key": "{151 values}"},
+      "message": "FilterPolicy: Filter policy is too complex"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_policy_complexity",
+      "scope": "MessageAttributes",
+      "policy": {"key1": "{100 values}", "key2": "{51 values}"},
+      "message": "FilterPolicy: Filter policy is too complex"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_policy_complexity",
+      "scope": "MessageAttributes",
+      "policy": {"key1": ["value1"], "key2": ["value2"], "key3": ["value3"], "key4": ["value4"], "key5": ["value5"], "key6": ["value6"]},
+      "message": "FilterPolicy: Filter policy can not have more than 5 keys"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_policy_complexity_with_or",
+      "scope": "MessageAttributes",
+      "policy": {"source": "{4 values}", "$or": [{"metricName": "{6 values}"}, {"metricType": "{4 values}", "$or": [{"metricId": "{4 values}"}, {"spaceId": "{4 values}"}]}]},
+      "message": "FilterPolicy: Filter policy is too complex"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_policy_complexity_with_or",
+      "scope": "MessageBody",
+      "policy": {"$or": [{"metricName": "{3 values}"}, {"namespace": "{2 values}"}], "detail": {"scope": "{2 values}", "$or": [{"source": "{1 values}"}, {"type": "{3 values}"}]}},
+      "message": "FilterPolicy: Filter policy is too complex"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_sub_filter_policy_nested_property_constraints",
+      "scope": "MessageBody",
+      "policy": {"key_a": {"key_b": {"key_c": "{4 values}"}}, "key_d": {"key_e": "{3 values}"}, "key_f": "{3 values}"},
+      "message": "FilterPolicy: Filter policy is too complex"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_sub_filter_policy_nested_property_constraints",
+      "scope": "MessageBody",
+      "policy": {"key_a": "value_one"},
+      "message": "FilterPolicy: \"key_a\" must be an object or an array"
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_sub_filter_policy_nested_property",
+      "scope": "MessageAttributes",
+      "policy": {"object": {"key": [{"prefix": "auto-"}]}},
+      "message": "Filter policy scope MessageAttributes does not support nested filter policy"
+    },
+    {
+      "scope": "MessageBody",
+      "policy": {"key": {}},
+      "message": "FilterPolicy: Empty objects are not allowed"
+    },
+    {
+      "scope": "MessageAttributes",
+      "policy": ["key"],
+      "message": "FilterPolicy: Filter is not an object"
+    }
+  ],
+  "taken": [
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_policy_complexity_with_or",
+      "scope": "MessageAttributes",
+      "policy": {"source": "{3 values}", "$or": [{"metricName": "{6 values}"}, {"metricType": "{4 values}", "$or": [{"metricId": "{4 values}"}, {"spaceId": "{7 values}"}]}]}
+    },
+    {
+      "source": "the SNS Developer Guide, filter policy constraints",
+      "scope": "MessageBody",
+      "policy": {"key_a": {"key_b": {"key_c": "{4 values}"}}, "key_d": {"key_e": "{3 values}"}}
+    },
+    {
+      "source": "the SNS Developer Guide, filter policy constraints",
+      "scope": "MessageAttributes",
+      "policy": {"key": "{150 values}"}
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_nested_anything_but_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"anything-but": {"prefix": "test-"}}]}
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_nested_anything_but_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"anything-but": ["test", "test2"]}]}
+    },
+    {
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_validate_policy_nested_anything_but_operator",
+      "scope": "MessageAttributes",
+      "policy": {"key": [{"anything-but": "test"}]}
+    }
+  ]
+}

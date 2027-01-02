@@ -84,11 +84,13 @@ describe('/topics and /subscriptions (L1)', () => {
     const message = { message: 'hello', subject: 'A subject', attributes: { item: { dataType: 'String', stringValue: 'harissa' } }, messageGroupId: 'customer-42' };
     expect((await call('POST', '/topics/orders/publish', message)).status).toBe(201);
     expect(topics.publish).toHaveBeenCalledWith(principal, 'orders', message);
-    const subscription = { protocol: 'sqs', endpoint: QUEUE, rawMessageDelivery: true };
+    const subscription = { protocol: 'sqs', endpoint: QUEUE, rawMessageDelivery: true, filterPolicy: { store: ['tunis'], price: [{ numeric: ['>=', 100] }] }, filterPolicyScope: 'MessageBody' };
     expect((await call('POST', '/topics/orders/subscriptions', subscription)).status).toBe(201);
     expect(topics.subscribe).toHaveBeenCalledWith(principal, 'orders', subscription);
     expect((await call('PATCH', `/subscriptions/${ID}`, { rawMessageDelivery: false })).status).toBe(200);
     expect(topics.updateSubscription).toHaveBeenCalledWith(principal, ID, { rawMessageDelivery: false });
+    expect((await call('PATCH', `/subscriptions/${ID}`, { filterPolicy: null })).status).toBe(200);
+    expect(topics.updateSubscription).toHaveBeenLastCalledWith(principal, ID, { filterPolicy: null });
     expect((await call('DELETE', `/subscriptions/${ID}`)).status).toBe(204);
     expect((await call('GET', '/subscriptions/last')).status).toBe(400);
   });
@@ -101,6 +103,8 @@ describe('/topics and /subscriptions (L1)', () => {
     ['POST', '/topics/orders/publish', {}, 'message must be a string'],
     ['POST', '/topics/orders/publish', { message: 'hello', messageStructure: 'xml' }, 'messageStructure must be one of the following values: json'],
     ['POST', '/topics/orders/subscriptions', { protocol: 'sqs', endpoint: '' }, 'endpoint must be longer than or equal to 1 characters'],
+    ['PATCH', `/subscriptions/${ID}`, { filterPolicy: ['tunis'] }, 'filterPolicy must be an object'],
+    ['PATCH', `/subscriptions/${ID}`, { filterPolicyScope: 'Body' }, 'filterPolicyScope must be one of the following values: MessageAttributes, MessageBody'],
   ])('refuses %s %s with %j', async (method, path, body, reason) => {
     const { status, message } = await call(method, path, body);
     expect([status, [message].flat()]).toEqual([400, expect.arrayContaining([reason])]);

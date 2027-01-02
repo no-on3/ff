@@ -28,8 +28,13 @@ function topicAttributesOf({ displayName, signatureVersion, maximumMessageSize, 
 }
 
 /** The SNS attributes that the API's names set on a subscription. */
-const subscriptionAttributesOf = ({ rawMessageDelivery }: UpdateSubscriptionDto): Map<string, string> =>
-  new Map(rawMessageDelivery === undefined ? [] : [['RawMessageDelivery', String(rawMessageDelivery)]]);
+function subscriptionAttributesOf({ rawMessageDelivery, filterPolicy, filterPolicyScope }: UpdateSubscriptionDto): Map<string, string> {
+  const attributes = new Map<string, string>();
+  if (rawMessageDelivery !== undefined) attributes.set('RawMessageDelivery', String(rawMessageDelivery));
+  if (filterPolicy !== undefined) attributes.set('FilterPolicy', filterPolicy === null ? '' : JSON.stringify(filterPolicy));
+  if (filterPolicyScope !== undefined) attributes.set('FilterPolicyScope', filterPolicyScope);
+  return attributes;
+}
 
 /** A map as SNS's form writes one. */
 const entries = (values: ReadonlyMap<string, string>): QueryValue => ({ entry: [...values].map(([key, value]) => ({ key, value })) });
@@ -237,6 +242,8 @@ export class TopicsService {
       protocol: subscription.protocol,
       endpoint: subscription.endpoint,
       rawMessageDelivery: subscription.rawDelivery,
+      filterPolicy: subscription.filterPolicy === null ? null : (JSON.parse(subscription.filterPolicy) as Record<string, unknown>),
+      filterPolicyScope: subscription.filterPolicyScope,
       createdAt: subscription.createdAt,
     };
   }

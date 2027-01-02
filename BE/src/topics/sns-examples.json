@@ -1502,7 +1502,7 @@
           "refused": [
             400,
             "InvalidParameter",
-            "Invalid parameter: Attributes Reason: RawMessageDelivery: Invalid value [yes]. Must be true or false."
+            "Invalid parameter: RawMessageDelivery: Invalid value [yes]. Must be true or false."
           ]
         },
         {
@@ -2087,6 +2087,680 @@
       ]
     },
     {
+      "title": "a subscription gets the messages its filter policy wants, by their attributes or by their body, whichever policy it has at the publish",
+      "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns_filter_policy.py: test_set_subscription_filter_policy_scope, test_sub_filter_policy_nested_property, test_filter_policy_on_message_body",
+      "steps": [
+        {
+          "operation": "CreateTopic",
+          "input": {
+            "Name": "orders"
+          },
+          "answer": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:mail",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "RawMessageDelivery",
+                  "value": "true"
+                },
+                {
+                  "key": "FilterPolicy",
+                  "value": "{\"order\": {\"state\": [\"paid\"]}}"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Attributes Reason: Filter policy scope MessageAttributes does not support nested filter policy"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:mail",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "FilterPolicy",
+                  "value": "{\"store\": [[\"tunis\"]]}"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Attributes Reason: FilterPolicy: Match value must be String, number, true, false, or null"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:mail",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "FilterPolicyScope",
+                  "value": "Body"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Attributes Reason: FilterPolicyScope: Invalid value [Body]. Please use either MessageBody or MessageAttributes"
+          ]
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:mail",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "RawMessageDelivery",
+                  "value": "true"
+                },
+                {
+                  "key": "FilterPolicy",
+                  "value": "{\"store\": [\"tunis\", \"sfax\"],  \"price\": [{\"numeric\": [\">=\", 100]}]}"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "SubscriptionArn": "{mail}"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:stock",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "RawMessageDelivery",
+                  "value": "true"
+                },
+                {
+                  "key": "FilterPolicy",
+                  "value": "{\"order\": {\"state\": [\"paid\"]}}"
+                },
+                {
+                  "key": "FilterPolicyScope",
+                  "value": "MessageBody"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "SubscriptionArn": "{stock}"
+          }
+        },
+        {
+          "operation": "GetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{mail}"
+          },
+          "answer": {
+            "Attributes": {
+              "SubscriptionArn": "{mail}",
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Protocol": "sqs",
+              "Endpoint": "arn:aws:sqs:{region}:{account}:mail",
+              "Owner": "{account}",
+              "SubscriptionPrincipal": "arn:aws:iam::{account}:root",
+              "RawMessageDelivery": "true",
+              "PendingConfirmation": "false",
+              "ConfirmationWasAuthenticated": "true",
+              "FilterPolicy": "{\"store\": [\"tunis\", \"sfax\"],  \"price\": [{\"numeric\": [\">=\", 100]}]}",
+              "FilterPolicyScope": "MessageAttributes"
+            }
+          }
+        },
+        {
+          "operation": "GetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{stock}"
+          },
+          "answer": {
+            "Attributes": {
+              "SubscriptionArn": "{stock}",
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Protocol": "sqs",
+              "Endpoint": "arn:aws:sqs:{region}:{account}:stock",
+              "Owner": "{account}",
+              "SubscriptionPrincipal": "arn:aws:iam::{account}:root",
+              "RawMessageDelivery": "true",
+              "PendingConfirmation": "false",
+              "ConfirmationWasAuthenticated": "true",
+              "FilterPolicy": "{\"order\": {\"state\": [\"paid\"]}}",
+              "FilterPolicyScope": "MessageBody"
+            }
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:mail",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "FilterPolicy",
+                  "value": "{\"price\":[{\"numeric\":[\">=\",100]}],\"store\":[\"tunis\",\"sfax\"]}"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "SubscriptionArn": "{mail}"
+          }
+        },
+        {
+          "operation": "Subscribe",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Protocol": "sqs",
+            "Endpoint": "arn:aws:sqs:{region}:{account}:mail",
+            "Attributes": {
+              "entry": [
+                {
+                  "key": "FilterPolicy",
+                  "value": "{\"store\": [\"tunis\"]}"
+                }
+              ]
+            }
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Attributes Reason: Subscription already exists with different attributes"
+          ]
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "dear",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": "store",
+                  "Value": {
+                    "DataType": "String",
+                    "StringValue": "tunis"
+                  }
+                },
+                {
+                  "Name": "price",
+                  "Value": {
+                    "DataType": "Number",
+                    "StringValue": "150"
+                  }
+                }
+              ]
+            }
+          },
+          "answer": {
+            "MessageId": "{first}"
+          },
+          "received": {
+            "mail": [
+              {
+                "body": "dear",
+                "attributes": {
+                  "store": {
+                    "DataType": "String",
+                    "StringValue": "tunis"
+                  },
+                  "price": {
+                    "DataType": "Number",
+                    "StringValue": "150"
+                  }
+                }
+              }
+            ],
+            "stock": []
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "{\"order\": {\"state\": \"paid\"}}"
+          },
+          "answer": {
+            "MessageId": "{second}"
+          },
+          "received": {
+            "mail": [],
+            "stock": [
+              {
+                "body": "{\"order\": {\"state\": \"paid\"}}"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "{\"order\": {\"state\": \"late\"}}",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": "store",
+                  "Value": {
+                    "DataType": "String",
+                    "StringValue": "tunis"
+                  }
+                },
+                {
+                  "Name": "price",
+                  "Value": {
+                    "DataType": "Number",
+                    "StringValue": "99.5"
+                  }
+                }
+              ]
+            }
+          },
+          "answer": {
+            "MessageId": "{third}"
+          },
+          "received": {
+            "mail": [],
+            "stock": []
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "{\"order\": {\"state\": \"paid\"}}",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": "store",
+                  "Value": {
+                    "DataType": "String",
+                    "StringValue": "tunis"
+                  }
+                },
+                {
+                  "Name": "price",
+                  "Value": {
+                    "DataType": "Number",
+                    "StringValue": "150"
+                  }
+                }
+              ]
+            }
+          },
+          "answer": {
+            "MessageId": "{fourth}"
+          },
+          "received": {
+            "mail": [
+              {
+                "body": "{\"order\": {\"state\": \"paid\"}}",
+                "attributes": {
+                  "store": {
+                    "DataType": "String",
+                    "StringValue": "tunis"
+                  },
+                  "price": {
+                    "DataType": "Number",
+                    "StringValue": "150"
+                  }
+                }
+              }
+            ],
+            "stock": [
+              {
+                "body": "{\"order\": {\"state\": \"paid\"}}",
+                "attributes": {
+                  "store": {
+                    "DataType": "String",
+                    "StringValue": "tunis"
+                  },
+                  "price": {
+                    "DataType": "Number",
+                    "StringValue": "150"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "{\"default\": \"for all\", \"sqs\": \"{\\\"order\\\": {\\\"state\\\": \\\"paid\\\"}}\"}",
+            "MessageStructure": "json"
+          },
+          "answer": {
+            "MessageId": "{fifth}"
+          },
+          "received": {
+            "mail": [],
+            "stock": [
+              {
+                "body": "{\"order\": {\"state\": \"paid\"}}"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "PublishBatch",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "PublishBatchRequestEntries": {
+              "member": [
+                {
+                  "Id": "one",
+                  "Message": "{\"order\": {\"state\": \"late\"}}",
+                  "MessageAttributes": {
+                    "entry": [
+                      {
+                        "Name": "store",
+                        "Value": {
+                          "DataType": "String",
+                          "StringValue": "tunis"
+                        }
+                      },
+                      {
+                        "Name": "price",
+                        "Value": {
+                          "DataType": "Number",
+                          "StringValue": "150"
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "Id": "two",
+                  "Message": "{\"order\": {\"state\": \"paid\"}}"
+                },
+                {
+                  "Id": "three",
+                  "Message": "{\"order\": {\"state\": \"late\"}}"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "Successful": [
+              {
+                "Id": "one",
+                "MessageId": "{one}"
+              },
+              {
+                "Id": "two",
+                "MessageId": "{two}"
+              },
+              {
+                "Id": "three",
+                "MessageId": "{three}"
+              }
+            ],
+            "Failed": []
+          },
+          "received": {
+            "mail": [
+              {
+                "body": "{\"order\": {\"state\": \"late\"}}",
+                "attributes": {
+                  "store": {
+                    "DataType": "String",
+                    "StringValue": "tunis"
+                  },
+                  "price": {
+                    "DataType": "Number",
+                    "StringValue": "150"
+                  }
+                }
+              }
+            ],
+            "stock": [
+              {
+                "body": "{\"order\": {\"state\": \"paid\"}}"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{stock}",
+            "AttributeName": "FilterPolicyScope",
+            "AttributeValue": "MessageAttributes"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: Filter policy scope MessageAttributes does not support nested filter policy"
+          ]
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{mail}",
+            "AttributeName": "FilterPolicyScope",
+            "AttributeValue": "RandomValue"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: FilterPolicyScope: Invalid value [RandomValue]. Please use either MessageBody or MessageAttributes"
+          ]
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{mail}",
+            "AttributeName": "FilterPolicy",
+            "AttributeValue": "{\"store\": \"tunis\"}"
+          },
+          "refused": [
+            400,
+            "InvalidParameter",
+            "Invalid parameter: FilterPolicy: \"store\" must be an object or an array"
+          ]
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{mail}",
+            "AttributeName": "FilterPolicy",
+            "AttributeValue": "{\"store\": [\"sousse\"]}"
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "dear",
+            "MessageAttributes": {
+              "entry": [
+                {
+                  "Name": "store",
+                  "Value": {
+                    "DataType": "String",
+                    "StringValue": "tunis"
+                  }
+                },
+                {
+                  "Name": "price",
+                  "Value": {
+                    "DataType": "Number",
+                    "StringValue": "150"
+                  }
+                }
+              ]
+            }
+          },
+          "answer": {
+            "MessageId": "{sixth}"
+          },
+          "received": {
+            "mail": [],
+            "stock": []
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{mail}",
+            "AttributeName": "FilterPolicy",
+            "AttributeValue": "{}"
+          }
+        },
+        {
+          "operation": "GetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{mail}"
+          },
+          "answer": {
+            "Attributes": {
+              "SubscriptionArn": "{mail}",
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Protocol": "sqs",
+              "Endpoint": "arn:aws:sqs:{region}:{account}:mail",
+              "Owner": "{account}",
+              "SubscriptionPrincipal": "arn:aws:iam::{account}:root",
+              "RawMessageDelivery": "true",
+              "PendingConfirmation": "false",
+              "ConfirmationWasAuthenticated": "true"
+            }
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "{\"order\": {\"state\": \"late\"}}"
+          },
+          "answer": {
+            "MessageId": "{seventh}"
+          },
+          "received": {
+            "mail": [
+              {
+                "body": "{\"order\": {\"state\": \"late\"}}"
+              }
+            ],
+            "stock": []
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{mail}",
+            "AttributeName": "FilterPolicyScope",
+            "AttributeValue": "MessageBody"
+          }
+        },
+        {
+          "operation": "GetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{mail}"
+          },
+          "answer": {
+            "Attributes": {
+              "SubscriptionArn": "{mail}",
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Protocol": "sqs",
+              "Endpoint": "arn:aws:sqs:{region}:{account}:mail",
+              "Owner": "{account}",
+              "SubscriptionPrincipal": "arn:aws:iam::{account}:root",
+              "RawMessageDelivery": "true",
+              "PendingConfirmation": "false",
+              "ConfirmationWasAuthenticated": "true"
+            }
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{mail}",
+            "AttributeName": "FilterPolicy",
+            "AttributeValue": "{\"order\": {\"state\": [\"paid\"]}}"
+          }
+        },
+        {
+          "operation": "GetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{mail}"
+          },
+          "answer": {
+            "Attributes": {
+              "SubscriptionArn": "{mail}",
+              "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+              "Protocol": "sqs",
+              "Endpoint": "arn:aws:sqs:{region}:{account}:mail",
+              "Owner": "{account}",
+              "SubscriptionPrincipal": "arn:aws:iam::{account}:root",
+              "RawMessageDelivery": "true",
+              "PendingConfirmation": "false",
+              "ConfirmationWasAuthenticated": "true",
+              "FilterPolicy": "{\"order\": {\"state\": [\"paid\"]}}",
+              "FilterPolicyScope": "MessageBody"
+            }
+          }
+        },
+        {
+          "operation": "SetSubscriptionAttributes",
+          "input": {
+            "SubscriptionArn": "{stock}",
+            "AttributeName": "FilterPolicy",
+            "AttributeValue": ""
+          }
+        },
+        {
+          "operation": "Publish",
+          "input": {
+            "TopicArn": "arn:aws:sns:{region}:{account}:orders",
+            "Message": "{\"order\": {\"state\": \"late\"}}"
+          },
+          "answer": {
+            "MessageId": "{eighth}"
+          },
+          "received": {
+            "mail": [],
+            "stock": [
+              {
+                "body": "{\"order\": {\"state\": \"late\"}}"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
       "title": "a function of the account is subscribed, as it is or by a version or an alias, and called with SNS's event of each message",
       "source": "LocalStack's recordings of AWS, tests/aws/services/sns/test_sns.py: test_python_lambda_subscribe_sns_topic",
       "steps": [
@@ -2305,7 +2979,7 @@
           "refused": [
             400,
             "InvalidParameter",
-            "Invalid parameter: Attributes Reason: RawMessageDelivery: a function gets SNS's event, never the message alone"
+            "Invalid parameter: RawMessageDelivery: a function gets SNS's event, never the message alone"
           ]
         },
         {

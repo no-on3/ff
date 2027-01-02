@@ -97,6 +97,7 @@ A minimal SNS endpoint, and each client against it with only the endpoint change
 - **Topics behind a front door of their own,** `sns.<domain>`, in SNS's protocol, with AWS's errors as recorded.
 - **A publish writes every delivery itself, in one transaction:** a row in each subscribed queue, in each function's queue of calls that do not wait, and in a table of deliveries for the HTTPS addresses. There is no moment when a publish has answered and a queue has not its message. A topic takes 100 subscriptions: at 100 queues the store carries about 500 publishes a second, and one takes about 9 ms.
 - **A FIFO topic's message carries no signature:** AWS's has none, and its subscribers are queues alone.
+- **A filter policy is read by FF's own matcher,** from one table of cases, AWS's documents and its recorded answers, which `ff local` is to read too. Its limits are SNS's, counted before the policy is read further. One publish's filters share one allowance of work: past it, a delivery whose filter has not been read fails alone, so that no message's shape holds the backend up.
 
 ## What one server carries
 

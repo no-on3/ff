@@ -1,5 +1,6 @@
 import { MAX_POLICY_BYTES, PolicyProblem, policyProblem, samePolicy } from '../common/access-policy';
 import { isXmlText } from '../common/xml';
+import { FILTER_SCOPES, FilterPolicyError, filterOf } from './filter-policy';
 import { SubscriptionProtocol, TopicSubscription } from './topic-subscription.entity';
 import { Topic } from './topic.entity';
 import { SnsError, invalidParameter } from './sns-error';
@@ -199,7 +200,7 @@ export function topicAttributes(topic: Topic, region: string, subscriptions: { c
 }
 
 /** A subscription's settings that SNS's attributes set. */
-export type SubscriptionSettings = Pick<TopicSubscription, 'rawDelivery'>;
+export type SubscriptionSettings = Pick<TopicSubscription, 'rawDelivery' | 'filterPolicy' | 'filterPolicyScope'>;
 
 /** SNS's attributes of a subscription for what FF's don't do, and why. */
 const SUBSCRIPTION_NOT_OFFERED: Record<string, string> = {
@@ -207,12 +208,25 @@ const SUBSCRIPTION_NOT_OFFERED: Record<string, string> = {
   ReplayPolicy: 'FF keeps no archive of the messages published',
 };
 
+/** A refusal of an attribute, as SNS words it in one of the two operations that take a subscription's. */
+type Refusal = (reason: string) => SnsError;
+const atSubscribe: Refusal = (reason) => invalidParameter(`Attributes Reason: ${reason}`);
+
 /** What one of SNS's attributes of a subscription by this protocol, set to this text, changes of its settings; undefined for a name SNS has no such attribute of. */
-function subscriptionSetting(protocol: SubscriptionProtocol, name: string, value: string): Partial<SubscriptionSettings> | undefined {
+function subscriptionSetting(protocol: SubscriptionProtocol, name: string, value: string, refusal: Refusal): Partial<SubscriptionSettings> | undefined {
   if (name === 'RawMessageDelivery') {
-    if (value !== 'true' && value !== 'false') throw refused('Attributes', `RawMessageDelivery: Invalid value [${value.slice(0, 100)}]. Must be true or false.`);
-    if (value === 'true' && protocol === 'lambda') throw refused('Attributes', "RawMessageDelivery: a function gets SNS's event, never the message alone");
+    if (value !== 'true' && value !== 'false') throw refusal(`RawMessageDelivery: Invalid value [${value.slice(0, 100)}]. Must be true or false.`);
+    if (value === 'true' && protocol === 'lambda') throw refusal("RawMessageDelivery: a function gets SNS's event, never the message alone");
     return { rawDelivery: value === 'true' };
+  }
+  if (name === 'FilterPolicy') {
+    if (!isXmlText(value)) throw refusal('FilterPolicy: it holds characters that no XML answer can give back');
+    return { filterPolicy: value === '' ? null : value };
+  }
+  if (name === 'FilterPolicyScope') {
+    const scope = FILTER_SCOPES.find((one) => one === value);
+    if (!scope) throw refusal(`FilterPolicyScope: Invalid value [${value.slice(0, 100)}]. Please use either MessageBody or MessageAttributes`);
+    return { filterPolicyScope: scope };
   }
   if (Object.hasOwn(SUBSCRIPTION_NOT_OFFERED, name)) {
     if (value !== '' && value !== '{}') throw refused(name, SUBSCRIPTION_NOT_OFFERED[name]);
@@ -221,35 +235,47 @@ function subscriptionSetting(protocol: SubscriptionProtocol, name: string, value
   return undefined;
 }
 
-/** The settings Subscribe's Attributes give a subscription by this protocol. */
-export function subscriptionSettings(protocol: SubscriptionProtocol, attributes: ReadonlyMap<string, string>): Partial<SubscriptionSettings> {
-  return Object.assign(
-    {},
-    ...[...attributes].map(([name, value]) => {
-      const set = subscriptionSetting(protocol, name, value);
-      if (!set) throw refused('Attributes', `Unknown attribute ${name.slice(0, 100)}`);
-      return set;
-    }),
-  ) as Partial<SubscriptionSettings>;
+/**
+ * The settings these attributes set on a subscription that has `current`'s,
+ * its filter policy read for its scope, whichever of the two changes; one
+ * that asks for nothing, `{}`, takes the filter off.
+ */
+function settingsSet(
+  current: Pick<TopicSubscription, 'protocol' | 'filterPolicy' | 'filterPolicyScope'>,
+  attributes: ReadonlyMap<string, string>,
+  refusal: Refusal,
+  unknown: (name: string) => SnsError,
+): Partial<SubscriptionSettings> {
+  const set: Partial<SubscriptionSettings> = {};
+  for (const [name, value] of attributes) {
+    const change = subscriptionSetting(current.protocol, name, value, refusal);
+    if (!change) throw unknown(name);
+    Object.assign(set, change);
+  }
+  const { filterPolicy, filterPolicyScope } = { ...current, ...set };
+  if (filterPolicy === null) return set;
+  try {
+    return filterOf(filterPolicy, filterPolicyScope) ? set : { ...set, filterPolicy: null };
+  } catch (error) {
+    throw error instanceof FilterPolicyError ? refusal(error.message) : error;
+  }
 }
 
-/** The settings of a subscription by this protocol that SetSubscriptionAttributes changes, these attributes set. */
-export function changedSubscription(protocol: SubscriptionProtocol, attributes: ReadonlyMap<string, string>): Partial<SubscriptionSettings> {
-  return Object.assign(
-    {},
-    ...[...attributes].map(([name, value]) => {
-      const set = subscriptionSetting(protocol, name, value);
-      if (!set) throw invalidParameter('AttributeName');
-      return set;
-    }),
-  ) as Partial<SubscriptionSettings>;
-}
+/** The settings Subscribe's Attributes give a subscription by this protocol. */
+export const subscriptionSettings = (protocol: SubscriptionProtocol, attributes: ReadonlyMap<string, string>): Partial<SubscriptionSettings> =>
+  settingsSet({ protocol, filterPolicy: null, filterPolicyScope: 'MessageAttributes' }, attributes, atSubscribe, (name) => atSubscribe(`Unknown attribute ${name.slice(0, 100)}`));
+
+/** The settings of a subscription that SetSubscriptionAttributes changes, these attributes set. */
+export const changedSubscription = (current: TopicSubscription, attributes: ReadonlyMap<string, string>): Partial<SubscriptionSettings> =>
+  settingsSet(current, attributes, invalidParameter, () => invalidParameter('AttributeName'));
 
 /** Whether a subscription has the values given, as SNS compares them when it is made again. */
 export const hasSubscriptionSettings = (subscription: SubscriptionSettings, given: Partial<SubscriptionSettings>): boolean =>
-  given.rawDelivery === undefined || given.rawDelivery === subscription.rawDelivery;
+  (given.rawDelivery === undefined || given.rawDelivery === subscription.rawDelivery) &&
+  (given.filterPolicy === undefined || samePolicy(given.filterPolicy, subscription.filterPolicy)) &&
+  (given.filterPolicyScope === undefined || given.filterPolicyScope === subscription.filterPolicyScope);
 
-/** GetSubscriptionAttributes' answer. A queue or a function of the account's needs no confirmation, and is the account's own. */
+/** GetSubscriptionAttributes' answer. A queue or a function of the account's needs no confirmation, and is the account's own; the filter's scope is said with a filter alone. */
 export const subscriptionAttributes = (subscription: TopicSubscription, topic: string): Map<string, string> =>
   new Map([
     ['SubscriptionArn', subscriptionArn(topic, subscription.id)],
@@ -261,6 +287,12 @@ export const subscriptionAttributes = (subscription: TopicSubscription, topic: s
     ['RawMessageDelivery', String(subscription.rawDelivery)],
     ['PendingConfirmation', 'false'],
     ['ConfirmationWasAuthenticated', 'true'],
+    ...(subscription.filterPolicy === null
+      ? []
+      : ([
+          ['FilterPolicy', subscription.filterPolicy],
+          ['FilterPolicyScope', subscription.filterPolicyScope],
+        ] as const)),
   ]);
 
 /** SNS's protocols that FF's topics don't send by, and why. */

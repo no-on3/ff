@@ -152,8 +152,14 @@ export class CustomerTopics {
     });
   }
 
-  async changeSubscription(subscription: TopicSubscription, settings: Partial<SubscriptionSettings>): Promise<void> {
-    if (Object.keys(settings).length > 0) await this.subscriptions.update({ id: subscription.id }, settings);
+  /** The subscription's settings as `change` leaves them, under its lock, as a topic's. */
+  async changeSubscription({ id }: TopicSubscription, change: (subscription: TopicSubscription) => Partial<SubscriptionSettings>): Promise<void> {
+    await this.dataSource.transaction(async (manager) => {
+      const subscription = await manager.findOne(TopicSubscription, { where: { id }, lock: { mode: 'for_no_key_update' } });
+      if (!subscription) throw notFound('Subscription does not exist');
+      const settings = change(subscription);
+      if (Object.keys(settings).length > 0) await manager.update(TopicSubscription, { id }, settings);
+    });
   }
 
   /** Deletes the subscription, which its topic counts; false when it was gone already. */

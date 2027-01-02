@@ -15,6 +15,7 @@ export interface TopicUse {
   /** What became of them, a message to a subscription one. */
   delivered?: number;
   failed?: number;
+  filteredOut?: number;
 }
 
 /** Topics' requests, a row for each topic and minute (MinuteCounts), each in the minute it was answered. */
@@ -25,7 +26,7 @@ export class TopicRequestCounts extends MinuteCounts<TopicRequestCount> {
   }
 
   /** What a request did to its topic, counted in this minute. */
-  count({ topic, requests = 0, publishedSizes = [], delivered = 0, failed = 0 }: TopicUse): void {
+  count({ topic, requests = 0, publishedSizes = [], delivered = 0, failed = 0, filteredOut = 0 }: TopicUse): void {
     this.add({
       topicId: topic.id,
       accountId: topic.accountId,
@@ -36,6 +37,7 @@ export class TopicRequestCounts extends MinuteCounts<TopicRequestCount> {
       publishedMaxBytes: Math.max(0, ...publishedSizes),
       delivered,
       failed,
+      filteredOut,
     });
   }
 }

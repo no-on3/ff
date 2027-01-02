@@ -3,9 +3,9 @@
  * the table says (sns-examples.json), from the request's parameters to what
  * the queues and the functions hold; then what one request at a time can't
  * show: a publish that is with every queue and function or with none, one of
- * them that is gone, no room left, two
- * requests at once for one place, lists longer than a page, what a key may
- * reach, and what is counted.
+ * them that is gone, no room left, a filter that asks too much, two requests
+ * at once for one place, lists longer than a page, what a key may reach, and
+ * what is counted.
  * Each run works in a scratch database, dropped afterwards.
  *   docker compose up -d --wait postgres && npm run test:db
  */
@@ -280,7 +280,7 @@ run("customers' topics, in the database (L2)", () => {
         ['stock', 2, 1],
       ]);
       const topic = expect.objectContaining({ name: 'orders' });
-      expect(topicUses.filter(({ delivered }) => delivered !== undefined)).toEqual([{ topic, publishedSizes: [65_537], delivered: 2, failed: 1 }]);
+      expect(topicUses.filter(({ delivered }) => delivered !== undefined)).toEqual([{ topic, publishedSizes: [65_537], delivered: 2, failed: 1, filteredOut: 0 }]);
       expect(topicUses.filter(({ requests }) => requests !== undefined)).toEqual([{ topic, requests: 1 }, { topic, requests: 2 }]);
     });
 
@@ -333,6 +333,31 @@ run("customers' topics, in the database (L2)", () => {
         [3, 2],
         [2, 3],
       ]);
+    });
+
+    it('counts what filter policies leave out apart from what failed, and asks a function’s of the text the function gets', async () => {
+      const policy = { FilterPolicy: '{"kind": ["order"]}', FilterPolicyScope: 'MessageBody' };
+      await subscribe('closed', policy);
+      const { SubscriptionArn } = (await subscribeFunction('resize')) as { SubscriptionArn: string };
+      for (const [AttributeName, AttributeValue] of Object.entries(policy).reverse()) await call('SetSubscriptionAttributes', { SubscriptionArn, AttributeName, AttributeValue });
+      const publish = (texts: object) => call('Publish', { TopicArn: TOPIC, MessageStructure: 'json', Message: JSON.stringify({ default: 'for all', ...texts }) });
+      await publish({ lambda: '{"kind": "order"}' });
+      await publish({ sqs: '{"kind": "order"}' });
+
+      expect((await calledOf(resize)).map(({ body }) => (JSON.parse(body) as SnsEvent).Records[0].Sns.Message)).toEqual(['{"kind": "order"}']);
+      expect(topicUses.flatMap(({ delivered, failed, filteredOut }) => (delivered === undefined ? [] : [[delivered, failed, filteredOut]]))).toEqual([
+        [3, 0, 1],
+        [2, 1, 1],
+      ]);
+    });
+
+    it('fails alone for a filter that would go through more of its messages than one publish may, and is with the queues that have none', async () => {
+      await subscribeFunction('resize');
+      await db.dataSource.query(`UPDATE topic_subscriptions SET filter_policy = $1, filter_policy_scope = 'MessageBody' WHERE protocol = 'lambda'`, [JSON.stringify({ n: Array.from({ length: 150 }, (_, n) => -1 - n) })]);
+      await call('Publish', { TopicArn: TOPIC, Message: JSON.stringify({ n: Array.from({ length: 50_000 }, (_, n) => n % 10) }) });
+
+      expect([(await taken(byName.mail)).length, (await taken(byName.stock)).length, (await calledOf(resize)).length]).toEqual([1, 1, 0]);
+      expect(topicUses.find(({ delivered }) => delivered !== undefined)).toMatchObject({ delivered: 2, failed: 1, filteredOut: 0 });
     });
 
     it("is refused whole when the account's messages have no room for every copy, and no SDK sends it again", async () => {
@@ -429,6 +454,18 @@ run("customers' topics, in the database (L2)", () => {
       expect(await refusal(more)).toEqual([403, 'SubscriptionLimitExceeded', 'The Starter plan allows 1 subscription per topic: delete one first.']);
     });
 
+    it('never leaves a filter policy with a scope that doesn’t take it, each changed beside the other', async () => {
+      await call('CreateTopic', { Name: 'orders' });
+      const { SubscriptionArn } = (await subscribe('mail', { FilterPolicy: '{"kind": ["order"]}', FilterPolicyScope: 'MessageBody' })) as { SubscriptionArn: string };
+      const set = (AttributeName: string, AttributeValue: string) => call('SetSubscriptionAttributes', { SubscriptionArn, AttributeName, AttributeValue });
+      for (let round = 0; round < 10; round += 1) {
+        const ended = await Promise.allSettled([set('FilterPolicy', '{"order": {"kind": ["paid"]}}'), set('FilterPolicyScope', 'MessageAttributes')]);
+        expect(ended.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+        await set('FilterPolicyScope', 'MessageBody');
+        await set('FilterPolicy', '{"kind": ["order"]}');
+      }
+    });
+
     it('loses no change of a topic made beside another', async () => {
       await call('CreateTopic', { Name: 'orders' });
       const labels = ['a', 'b', 'c', 'd'];
@@ -517,7 +554,7 @@ run("customers' topics, in the database (L2)", () => {
     it('subscribes a queue, publishes to it, and refuses what the endpoint refuses, as HTTP says it', async () => {
       await api.create(principal, { name: 'orders' });
       const made = await api.subscribe(principal, 'orders', { protocol: 'sqs', endpoint: queueArnOf('mail'), rawMessageDelivery: true });
-      expect(made).toMatchObject({ arn: `${TOPIC}:${made.id}`, topic: 'orders', protocol: 'sqs', endpoint: queueArnOf('mail'), rawMessageDelivery: true });
+      expect(made).toMatchObject({ arn: `${TOPIC}:${made.id}`, topic: 'orders', protocol: 'sqs', endpoint: queueArnOf('mail'), rawMessageDelivery: true, filterPolicy: null, filterPolicyScope: 'MessageAttributes' });
       expect(await api.subscriptions(ACCOUNT, 'orders')).toEqual([made]);
       expect((await api.list(ACCOUNT)).map(({ name, subscriptions }) => [name, subscriptions.confirmed])).toEqual([['orders', 1]]);
 
@@ -530,6 +567,12 @@ run("customers' topics, in the database (L2)", () => {
       expect(await status(api.publish(principal, 'orders', { message: 'hello', attributes: untyped }))).toEqual([400, 'Invalid parameter: MessageAttributes.entry.1.Value.DataType Reason: no value for required parameter']);
       expect(await status(api.subscribe(principal, 'orders', { protocol: 'sms', endpoint: '+21600000000' }))).toEqual([400, 'Invalid parameter: Protocol Reason: FF sends no text messages']);
       expect((await api.updateSubscription(principal, made.id, { rawMessageDelivery: false })).rawMessageDelivery).toBe(false);
+      const filterPolicy = { order: { state: ['paid'] } };
+      expect(await status(api.updateSubscription(principal, made.id, { filterPolicy }))).toEqual([400, 'Invalid parameter: Filter policy scope MessageAttributes does not support nested filter policy']);
+      expect(await api.updateSubscription(principal, made.id, { filterPolicy, filterPolicyScope: 'MessageBody' })).toMatchObject({ filterPolicy, filterPolicyScope: 'MessageBody' });
+      await api.publish(principal, 'orders', { message: '{"order": {"state": "late"}}' });
+      expect(await taken(byName.mail)).toEqual([]);
+      expect(await api.updateSubscription(principal, made.id, { filterPolicy: null })).toMatchObject({ filterPolicy: null, filterPolicyScope: 'MessageBody' });
       await api.unsubscribe(principal, made.id);
       expect(await status(api.subscription(ACCOUNT, made.id))).toEqual([404, 'The account has no such subscription']);
       expect(await status(api.subscription('000000000002', made.id))).toEqual([404, 'The account has no such subscription']);

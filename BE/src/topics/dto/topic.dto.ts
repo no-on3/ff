@@ -3,6 +3,7 @@ import { IsBoolean, IsIn, IsInt, IsObject, IsOptional, IsString, Length, Matches
 import { MessageAttributeDto } from '../../queues/dto/queue.dto';
 import { IsTags, TAG_LIMITS } from '../../tags/tag-rules';
 import { MAX_MESSAGE_BYTES, MIN_MESSAGE_BYTES, TOPIC_NAME } from '../sns-attributes';
+import { FILTER_SCOPES, FilterScope } from '../filter-policy';
 import { SubscriptionProtocol } from '../topic-subscription.entity';
 
 const TOPIC_ARN = 'arn:aws:sns:tn-tunis-1:000000000001:orders';
@@ -85,6 +86,22 @@ export class UpdateSubscriptionDto {
   @IsOptional()
   @IsBoolean()
   rawMessageDelivery?: boolean;
+
+  @ApiPropertyOptional({
+    type: 'object',
+    additionalProperties: true,
+    nullable: true,
+    example: { store: ['tunis', 'sfax'], price: [{ numeric: ['>=', 100] }] },
+    description: "SNS's FilterPolicy: the messages it gets, those that each key named takes, by one of its values; null for every message. In effect at the next publish",
+  })
+  @IsOptional()
+  @IsObject()
+  filterPolicy?: Record<string, unknown> | null;
+
+  @ApiPropertyOptional({ enum: FILTER_SCOPES, description: "What the filter policy reads: the messages' attributes, by default, or their body, a JSON object" })
+  @IsOptional()
+  @IsIn(FILTER_SCOPES)
+  filterPolicyScope?: FilterScope;
 }
 
 /** POST /topics/:name/subscriptions: what gets the topic's messages, and how. */
@@ -107,6 +124,8 @@ export class SubscriptionView {
   @ApiProperty({ enum: ['sqs', 'lambda', 'https'] }) protocol: SubscriptionProtocol;
   @ApiProperty({ example: QUEUE_ARN }) endpoint: string;
   @ApiProperty() rawMessageDelivery: boolean;
+  @ApiProperty({ type: 'object', additionalProperties: true, nullable: true, description: 'Null when it gets every message' }) filterPolicy: Record<string, unknown> | null;
+  @ApiProperty({ enum: FILTER_SCOPES }) filterPolicyScope: FilterScope;
   @ApiProperty() createdAt: Date;
 }
 

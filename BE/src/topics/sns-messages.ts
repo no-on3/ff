@@ -22,6 +22,9 @@ export interface Publication {
   sizeBytes: number;
 }
 
+/** What a subscriber by this protocol gets of a message: the text it has for it, else its default one. */
+export const textFor = (protocol: SubscriptionProtocol, { message, perProtocol }: Publication): string => perProtocol[protocol] ?? message;
+
 /** The most attributes a message has: SNS says no number, and a queue's message takes a hundred. */
 const MAX_ATTRIBUTES = 100;
 

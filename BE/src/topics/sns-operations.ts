@@ -11,6 +11,7 @@ import { ResourceTagsService, taggedTopic } from '../tags/resource-tags.service'
 import { CustomerTopics, ListedSubscription, Page } from './customer-topics';
 import { SnsOperation } from './sns-api';
 import {
+  SubscriptionSettings,
   TOPIC_NAME,
   TopicSettings,
   changedSettings,
@@ -256,8 +257,8 @@ export class SnsOperations {
 
   /** Sets attributes of a subscription, all of them or none. */
   async setSubscriptionAttributes(subscription: ListedSubscription, attributes: ReadonlyMap<string, string>, caller: SnsCaller): Promise<void> {
-    const settings = changedSubscription(subscription.protocol, attributes);
-    await this.topics.changeSubscription(subscription, settings);
+    let settings: Partial<SubscriptionSettings> = {};
+    await this.topics.changeSubscription(subscription, (current) => (settings = changedSubscription(current, attributes)));
     await this.record(caller, 'topic.update_subscription', subscription.topic.name, { protocol: subscription.protocol, endpoint: subscription.endpoint, attributes: settings });
   }
 

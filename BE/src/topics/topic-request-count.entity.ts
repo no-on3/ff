@@ -50,4 +50,8 @@ export class TopicRequestCount {
 
   @Column({ type: 'int' })
   failed: number;
+
+  /** Those a subscription's filter policy left out (NumberOfNotificationsFilteredOut). */
+  @Column({ type: 'int', default: 0 })
+  filteredOut: number;
 }

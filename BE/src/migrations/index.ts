@@ -98,6 +98,7 @@ import { FifoQueueMetrics1793870000000 } from './1793870000000-FifoQueueMetrics'
 import { SnsEndpoint1793880000000 } from './1793880000000-SnsEndpoint';
 import { Topics1793890000000 } from './1793890000000-Topics';
 import { TopicSigningKeys1793900000000 } from './1793900000000-TopicSigningKeys';
+import { TopicFilters1793910000000 } from './1793910000000-TopicFilters';
 
 /**
  * Every migration, oldest first. `npm run migration:generate -- src/migrations/<Name>`
@@ -205,4 +206,5 @@ export const MIGRATIONS: Array<new () => object> = [
   SnsEndpoint1793880000000,
   Topics1793890000000,
   TopicSigningKeys1793900000000,
+  TopicFilters1793910000000,
 ];

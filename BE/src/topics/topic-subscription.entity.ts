@@ -1,4 +1,5 @@
 import { Check, Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn } from 'typeorm';
+import { FILTER_SCOPES, FilterScope } from './filter-policy';
 import { Topic } from './topic.entity';
 
 /** Where a subscription's messages go: a queue of the account's, a function of its, or an address. */
@@ -13,6 +14,7 @@ export type SubscriptionProtocol = 'sqs' | 'lambda' | 'https';
 @Index(['topicId', 'protocol', 'endpoint'], { unique: true })
 @Index(['accountId'])
 @Check(`"protocol" IN ('sqs', 'lambda', 'https')`)
+@Check(`"filter_policy_scope" IN ('MessageAttributes', 'MessageBody')`)
 export class TopicSubscription {
   /** The last part of its ARN, after its topic's. */
   @PrimaryGeneratedColumn('uuid')
@@ -38,6 +40,14 @@ export class TopicSubscription {
   /** SNS's RawMessageDelivery: the message alone, as it was published, not SNS's JSON around it. */
   @Column({ type: 'boolean', default: false })
   rawDelivery: boolean;
+
+  /** SNS's FilterPolicy, as it was sent: which messages it gets; null for every one. */
+  @Column({ type: 'text', nullable: true })
+  filterPolicy: string | null;
+
+  /** What its filter policy reads, kept while it has none, as SNS keeps it. */
+  @Column({ type: 'text', default: FILTER_SCOPES[0] })
+  filterPolicyScope: FilterScope;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;

@@ -2443,6 +2443,37 @@ aws_sns set-subscription-attributes --subscription-arn "${news_subscription[stoc
 aws_sns publish --topic-arn "$topic_arn" --message again --message-group-id customer-42 --message-attributes '{"city": {"DataType": "String", "StringValue": "Béja"}}' >/dev/null
 check "  ... and, to the one made raw, as it was published, its attribute and its group the message's own, its sender the topic" "again again Béja customer-42 $topic_arn" \
   "$(news_of mail '.Body | fromjson | .Message') $(news_of stock '"\(.Body) \(.MessageAttributes.city.StringValue) \(.Attributes.MessageGroupId) \(.Attributes.SenderId)"')"
+# Two subscriptions of one topic, each with a filter policy: one on the messages' attributes, one on their body.
+filtered_topic="$(aws_sns create-topic --name e2e-filtered --query TopicArn --output text)"
+declare -A filtered_subscription=()
+filtered_subscription[mail]="$(aws_sns subscribe --topic-arn "$filtered_topic" --protocol sqs --notification-endpoint "arn:aws:sqs:tn-tunis-1:$tenant:e2e-news-mail" \
+  --attributes '{"RawMessageDelivery": "true", "FilterPolicy": "{\"kind\": [\"order\"], \"price\": [{\"numeric\": [\">=\", 100]}]}"}' --query SubscriptionArn --output text)"
+filtered_subscription[stock]="$(aws_sns subscribe --topic-arn "$filtered_topic" --protocol sqs --notification-endpoint "arn:aws:sqs:tn-tunis-1:$tenant:e2e-news-stock" \
+  --attributes '{"RawMessageDelivery": "true", "FilterPolicyScope": "MessageBody", "FilterPolicy": "{\"order\": {\"state\": [\"paid\"]}}"}' --query SubscriptionArn --output text)"
+# filtered_of <reader>: every message that reader's queue has, taken from it.
+filtered_of() {
+  topic_sqs receive-message --queue-url "${news_url[$1]}" --max-number-of-messages 10 --wait-time-seconds 2 --output json >"$work/filtered.json"
+  [ -s "$work/filtered.json" ] || return 0
+  topic_sqs delete-message-batch --queue-url "${news_url[$1]}" --entries "$(jq -c '[.Messages[] | {Id: .MessageId, ReceiptHandle}]' "$work/filtered.json")" >/dev/null
+  jq -r '[.Messages[].Body] | sort | join(",")' "$work/filtered.json"
+}
+# publish_priced <price> <body>: an order of that price, which its attributes say.
+publish_priced() {
+  aws_sns publish --topic-arn "$filtered_topic" --message "$2" --message-attributes "{\"kind\": {\"DataType\": \"String\", \"StringValue\": \"order\"}, \"price\": {\"DataType\": \"Number\", \"StringValue\": \"$1\"}}" >/dev/null
+}
+publish_priced 150 dear
+publish_priced 99.5 cheap
+aws_sns publish --topic-arn "$filtered_topic" --message '{"order": {"state": "paid"}}' >/dev/null
+aws_sns publish --topic-arn "$filtered_topic" --message '{"order": {"state": "late"}}' >/dev/null
+check "two queues with two filter policies get different messages: one by their attributes, one by their body" 'dear|{"order": {"state": "paid"}}' \
+  "$(filtered_of mail)|$(filtered_of stock)"
+aws_sns set-subscription-attributes --subscription-arn "${filtered_subscription[mail]}" --attribute-name FilterPolicy --attribute-value '{"price": [{"numeric": ["<", 100]}]}'
+publish_priced 150 dear
+publish_priced 99.5 cheap
+check "  ... a policy changed is the next publish's, and one SNS refuses is refused in its words" \
+  'cheap refused InvalidParameter FilterPolicy: "price" must be an object or an array' \
+  "$(filtered_of mail) $(outcome aws_sns set-subscription-attributes --subscription-arn "${filtered_subscription[mail]}" --attribute-name FilterPolicy --attribute-value '{"price": 100}') $(grep -o 'FilterPolicy: .*' "$work/aws.err")"
+aws_sns delete-topic --topic-arn "$filtered_topic"
 topic_sqs delete-queue --queue-url "${news_url[mail]}"
 aws_sns publish --topic-arn "$topic_arn" --message third >/dev/null
 check "a queue deleted fails alone: the other has the message, and the topic its two subscriptions" "third 2" \
@@ -2516,7 +2547,7 @@ check "the CLI deletes the topic, its subscriptions with it, and the audit log n
 topic_sqs delete-queue --queue-url "${news_url[stock]}"
 http DELETE "/storage-keys/$(jq -r .id <<<"$topic_key")" >/dev/null
 }
-section_def topics section_topics keys budget=90
+section_def topics section_topics keys budget=100
 
 section_buckets_room() {
 section "customers' buckets: the full account's room, made in their section, measured a minute on"
