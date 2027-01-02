@@ -1,4 +1,4 @@
-import type { ResourceUsage } from './rating';
+import type { ResourceKind, ResourceUsage } from './rating';
 
 /**
  * How billed usage is summed in SQL (D7, D8): the same expressions for the
@@ -30,7 +30,7 @@ export const SAMPLE_SUMS = [
 /** A database's, bucket's, queue's or cache's rated hours with one book, or a domain's or address's mail, summed, as RESOURCE_SUMS selects them. */
 export interface ResourceRow {
   resourceId: string;
-  kind: 'database' | 'bucket' | 'queue' | 'cache' | 'email';
+  kind: ResourceKind;
   priceBookId: string;
   byteHours: string;
   hours: string;

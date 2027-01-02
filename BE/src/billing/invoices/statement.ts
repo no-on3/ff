@@ -1,7 +1,7 @@
 import { Decimal } from '../decimal';
 import { toMinor } from '../money';
 import { BookPrices } from '../price-book';
-import { BYTES_PER_GB, FunctionUsage, ResourceUsage, hoursIn, rateMonth } from '../rating';
+import { BYTES_PER_GB, FunctionUsage, ResourceKind, ResourceUsage, hoursIn, rateMonth } from '../rating';
 
 /** MB-ms per GB-second (D7). */
 const MB_MS_PER_GB_SECOND = 1_024_000n;
@@ -21,7 +21,7 @@ export interface StatementFunction {
 /** One customer's database's, bucket's, queue's or cache's month, or one of its domains' or addresses' mail, as the statement lists it. */
 export interface StatementResource {
   resourceId: string;
-  kind: 'database' | 'bucket' | 'queue' | 'cache' | 'email';
+  kind: ResourceKind;
   /** Its name when it was last sampled or asked something in the month. */
   name: string;
   /** Its storage, in GB-months, to six decimals at most: "0.007118"; 0 for a queue; a cache's memory held. */

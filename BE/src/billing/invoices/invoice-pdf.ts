@@ -1,6 +1,7 @@
 import PDFDocument from 'pdfkit';
 import { frenchDay, frenchDecimal, frenchMoney, frenchMonth, frenchPercent, groupDigits } from '../../common/french';
-import { Statement } from './statement';
+import { ResourceKind } from '../rating';
+import { Statement, StatementResource } from './statement';
 
 /** Who sells, as the configuration names FF (P-35's FF_SELLER_*). */
 export interface Seller {
@@ -179,7 +180,49 @@ function table(pages: Pages, columns: Column[], rows: string[][], empty?: string
   pages.rule();
 }
 
-/** The statement's pages: each function's month, each database's, each bucket's, each queue's, then the month's lines and what it was charged. */
+const count = (value: bigint) => groupDigits(value.toString());
+
+/** A statement's table of each kind of resource, in the order it lists them: its columns, the name's first and without the amount's, which ends them all, and what goes between the two. */
+const RESOURCE_TABLES: Array<{ kind: ResourceKind; columns: Column[]; cells: (resource: StatementResource) => string[] }> = [
+  {
+    // Storage by the GB-month, as RDS bills it: the size measured each hour, over the month's hours.
+    kind: 'database',
+    columns: [{ title: 'Base de données', x: PAGE.margin, width: 300 }, { title: 'Go-mois', x: 360, width: 95, right: true }],
+    cells: (database) => [frenchDecimal(database.gbMonths)],
+  },
+  {
+    // As S3 bills them: storage by the GB-month, from each hour's measure; requests by its two classes, PUT, COPY,
+    // POST and LIST, then GET and the others, deletes free.
+    kind: 'bucket',
+    columns: [
+      { title: 'Bucket', x: PAGE.margin, width: 170 },
+      { title: 'Go-mois', x: 225, width: 70, right: true },
+      { title: 'PUT, LIST…', x: 300, width: 75, right: true },
+      { title: 'GET…', x: 380, width: 75, right: true },
+    ],
+    cells: (bucket) => [frenchDecimal(bucket.gbMonths), count(bucket.tier1Requests), count(bucket.tier2Requests)],
+  },
+  {
+    // As SQS bills them: each 64 KB of a request's messages a request.
+    kind: 'queue',
+    columns: [{ title: "File d'attente", x: PAGE.margin, width: 300 }, { title: 'Requêtes', x: 360, width: 95, right: true }],
+    cells: (queue) => [count(queue.requests)],
+  },
+  {
+    // As ElastiCache bills a node: its memory by the hour, whatever its keys use.
+    kind: 'cache',
+    columns: [{ title: 'Cache', x: PAGE.margin, width: 220 }, { title: 'Heures', x: 275, width: 80, right: true }, { title: 'Go-heures', x: 360, width: 95, right: true }],
+    cells: (cache) => [count(cache.hours), frenchDecimal(cache.gbHours)],
+  },
+  {
+    // As SES bills it: each recipient of a message, and its attachments by the GB, each recipient's copy; by the domain or address it went from.
+    kind: 'email',
+    columns: [{ title: 'Courrier envoyé de', x: PAGE.margin, width: 220 }, { title: 'Destinataires', x: 275, width: 80, right: true }, { title: 'Go joints', x: 360, width: 95, right: true }],
+    cells: (identity) => [count(identity.requests), frenchDecimal(identity.attachmentsGb)],
+  },
+];
+
+/** The statement's pages: each function's month, then each resource's, kind by kind, then the month's lines and what it was charged. */
 function statementPages(pages: Pages, statement: Statement, buyer: Buyer, seller: Seller, attached: boolean): void {
   const money = (minor: bigint) => frenchMoney(minor, statement.exponent, statement.currency);
   if (attached) {
@@ -192,11 +235,6 @@ function statementPages(pages: Pages, statement: Statement, buyer: Buyer, seller
   else pages.y += pages.text(PAGE.margin, `${buyer.name} · Compte FF : ${buyer.accountId}`) + 12;
 
   const amount = { title: 'Montant HT', x: 460, width: RIGHT - 460, right: true };
-  const databases = statement.resources.filter((resource) => resource.kind === 'database');
-  const buckets = statement.resources.filter((resource) => resource.kind === 'bucket');
-  const queues = statement.resources.filter((resource) => resource.kind === 'queue');
-  const caches = statement.resources.filter((resource) => resource.kind === 'cache');
-  const mail = statement.resources.filter((resource) => resource.kind === 'email');
   if (statement.functions.length > 0 || statement.resources.length === 0) {
     table(
       pages,
@@ -205,68 +243,14 @@ function statementPages(pages: Pages, statement: Statement, buyer: Buyer, seller
       'Aucune consommation ce mois-ci.',
     );
   }
-  if (databases.length > 0) {
-    if (statement.functions.length > 0) pages.y += 10;
+  let first = statement.functions.length === 0;
+  for (const { kind, columns, cells } of RESOURCE_TABLES) {
+    const rows = statement.resources.filter((resource) => resource.kind === kind);
+    if (rows.length === 0) continue;
+    if (!first) pages.y += 10;
+    first = false;
     pages.room(50);
-    // Storage by the GB-month, as RDS bills it: the size measured each hour, over the month's hours.
-    table(
-      pages,
-      [{ title: 'Base de données', x: PAGE.margin, width: 300 }, { title: 'Go-mois', x: 360, width: 95, right: true }, amount],
-      databases.map((database) => [database.name, frenchDecimal(database.gbMonths), money(database.amountMinor)]),
-    );
-  }
-  if (buckets.length > 0) {
-    if (statement.functions.length > 0 || databases.length > 0) pages.y += 10;
-    pages.room(50);
-    // As S3 bills them: storage by the GB-month, from each hour's measure; requests by its two classes, PUT, COPY,
-    // POST and LIST, then GET and the others, deletes free.
-    table(
-      pages,
-      [
-        { title: 'Bucket', x: PAGE.margin, width: 170 },
-        { title: 'Go-mois', x: 225, width: 70, right: true },
-        { title: 'PUT, LIST…', x: 300, width: 75, right: true },
-        { title: 'GET…', x: 380, width: 75, right: true },
-        amount,
-      ],
-      buckets.map((bucket) => [
-        bucket.name,
-        frenchDecimal(bucket.gbMonths),
-        groupDigits(bucket.tier1Requests.toString()),
-        groupDigits(bucket.tier2Requests.toString()),
-        money(bucket.amountMinor),
-      ]),
-    );
-  }
-  if (queues.length > 0) {
-    if (statement.functions.length > 0 || databases.length > 0 || buckets.length > 0) pages.y += 10;
-    pages.room(50);
-    // As SQS bills them: each 64 KB of a request's messages a request.
-    table(
-      pages,
-      [{ title: "File d'attente", x: PAGE.margin, width: 300 }, { title: 'Requêtes', x: 360, width: 95, right: true }, amount],
-      queues.map((queue) => [queue.name, groupDigits(queue.requests.toString()), money(queue.amountMinor)]),
-    );
-  }
-  if (caches.length > 0) {
-    if (statement.functions.length > 0 || databases.length > 0 || buckets.length > 0 || queues.length > 0) pages.y += 10;
-    pages.room(50);
-    // As ElastiCache bills a node: its memory by the hour, whatever its keys use.
-    table(
-      pages,
-      [{ title: 'Cache', x: PAGE.margin, width: 220 }, { title: 'Heures', x: 275, width: 80, right: true }, { title: 'Go-heures', x: 360, width: 95, right: true }, amount],
-      caches.map((cache) => [cache.name, groupDigits(cache.hours.toString()), frenchDecimal(cache.gbHours), money(cache.amountMinor)]),
-    );
-  }
-  if (mail.length > 0) {
-    if (statement.functions.length > 0 || databases.length > 0 || buckets.length > 0 || queues.length > 0 || caches.length > 0) pages.y += 10;
-    pages.room(50);
-    // As SES bills it: each recipient of a message, and its attachments by the GB, each recipient's copy; by the domain or address it went from.
-    table(
-      pages,
-      [{ title: 'Courrier envoyé de', x: PAGE.margin, width: 220 }, { title: 'Destinataires', x: 275, width: 80, right: true }, { title: 'Go joints', x: 360, width: 95, right: true }, amount],
-      mail.map((identity) => [identity.name, groupDigits(identity.requests.toString()), frenchDecimal(identity.attachmentsGb), money(identity.amountMinor)]),
-    );
+    table(pages, [...columns, amount], rows.map((resource) => [resource.name, ...cells(resource), money(resource.amountMinor)]));
   }
   pages.room(110);
   pages.pair('Consommation', money(statement.usageMinor));

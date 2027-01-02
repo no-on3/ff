@@ -1,6 +1,7 @@
 import { Check, Column, Entity, Index, JoinColumn, ManyToOne, PrimaryColumn } from 'typeorm';
 import { bigintColumn } from '../database/bigint-column';
 import { PriceBook } from './price-book.entity';
+import { RESOURCE_KINDS, ResourceKind } from './rating';
 
 /**
  * An hour of one customer's database, bucket, queue or cache, as the rater
@@ -15,7 +16,7 @@ import { PriceBook } from './price-book.entity';
  */
 @Entity('resource_usage_hourly')
 @Index(['hour'])
-@Check(`"kind" IN ('database', 'bucket', 'queue', 'cache', 'email')`)
+@Check(`"kind" IN (${RESOURCE_KINDS.map((kind) => `'${kind}'`).join(', ')})`)
 export class ResourceUsageHourly {
   @PrimaryColumn({ type: 'char', length: 12 })
   accountId: string;
@@ -28,7 +29,7 @@ export class ResourceUsageHourly {
   resourceId: string;
 
   @Column({ type: 'text' })
-  kind: 'database' | 'bucket' | 'queue' | 'cache' | 'email';
+  kind: ResourceKind;
 
   /** Its name in the account when it was sampled. */
   @Column({ type: 'text' })

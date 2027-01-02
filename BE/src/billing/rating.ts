@@ -33,6 +33,10 @@ export interface FunctionUsage {
   reservedMbMs: bigint;
 }
 
+/** What is billed beside functions: customers' databases, buckets, queues and caches, and the mail each of their domains or addresses sent. */
+export const RESOURCE_KINDS = ['database', 'bucket', 'queue', 'cache', 'email'] as const;
+export type ResourceKind = (typeof RESOURCE_KINDS)[number];
+
 /**
  * One customer's database's, bucket's, queue's or cache's usage in the part of
  * a month that one book prices (ADR 0008, ADR 0009, ADR 0010, ADR 0013): a
@@ -45,7 +49,7 @@ export interface FunctionUsage {
  */
 export interface ResourceUsage {
   resourceId: string;
-  kind: 'database' | 'bucket' | 'queue' | 'cache' | 'email';
+  kind: ResourceKind;
   /** Bytes held, summed over the hours sampled: a cache's memory, its plan's, whatever its keys use. */
   byteHours: bigint;
   /** The hours it was sampled in: a database's monthly fee is prorated by them. */
@@ -83,7 +87,7 @@ export interface FunctionCost {
  * recipients, as its requests, and its attachments by the GB, as its storage.
  */
 export interface ResourceCost {
-  kind: 'database' | 'bucket' | 'queue' | 'cache' | 'email';
+  kind: ResourceKind;
   /** Its GB-months: byte-hours over the month's hours. */
   gbMonths: Decimal;
   storage: Decimal;
