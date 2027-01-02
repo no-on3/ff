@@ -8,8 +8,9 @@
 # functions' role, its providers pinned by an override file to the installer's versions, from its mirror; fmt and
 # validate take it; apply makes its four modules: a function with a URL on its alias live and its asynchronous calls'
 # settings, a queue with its dead-letter queue and a function reading it, a bucket whose new files run a function, and
-# a site. Each then works: the URL answers, the site serves its page and its 404, a message sent runs the worker, a file
-# uploaded runs the uploads' function. A second plan finds nothing to change; with the uploads' bucket emptied, destroy
+# a site; and beside them the queues' policies, a FIFO queue, a topic with a filtered subscription and a FIFO topic. Each
+# then works: the URL answers, the site serves its page and its 404, a message sent runs the worker, a file
+# uploaded runs the uploads' function, a message published reaches the queue its filter wants it in. A second plan finds nothing to change; with the uploads' bucket emptied, destroy
 # removes it all, and the account holds none of it. Then the move to AWS as the project's README says it: ff doctor
 # names the provider block's lines for FF, and once they are removed, nothing, and validate takes the project. Then the
 # plan's limit on changes: on a plan of 3 a minute, Lambda's endpoint answers TooManyRequestsException with Retry-After,
@@ -74,8 +75,8 @@ project() {
   [ "$(code)" = 0 ] || return 0
   command="$(out | jq -r .keyCommand)"
   read -ra command <<<"${command#ff }"
-  # The project's queues by name, and the FIFO queue beside them, below.
-  ff "${command[@]}" --queue "$1-orders.fifo"
+  # The project's queues by name, and the queues and the topics beside them, below.
+  ff "${command[@]}" --queue "$1-orders.fifo" --queue "$1-paid" --topic "$1-events" --topic "$1-steps.fifo"
   AWS_ACCESS_KEY_ID="$(out | sed -n 's/^export AWS_ACCESS_KEY_ID=//p')"
   AWS_SECRET_ACCESS_KEY="$(out | sed -n 's/^export AWS_SECRET_ACCESS_KEY=//p')"
   export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
@@ -116,6 +117,50 @@ resource "aws_sqs_queue" "orders" {
   fifo_throughput_limit       = "perMessageGroupId"
 }
 EOF
+  # And two topics: one whose messages reach a queue by a filter, those it can't be given in a dead-letter queue, with
+  # the topic's policy, which FF keeps without effect; and a FIFO topic before the FIFO queue.
+  cat >"$work/$1/topics.tf" <<EOF
+resource "aws_sns_topic" "events" {
+  name         = "$1-events"
+  display_name = "Events"
+  tags         = { app = "$1" }
+}
+
+resource "aws_sns_topic_policy" "events" {
+  arn = aws_sns_topic.events.arn
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Principal = { Service = "s3.amazonaws.com" }, Action = "sns:Publish", Resource = aws_sns_topic.events.arn }]
+  })
+}
+
+resource "aws_sqs_queue" "paid" {
+  name = "$1-paid"
+}
+
+resource "aws_sns_topic_subscription" "paid" {
+  topic_arn            = aws_sns_topic.events.arn
+  protocol             = "sqs"
+  endpoint             = aws_sqs_queue.paid.arn
+  raw_message_delivery = true
+  filter_policy_scope  = "MessageBody"
+  filter_policy        = jsonencode({ state = ["paid"], total = [{ numeric = [">=", 10] }] })
+  redrive_policy       = jsonencode({ deadLetterTargetArn = module.jobs.queue_arn })
+}
+
+resource "aws_sns_topic" "steps" {
+  name                        = "$1-steps.fifo"
+  fifo_topic                  = true
+  content_based_deduplication = true
+  fifo_throughput_scope       = "MessageGroup"
+}
+
+resource "aws_sns_topic_subscription" "steps" {
+  topic_arn = aws_sns_topic.steps.arn
+  protocol  = "sqs"
+  endpoint  = aws_sqs_queue.orders.arn
+}
+EOF
 }
 
 # provider_setting <app> <name>: a setting of the project's provider block, as ff init wrote it.
@@ -132,12 +177,13 @@ s3() {
 # calls <function> <source>: the function's calls from that source that completed, as ff history lists them.
 calls() { "$ff_bin" history "$1" --output json | jq "[.invocations[] | select(.source == \"$2\" and .status == \"COMPLETED\")] | length"; }
 
-# names_left <app>: the account's functions, buckets and queues whose names start with the app's, or none.
+# names_left <app>: the account's functions, buckets, queues and topics whose names start with the app's, or none.
 names_left() {
   {
     "$ff_bin" list --output json
     "$ff_bin" buckets list --output json
     "$ff_bin" queues list --output json
+    "$ff_bin" topics list --output json
   } | jq -rs --arg app "$1-" '[.[][].name | select(startswith($app))] | if length == 0 then "none" else join(",") end'
 }
 
@@ -176,8 +222,8 @@ be_env=("${e2e_base_env[@]}" PORT="$be_port" FF_AUTH_MODE=dev FF_DEV_ACCOUNT_ID=
   FF_SNS_PORT="$sns_port" FF_SNS_BASE="http://localhost:$sns_port"
   FF_WEBSITE_PORT="$website_port" FF_WEBSITE_BASE="http://site.localhost:$website_port")
 e2e_migrate "${be_env[@]}"
-# A FIFO queue for each project, of which the default plan has none.
-sql "UPDATE plans SET limits = limits || '{\"fifoQueues\": 5}' WHERE id = '$default_plan'"
+# A FIFO queue and two topics for each project, of which the default plan has none.
+sql "UPDATE plans SET limits = limits || '{\"fifoQueues\": 5, \"topics\": 5}' WHERE id = '$default_plan'"
 e2e_start_backend "$work/backend.log" "$api" "${be_env[@]}"
 
 # ff's settings in a folder of the test's, and none of the caller's: its profile acts as the account.
@@ -195,10 +241,10 @@ section_def backend section_backend stack budget=120
 applied() {
   local name=$1 app=$2 runtime=$3 status
   project "$app" "$runtime"
-  check "ff init writes the project from GET /me: FF's Lambda, S3, SQS and SES endpoints, the account in its functions' role" \
-    "http://localhost:$lambda_port http://127.0.0.1:$storage_port http://localhost:$sqs_port http://localhost:$ses_port arn:aws:iam::$account:role/$app" \
-    "$(provider_setting "$app" lambda) $(provider_setting "$app" s3) $(provider_setting "$app" sqs) $(provider_setting "$app" sesv2) $(provider_setting "$app" function_role)"
-  check "  ... and the key it says to make, made: the project's functions, buckets and queues by name" "0 true" \
+  check "ff init writes the project from GET /me: FF's Lambda, S3, SQS, SNS and SES endpoints, the account in its functions' role" \
+    "http://localhost:$lambda_port http://127.0.0.1:$storage_port http://localhost:$sqs_port http://localhost:$sns_port http://localhost:$ses_port arn:aws:iam::$account:role/$app" \
+    "$(provider_setting "$app" lambda) $(provider_setting "$app" s3) $(provider_setting "$app" sqs) $(provider_setting "$app" sns) $(provider_setting "$app" sesv2) $(provider_setting "$app" function_role)"
+  check "  ... and the key it says to make, made: the project's functions, buckets and queues by name, the topics beside them too" "0 true" \
     "$(code) $([ -n "$AWS_ACCESS_KEY_ID" ] && echo true || echo false)"
   [ -n "$AWS_ACCESS_KEY_ID" ] || fail "no project, or no key for it"
   region="$(provider_setting "$app" region)"
@@ -210,8 +256,8 @@ applied() {
     "$(tool "$name" "$app" fmt fmt -check -recursive) $(tool "$name" "$app" validate validate -no-color)"
 
   status="$(tool "$name" "$app" apply apply -auto-approve -no-color)"
-  check "$name apply makes the four modules, the API, the queue's worker, the bucket's function and the site, the queue's policy and its dead-letter queue's, and a FIFO queue" \
-    "0 Apply complete! Resources: 25 added, 0 changed, 0 destroyed." "$status $(grep -o '^Apply complete!.*' "$work/$app/apply.out" || true)"
+  check "$name apply makes the four modules, the API, the queue's worker, the bucket's function and the site, the queue's policy and its dead-letter queue's, a FIFO queue, and two topics with a subscription each" \
+    "0 Apply complete! Resources: 31 added, 0 changed, 0 destroyed." "$status $(grep -o '^Apply complete!.*' "$work/$app/apply.out" || true)"
   [ "${status%% *}" = 0 ] || fail "$name's apply failed"
   "$tools_bin/$name" "-chdir=$work/$app" output -json >"$work/$app/outputs.json"
 
@@ -233,6 +279,22 @@ $(curl -sS -o "$work/$app/missing.html" -w '%{http_code}' "$site/missing") $(gre
   ff queues list --output json
   check "  ... and its dead-letter queue takes that queue's dead letters alone" "0 byQueue $app-jobs" \
     "$(code) $(out | jq -r '.[] | select(.redriveAllowPolicy) | "\(.redriveAllowPolicy.redrivePermission) \(.redriveAllowPolicy.sourceQueueArns | map(split(":")[-1]) | join(" "))"')"
+  ff topics get "$app-events" --output json
+  check "  ... its topic holds its name and its policy, its subscription the filter and the dead-letter queue" \
+    "0 Events sns:Publish sqs $app-paid true MessageBody paid $app-jobs" \
+    "$(code) $(out | jq -r '"\(.displayName) \(.policy.Statement[0].Action)"') \
+$("$ff_bin" topics subscriptions "$app-events" --output json | jq -r '.[] | "\(.protocol) \(.endpoint | split(":")[-1]) \(.rawMessageDelivery) \(.filterPolicyScope) \(.filterPolicy.state[0]) \(.deadLetterQueueArn | split(":")[-1])"')"
+  ff topics get "$app-steps.fifo" --output json
+  check "  ... its FIFO topic what was asked" "0 true true MessageGroup" \
+    "$(code) $(out | jq -r '"\(.fifoTopic) \(.contentBasedDeduplication) \(.fifoThroughputScope)"')"
+  ff topics publish "$app-events" '{"state": "draft", "total": 50}'
+  ff topics publish "$app-events" '{"state": "paid", "total": 12.5}'
+  ff topics publish "$app-steps.fifo" 'first' --group shop-1
+  ff queues receive "$app-paid" --wait 5s --output json
+  check "  ... the message its filter wants reaches the queue, as it was published, the other doesn't" '0 {"state": "paid", "total": 12.5}' \
+    "$(code) $(out | jq -r '[.[].body] | join("|")')"
+  ff queues receive "$app-orders.fifo" --wait 5s --output json
+  check "  ... and the FIFO topic's reaches the FIFO queue" "0 first" "$(code) $(out | jq -r '[.[].body | fromjson | .Message] | join("|")')"
   ff queues send "$app-jobs" '{"job": 1}'
   for _ in $(seq 90); do [ "$(calls "$app-jobs" sqs)" -ge 1 ] && break; sleep 1; done
   check "  ... a message sent to its queue runs its worker" "0 1" "$(code) $(calls "$app-jobs" sqs)"
@@ -247,7 +309,7 @@ $(curl -sS -o "$work/$app/missing.html" -w '%{http_code}' "$site/missing") $(gre
     "$status$(grep -E '^  # |^Plan: ' "$work/$app/plan.out" | head -12 | paste -sd' ' | sed 's/^./ &/')"
   check "  ... the bucket of uploads emptied, as Terraform deletes a bucket with nothing in it" "204" "$(s3 DELETE "$app-uploads/in/hello.txt")"
   status="$(tool "$name" "$app" destroy destroy -auto-approve -no-color)"
-  check "$name destroy removes it all, and the account holds none of it" "0 Destroy complete! Resources: 25 destroyed. none" \
+  check "$name destroy removes it all, and the account holds none of it" "0 Destroy complete! Resources: 31 destroyed. none" \
     "$status $(grep -o '^Destroy complete!.*' "$work/$app/destroy.out" || true) $(names_left "$app")"
 
   # The move to AWS as the project's README says it. Its providers.tf alone, where the suite's logs are beside it.
