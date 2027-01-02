@@ -1,21 +1,25 @@
 #!/usr/bin/env node
 // How many requests a second FF's queues carry, through their endpoint as a customer's code reaches it: HTTPS, AWS's
-// signature, one request at a time on each connection (lib/aws-request.mjs, beside which it runs).
+// signature, one request at a time on each connection (lib/aws-request.mjs and lib/benchmark.mjs, beside which it runs).
 // One JSON line for each measure and number of connections: requests and messages a second, and the time of a request.
 //   AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… node hack/queues-benchmark.mjs --endpoint https://sqs.example.com
 //     [--region tn-tunis-1] [--measures send,send-batch,cycle,cycle-batch,idle-receive] [--connections 1,16,64] [--seconds 8]
-//     [--fifo] [--groups 1000] [--body 256] [--queues 1]
+//     [--fifo] [--groups 1000] [--body 256] [--queues 1] [--backlog 0]
+// With --fifo --backlog 1000000, each queue has so many messages of one group first, of which one is received and kept,
+// so that the others wait behind it: the measures then run on the other groups.
 // It makes its queues, named ff-benchmark-…, and deletes them at the end, with what is left in them. The plan of the
 // key's account must allow the rate: a refusal for going too fast is counted apart, as `throttled`.
 import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { sqsClient } from './lib/aws-request.mjs';
+import { load, must } from './lib/benchmark.mjs';
 
 const { values: options } = parseArgs({
   options: {
     endpoint: { type: 'string' }, region: { type: 'string', default: 'tn-tunis-1' }, measures: { type: 'string', default: 'send,send-batch,cycle,cycle-batch' },
     connections: { type: 'string', default: '1,16,64' }, seconds: { type: 'string', default: '8' }, fifo: { type: 'boolean', default: false },
     groups: { type: 'string', default: '1000' }, body: { type: 'string', default: '256' }, queues: { type: 'string', default: '1' },
+    backlog: { type: 'string', default: '0' },
   },
 });
 const { AWS_ACCESS_KEY_ID: key, AWS_SECRET_ACCESS_KEY: secret } = process.env;
@@ -23,16 +27,11 @@ if (!options.endpoint || !key || !secret) {
   console.error('needs --endpoint, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY');
   process.exit(2);
 }
-const { ask: sqs, close } = sqsClient({ endpoint: options.endpoint, key, secret, region: options.region });
+const { ask: client, close } = sqsClient({ endpoint: options.endpoint, key, secret, region: options.region });
 const seconds = Number(options.seconds);
 const body = 'x'.repeat(Number(options.body));
 
-/** A request that must succeed: a queue made, or deleted. */
-async function must(operation, input) {
-  const { status, document } = await sqs(operation, input);
-  if (status !== 200) throw new Error(`${operation}: ${status} ${document.__type ?? ''} ${document.message ?? ''}`);
-  return document;
-}
+const sqs = must(client);
 
 let sent = 0;
 const entry = () => ({ MessageBody: body, ...(options.fifo ? { MessageGroupId: `g${Math.floor(Math.random() * Number(options.groups))}`, MessageDeduplicationId: `${process.pid}-${(sent += 1)}` } : {}) });
@@ -69,50 +68,40 @@ const MEASURES = {
   },
 };
 
+/** Messages of one group, then the group held by a receive that outlives the measure. */
+async function pileUp(QueueUrl, count) {
+  let left = count;
+  await Promise.all(Array.from({ length: 16 }, async () => {
+    while (left > 0) {
+      const many = Math.min(10, left);
+      left -= many;
+      await sqs('SendMessageBatch', { QueueUrl, Entries: entries().slice(0, many).map((each) => ({ ...each, MessageGroupId: 'backlog' })) });
+    }
+  }));
+  await sqs('ReceiveMessage', { QueueUrl, MaxNumberOfMessages: 1, VisibilityTimeout: 3600 });
+}
+
 async function measure(name, connections) {
   const suffix = `${randomBytes(4).toString('hex')}${options.fifo ? '.fifo' : ''}`;
   const urls = await Promise.all(Array.from({ length: Number(options.queues) }, async (_, n) =>
-    (await must('CreateQueue', { QueueName: `ff-benchmark-${n}-${suffix}`, ...(options.fifo ? { Attributes: { FifoQueue: 'true' } } : {}) })).QueueUrl));
-  const times = [];
-  const refusals = {};
-  let messages = 0;
+    (await sqs('CreateQueue', { QueueName: `ff-benchmark-${n}-${suffix}`, ...(options.fifo ? { Attributes: { FifoQueue: 'true' } } : {}) })).QueueUrl));
   let emptyReceives = 0;
-  let throttled = 0;
-  const startedAt = new Date().toISOString();
-  const started = performance.now();
-  const until = started + seconds * 1000;
   try {
-    await Promise.all(Array.from({ length: connections }, async (_, n) => {
-      const ask = async (operation, input) => {
-        const from = performance.now();
-        const { status, document } = await sqs(operation, input);
-        if (status === 200) {
-          times.push(performance.now() - from);
-          if (operation === 'ReceiveMessage' && !document.Messages) emptyReceives += 1;
-        } else if (/Throttl/.test(document.__type ?? '')) throttled += 1;
-        else refusals[`${status} ${document.__type ?? document.message}`] = (refusals[`${status} ${document.__type ?? document.message}`] ?? 0) + 1;
-        return document;
-      };
-      while (performance.now() < until) {
-        try {
-          // Added once it is known: `messages += await …` would read the sum before the wait, and lose the others'.
-          const carried = await MEASURES[name](ask, urls[n % urls.length]);
-          messages += carried;
-        } catch (error) {
-          refusals[error.code ?? error.message] = (refusals[error.code ?? error.message] ?? 0) + 1;
-        }
-      }
+    const backlog = Number(options.backlog);
+    if (backlog > 0) for (const url of urls) await pileUp(url, backlog);
+    const at = new Date().toISOString();
+    const { refusals, throttled, ...figures } = await load({
+      client, connections, seconds,
+      turn: (ask, n) => MEASURES[name](ask, urls[n % urls.length]),
+      answered: (operation, document) => (emptyReceives += operation === 'ReceiveMessage' && !document.Messages ? 1 : 0),
+    });
+    console.log(JSON.stringify({
+      measure: name, type: options.fifo ? 'fifo' : 'standard', connections, queues: urls.length, ...(options.fifo ? { groups: Number(options.groups), backlog } : {}), at,
+      ...figures, empty_receives: emptyReceives, throttled, refusals,
     }));
   } finally {
-    await Promise.all(urls.map((QueueUrl) => must('DeleteQueue', { QueueUrl }).catch((error) => console.error(`left behind: ${QueueUrl} (${error.message})`))));
+    await Promise.all(urls.map((QueueUrl) => sqs('DeleteQueue', { QueueUrl }).catch((error) => console.error(`left behind: ${QueueUrl} (${error.message})`))));
   }
-  const took = (performance.now() - started) / 1000;
-  times.sort((a, b) => a - b);
-  const at = (share) => Number((times[Math.min(times.length - 1, Math.floor(times.length * share))] ?? 0).toFixed(1));
-  console.log(JSON.stringify({
-    measure: name, type: options.fifo ? 'fifo' : 'standard', connections, queues: urls.length, at: startedAt, requests_per_second: Math.round(times.length / took), messages_per_second: Math.round(messages / took),
-    p50_ms: at(0.5), p99_ms: at(0.99), empty_receives: emptyReceives, throttled, refusals,
-  }));
 }
 
 for (const name of options.measures.split(',')) {

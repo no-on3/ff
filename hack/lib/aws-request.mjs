@@ -1,6 +1,6 @@
 // SQS's and SNS's requests as a customer's code sends them, each in its protocol and with AWS's signature, with Node.js's
-// standard library alone, so that a client costs little: for hack/queues-benchmark.mjs and the order test
-// (hack/e2e-order.sh).
+// standard library alone, so that a client costs little: for hack/queues-benchmark.mjs, hack/topics-benchmark.mjs and the order
+// test (hack/e2e-order.sh).
 import { createHash, createHmac } from 'node:crypto';
 import { Agent, request as httpRequest } from 'node:http';
 import { Agent as TlsAgent, request as httpsRequest } from 'node:https';
