@@ -280,7 +280,7 @@ run("buckets' notifications, as S3's, through the S3 front door and FF's API (L2
   it("sets the same configuration through FF's API, in S3's JSON names, its refusals as 400", async () => {
     const answer = await notifications.put(ACCOUNT, photos.name, { queueConfigurations: [{ id: 'all', queueArn: QUEUE_ARN, events: ['s3:ObjectCreated:*', 's3:ObjectRemoved:*'] }] });
 
-    expect(answer).toEqual({ lambdaFunctionConfigurations: [], queueConfigurations: [{ id: 'all', queueArn: QUEUE_ARN, events: ['s3:ObjectCreated:*', 's3:ObjectRemoved:*'] }], topicConfigurations: [] });
+    expect(answer).toEqual({ lambdaFunctionConfigurations: [], queueConfigurations: [{ id: 'all', queueArn: QUEUE_ARN, events: ['s3:ObjectCreated:*', 's3:ObjectRemoved:*'] }] });
     // A topic by its name too, kept as its ARN.
     expect((await notifications.put(ACCOUNT, photos.name, { topicConfigurations: [{ id: 't', topicArn: 'uploads', events: ['s3:ObjectRemoved:*'] }] })).topicConfigurations).toEqual([
       { id: 't', topicArn: TOPIC_ARN, events: ['s3:ObjectRemoved:*'] },
@@ -300,7 +300,7 @@ run("buckets' notifications, as S3's, through the S3 front door and FF's API (L2
       ),
     );
     await expect(notifications.get(OTHER, photos.name)).rejects.toThrow(`The account has no bucket named "${photos.name}"`);
-    expect(await notifications.put(ACCOUNT, photos.name, {})).toEqual({ lambdaFunctionConfigurations: [], queueConfigurations: [], topicConfigurations: [] });
+    expect(await notifications.put(ACCOUNT, photos.name, {})).toEqual({ lambdaFunctionConfigurations: [], queueConfigurations: [] });
   });
 
   it("calls the alias a function's ARN names, kept beside the event for its worker, and refuses an alias the function hasn't", async () => {

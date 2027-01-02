@@ -137,6 +137,10 @@ describe("a bucket's notification configuration, in FF's API's JSON, S3's names"
     expect(rulesFromJson({ queueConfigurations: [{ queueArn: QUEUE_ARN, events: ['s3:ObjectCreated:*'] }] })[0].id).toMatch(/^[A-Za-z0-9+/=]{40,}$/);
     expect(rulesFromJson({})).toEqual([]);
   });
+
+  it("leaves the topics' list out when there is none, as an ff from before topics expects the answer", () => {
+    expect(rulesJson([])).toEqual({ lambdaFunctionConfigurations: [], queueConfigurations: [] });
+  });
 });
 
 describe('the rules S3 takes', () => {

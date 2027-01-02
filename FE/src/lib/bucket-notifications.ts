@@ -59,7 +59,7 @@ export function entriesOf(configuration: NotificationConfiguration): Notificatio
   return [
     ...configuration.lambdaFunctionConfigurations.map((item) => entry('function', item.lambdaFunctionArn, item)),
     ...configuration.queueConfigurations.map((item) => entry('queue', item.queueArn, item)),
-    ...configuration.topicConfigurations.map((item) => entry('topic', item.topicArn, item)),
+    ...(configuration.topicConfigurations ?? []).map((item) => entry('topic', item.topicArn, item)),
   ];
 }
 

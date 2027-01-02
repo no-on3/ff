@@ -109,6 +109,6 @@ export class NotificationConfigurationView {
   @ApiProperty({ type: [QueueConfigurationDto] })
   queueConfigurations: QueueConfigurationDto[];
 
-  @ApiProperty({ type: [TopicConfigurationDto] })
-  topicConfigurations: TopicConfigurationDto[];
+  @ApiPropertyOptional({ type: [TopicConfigurationDto], description: 'Left out when none of them names a topic.' })
+  topicConfigurations?: TopicConfigurationDto[];
 }

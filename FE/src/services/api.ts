@@ -1735,7 +1735,8 @@ export interface TopicNotification {
 export interface NotificationConfiguration {
   lambdaFunctionConfigurations: FunctionNotification[];
   queueConfigurations: QueueNotification[];
-  topicConfigurations: TopicNotification[];
+  /** Left out when none of them names a topic. */
+  topicConfigurations?: TopicNotification[];
 }
 
 /** What PUT takes: each configuration's ID made when it has none. */

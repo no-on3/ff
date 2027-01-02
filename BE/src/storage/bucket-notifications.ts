@@ -158,7 +158,7 @@ export interface KeyFilterJson {
 export interface NotificationConfigurationJson {
   lambdaFunctionConfigurations: Array<ConfigurationJson & { lambdaFunctionArn: string }>;
   queueConfigurations: Array<ConfigurationJson & { queueArn: string }>;
-  topicConfigurations: Array<ConfigurationJson & { topicArn: string }>;
+  topicConfigurations?: Array<ConfigurationJson & { topicArn: string }>;
 }
 
 interface ConfigurationJson {
@@ -177,7 +177,13 @@ export function rulesFromJson(json: Partial<NotificationConfigurationJson>): Not
   ];
 }
 
-/** The rules as FF's API answers them, in S3's JSON names. */
+/**
+ * The rules as FF's API answers them, in S3's JSON names; the topics' when there
+ * are some, as S3 leaves out a list it has none for. An `ff` from before the
+ * topics compares the whole answer with its template's: one list more, and each
+ * of its deploys would write the notifications again, each time with S3's test
+ * message to the bucket's queues.
+ */
 export function rulesJson(rules: NotificationRule[]): NotificationConfigurationJson {
   const filter = (rule: NotificationRule): { filter?: KeyFilterJson } => {
     const filterRules = [
@@ -187,10 +193,11 @@ export function rulesJson(rules: NotificationRule[]): NotificationConfigurationJ
     return filterRules.length ? { filter: { key: { filterRules } } } : {};
   };
   const of = (target: NotificationTarget) => rules.filter((rule) => rule.target === target);
+  const topics = of('topic').map((rule) => ({ id: rule.id, topicArn: rule.arn, events: rule.events, ...filter(rule) }));
   return {
     lambdaFunctionConfigurations: of('function').map((rule) => ({ id: rule.id, lambdaFunctionArn: rule.arn, events: rule.events, ...filter(rule) })),
     queueConfigurations: of('queue').map((rule) => ({ id: rule.id, queueArn: rule.arn, events: rule.events, ...filter(rule) })),
-    topicConfigurations: of('topic').map((rule) => ({ id: rule.id, topicArn: rule.arn, events: rule.events, ...filter(rule) })),
+    ...(topics.length ? { topicConfigurations: topics } : {}),
   };
 }
 

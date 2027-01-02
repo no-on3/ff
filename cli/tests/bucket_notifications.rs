@@ -84,7 +84,7 @@ fn notify_sends_to_a_queue_the_events_it_names() {
 fn notify_publishes_to_a_topic_which_another_change_keeps_and_its_id_removes() {
     let news = json!({ "id": "news", "topicArn": TOPIC_ARN, "events": ["s3:ObjectCreated:*"] });
     let told = json!({ "lambdaFunctionConfigurations": [], "queueConfigurations": [], "topicConfigurations": [news] });
-    let none = json!({ "lambdaFunctionConfigurations": [], "queueConfigurations": [], "topicConfigurations": [] });
+    let none = json!({ "lambdaFunctionConfigurations": [], "queueConfigurations": [] });
     let api = Server::start(vec![
         Reply::json(200, none.clone()),
         Reply::json(200, told.clone()),
@@ -109,7 +109,7 @@ fn notify_publishes_to_a_topic_which_another_change_keeps_and_its_id_removes() {
     let sent = |place: usize| serde_json::from_str::<Value>(&api.requests()[place].body).unwrap();
     assert_eq!(sent(1)["topicConfigurations"], json!([{ "topicArn": "news", "events": ["s3:ObjectCreated:*"] }]));
     assert_eq!(sent(3)["topicConfigurations"], told["topicConfigurations"]);
-    assert_eq!(sent(5), none);
+    assert_eq!(sent(5)["topicConfigurations"], json!([]));
 }
 
 #[test]
