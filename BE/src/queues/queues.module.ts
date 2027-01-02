@@ -15,6 +15,7 @@ import { BucketEventDelivery } from './bucket-event-delivery';
 import { CustomerQueues } from './customer-queues';
 import { QueueEvents } from './queue-events';
 import { QueueMessage } from './queue-message.entity';
+import { QueueMoveTasks } from './queue-move-tasks';
 import { QueueRequestCount } from './queue-request-count.entity';
 import { QueueRequestCounts } from './queue-request-counts.service';
 import { QueueSamples } from './queue-samples.service';
@@ -30,7 +31,8 @@ import { SqsOperations } from './sqs-operations';
  * asynchronous calls use, customers' queues, and their two ways in, the SQS
  * endpoint that answers AWS's SDKs and CLI on a port of its own, with the keys
  * that reach the account's buckets, and FF's API, both running SQS's
- * operations; and the delivery of buckets' events to functions and queues.
+ * operations; the moves of dead-letter queues' messages back to their queues;
+ * and the delivery of buckets' events to functions and queues.
  * Queues' requests are counted for the bill and the metrics, and queues are
  * sampled each minute; functions' asynchronous calls are counted for theirs.
  */
@@ -42,15 +44,25 @@ import { SqsOperations } from './sqs-operations';
     QueueStore,
     QueueEvents,
     CustomerQueues,
+    QueueMoveTasks,
     QueueRequestCounts,
     QueueSamples,
     AsyncEventCounts,
     {
       provide: SqsOperations,
-      inject: [CustomerQueues, QueueStore, QueueEvents, AuditService, QueueRequestCounts, ResourceTagsService, ConfigService],
-      useFactory: (queues: CustomerQueues, store: QueueStore, events: QueueEvents, audit: AuditService, counts: QueueRequestCounts, tags: ResourceTagsService, config: ConfigService) => {
+      inject: [CustomerQueues, QueueStore, QueueEvents, AuditService, QueueRequestCounts, ResourceTagsService, QueueMoveTasks, ConfigService],
+      useFactory: (
+        queues: CustomerQueues,
+        store: QueueStore,
+        events: QueueEvents,
+        audit: AuditService,
+        counts: QueueRequestCounts,
+        tags: ResourceTagsService,
+        moves: QueueMoveTasks,
+        config: ConfigService,
+      ) => {
         const sqs = config.getOrThrow<{ base: string; region: string }>('sqs');
-        return new SqsOperations(queues, store, events, audit, counts, tags, sqs.base, sqs.region);
+        return new SqsOperations(queues, store, events, audit, counts, tags, moves, sqs.base, sqs.region);
       },
     },
     SqsFrontDoor,

@@ -29,6 +29,9 @@ describe('/queues (L1)', () => {
     create: jest.fn(async () => ({})),
     get: jest.fn(async () => ({})),
     sources: jest.fn(async () => []),
+    startMove: jest.fn(async () => ({})),
+    moves: jest.fn(async () => []),
+    cancelMove: jest.fn(async () => ({})),
     update: jest.fn(async () => ({})),
     remove: jest.fn(async () => undefined),
     purge: jest.fn(async () => undefined),
@@ -61,17 +64,30 @@ describe('/queues (L1)', () => {
   beforeEach(() => jest.clearAllMocks());
 
   it('lets every member read them, writers change them, make them and send in an active account, and delete in any', () => {
-    expect([rules('list'), rules('get')]).toEqual([
-      { roles: 'anyone', activeAccount: false, scope: 'queues:read' },
-      { roles: 'anyone', activeAccount: false, scope: 'queues:read' },
-    ]);
-    expect([rules('create'), rules('send')]).toEqual([
-      { roles: ['owner', 'developer'], activeAccount: true, scope: 'queues:write' },
-      { roles: ['owner', 'developer'], activeAccount: true, scope: 'queues:write' },
-    ]);
-    for (const handler of ['update', 'remove', 'purge', 'receive', 'deleteMessage'] as const) {
+    for (const handler of ['list', 'get', 'sources', 'moves'] as const) {
+      expect(rules(handler)).toEqual({ roles: 'anyone', activeAccount: false, scope: 'queues:read' });
+    }
+    for (const handler of ['create', 'send', 'startMove'] as const) {
+      expect(rules(handler)).toEqual({ roles: ['owner', 'developer'], activeAccount: true, scope: 'queues:write' });
+    }
+    for (const handler of ['update', 'remove', 'purge', 'receive', 'deleteMessage', 'cancelMove'] as const) {
       expect(rules(handler)).toEqual({ roles: ['owner', 'developer'], activeAccount: false, scope: 'queues:write' });
     }
+  });
+
+  it("starts, lists and stops a move of a dead-letter queue's messages, a rate within SQS's and a task by its ID", async () => {
+    const task = '10f57157-fc38-4da9-a113-4de7e12d05dd';
+    const body = { destinationArn: 'arn:aws:sqs:tn-tunis-1:000000000001:orders', maxNumberOfMessagesPerSecond: 500 };
+    expect((await call('POST', '/queues/dlq/redrive', body)).status).toBe(201);
+    expect(queues.startMove).toHaveBeenCalledWith(principal, 'dlq', body);
+    expect((await call('POST', '/queues/dlq/redrive', { maxNumberOfMessagesPerSecond: 501 })).status).toBe(400);
+    expect((await call('GET', '/queues/dlq/redrive')).status).toBe(200);
+    expect(queues.moves).toHaveBeenCalledWith(ACCOUNT, 'dlq');
+    expect((await call('DELETE', `/queues/dlq/redrive/${task}`)).status).toBe(200);
+    expect(queues.cancelMove).toHaveBeenCalledWith(principal, 'dlq', task);
+    expect((await call('DELETE', '/queues/dlq/redrive/last')).status).toBe(400);
+    expect((await call('GET', '/queues/dlq/sources')).status).toBe(200);
+    expect(queues.sources).toHaveBeenCalledWith(ACCOUNT, 'dlq');
   });
 
   it("takes a queue's name and SQS's attributes, and passes them on", async () => {

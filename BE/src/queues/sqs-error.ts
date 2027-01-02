@@ -48,5 +48,7 @@ export const missingAuthenticationToken = () => new SqsError(403, 'MissingAuthen
 export const incompleteSignature = (message: string) => new SqsError(400, 'IncompleteSignature', message);
 export const requestThrottled = (message: string) => new SqsError(400, 'RequestThrottled', message);
 export const overLimit = (message: string) => new SqsError(400, 'OverLimit', message);
+/** What an operation names isn't there: 404, where a queue that isn't there, named by its URL, is a 400 of its own. */
+export const resourceNotFound = (message: string) => new SqsError(404, 'ResourceNotFoundException', message);
 export const unsupportedOperation = (message: string) => new SqsError(400, 'UnsupportedOperation', message, 'AWS.SimpleQueueService.UnsupportedOperation');
 export const internalError = () => new SqsError(500, 'InternalError', 'We encountered an internal error. Please try again.', 'InternalError', 'Receiver');

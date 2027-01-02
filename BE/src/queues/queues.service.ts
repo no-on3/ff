@@ -6,7 +6,21 @@ import { PlansService } from '../plans/plans.service';
 import { StorageDirectory } from '../storage/storage-directory.service';
 import { ResourceTagsService, taggedQueue } from '../tags/resource-tags.service';
 import { CustomerQueues } from './customer-queues';
-import { CreateQueueDto, DeadLetterSourceView, QueueAttributesDto, QueueView, ReceiveMessagesDto, ReceivedMessageView, SendMessageDto, SentMessageView, UpdateQueueDto } from './dto/queue.dto';
+import {
+  CreateQueueDto,
+  DeadLetterSourceView,
+  MoveTaskView,
+  QueueAttributesDto,
+  QueueView,
+  ReceiveMessagesDto,
+  ReceivedMessageView,
+  SendMessageDto,
+  SentMessageView,
+  StartMoveDto,
+  UpdateQueueDto,
+} from './dto/queue.dto';
+import { QueueMoveTask } from './queue-move-task.entity';
+import { QueueMoveTasks, parseTaskHandle, taskHandle } from './queue-move-tasks';
 import { Queue } from './queue.entity';
 import { QueueCounts, queueArn } from './sqs-attributes';
 import { SqsError } from './sqs-error';
@@ -33,6 +47,19 @@ function sqsAttributes(dto: QueueAttributesDto): Record<string, string> {
   return attributes;
 }
 
+/** A move of a dead-letter queue's messages, as FF's API gives it. */
+const moveView = (task: QueueMoveTask): MoveTaskView => ({
+  id: task.id,
+  status: task.status,
+  destinationArn: task.destinationArn,
+  maxNumberOfMessagesPerSecond: task.maxPerSecond,
+  moved: task.moved,
+  toMove: task.toMove,
+  failureReason: task.failureReason,
+  startedAt: task.startedAt,
+  endedAt: task.endedAt,
+});
+
 /**
  * Customers' queues in FF's API (ADR 0010), beside the SQS endpoint: each
  * route runs SQS's own operation, so that the API and AWS's SDKs see the same
@@ -55,6 +82,7 @@ export class QueuesService {
     private readonly credit: CreditService,
     private readonly directory: StorageDirectory,
     private readonly tags: ResourceTagsService,
+    private readonly moveTasks: QueueMoveTasks,
     config: ConfigService,
   ) {
     const sqs = config.getOrThrow<{ base: string; region: string }>('sqs');
@@ -79,8 +107,41 @@ export class QueuesService {
   /** The queues that use it as their dead-letter queue, by name, as SQS's ListDeadLetterSourceQueues. */
   async sources(accountId: string, name: string): Promise<DeadLetterSourceView[]> {
     const queue = await this.find(accountId, name);
-    const { queues } = await this.queues.sourcesOf(accountId, queueArn(this.region, accountId, queue.name), 1000);
-    return queues.map((source) => ({ name: source.name, arn: queueArn(this.region, accountId, source.name), maxReceiveCount: source.redrivePolicy?.maxReceiveCount ?? 0 }));
+    const { queues } = await this.queues.sourcesOf(accountId, this.arnOf(queue), 1000);
+    return queues.map((source) => ({ name: source.name, arn: this.arnOf(source), maxReceiveCount: source.redrivePolicy?.maxReceiveCount ?? 0 }));
+  }
+
+  /** As SQS's StartMessageMoveTask: what it sends needs the account's credit, as any message does. */
+  async startMove(principal: Principal, name: string, dto: StartMoveDto): Promise<MoveTaskView> {
+    const queue = await this.find(principal.accountId, name);
+    await this.open(principal.accountId);
+    await this.credit.admit(principal.accountId);
+    const started = await this.run(
+      'StartMessageMoveTask',
+      { SourceArn: this.arnOf(queue), DestinationArn: dto.destinationArn, MaxNumberOfMessagesPerSecond: dto.maxNumberOfMessagesPerSecond },
+      principal,
+      name,
+    );
+    return this.move(queue, parseTaskHandle(started.TaskHandle as string).taskId);
+  }
+
+  /** The last moves of a dead-letter queue's messages, as many as SQS's ListMessageMoveTasks gives at most. */
+  async moves(accountId: string, name: string): Promise<MoveTaskView[]> {
+    const queue = await this.find(accountId, name);
+    return (await this.moveTasks.latest(queue, 10)).map(moveView);
+  }
+
+  /** As SQS's CancelMessageMoveTask. */
+  async cancelMove(principal: Principal, name: string, taskId: string): Promise<MoveTaskView> {
+    const queue = await this.find(principal.accountId, name);
+    await this.run('CancelMessageMoveTask', { TaskHandle: taskHandle(taskId, this.arnOf(queue)) }, principal, name);
+    return this.move(queue, taskId);
+  }
+
+  private async move(queue: Queue, taskId: string): Promise<MoveTaskView> {
+    const task = await this.moveTasks.find(queue, taskId);
+    if (!task) throw new NotFoundException('Task does not exist.');
+    return moveView(task);
   }
 
   /** As SQS's CreateQueue, but for a name the account has already: 409, whatever its attributes; none made while FF has the account's queues off, as buckets. */
@@ -218,6 +279,8 @@ export class QueuesService {
       switch (error.type) {
         case 'QueueDoesNotExist':
           throw new NotFoundException(`The account has no queue named "${name}"`);
+        case 'ResourceNotFoundException':
+          throw new NotFoundException(error.message);
         case 'QueueNameExists':
           throw new ConflictException(error.message);
         case 'AccessDenied':
@@ -231,6 +294,10 @@ export class QueuesService {
     }
   }
 
+  private arnOf(queue: Pick<Queue, 'accountId' | 'name'>): string {
+    return queueArn(this.region, queue.accountId, queue.name);
+  }
+
   private urlOf(queue: Pick<Queue, 'accountId' | 'name'>): string {
     return `${this.base}/${queue.accountId}/${queue.name}`;
   }
@@ -239,7 +306,7 @@ export class QueuesService {
     return {
       name: queue.name,
       url: this.urlOf(queue),
-      arn: queueArn(this.region, queue.accountId, queue.name),
+      arn: this.arnOf(queue),
       visibilityTimeout: queue.visibilityTimeout,
       messageRetentionPeriod: queue.messageRetentionSeconds,
       delaySeconds: queue.delaySeconds,

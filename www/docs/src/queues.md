@@ -95,6 +95,7 @@ With `--report-batch-item-failures`, only the messages the answer names come bac
 
 - **Metrics and alarms:** as CloudWatch's for SQS: messages waiting, in flight and delayed, the oldest one's age. `ff queues metrics orders`. An alarm on a dead-letter queue's waiting messages tells you one failed for good.
 - **Dead letters:** a message in a dead-letter queue says which queue it came from, in SQS's `DeadLetterQueueSourceArn`. SQS's `RedriveAllowPolicy` on the queue says which others may use it, and `list-dead-letter-source-queues` lists those that do.
+- **Send them back:** once the cause is fixed, `aws sqs start-message-move-task --source-arn <the dead-letter queue's ARN>` sends each message back to the queue it came from, or all of them to the queue `--destination-arn` names, at `--max-number-of-messages-per-second` if you give it. They arrive as new messages, each one request. `list-message-move-tasks` shows how far it is, `cancel-message-move-task` stops it, and what was moved stays moved.
 - **Access policy:** FF keeps SQS's `Policy`, and the permissions `add-permission` adds to it, for your move to AWS, and applies none: an access key says what it reaches.
 - **Out of credit:** sending waits for credit; receiving and deleting go on.
 - **Delete it:** `ff queues delete orders`, after asking, with its messages. `ff queues purge orders` empties it and keeps it.

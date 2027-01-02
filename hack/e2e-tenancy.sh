@@ -305,6 +305,7 @@ path_for() {
   path="${path//\{name\}/l5-photos-a}" # a bucket's, or a queue's
   path="${path//\{receiptHandle\}/bm90LWEtaGFuZGxl}"
   path="${path//\{uuid\}/$missing}" # an event source mapping's, which each loop names itself
+  path="${path//\{taskId\}/$missing}" # a move of a dead-letter queue's messages
   [[ $path != *'{'* ]] || fail "$method $template: no value for its path parameter"
   for name in ${route_queries["$method $template"]:-}; do
     case $name in
@@ -753,7 +754,7 @@ for route in "${routes[@]}" "DELETE /functions/{id} (last)"; do
       as_b POST /queues '{"name": "l5-orders-b"}' >/dev/null
       check "$route: B makes a queue of its own, which A's list doesn't show" "201 0" "$(status) $(as_a GET /queues | jq 'map(select(.name == "l5-orders-b")) | length')"
       ;;
-    "GET /queues/{name}" | "GET /queues/{name}/sources" | "PATCH /queues/{name}" | "DELETE /queues/{name}" | "POST /queues/{name}/purge" | "POST /queues/{name}/messages" | "POST /queues/{name}/receive")
+    "GET /queues/{name}" | "GET /queues/{name}/sources" | "GET /queues/{name}/redrive" | "POST /queues/{name}/redrive" | "PATCH /queues/{name}" | "DELETE /queues/{name}" | "POST /queues/{name}/purge" | "POST /queues/{name}/messages" | "POST /queues/{name}/receive")
       as_b "$method" "${template/\{name\}/l5-orders-a}" "$(queue_body "$route")" >/dev/null
       check "$route: B gets 404 for A's queue" '404 The account has no queue named "l5-orders-a"' "$(status) $(message)"
       check "  ... which A still has, its message still there and not received" "l5-orders-a 1 200" "$(kept_by as_a l5-orders-a) $(status)"
@@ -762,6 +763,10 @@ for route in "${routes[@]}" "DELETE /functions/{id} (last)"; do
       as_b DELETE /queues/l5-orders-a/messages/bm90LWEtaGFuZGxl >/dev/null
       check "$route: B gets 404 for A's queue's message" '404 The account has no queue named "l5-orders-a"' "$(status) $(message)"
       check "  ... whose message A still has" "l5-orders-a 1 200" "$(kept_by as_a l5-orders-a) $(status)"
+      ;;
+    "DELETE /queues/{name}/redrive/{taskId}")
+      as_b DELETE "/queues/l5-orders-a/redrive/$missing" >/dev/null
+      check "$route: B gets 404 for A's queue's move" '404 The account has no queue named "l5-orders-a"' "$(status) $(message)"
       ;;
     "GET /queues/{name}/metrics")
       as_b GET /queues/l5-orders-a/metrics >/dev/null
@@ -1600,7 +1605,7 @@ for route in "${routes[@]}" "DELETE /functions/{id} (last)"; do
       as_user_2 POST /queues '{"name": "l5-orders-2"}' >/dev/null
       check "$route: account 2 makes a queue of its own, which account 1's list doesn't show" "201 0" "$(status) $(as_user_1 GET /queues | jq 'map(select(.name == "l5-orders-2")) | length')"
       ;;
-    "GET /queues/{name}" | "GET /queues/{name}/sources" | "PATCH /queues/{name}" | "DELETE /queues/{name}" | "POST /queues/{name}/purge" | "POST /queues/{name}/messages" | "POST /queues/{name}/receive")
+    "GET /queues/{name}" | "GET /queues/{name}/sources" | "GET /queues/{name}/redrive" | "POST /queues/{name}/redrive" | "PATCH /queues/{name}" | "DELETE /queues/{name}" | "POST /queues/{name}/purge" | "POST /queues/{name}/messages" | "POST /queues/{name}/receive")
       as_user_2 "$method" "${template/\{name\}/l5-orders-1}" "$(queue_body "$route")" >/dev/null
       check "$route: account 2 gets 404 for account 1's queue" '404 The account has no queue named "l5-orders-1"' "$(status) $(message)"
       check "  ... which account 1 still has, its message still there and not received" "l5-orders-1 1 200" "$(kept_by as_user_1 l5-orders-1) $(status)"
@@ -1609,6 +1614,10 @@ for route in "${routes[@]}" "DELETE /functions/{id} (last)"; do
       as_user_2 DELETE /queues/l5-orders-1/messages/bm90LWEtaGFuZGxl >/dev/null
       check "$route: account 2 gets 404 for account 1's queue's message" '404 The account has no queue named "l5-orders-1"' "$(status) $(message)"
       check "  ... whose message account 1 still has" "l5-orders-1 1 200" "$(kept_by as_user_1 l5-orders-1) $(status)"
+      ;;
+    "DELETE /queues/{name}/redrive/{taskId}")
+      as_user_2 DELETE "/queues/l5-orders-1/redrive/$missing" >/dev/null
+      check "$route: account 2 gets 404 for account 1's queue's move" '404 The account has no queue named "l5-orders-1"' "$(status) $(message)"
       ;;
     "GET /queues/{name}/metrics")
       as_user_2 GET /queues/l5-orders-1/metrics >/dev/null

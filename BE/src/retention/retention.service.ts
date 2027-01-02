@@ -22,6 +22,8 @@ export const PURGE_BATCH = 1_000;
 export const DELIVERY_DAYS = 30;
 /** How long customers' messages are kept: what became of each recipient, which the reputation's 14 days are judged on. */
 export const EMAIL_DAYS = 30;
+/** How long a move of a dead-letter queue's messages is listed once it has ended. */
+export const MOVE_DAYS = 30;
 
 /**
  * What FF keeps only for a while, deleted by one job, at start and then every
@@ -34,6 +36,7 @@ export const EMAIL_DAYS = 30;
  *   complaints reviewed over the last 14 (ADR 0012);
  * - queues' messages past their expiry: an asynchronous call an hour past
  *   the longest age a function may give it, which its worker hasn't seen;
+ * - moves of dead-letter queues' messages, 30 days after they end;
  * - packages that no function names, an hour after their upload;
  * - a closed account's functions, their history and logs, its packages, its
  *   databases, its caches, its queues, its alarms, notification deliveries and
@@ -84,6 +87,7 @@ export class RetentionService implements OnModuleInit, OnModuleDestroy {
       await this.purgeHistory().catch((error: unknown) => this.logger.error(`Could not purge the invocation history: ${describeError(error)}`));
       await this.purgeDeliveries().catch((error: unknown) => this.logger.error(`Could not purge the notification deliveries: ${describeError(error)}`));
       await this.purgeMessages().catch((error: unknown) => this.logger.error(`Could not purge the expired messages: ${describeError(error)}`));
+      await this.purgeMoves().catch((error: unknown) => this.logger.error(`Could not purge the old moves of dead-letter queues' messages: ${describeError(error)}`));
       await this.purgeEmails().catch((error: unknown) => this.logger.error(`Could not purge the customers' old mail: ${describeError(error)}`));
       await this.packages.purgeUnused().catch((error: unknown) => this.logger.error(`Could not purge the unused packages: ${describeError(error)}`));
       await this.deleteClosedAccounts().catch((error: unknown) => this.logger.error(`Could not look for closed accounts to delete: ${describeError(error)}`));
@@ -169,6 +173,16 @@ export class RetentionService implements OnModuleInit, OnModuleDestroy {
   async purgeMessages(now?: Date): Promise<number> {
     const deleted = await this.queues.purgeExpired(now, PURGE_BATCH);
     if (deleted) this.logger.log(`Deleted ${deleted} message(s) past their expiry`);
+    return deleted;
+  }
+
+  /** Deletes the moves of dead-letter queues' messages that ended more than 30 days before the database's now (or `now`). */
+  async purgeMoves(now?: Date): Promise<number> {
+    const [, deleted] = await this.dataSource.query<[unknown[], number]>(
+      `DELETE FROM "queue_move_tasks" WHERE "ended_at" < coalesce($1::timestamptz, now()) - make_interval(days => $2)`,
+      [now ?? null, MOVE_DAYS],
+    );
+    if (deleted) this.logger.log(`Deleted ${deleted} move(s) of dead-letter queues' messages ended for more than ${MOVE_DAYS} days`);
     return deleted;
   }
 

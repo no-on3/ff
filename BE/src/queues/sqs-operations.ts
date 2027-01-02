@@ -8,13 +8,15 @@ import { KeyNames, reachesQueue } from '../storage/key-reach';
 import { ChangedBy, ResourceTagsService, taggedQueue } from '../tags/resource-tags.service';
 import { CustomerQueues, MessageMeta, Outgoing, QueuePage, Received, systemAttributesOf } from './customer-queues';
 import { QueueEvents } from './queue-events';
+import { MAX_MOVES_PER_SECOND, QueueMoveTask } from './queue-move-task.entity';
+import { QueueMoveTasks, parseTaskHandle, taskHandle } from './queue-move-tasks';
 import { QueueRequestCounts } from './queue-request-counts.service';
 import { QueueStore } from './queue-store';
 import { billedRequests } from './queue-tally';
 import { labelOf, permissionOf, withPermission, withoutPermission } from './queue-policy';
 import { Queue } from './queue.entity';
-import { QueueSettings, attributesOf, checkQueueName, queueArn, settingsOf } from './sqs-attributes';
-import { SqsError, accessDenied, invalidParameter, invalidValue, missingParameter, overLimit, queueDoesNotExist, receiptHandleIsInvalid, unsupportedOperation } from './sqs-error';
+import { QueueSettings, attributesOf, checkQueueName, parseQueueArn, queueArn, settingsOf } from './sqs-attributes';
+import { SqsError, accessDenied, invalidParameter, invalidValue, missingParameter, overLimit, queueDoesNotExist, receiptHandleIsInvalid, resourceNotFound, unsupportedOperation } from './sqs-error';
 import {
   MessageAttribute,
   Receipt,
@@ -66,17 +68,17 @@ interface Usage {
 }
 
 /** The operations a read-only key may call, as IAM's read access level has them. */
-export const READ_OPERATIONS = new Set(['GetQueueUrl', 'GetQueueAttributes', 'ListQueues', 'ListQueueTags', 'ListDeadLetterSourceQueues', 'ReceiveMessage']);
+export const READ_OPERATIONS = new Set(['GetQueueUrl', 'GetQueueAttributes', 'ListQueues', 'ListQueueTags', 'ListDeadLetterSourceQueues', 'ListMessageMoveTasks', 'ReceiveMessage']);
 
-/** SQS's operations FF doesn't offer, which answer UnsupportedOperation. */
-export const NOT_OFFERED = new Set(['StartMessageMoveTask', 'CancelMessageMoveTask', 'ListMessageMoveTasks']);
-
-/** The operations that send messages: they need the account's credit, as an upload to a bucket does. */
-export const SENDING_OPERATIONS = new Set(['SendMessage', 'SendMessageBatch']);
+/** The operations that send messages, or have FF send them: they need the account's credit, as an upload to a bucket does. */
+export const SENDING_OPERATIONS = new Set(['SendMessage', 'SendMessageBatch', 'StartMessageMoveTask']);
 
 /** SQS's most entries in a batch, and the most a batch's messages hold together. */
 const MAX_BATCH = 10;
 const MAX_BATCH_BYTES = 1_048_576;
+
+/** The most moves of a dead-letter queue's messages one list gives, SQS's. */
+const MAX_MOVES_LISTED = 10;
 
 /** A megabyte, as the plans count what messages hold. */
 const MB = 1024 * 1024;
@@ -150,6 +152,7 @@ export class SqsOperations {
     private readonly audit: AuditService,
     private readonly counts: QueueRequestCounts,
     private readonly tags: ResourceTagsService,
+    private readonly moves: QueueMoveTasks,
     private readonly base: string,
     private readonly region: string,
   ) {}
@@ -161,7 +164,6 @@ export class SqsOperations {
 
   /** The operation's answer, by SQS's name for it. */
   async run(operation: string, input: Input, caller: Caller): Promise<Output> {
-    if (NOT_OFFERED.has(operation)) throw unsupportedOperation(`FF's queues don't offer ${operation}.`);
     const handler = this.handlers[operation];
     if (!handler) throw unsupportedOperation(`The operation ${operation || '(none)'} is not one of SQS's that FF offers.`);
     if (caller.readOnly && !READ_OPERATIONS.has(operation)) throw accessDenied(`The access key is read-only: it can't call ${operation}.`);
@@ -196,6 +198,21 @@ export class SqsOperations {
       const page = await this.queues.sourcesOf(caller.accountId, this.arnOf(queue), integer(input, 'MaxResults', 1, 1000, 1000), text(input, 'NextToken'));
       // SQS spells this list in lower case, and gives it empty.
       return { queueUrls: this.reachedUrls(page, caller), ...(page.nextToken ? { NextToken: page.nextToken } : {}) };
+    },
+    StartMessageMoveTask: (input, caller, usage) => this.startMove(input, caller, usage),
+    ListMessageMoveTasks: async (input, caller, usage) => {
+      const queue = await this.queueByArn(text(input, 'SourceArn'), 'SourceArn', caller, usage);
+      const tasks = await this.moves.latest(queue, integer(input, 'MaxResults', 1, MAX_MOVES_LISTED, 1));
+      return { Results: tasks.map((task) => this.moveOf(task, this.arnOf(queue))) };
+    },
+    CancelMessageMoveTask: async (input, caller, usage) => {
+      const handle = text(input, 'TaskHandle');
+      if (!handle) throw missingParameter('TaskHandle');
+      const { taskId, sourceArn } = parseTaskHandle(handle);
+      const queue = await this.queueByArn(sourceArn, 'SourceArn', caller, usage);
+      const { moved } = await this.moves.cancel(queue, taskId, new Date());
+      await this.record(caller, 'queue.cancel_move_task', queue.name, { task: taskId, moved });
+      return { ApproximateNumberOfMessagesMoved: moved };
     },
     GetQueueAttributes: async (input, caller, usage) => {
       const queue = await this.queueOf(input, caller, usage);
@@ -315,6 +332,49 @@ export class SqsOperations {
     if (caller.reach && !reachesQueue(caller.reach, name)) {
       throw accessDenied(`Access to the resource ${resource} is denied: the access key names the queues it reaches, and not this one.`);
     }
+  }
+
+  /** The account's queue an ARN names, as the operations that take one find it; counted, when it is the one the request is about. */
+  private async queueByArn(arn: string | undefined, parameter: string, caller: Caller, usage?: Usage): Promise<Queue> {
+    if (!arn) throw missingParameter(parameter);
+    const named = parseQueueArn(arn);
+    if (named && named.accountId === caller.accountId && named.region === this.region) {
+      this.reach(caller, named.name, arn);
+      const queue = await this.queues.find(caller.accountId, named.name);
+      if (queue && usage) usage.queue = queue;
+      if (queue) return queue;
+    }
+    throw resourceNotFound(`The resource that you specified for the ${parameter} parameter doesn't exist.`);
+  }
+
+  /** A move of a dead-letter queue's messages started: to the queue named, which the caller's key reaches, else each to the one it came from, when the key reaches that. */
+  private async startMove(input: Input, caller: Caller, usage: Usage): Promise<Output> {
+    const queue = await this.queueByArn(text(input, 'SourceArn'), 'SourceArn', caller, usage);
+    const sourceArn = this.arnOf(queue);
+    const destinationArn = text(input, 'DestinationArn') ?? null;
+    const destination = destinationArn === null ? null : await this.queueByArn(destinationArn, 'DestinationArn', caller);
+    if (destination?.id === queue.id) throw invalidParameter("The destination must be another queue than the one its messages leave.");
+    const perSecond = input.MaxNumberOfMessagesPerSecond;
+    const maxPerSecond = perSecond === undefined || perSecond === null ? null : integer(input, 'MaxNumberOfMessagesPerSecond', 1, MAX_MOVES_PER_SECOND, 1);
+    if ((await this.queues.sourcesOf(caller.accountId, sourceArn, 1)).queues.length === 0) throw invalidParameter('Source queue must be configured as a Dead Letter Queue.');
+    const task = await this.moves.start(queue, { destinationArn, reach: caller.reach?.queues ?? null, maxPerSecond }, new Date());
+    await this.record(caller, 'queue.start_move_task', queue.name, { task: task.id, toMove: task.toMove, destinationArn, maxPerSecond });
+    return { TaskHandle: taskHandle(task.id, sourceArn) };
+  }
+
+  /** A move as SQS lists it: its handle while it runs alone, and what it was given or came to, when it was. */
+  private moveOf(task: QueueMoveTask, sourceArn: string): Output {
+    return {
+      ...(task.status === 'RUNNING' ? { TaskHandle: taskHandle(task.id, sourceArn) } : {}),
+      Status: task.status,
+      SourceArn: sourceArn,
+      ...(task.destinationArn === null ? {} : { DestinationArn: task.destinationArn }),
+      ...(task.maxPerSecond === null ? {} : { MaxNumberOfMessagesPerSecond: task.maxPerSecond }),
+      ApproximateNumberOfMessagesMoved: task.moved,
+      ApproximateNumberOfMessagesToMove: task.toMove,
+      ...(task.failureReason === null ? {} : { FailureReason: task.failureReason }),
+      StartedTimestamp: task.startedAt.getTime(),
+    };
   }
 
   private async createQueue(input: Input, caller: Caller, usage: Usage): Promise<Output> {

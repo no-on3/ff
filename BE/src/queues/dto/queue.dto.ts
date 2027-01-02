@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsObject, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
 import { IsTags, TAG_LIMITS } from '../../tags/tag-rules';
+import { MAX_MOVES_PER_SECOND, MoveTaskStatus } from '../queue-move-task.entity';
 
 const POLICY_EXAMPLE = {
   Version: '2012-10-17',
@@ -313,4 +314,59 @@ export class DeadLetterSourceView {
 
   @ApiProperty({ example: 5, description: 'How many receives a message has there before it comes here' })
   maxReceiveCount: number;
+}
+
+/** A move of a dead-letter queue's messages, as SQS's StartMessageMoveTask takes one. */
+export class StartMoveDto {
+  @ApiPropertyOptional({
+    example: 'arn:aws:sqs:tn-tunis-1:000000000001:orders',
+    description: "The queue they go to, by its ARN; each to the queue it came from without one, which a message sent straight to the dead-letter queue hasn't",
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(256)
+  destinationArn?: string;
+
+  @ApiPropertyOptional({ minimum: 1, maximum: MAX_MOVES_PER_SECOND, example: 10, description: 'The most messages moved in a second; as fast as they go without it' })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(MAX_MOVES_PER_SECOND)
+  maxNumberOfMessagesPerSecond?: number;
+}
+
+/** A move of a dead-letter queue's messages, running or ended. */
+export class MoveTaskView {
+  @ApiProperty({ example: '5f0c6f0e-5a07-4a3a-9a53-0d1f6a3b7c11' })
+  id: string;
+
+  @ApiProperty({ enum: ['RUNNING', 'COMPLETED', 'CANCELLED', 'FAILED'], example: 'RUNNING' })
+  status: MoveTaskStatus;
+
+  @ApiProperty({ type: String, nullable: true, example: null, description: 'The queue the messages go to; null: each to the queue it came from' })
+  destinationArn: string | null;
+
+  @ApiProperty({ type: Number, nullable: true, example: 10, description: 'The most messages moved in a second; null: as fast as they go' })
+  maxNumberOfMessagesPerSecond: number | null;
+
+  @ApiProperty({ example: 12, description: 'The messages moved so far, which stay moved whatever the end' })
+  moved: number;
+
+  @ApiProperty({ example: 40, description: 'The messages the queue held when it started' })
+  toMove: number;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    example: null,
+    description:
+      "Why it failed: CouldNotDetermineMessageSource, a message sent straight to the dead-letter queue, with no destination given; AWS.SimpleQueueService.NonExistentQueue, a queue that isn't there any more; AccessDenied, one the access key that started it doesn't name; TaskTimedOut, after 36 hours",
+  })
+  failureReason: string | null;
+
+  @ApiProperty()
+  startedAt: Date;
+
+  @ApiProperty({ type: Date, nullable: true })
+  endedAt: Date | null;
 }

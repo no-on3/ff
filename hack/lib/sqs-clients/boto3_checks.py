@@ -98,6 +98,26 @@ check("ok", "a queue's tags: TagQueue's, a key's new value, read by ListQueueTag
     expect(sqs.list_queue_tags(QueueUrl=url).get("Tags"), {"stage": "prod", "team": "shop"}),
     sqs.untag_queue(QueueUrl=url, TagKeys=["team", "stage"]),
     expect(sqs.list_queue_tags(QueueUrl=url).get("Tags", "none"), "none"))[-1])
+
+
+def cancelled():
+    dead = sqs.create_queue(QueueName="e2e-boto3-dead")["QueueUrl"]
+    arn = sqs.get_queue_attributes(QueueUrl=dead, AttributeNames=["QueueArn"])["Attributes"]["QueueArn"]
+    policy = json.dumps({"deadLetterTargetArn": arn, "maxReceiveCount": 1})
+    source = sqs.create_queue(QueueName="e2e-boto3-source", Attributes={"RedrivePolicy": policy})["QueueUrl"]
+    # Received there and hidden, a message is waited for: the move runs until it is cancelled.
+    sqs.send_message(QueueUrl=dead, MessageBody="held")
+    sqs.receive_message(QueueUrl=dead, VisibilityTimeout=600)
+    handle = sqs.start_message_move_task(SourceArn=arn, MaxNumberOfMessagesPerSecond=5)["TaskHandle"]
+    moved = sqs.cancel_message_move_task(TaskHandle=handle)["ApproximateNumberOfMessagesMoved"]
+    status = sqs.list_message_move_tasks(SourceArn=arn)["Results"][0]["Status"]
+    refused_as(lambda: sqs.cancel_message_move_task(TaskHandle="none"), "InvalidParameterValue")
+    for made in (source, dead):
+        sqs.delete_queue(QueueUrl=made)
+    return expect((moved, status), (0, "CANCELLED"))
+
+
+check("ok", "a move of a dead-letter queue's messages, cancelled: StartMessageMoveTask, CancelMessageMoveTask", cancelled)
 check("ok", "a queue that is not there: its query code, AWS.SimpleQueueService.NonExistentQueue",
       lambda: refused_as(lambda: sqs.get_queue_url(QueueName="nowhere"), "AWS.SimpleQueueService.NonExistentQueue"))
 check("ok", "another account's queue, by its URL: one that doesn't exist",

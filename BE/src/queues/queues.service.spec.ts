@@ -4,10 +4,12 @@ import { AccountStatus } from '../accounts/entities/account.entity';
 import { Principal } from '../auth/principal';
 import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { DEFAULT_PLAN_NAME, onePlan } from '../plans/test-fixtures';
+import { QueueMoveTask } from './queue-move-task.entity';
+import { taskHandle } from './queue-move-tasks';
 import { Queue, QueueKind } from './queue.entity';
 import { QueuesService } from './queues.service';
 import { DEFAULT_SETTINGS } from './sqs-attributes';
-import { SqsError, accessDenied, internalError, invalidParameter, overLimit, queueDoesNotExist } from './sqs-error';
+import { SqsError, accessDenied, internalError, invalidParameter, overLimit, queueDoesNotExist, resourceNotFound } from './sqs-error';
 
 const ACCOUNT = '000000000001';
 const BASE = 'https://sqs.ffunc.cloud';
@@ -25,10 +27,26 @@ const ORDERS: Queue = Object.assign(new Queue(), {
 });
 const user: Principal = { accountId: ACCOUNT, accountStatus: AccountStatus.ACTIVE, planId: DEFAULT_PLAN, role: 'developer', userId: 'u-1' };
 
+const MOVE: QueueMoveTask = Object.assign(new QueueMoveTask(), {
+  id: '10f57157-fc38-4da9-a113-4de7e12d05dd',
+  queueId: ORDERS.id,
+  destinationArn: null,
+  reach: null,
+  maxPerSecond: 10,
+  status: 'RUNNING' as const,
+  toMove: 12,
+  moved: 3,
+  failureReason: null,
+  startedAt: new Date('2026-10-23T10:00:00Z'),
+  endedAt: null,
+  holder: null,
+});
+
 describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)", () => {
   let operations: { run: jest.Mock };
   let queues: { find: jest.Mock; list: jest.Mock; counts: jest.Mock; countsOf: jest.Mock; bytesOf: jest.Mock };
   let credit: { admit: jest.Mock };
+  let moves: { latest: jest.Mock; find: jest.Mock };
   let account: { storageDisabledAt: Date | null; storageDisabledReason: string | null };
   let service: QueuesService;
 
@@ -42,6 +60,7 @@ describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)
       bytesOf: jest.fn(async () => new Map([[ORDERS.id, 2048]])),
     };
     credit = { admit: jest.fn(async () => undefined) };
+    moves = { latest: jest.fn(async () => [MOVE]), find: jest.fn(async () => MOVE) };
     account = { storageDisabledAt: null, storageDisabledReason: null };
     service = new QueuesService(
       operations as never,
@@ -50,6 +69,7 @@ describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)
       credit as never,
       { account: async () => account } as never,
       { of: async () => ({}) } as never,
+      moves as never,
       new ConfigService({ sqs: { base: BASE, region: 'tn-tunis-1' } }),
     );
   });
@@ -170,6 +190,33 @@ describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)
     expect(await service.receive(user, 'orders', {})).toEqual([]);
   });
 
+  it("sends a dead-letter queue's messages back as StartMessageMoveTask, with the account's credit, lists the moves and stops one, none of them naming the backend that works on it", async () => {
+    const arn = `arn:aws:sqs:tn-tunis-1:${ACCOUNT}:orders`;
+    const view = {
+      id: MOVE.id,
+      status: 'RUNNING',
+      destinationArn: null,
+      maxNumberOfMessagesPerSecond: 10,
+      moved: 3,
+      toMove: 12,
+      failureReason: null,
+      startedAt: MOVE.startedAt,
+      endedAt: null,
+    };
+    operations.run.mockResolvedValueOnce({ TaskHandle: taskHandle(MOVE.id, arn) });
+    expect(await service.startMove(user, 'orders', { maxNumberOfMessagesPerSecond: 10 })).toEqual(view);
+    expect(credit.admit).toHaveBeenCalledWith(ACCOUNT);
+    expect(operations.run).toHaveBeenLastCalledWith('StartMessageMoveTask', { SourceArn: arn, MaxNumberOfMessagesPerSecond: 10 }, expect.anything());
+
+    expect(await service.moves(ACCOUNT, 'orders')).toEqual([view]);
+    expect(moves.latest).toHaveBeenCalledWith(ORDERS, 10);
+    expect(await service.cancelMove(user, 'orders', MOVE.id)).toEqual(view);
+    expect(operations.run).toHaveBeenLastCalledWith('CancelMessageMoveTask', { TaskHandle: taskHandle(MOVE.id, arn) }, expect.anything());
+    operations.run.mockRejectedValueOnce(resourceNotFound('Task does not exist.'));
+    expect(await status(service.cancelMove(user, 'orders', MOVE.id))).toEqual([404, 'Task does not exist.']);
+    expect(await status(service.moves(ACCOUNT, 'invoices'))).toEqual([404, 'The account has no queue named "invoices"']);
+  });
+
   it("makes, sends and receives nothing while FF has the account's queues off, and goes on deleting", async () => {
     account = { storageDisabledAt: new Date(), storageDisabledReason: 'unpaid invoice' };
     const off = [403, "FF turned this account's databases, buckets and queues off: unpaid invoice"];
@@ -177,6 +224,7 @@ describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)
     expect(await status(service.create(user, { name: 'invoices' }))).toEqual(off);
     expect(await status(service.send(user, 'orders', { body: 'x' }))).toEqual(off);
     expect(await status(service.receive(user, 'orders', {}))).toEqual(off);
+    expect(await status(service.startMove(user, 'orders', {}))).toEqual(off);
     await expect(service.purge(user, 'orders')).resolves.toBeUndefined();
     await expect(service.deleteMessage(user, 'orders', 'handle-1')).resolves.toBeUndefined();
     await expect(service.remove(user, 'orders')).resolves.toBeUndefined();

@@ -14,6 +14,7 @@
 import 'dotenv/config';
 import {
   AddPermissionCommand,
+  CancelMessageMoveTaskCommand,
   ChangeMessageVisibilityCommand,
   CreateQueueCommand,
   DeleteMessageBatchCommand,
@@ -22,6 +23,7 @@ import {
   GetQueueAttributesCommand,
   GetQueueUrlCommand,
   ListDeadLetterSourceQueuesCommand,
+  ListMessageMoveTasksCommand,
   ListQueueTagsCommand,
   ListQueuesCommand,
   PurgeQueueCommand,
@@ -32,6 +34,7 @@ import {
   SendMessageBatchCommand,
   SendMessageCommand,
   SetQueueAttributesCommand,
+  StartMessageMoveTaskCommand,
   TagQueueCommand,
   UntagQueueCommand,
 } from '@aws-sdk/client-sqs';
@@ -57,6 +60,7 @@ import { ResourceTag } from '../tags/resource-tag.entity';
 import { ResourceTagsService } from '../tags/resource-tags.service';
 import { CustomerQueues } from './customer-queues';
 import { QueueEvents } from './queue-events';
+import { QueueMoveTasks } from './queue-move-tasks';
 import { QueueRequestCount } from './queue-request-count.entity';
 import { QueueRequestCounts } from './queue-request-counts.service';
 import { QueueStore } from './queue-store';
@@ -79,6 +83,7 @@ run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
   let events: QueueEvents;
   let store: QueueStore;
   let counts: QueueRequestCounts;
+  let moves: QueueMoveTasks;
   let keyUses: KeyUses;
   let frontDoor: SqsFrontDoor;
   let endpoint: string;
@@ -146,7 +151,8 @@ run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
     keyUses = new KeyUses(db.dataSource.getRepository(KeyUse));
     const audit = new AuditService(db.dataSource.getRepository(AuditEntry));
     const tags = new ResourceTagsService(db.dataSource.getRepository(ResourceTag), audit);
-    const operations = new SqsOperations(customerQueues, store, events, audit, counts, tags, BASE, REGION);
+    moves = new QueueMoveTasks(db.dataSource, customerQueues, events, counts);
+    const operations = new SqsOperations(customerQueues, store, events, audit, counts, tags, moves, BASE, REGION);
     // Every account on that plan, with credit, and as many requests a second as it sends: the checks of each have their own tests.
     frontDoor = new SqsFrontDoor(
       new ConfigService({ sqs: { base: BASE, region: REGION } }),
@@ -165,6 +171,7 @@ run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
       { admit: async () => undefined } as unknown as CreditService,
       directory,
       tags,
+      moves,
       new ConfigService({ sqs: { base: BASE, region: REGION } }),
     );
     endpoint = `http://127.0.0.1:${(await frontDoor.listen(0, '127.0.0.1')).port}`;
@@ -408,6 +415,39 @@ run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
       const names = sources.map((url) => url.slice(url.lastIndexOf('/') + 1));
       expect(await api.sources(ACCOUNT, dead)).toEqual(names.map((name) => ({ name, arn: `arn:aws:sqs:${REGION}:${ACCOUNT}:${name}`, maxReceiveCount: 4 })));
       expect(await api.sources(ACCOUNT, names[0])).toEqual([]);
+    });
+
+    it('sends its messages back as new ones, lists the move and stops one, in SQS and in FF', async () => {
+      const deadLetter = await newQueue();
+      const SourceArn = `arn:aws:sqs:${REGION}:${ACCOUNT}:queue-${n}`;
+      const start = (input = {}) => sqs.send(new StartMessageMoveTaskCommand({ SourceArn, ...input }));
+      expect(await failure(start())).toMatchObject({ name: 'InvalidParameterValue', message: 'Source queue must be configured as a Dead Letter Queue.' });
+      const QueueUrl = await newQueue({ VisibilityTimeout: '0', RedrivePolicy: JSON.stringify({ deadLetterTargetArn: SourceArn, maxReceiveCount: 1 }) });
+      const source = `arn:aws:sqs:${REGION}:${ACCOUNT}:queue-${n}`;
+      const sent = await sqs.send(new SendMessageCommand({ QueueUrl, MessageBody: 'poison' }));
+      for (let receive = 0; receive < 2; receive++) await sqs.send(new ReceiveMessageCommand({ QueueUrl }));
+
+      expect((await start()).TaskHandle).toBeDefined();
+      await moves.settled();
+      const [back] = (await sqs.send(new ReceiveMessageCommand({ QueueUrl, MessageSystemAttributeNames: ['All'], VisibilityTimeout: 30 }))).Messages ?? [];
+      expect(back).toMatchObject({ Body: 'poison', Attributes: { ApproximateReceiveCount: '1' } });
+      expect([back.MessageId === sent.MessageId, back.Attributes?.DeadLetterQueueSourceArn]).toEqual([false, undefined]);
+      const list = async () => (await sqs.send(new ListMessageMoveTasksCommand({ SourceArn, MaxResults: 10 }))).Results;
+      expect(await list()).toEqual([{ SourceArn, Status: 'COMPLETED', ApproximateNumberOfMessagesMoved: 1, ApproximateNumberOfMessagesToMove: 1, StartedTimestamp: expect.any(Number) }]);
+
+      // Received there and hidden, a message is waited for: the move runs until it is cancelled.
+      await sqs.send(new SendMessageCommand({ QueueUrl: deadLetter, MessageBody: 'by hand' }));
+      await sqs.send(new ReceiveMessageCommand({ QueueUrl: deadLetter }));
+      const { TaskHandle } = await start({ DestinationArn: source, MaxNumberOfMessagesPerSecond: 5 });
+      expect((await failure(start())).message).toBe('There is already a task running. Only one active task is allowed for a source queue arn at a given time.');
+      expect((await list())?.[0]).toMatchObject({ Status: 'RUNNING', TaskHandle, DestinationArn: source, MaxNumberOfMessagesPerSecond: 5 });
+      expect((await sqs.send(new CancelMessageMoveTaskCommand({ TaskHandle }))).ApproximateNumberOfMessagesMoved).toBe(0);
+      expect(await failure(sqs.send(new CancelMessageMoveTaskCommand({ TaskHandle })))).toMatchObject({ name: 'UnsupportedOperation' });
+      expect((await api.moves(ACCOUNT, SourceArn.slice(SourceArn.lastIndexOf(':') + 1))).map(({ status, moved, destinationArn }) => [status, moved, destinationArn])).toEqual([
+        ['CANCELLED', 0, source],
+        ['COMPLETED', 1, null],
+      ]);
+      await moves.settled();
     });
 
     it('lets those queues alone use a dead-letter queue that its policy names, checked when theirs is set', async () => {

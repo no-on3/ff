@@ -2202,6 +2202,7 @@ run('database schema (L2, real PostgreSQL)', () => {
         'platform_settings',
         'price_books',
         'queue_messages',
+        'queue_move_tasks',
         'queue_request_counts',
         'queue_samples',
         'queue_sizes',

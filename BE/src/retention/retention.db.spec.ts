@@ -238,6 +238,29 @@ run('what FF keeps only for a while (L2)', () => {
     });
   });
 
+  describe("moves of dead-letter queues' messages", () => {
+    it('deletes those that ended more than 30 days before now, or before the time given, and never one that runs', async () => {
+      const { accountId } = await functionOn(DEFAULT_PLAN);
+      const [{ now }] = await query<Array<{ now: Date }>>('SELECT now()');
+      const [{ id: queueId }] = await query<Array<{ id: string }>>(`INSERT INTO queues (account_id, name, kind) VALUES ($1, 'dead', 'customer') RETURNING id`, [accountId]);
+      const move = async (ended: number | null) =>
+        (
+          await query<Array<{ id: string }>>(
+            `INSERT INTO queue_move_tasks (queue_id, status, to_move, started_at, ended_at, held_until)
+             VALUES ($1, CASE WHEN $2::integer IS NULL THEN 'RUNNING' ELSE 'COMPLETED' END, 1, now() - interval '40 days', now() - make_interval(days => $2::integer), now()) RETURNING id`,
+            [queueId, ended],
+          )
+        )[0].id;
+      const [, recent, running] = [await move(31), await move(29), await move(null)];
+      const left = async () => (await query<Array<{ id: string }>>('SELECT id FROM queue_move_tasks WHERE queue_id = $1 ORDER BY ended_at', [queueId])).map((row) => row.id);
+
+      expect(await retention.purgeMoves()).toBe(1);
+      expect(await left()).toEqual([recent, running]);
+      expect(await retention.purgeMoves(new Date(now.getTime() + 2 * DAY * 1000))).toBe(1);
+      expect(await left()).toEqual([running]);
+    });
+  });
+
   describe("closed accounts' data", () => {
     /** A closed account whose data is due `dueInSeconds` from now (past when negative): a Node.js and a Python function, each called. */
     async function closedAccount(dueInSeconds: number): Promise<{ id: string; functions: Function[] }> {

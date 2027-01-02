@@ -1544,7 +1544,7 @@ pub mod tests {
                 cases += 1;
             }
         }
-        assert_eq!(cases, 53, "every case of the table");
+        assert_eq!(cases, 50, "every case of the table");
     }
 
     /// A queue holding `orders` and its dead-letter queue, `dead`, after two receives.
@@ -1724,6 +1724,9 @@ pub mod tests {
 
         assert_eq!(refused("CreateQueue").kind, "UnsupportedOperation");
         assert!(refused("CreateQueue").message.starts_with("ff local's queues are the template's: CreateQueue"));
+        for operation in NOT_OFFERED {
+            assert_eq!(refused(operation).message, format!("FF's queues don't offer {operation}."));
+        }
         let attributes = Attributes::from([("RequestID".to_owned(), Attribute::string("String", "a-request"))]);
         let function = "arn:aws:lambda:tn-tunis-1:000000000000:function:Orders";
         let dead_letter = |body: &str| Outgoing::sent_by_ff(body.into(), attributes.clone(), function.into());

@@ -2224,10 +2224,10 @@ if [ ! -d "$sqs_clients/node_modules/@aws-sdk/client-sqs" ]; then
 fi
 MODULES="$sqs_clients/node_modules" ENDPOINT="$sqs_endpoint" ACCOUNT="$tenant" KEY="$queue_key_id" SECRET="$queue_key_secret" OTHER_URL="$other_url" \
   node "$FF_REPO_ROOT/hack/lib/sqs-clients/sdk.mjs" >"$work/sqs-sdk.jsonl" 2>"$work/sqs-sdk.log" || true
-client_checks "$work/sqs-sdk.jsonl" 14
+client_checks "$work/sqs-sdk.jsonl" 15
 ENDPOINT="$sqs_endpoint" ACCOUNT="$tenant" KEY="$queue_key_id" SECRET="$queue_key_secret" OTHER_URL="$other_url" \
   "$clients/venv/bin/python" "$FF_REPO_ROOT/hack/lib/sqs-clients/boto3_checks.py" >"$work/sqs-boto3.jsonl" 2>"$work/sqs-boto3.log" || true
-client_checks "$work/sqs-boto3.jsonl" 9
+client_checks "$work/sqs-boto3.jsonl" 10
 # Two messages left waiting in a queue, and an alarm on them, as a dead-letter queue is watched: judged at the end of
 # the queues' sections, by when a minute has sampled them.
 aws_sqs create-queue --queue-name e2e-waiting >/dev/null

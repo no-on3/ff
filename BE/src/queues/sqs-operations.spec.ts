@@ -13,13 +13,15 @@ import { ResourceTagsService, Tagged } from '../tags/resource-tags.service';
 import { tagsProblem } from '../tags/tag-rules';
 import { CustomerQueues, Outgoing, QueuePage, Received } from './customer-queues';
 import { QueueEvents } from './queue-events';
+import { QueueMoveTask } from './queue-move-task.entity';
+import { QueueMoveTasks, taskHandle } from './queue-move-tasks';
 import { QueueRequestCounts } from './queue-request-counts.service';
 import { QueueStore } from './queue-store';
 import { Queue, QueueKind } from './queue.entity';
 import { DEFAULT_SETTINGS } from './sqs-attributes';
 import { SqsError } from './sqs-error';
 import { MessageAttribute, messageSize, parseReceiptHandle, receiptHandle } from './sqs-messages';
-import { Caller, NOT_OFFERED, SqsOperations } from './sqs-operations';
+import { Caller, SqsOperations } from './sqs-operations';
 
 const BASE = 'http://localhost:3003';
 const REGION = 'tn-tunis-1';
@@ -51,6 +53,20 @@ interface Held {
   visibleAt?: string;
   deadLetterOf?: Received['deadLetterOf'];
 }
+
+/** A move of the queue's messages, just started. */
+const MOVE: QueueMoveTask = Object.assign(new QueueMoveTask(), {
+  id: '10f57157-fc38-4da9-a113-4de7e12d05dd',
+  destinationArn: null,
+  reach: null,
+  maxPerSecond: null,
+  status: 'RUNNING' as const,
+  toMove: 12,
+  moved: 0,
+  failureReason: null,
+  startedAt: new Date('2026-10-23T08:00:00Z'),
+  endedAt: null,
+});
 
 /** A request to an operation and its answer or refusal, as sqs-examples.json writes them. */
 interface Example {
@@ -207,6 +223,12 @@ function setup(options: { bytes?: number; receives?: Received[][]; holds?: Held[
       tagged.set(id, adding);
     }),
   };
+  const move = { ...MOVE, queueId: ORDERS.id };
+  const moves = {
+    start: jest.fn(async (_queue: Queue, asked: object, _now: Date): Promise<QueueMoveTask> => Object.assign(new QueueMoveTask(), move, asked)),
+    latest: jest.fn(async (_queue: Queue, _max: number): Promise<QueueMoveTask[]> => []),
+    cancel: jest.fn(async (_queue: Queue, _id: string, _now: Date): Promise<QueueMoveTask> => Object.assign(new QueueMoveTask(), move, { status: 'CANCELLED', moved: 4 })),
+  };
   const operations = new SqsOperations(
     queues as unknown as CustomerQueues,
     store as unknown as QueueStore,
@@ -214,10 +236,11 @@ function setup(options: { bytes?: number; receives?: Received[][]; holds?: Held[
     audit as unknown as AuditService,
     counts as unknown as QueueRequestCounts,
     tags as unknown as ResourceTagsService,
+    moves as unknown as QueueMoveTasks,
     BASE,
     REGION,
   );
-  return { operations, queues, store, events, sent, audit, counts, tags };
+  return { operations, queues, store, events, sent, audit, counts, tags, moves };
 }
 
 const caller = (extra: Partial<Caller> = {}): Caller => ({ accountId: ACCOUNT, keyId: 'AKFFAAAAAAAAAAAAAAAA', readOnly: false, plan: plan(), ...extra });
@@ -258,10 +281,8 @@ async function answersAsTheTableSays(group: string): Promise<Array<ReturnType<ty
 
 describe("SQS's operations on an account's queues", () => {
   describe('which operations, for which key', () => {
-    it("answers UnsupportedOperation for SQS's operations FF doesn't offer, and for names SQS doesn't have", async () => {
+    it("answers UnsupportedOperation for names SQS doesn't have", async () => {
       await answersAsTheTableSays('unsupported');
-      const listed = table.operations.unsupported.map((example) => example.operation).filter((operation) => operation !== 'MakeCoffee');
-      expect([...NOT_OFFERED]).toEqual(listed);
     });
 
     it('lets a read-only key read the queues and receive, but not send, delete or change them', async () => {
@@ -270,7 +291,7 @@ describe("SQS's operations on an account's queues", () => {
       await expect(operations.run('GetQueueUrl', { QueueName: 'orders' }, reader)).resolves.toEqual({ QueueUrl: URL_ });
       await expect(operations.run('ReceiveMessage', { QueueUrl: URL_ }, reader)).resolves.toEqual({});
       await expect(operations.run('ListQueueTags', { QueueUrl: URL_ }, reader)).resolves.toEqual({});
-      for (const operation of ['SendMessage', 'DeleteMessage', 'CreateQueue', 'DeleteQueue', 'PurgeQueue', 'SetQueueAttributes', 'AddPermission', 'RemovePermission', 'ChangeMessageVisibility', 'TagQueue', 'UntagQueue']) {
+      for (const operation of ['SendMessage', 'DeleteMessage', 'CreateQueue', 'DeleteQueue', 'PurgeQueue', 'SetQueueAttributes', 'AddPermission', 'RemovePermission', 'StartMessageMoveTask', 'CancelMessageMoveTask', 'ChangeMessageVisibility', 'TagQueue', 'UntagQueue']) {
         expect(await refusal(operations.run(operation, { QueueUrl: URL_ }, reader))).toMatchObject({ type: 'AccessDenied', status: 403 });
       }
     });
@@ -553,6 +574,76 @@ describe("SQS's operations on an account's queues", () => {
     expect(queues.sourcesOf).toHaveBeenLastCalledWith(ACCOUNT, 'arn:aws:sqs:tn-tunis-1:000000000001:orders', 2, 'YQ');
     const reach = { buckets: null, queues: ['orders', 'mail'], functions: null };
     expect(await operations.run('ListDeadLetterSourceQueues', { QueueUrl: URL_ }, caller({ reach }))).toEqual({ ...both, queueUrls: [both.queueUrls[1]] });
+  });
+
+  describe("a dead-letter queue's messages sent back", () => {
+    const DEAD = `arn:aws:sqs:${REGION}:${ACCOUNT}:orders`;
+    const notThere = (parameter: string) => ({ type: 'ResourceNotFoundException', status: 404, message: `The resource that you specified for the ${parameter} parameter doesn't exist.` });
+    const ofOthers = (stage: ReturnType<typeof setup>) => stage.queues.sourcesOf.mockResolvedValue({ queues: [{ ...ORDERS, id: 'queue-jobs', name: 'jobs' }] });
+
+    it('starts a move to where each came from, or to one queue, at the rate asked, and gives its handle; noted in the audit log', async () => {
+      const stage = setup();
+      ofOthers(stage);
+      expect(await stage.operations.run('StartMessageMoveTask', { SourceArn: DEAD }, caller())).toEqual({ TaskHandle: taskHandle(MOVE.id, DEAD) });
+      expect(stage.moves.start).toHaveBeenLastCalledWith(ORDERS, { destinationArn: null, reach: null, maxPerSecond: null }, expect.any(Date));
+      expect(stage.audit.record).toHaveBeenLastCalledWith(
+        expect.objectContaining({ action: 'queue.start_move_task', resource: 'queue:orders', details: { task: MOVE.id, toMove: 12, destinationArn: null, maxPerSecond: null } }),
+      );
+
+      const jobs = `arn:aws:sqs:${REGION}:${ACCOUNT}:jobs`;
+      stage.queues.find.mockImplementation(async (_account: string, name: string) => Object.assign(new Queue(), ORDERS, { id: `queue-${name}`, name }));
+      await stage.operations.run('StartMessageMoveTask', { SourceArn: DEAD, DestinationArn: jobs, MaxNumberOfMessagesPerSecond: 500 }, caller({ reach: { buckets: null, queues: ['orders', 'jobs'], functions: null } }));
+      expect(stage.moves.start).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'orders' }), { destinationArn: jobs, reach: ['orders', 'jobs'], maxPerSecond: 500 }, expect.any(Date));
+      expect(await refusal(stage.operations.run('StartMessageMoveTask', { SourceArn: DEAD, DestinationArn: DEAD }, caller()))).toMatchObject({ type: 'InvalidParameterValue' });
+    });
+
+    it("refuses, in AWS's words, a queue no other uses, one that isn't there, and a rate past SQS's", async () => {
+      const stage = setup();
+      const start = (input: object, by = caller()) => refusal(stage.operations.run('StartMessageMoveTask', { ...input }, by));
+      expect(await start({ SourceArn: DEAD })).toEqual({ type: 'InvalidParameterValue', status: 400, message: 'Source queue must be configured as a Dead Letter Queue.' });
+      ofOthers(stage);
+      expect(await start({})).toEqual({ type: 'MissingParameter', status: 400, message: 'The request must contain the parameter SourceArn.' });
+      for (const arn of ['orders', DEAD.replace(ACCOUNT, '000000000002'), DEAD.replace(REGION, 'us-east-1'), `${DEAD}-gone`]) {
+        expect(await start({ SourceArn: arn })).toEqual(notThere('SourceArn'));
+        expect(await start({ SourceArn: DEAD, DestinationArn: arn })).toEqual(notThere('DestinationArn'));
+      }
+      expect(await start({ SourceArn: DEAD, MaxNumberOfMessagesPerSecond: 501 })).toMatchObject({ message: 'Value 501 for parameter MaxNumberOfMessagesPerSecond is invalid. Reason: Must be between 1 and 500.' });
+      const named = caller({ reach: { buckets: null, queues: ['orders'], functions: null } });
+      expect(await start({ SourceArn: DEAD, DestinationArn: DEAD.replace('orders', 'jobs') }, named)).toMatchObject({ type: 'AccessDenied' });
+      expect(stage.moves.start).not.toHaveBeenCalled();
+    });
+
+    it("lists the last moves as SQS does, a handle while one runs alone, and one of them when no number is asked", async () => {
+      const stage = setup();
+      const jobs = `arn:aws:sqs:${REGION}:${ACCOUNT}:jobs`;
+      stage.moves.latest.mockResolvedValue([
+        Object.assign(new QueueMoveTask(), MOVE),
+        Object.assign(new QueueMoveTask(), MOVE, { status: 'FAILED', destinationArn: jobs, maxPerSecond: 5, failureReason: 'AWS.SimpleQueueService.NonExistentQueue', moved: 3 }),
+      ]);
+      const common = { SourceArn: DEAD, ApproximateNumberOfMessagesToMove: 12, StartedTimestamp: 1792742400000 };
+      expect(await stage.operations.run('ListMessageMoveTasks', { SourceArn: DEAD, MaxResults: 10 }, caller({ readOnly: true }))).toEqual({
+        Results: [
+          { ...common, TaskHandle: taskHandle(MOVE.id, DEAD), Status: 'RUNNING', ApproximateNumberOfMessagesMoved: 0 },
+          { ...common, Status: 'FAILED', DestinationArn: jobs, MaxNumberOfMessagesPerSecond: 5, ApproximateNumberOfMessagesMoved: 3, FailureReason: 'AWS.SimpleQueueService.NonExistentQueue' },
+        ],
+      });
+      expect(stage.moves.latest).toHaveBeenLastCalledWith(ORDERS, 10);
+      await stage.operations.run('ListMessageMoveTasks', { SourceArn: DEAD }, caller());
+      expect(stage.moves.latest).toHaveBeenLastCalledWith(ORDERS, 1);
+    });
+
+    it("cancels the one its handle names, and refuses, in AWS's words, a handle that is none or names a queue that isn't there", async () => {
+      const stage = setup();
+      const cancel = (TaskHandle?: string) => stage.operations.run('CancelMessageMoveTask', { TaskHandle }, caller());
+      expect(await cancel(taskHandle(MOVE.id, DEAD))).toEqual({ ApproximateNumberOfMessagesMoved: 4 });
+      expect(stage.moves.cancel).toHaveBeenLastCalledWith(ORDERS, MOVE.id, expect.any(Date));
+      expect(stage.audit.record).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'queue.cancel_move_task', details: { task: MOVE.id, moved: 4 } }));
+      for (const handle of ['foobared', Buffer.from('null').toString('base64'), taskHandle('1', DEAD)]) {
+        expect(await refusal(cancel(handle))).toEqual({ type: 'InvalidParameterValue', status: 400, message: 'Value for parameter TaskHandle is invalid.' });
+      }
+      expect(await refusal(cancel(taskHandle(MOVE.id, `${DEAD}-gone`)))).toEqual(notThere('SourceArn'));
+      expect(await refusal(cancel())).toMatchObject({ type: 'MissingParameter' });
+    });
   });
 
   it("keeps a permission as a statement of the queue's policy, which its attributes give, and writes both, and a policy set whole, in the audit log", async () => {

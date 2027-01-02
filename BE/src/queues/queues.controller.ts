@@ -1,9 +1,20 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Res } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Response } from 'express';
 import { Principal } from '../auth/principal';
 import { RequireActiveAccount, RequireRole, RequireScope, WRITERS } from '../auth/route-rules';
-import { CreateQueueDto, DeadLetterSourceView, QueueView, ReceiveMessagesDto, ReceivedMessageView, SendMessageDto, SentMessageView, UpdateQueueDto } from './dto/queue.dto';
+import {
+  CreateQueueDto,
+  DeadLetterSourceView,
+  MoveTaskView,
+  QueueView,
+  ReceiveMessagesDto,
+  ReceivedMessageView,
+  SendMessageDto,
+  SentMessageView,
+  StartMoveDto,
+  UpdateQueueDto,
+} from './dto/queue.dto';
 import { QueuesService } from './queues.service';
 
 /**
@@ -57,6 +68,45 @@ export class QueuesController {
   @ApiResponse({ status: 404, description: 'No such queue in the account' })
   sources(@Param('name') name: string, @Principal() principal: Principal): Promise<DeadLetterSourceView[]> {
     return this.queues.sources(principal.accountId, name);
+  }
+
+  @Post(':name/redrive')
+  @HttpCode(201)
+  @RequireRole(...WRITERS)
+  @RequireActiveAccount()
+  @RequireScope('queues:write')
+  @ApiOperation({
+    summary: "Send a dead-letter queue's messages back",
+    description:
+      "As SQS's StartMessageMoveTask: each to the queue it came from, or all to one, as new messages, in the background. One move runs at a time for a queue, for 36 hours at most; it ends once it has moved as many messages as the queue held, those received and hidden waited for. Each message moved counts as a request to the queue it goes to.",
+  })
+  @ApiResponse({ status: 201, type: MoveTaskView })
+  @ApiResponse({ status: 400, description: "No queue uses it as its dead-letter queue, or a move of its messages runs already" })
+  @ApiResponse({ status: 402, description: 'The account has no credit left' })
+  @ApiResponse({ status: 404, description: 'No such queue in the account, or no such destination' })
+  startMove(@Param('name') name: string, @Body() dto: StartMoveDto, @Principal() principal: Principal): Promise<MoveTaskView> {
+    return this.queues.startMove(principal, name, dto);
+  }
+
+  @Get(':name/redrive')
+  @RequireScope('queues:read')
+  @ApiOperation({ summary: "The moves of a dead-letter queue's messages", description: 'The last ten, the last started first, each kept for 30 days once it has ended.' })
+  @ApiResponse({ status: 200, type: [MoveTaskView] })
+  @ApiResponse({ status: 404, description: 'No such queue in the account' })
+  moves(@Param('name') name: string, @Principal() principal: Principal): Promise<MoveTaskView[]> {
+    return this.queues.moves(principal.accountId, name);
+  }
+
+  @Delete(':name/redrive/:taskId')
+  @HttpCode(200)
+  @RequireRole(...WRITERS)
+  @RequireScope('queues:write')
+  @ApiOperation({ summary: "Stop a move of a dead-letter queue's messages", description: "As SQS's CancelMessageMoveTask: what it moved stays moved." })
+  @ApiResponse({ status: 200, type: MoveTaskView })
+  @ApiResponse({ status: 400, description: 'The move has ended' })
+  @ApiResponse({ status: 404, description: 'No such queue in the account, or no such move of its messages' })
+  cancelMove(@Param('name') name: string, @Param('taskId', ParseUUIDPipe) taskId: string, @Principal() principal: Principal): Promise<MoveTaskView> {
+    return this.queues.cancelMove(principal, name, taskId);
   }
 
   @Patch(':name')

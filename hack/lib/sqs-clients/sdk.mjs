@@ -102,6 +102,23 @@ await check('ok', "a dead-letter queue takes a message received as often as the 
   await queues.send(new sqs.DeleteQueueCommand({ QueueUrl: deadLetter }));
   return expect([arn, moved.MessageId, moved.Body], [`arn:aws:sqs:${region}:${ACCOUNT}:e2e-sdk-orders-dlq`, sent.MessageId, 'poison']);
 });
+await check('ok', "a dead-letter queue's messages sent back: StartMessageMoveTask, ListMessageMoveTasks until it has ended, the message a new one in its first queue", async () => {
+  const deadLetter = (await queues.send(new sqs.CreateQueueCommand({ QueueName: 'e2e-sdk-back-dlq' }))).QueueUrl;
+  const arn = (await queues.send(new sqs.GetQueueAttributesCommand({ QueueUrl: deadLetter, AttributeNames: ['QueueArn'] }))).Attributes.QueueArn;
+  const source = (await queues.send(new sqs.CreateQueueCommand({ QueueName: 'e2e-sdk-back', Attributes: { VisibilityTimeout: '0', RedrivePolicy: JSON.stringify({ deadLetterTargetArn: arn, maxReceiveCount: 1 }) } }))).QueueUrl;
+  const sent = await queues.send(new sqs.SendMessageCommand({ QueueUrl: source, MessageBody: 'poison' }));
+  for (let receive = 0; receive < 2; receive++) await queues.send(new sqs.ReceiveMessageCommand({ QueueUrl: source }));
+  await queues.send(new sqs.StartMessageMoveTaskCommand({ SourceArn: arn }));
+  let task;
+  for (let tries = 0; tries < 50 && task?.Status !== 'COMPLETED'; tries++) {
+    [task] = (await queues.send(new sqs.ListMessageMoveTasksCommand({ SourceArn: arn }))).Results;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  const back = (await queues.send(new sqs.ReceiveMessageCommand({ QueueUrl: source }))).Messages?.[0];
+  await queues.send(new sqs.DeleteQueueCommand({ QueueUrl: source }));
+  await queues.send(new sqs.DeleteQueueCommand({ QueueUrl: deadLetter }));
+  return expect([task.Status, task.ApproximateNumberOfMessagesMoved, back?.Body, back?.MessageId === sent.MessageId], ['COMPLETED', 1, 'poison', false]);
+});
 await check('ok', "GetQueueAttributes: SQS's attributes, the queue's own values and its counts", async () => {
   await queues.send(new sqs.SendMessageCommand({ QueueUrl: url, MessageBody: 'counted', DelaySeconds: 60 }));
   const { Attributes } = await queues.send(new sqs.GetQueueAttributesCommand({ QueueUrl: url, AttributeNames: ['All'] }));

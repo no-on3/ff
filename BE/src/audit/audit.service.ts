@@ -106,6 +106,8 @@ export type AuditAction =
   | 'queue.add_permission'
   | 'queue.remove_permission'
   | 'queue.purge'
+  | 'queue.start_move_task'
+  | 'queue.cancel_move_task'
   | 'queue.delete'
   // A queue's tags, as SQS's: put and removed by key, through the SQS endpoint.
   | 'queue.tag'

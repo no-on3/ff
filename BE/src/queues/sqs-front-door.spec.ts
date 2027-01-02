@@ -22,6 +22,7 @@ import { notedUses, useLine } from '../storage/test-fixtures';
 import { ResourceTagsService } from '../tags/resource-tags.service';
 import { CustomerQueues } from './customer-queues';
 import { QueueEvents } from './queue-events';
+import { QueueMoveTasks } from './queue-move-tasks';
 import { QueueRequestCounts } from './queue-request-counts.service';
 import { QueueStore } from './queue-store';
 import { Queue, QueueKind } from './queue.entity';
@@ -110,6 +111,7 @@ describe("queues' SQS endpoint, as AWS's SDK calls it", () => {
         { record: async () => undefined } as unknown as AuditService,
         { count: () => undefined } as unknown as QueueRequestCounts,
         {} as ResourceTagsService,
+        {} as QueueMoveTasks,
         sqs.base,
         sqs.region,
       ),
