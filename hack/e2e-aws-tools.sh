@@ -74,7 +74,8 @@ project() {
   [ "$(code)" = 0 ] || return 0
   command="$(out | jq -r .keyCommand)"
   read -ra command <<<"${command#ff }"
-  ff "${command[@]}"
+  # The project's queues by name, and the FIFO queue beside them, below.
+  ff "${command[@]}" --queue "$1-orders.fifo"
   AWS_ACCESS_KEY_ID="$(out | sed -n 's/^export AWS_ACCESS_KEY_ID=//p')"
   AWS_SECRET_ACCESS_KEY="$(out | sed -n 's/^export AWS_SECRET_ACCESS_KEY=//p')"
   export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
@@ -103,6 +104,16 @@ resource "aws_sqs_queue_redrive_allow_policy" "dead_letters" {
     redrivePermission = "byQueue"
     sourceQueueArns   = [module.jobs.queue_arn]
   })
+}
+EOF
+  # And a FIFO queue, with every attribute the provider sends for one.
+  cat >"$work/$1/fifo.tf" <<EOF
+resource "aws_sqs_queue" "orders" {
+  name                        = "$1-orders.fifo"
+  fifo_queue                  = true
+  content_based_deduplication = true
+  deduplication_scope         = "messageGroup"
+  fifo_throughput_limit       = "perMessageGroupId"
 }
 EOF
 }
@@ -163,6 +174,8 @@ be_env=("${e2e_base_env[@]}" PORT="$be_port" FF_AUTH_MODE=dev FF_DEV_ACCOUNT_ID=
   FF_SES_PORT="$ses_port" FF_SES_BASE="http://localhost:$ses_port"
   FF_WEBSITE_PORT="$website_port" FF_WEBSITE_BASE="http://site.localhost:$website_port")
 e2e_migrate "${be_env[@]}"
+# A FIFO queue for each project, of which the default plan has none.
+sql "UPDATE plans SET limits = limits || '{\"fifoQueues\": 5}' WHERE id = '$default_plan'"
 e2e_start_backend "$work/backend.log" "$api" "${be_env[@]}"
 
 # ff's settings in a folder of the test's, and none of the caller's: its profile acts as the account.
@@ -195,8 +208,8 @@ applied() {
     "$(tool "$name" "$app" fmt fmt -check -recursive) $(tool "$name" "$app" validate validate -no-color)"
 
   status="$(tool "$name" "$app" apply apply -auto-approve -no-color)"
-  check "$name apply makes the four modules, the API, the queue's worker, the bucket's function and the site, the queue's policy and its dead-letter queue's" \
-    "0 Apply complete! Resources: 24 added, 0 changed, 0 destroyed." "$status $(grep -o '^Apply complete!.*' "$work/$app/apply.out" || true)"
+  check "$name apply makes the four modules, the API, the queue's worker, the bucket's function and the site, the queue's policy and its dead-letter queue's, and a FIFO queue" \
+    "0 Apply complete! Resources: 25 added, 0 changed, 0 destroyed." "$status $(grep -o '^Apply complete!.*' "$work/$app/apply.out" || true)"
   [ "${status%% *}" = 0 ] || fail "$name's apply failed"
   "$tools_bin/$name" "-chdir=$work/$app" output -json >"$work/$app/outputs.json"
 
@@ -212,6 +225,9 @@ $(curl -sS -o "$work/$app/missing.html" -w '%{http_code}' "$site/missing") $(gre
 
   ff queues get "$app-jobs" --output json
   check "  ... its queue holds the policy" "0 sqs:SendMessage" "$(code) $(out | jq -r '.policy.Statement[0].Action')"
+  ff queues get "$app-orders.fifo" --output json
+  check "  ... its FIFO queue what was asked" "0 true true messageGroup perMessageGroupId" \
+    "$(code) $(out | jq -r '"\(.fifoQueue) \(.contentBasedDeduplication) \(.deduplicationScope) \(.fifoThroughputLimit)"')"
   ff queues list --output json
   check "  ... and its dead-letter queue takes that queue's dead letters alone" "0 byQueue $app-jobs" \
     "$(code) $(out | jq -r '.[] | select(.redriveAllowPolicy) | "\(.redriveAllowPolicy.redrivePermission) \(.redriveAllowPolicy.sourceQueueArns | map(split(":")[-1]) | join(" "))"')"
@@ -229,7 +245,7 @@ $(curl -sS -o "$work/$app/missing.html" -w '%{http_code}' "$site/missing") $(gre
     "$status$(grep -E '^  # |^Plan: ' "$work/$app/plan.out" | head -12 | paste -sd' ' | sed 's/^./ &/')"
   check "  ... the bucket of uploads emptied, as Terraform deletes a bucket with nothing in it" "204" "$(s3 DELETE "$app-uploads/in/hello.txt")"
   status="$(tool "$name" "$app" destroy destroy -auto-approve -no-color)"
-  check "$name destroy removes it all, and the account holds none of it" "0 Destroy complete! Resources: 24 destroyed. none" \
+  check "$name destroy removes it all, and the account holds none of it" "0 Destroy complete! Resources: 25 destroyed. none" \
     "$status $(grep -o '^Destroy complete!.*' "$work/$app/destroy.out" || true) $(names_left "$app")"
 
   # The move to AWS as the project's README says it. Its providers.tf alone, where the suite's logs are beside it.

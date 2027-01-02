@@ -5,7 +5,7 @@ import { Repository } from 'typeorm';
 import { AuditService } from '../audit/audit.service';
 import { CustomerQueues } from '../queues/customer-queues';
 import { Queue } from '../queues/queue.entity';
-import { parseQueueArn, queueArn } from '../queues/sqs-attributes';
+import { isFifoName, parseQueueArn, queueArn } from '../queues/sqs-attributes';
 import { QUALIFIED_NAME, functionArn, parseFunctionArn, qualifiedFunctionArn } from './arns';
 import { LAMBDA_RETRY_POLICY, RetryPolicy } from './async-invoke';
 import { EventInvokeConfigView, PutEventInvokeConfigDto } from './dto/event-invoke-config.dto';
@@ -149,6 +149,7 @@ export class EventInvokeConfigService {
     if (named.region !== this.region || named.accountId !== accountId) {
       throw new BadRequestException(`${field} must be a queue of this account, in ${this.region}: ${queueArn(this.region, accountId, named.name)}`);
     }
+    if (isFifoName(named.name)) throw new BadRequestException(`${field} must be a standard queue, as Lambda's: "${named.name}" is a FIFO queue`);
     if (!(await this.destinationQueue(accountId, arn))) throw new BadRequestException(`${field}: the account has no queue named "${named.name}"`);
     return arn;
   }

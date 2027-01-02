@@ -140,6 +140,7 @@ describe('EventInvokeConfigService: a function\'s settings for its asynchronous 
   it("refuses a queue that is no queue of the account's, in its region, there now", async () => {
     expect(await refusal(queueArn('failed-orders', '000000000002'))).toBe(`destinationConfig.onFailure.destination must be a queue of this account, in tn-tunis-1: ${queueArn('failed-orders')}`);
     expect(await refusal(queueArn('failed-orders', ACCOUNT, 'eu-west-3'))).toBe(`destinationConfig.onFailure.destination must be a queue of this account, in tn-tunis-1: ${queueArn('failed-orders')}`);
+    expect(await refusal(queueArn('failed-orders.fifo'))).toBe('destinationConfig.onFailure.destination must be a standard queue, as Lambda\'s: "failed-orders.fifo" is a FIFO queue');
     expect(await refusal(queueArn('missing'))).toBe('destinationConfig.onFailure.destination: the account has no queue named "missing"');
     expect(await refusal('arn:aws:sqs:tn-tunis-1:failed-orders')).toBe(`destinationConfig.onFailure.destination is no queue's ARN, which SQS writes ${queueArn('<name>')}`);
     expect([configs.save.mock.calls.length, audit.record.mock.calls.length]).toEqual([0, 0]);

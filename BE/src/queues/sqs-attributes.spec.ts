@@ -1,5 +1,5 @@
 import { Queue, QueueKind } from './queue.entity';
-import { DEFAULT_SETTINGS, allowsSource, attributesOf, checkQueueName, differentSetting, parseQueueArn, queueArn, settingsOf } from './sqs-attributes';
+import { DEFAULT_SETTINGS, allowsSource, attributesOf, checkQueueName, differentSetting, parseQueueArn, parseQueueUrl, queueArn, settingsOf } from './sqs-attributes';
 import { SqsError } from './sqs-error';
 
 const REGION = 'tn-tunis-1';
@@ -23,7 +23,7 @@ const queue = (settings: Partial<Queue> = {}): Queue =>
     name: 'orders',
     kind: QueueKind.CUSTOMER,
     functionId: null,
-    sizeBytes: '0',
+    fifo: false,
     ...DEFAULT_SETTINGS,
     createdAt: new Date('2026-10-23T08:00:00.900Z'),
     updatedAt: new Date('2026-10-23T09:30:00Z'),
@@ -37,12 +37,16 @@ describe("SQS's queue attributes", () => {
     for (const arn of ['arn:aws:sns:tn-tunis-1:000000000001:topic', 'arn:aws:sqs:tn-tunis-1:1:orders', 'orders']) expect(parseQueueArn(arn)).toBeUndefined();
   });
 
-  it("takes SQS's queue names, and refuses FIFO queues' for now", () => {
-    expect(checkQueueName('orders_2-eu')).toBe('orders_2-eu');
-    expect(refusal(() => checkQueueName('orders.fifo')).message).toBe("FF's queues are standard queues: FIFO queues come later.");
-    expect(refusal(() => checkQueueName('a'.repeat(81))).type).toBe('InvalidParameterValue');
-    expect(refusal(() => checkQueueName('with space')).type).toBe('InvalidParameterValue');
+  it("takes SQS's queue names, a FIFO queue's ending with .fifo, 80 characters with it, in its name, its ARN and its URL alike", () => {
+    const fifo = { FifoQueue: 'true' };
+    const named = (name: string) => [parseQueueArn(queueArn(REGION, ACCOUNT, name))?.name, parseQueueUrl(`https://sqs.ffunc.cloud/${ACCOUNT}/${name}`)?.name];
+    for (const name of ['orders_2-eu', 'a'.repeat(80)]) expect([checkQueueName(name), ...named(name)]).toEqual([name, name, name]);
+    for (const name of ['orders.fifo', `${'a'.repeat(75)}.fifo`]) expect([checkQueueName(name, fifo), ...named(name)]).toEqual([name, name, name]);
+    for (const name of ['a'.repeat(81), 'with space', '.fifo', 'orders.fifo.fifo', 'orders.v2', `${'a'.repeat(76)}.fifo`]) {
+      expect([name, refusal(() => checkQueueName(name)).type, refusal(() => checkQueueName(name, fifo)).type, ...named(name)]).toEqual([name, 'InvalidParameterValue', 'InvalidParameterValue', undefined, undefined]);
+    }
     expect(refusal(() => checkQueueName(undefined)).type).toBe('MissingParameter');
+    expect([parseQueueUrl(`/${ACCOUNT}/orders/`), parseQueueUrl('orders'), parseQueueUrl(`https://sqs.ffunc.cloud/${ACCOUNT}/orders/more`)]).toEqual([{ accountId: ACCOUNT, name: 'orders' }, undefined, undefined]);
   });
 
   describe('the settings an Attributes map sets', () => {
@@ -64,10 +68,6 @@ describe("SQS's queue attributes", () => {
     });
 
     it("refuses what FF's queues don't do, saying why, and names SQS doesn't know", () => {
-      expect(refusal(() => settingsOf({ FifoQueue: 'true' }, REGION, ACCOUNT))).toEqual({
-        type: 'InvalidAttributeName',
-        message: "FF's queues are standard queues: FIFO queues come later: FifoQueue is not taken.",
-      });
       expect(refusal(() => settingsOf({ KmsMasterKeyId: 'alias/aws/sqs' }, REGION, ACCOUNT)).type).toBe('InvalidAttributeName');
       expect(refusal(() => settingsOf({ SqsManagedSseEnabled: 'true' }, REGION, ACCOUNT)).type).toBe('InvalidAttributeValue');
       expect(refusal(() => settingsOf({ QueueArn: DLQ }, REGION, ACCOUNT))).toEqual({ type: 'InvalidAttributeName', message: 'Unknown Attribute QueueArn.' });

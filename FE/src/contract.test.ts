@@ -49,6 +49,7 @@ import storageDtoSource from '../../BE/src/storage/dto/storage.dto.ts?raw';
 import storageNamesSource from '../../BE/src/storage/storage-names.ts?raw';
 import storageKeySource from '../../BE/src/storage/storage-key.entity.ts?raw';
 import queueDtoSource from '../../BE/src/queues/dto/queue.dto.ts?raw';
+import queueAttributesSource from '../../BE/src/queues/sqs-attributes.ts?raw';
 import eventSourceDtoSource from '../../BE/src/event-sources/dto/event-source.dto.ts?raw';
 import bucketNotificationsDtoSource from '../../BE/src/storage/dto/notifications.dto.ts?raw';
 import bucketNotificationsSource from '../../BE/src/storage/bucket-notifications.ts?raw';
@@ -571,15 +572,17 @@ describe("a customer's queue (ADR 0010)", () => {
     expect(dtoFields(queueDtoSource, 'export class DeadLetterSourceView {')).toEqual([...DEAD_LETTER_SOURCE_FIELDS]);
     expect(dtoFields(queueDtoSource, 'export class MoveTaskView {')).toEqual([...QUEUE_MOVE_FIELDS]);
     expect(dtoFields(queueDtoSource, 'export class QueueMessagesView {')).toEqual(['available', 'inFlight', 'delayed']);
-    expect(/@Matches\(\/\^\[A-Za-z0-9_-\]\+\$\//.test(queueDtoSource)).toBe(true);
-    expect(QUEUE_NAME.source).toBe('^[A-Za-z0-9_-]+$');
+    expect(dtoFields(queueDtoSource, 'export class QueueGroupsView {')).toEqual(['total', 'inFlight']);
+    const name = /^const NAME = '(.+)';$/m.exec(queueAttributesSource)?.[1].replace(/\\\\/g, '\\');
+    expect(QUEUE_NAME.source).toBe(`^${name}$`);
   });
 
   it("edits the attributes the API takes, within its bounds", () => {
     // Its fields are all optional, name?: type, which dtoFields doesn't read.
     const body = queueDtoSource.slice(queueDtoSource.indexOf('export class QueueAttributesDto {'));
     const attributes = [...body.slice(0, body.indexOf('\n}')).matchAll(/^ {2}(\w+)\?: /gm)].map((match) => match[1]);
-    expect([...QUEUE_ATTRIBUTES.map(({ field }) => field), 'redrivePolicy', 'redriveAllowPolicy', 'policy'].sort()).toEqual([...attributes].sort());
+    const fifo = ['contentBasedDeduplication', 'deduplicationScope', 'fifoThroughputLimit'];
+    expect([...QUEUE_ATTRIBUTES.map(({ field }) => field), 'redrivePolicy', 'redriveAllowPolicy', 'policy', ...fifo].sort()).toEqual([...attributes].sort());
     for (const { field, min, max } of QUEUE_ATTRIBUTES) {
       const declared = new RegExp(`@Min\\((\\d[\\d_]*)\\)\\s*@Max\\((\\d[\\d_]*)\\)\\s*${field}\\?:`).exec(queueDtoSource);
       expect([field, Number(declared?.[1].replace(/_/g, '')), Number(declared?.[2].replace(/_/g, ''))]).toEqual([field, min, max]);

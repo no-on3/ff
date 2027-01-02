@@ -119,6 +119,21 @@ await check('ok', "a dead-letter queue's messages sent back: StartMessageMoveTas
   await queues.send(new sqs.DeleteQueueCommand({ QueueUrl: deadLetter }));
   return expect([task.Status, task.ApproximateNumberOfMessagesMoved, back?.Body, back?.MessageId === sent.MessageId], ['COMPLETED', 1, 'poison', false]);
 });
+await check('ok', 'a FIFO queue: a batch to two groups received in the order of each, a receive asked again under its attempt ID gives the same messages under the same handles', async () => {
+  const fifo = (await queues.send(new sqs.CreateQueueCommand({ QueueName: 'e2e-sdk-orders.fifo', Attributes: { FifoQueue: 'true', DeduplicationScope: 'messageGroup', FifoThroughputLimit: 'perMessageGroupId' } }))).QueueUrl;
+  const entry = (group, n) => ({ Id: `${group}-${n}`, MessageBody: `${group} ${n}`, MessageGroupId: group, MessageDeduplicationId: `${n}` });
+  const { Successful } = await queues.send(new sqs.SendMessageBatchCommand({ QueueUrl: fifo, Entries: [1, 2, 3].flatMap((n) => [entry('a', n), entry('b', n)]) }));
+  const numbers = Successful.filter(({ Id }) => Id.startsWith('a')).map(({ SequenceNumber }) => SequenceNumber);
+  expect([numbers.length, numbers], [3, [...numbers].sort()]);
+  const receive = () => queues.send(new sqs.ReceiveMessageCommand({ QueueUrl: fifo, MaxNumberOfMessages: 10, MessageSystemAttributeNames: ['All'], ReceiveRequestAttemptId: 'attempt-1' }));
+  const { Messages = [] } = await receive();
+  const again = (await receive()).Messages ?? [];
+  expect(again.map(({ ReceiptHandle }) => ReceiptHandle), Messages.map(({ ReceiptHandle }) => ReceiptHandle));
+  const deleted = await queues.send(new sqs.DeleteMessageBatchCommand({ QueueUrl: fifo, Entries: Messages.map(({ ReceiptHandle }, n) => ({ Id: `${n}`, ReceiptHandle })) }));
+  await queues.send(new sqs.DeleteQueueCommand({ QueueUrl: fifo }));
+  const of = (group) => Messages.filter(({ Attributes }) => Attributes.MessageGroupId === group).map(({ Body, Attributes }) => `${Body} ${Attributes.MessageDeduplicationId}`);
+  return expect([of('a'), of('b'), deleted.Successful.length], [['a 1 1', 'a 2 2', 'a 3 3'], ['b 1 1', 'b 2 2', 'b 3 3'], 6]);
+});
 await check('ok', "GetQueueAttributes: SQS's attributes, the queue's own values and its counts", async () => {
   await queues.send(new sqs.SendMessageCommand({ QueueUrl: url, MessageBody: 'counted', DelaySeconds: 60 }));
   const { Attributes } = await queues.send(new sqs.GetQueueAttributesCommand({ QueueUrl: url, AttributeNames: ['All'] }));

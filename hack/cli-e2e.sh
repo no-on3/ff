@@ -1988,8 +1988,8 @@ section_def downloads section_downloads backend budget=5
 
 section_queues() {
 section "queues, with ff queues: made with a dead-letter queue, a message sent, received by the AWS CLI and by ff, then dead"
-ff queues create cli-orders.fifo
-check "ff queues create refuses a FIFO queue's name before calling" "2 true" "$(code) $(err | grep 'FIFO queues come later' >/dev/null && echo true || echo false)"
+ff queues create cli.orders
+check "ff queues create refuses a name SQS wouldn't take before calling" "2 true" "$(code) $(err | grep "can't be a queue's name" >/dev/null && echo true || echo false)"
 ff queues create cli-orders-dlq
 ff queues create cli-orders --visibility-timeout 2s --retention 1d --dead-letter-queue cli-orders-dlq --max-receive-count 2
 check "ff queues create makes it, and says where AWS's tools reach it" "0 cli-orders made http://localhost:$sqs_port/$account_a/cli-orders" \

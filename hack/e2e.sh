@@ -345,8 +345,8 @@ e2e_migrate "${be_env[@]}"
 check "the migrations run from the build" true \
   "$(grep -q 'executed successfully' "$work/migrations.log" && echo true || echo false)"
 # The suite's account makes more changes in a minute than the default plan's 60, its sections one after another: the rate
-# limit is checked on a plan of its own, the small one's five.
-sql "UPDATE plans SET limits = limits || '{\"writesPerMinute\": 10000}' WHERE id = '$default_plan'"
+# limit is checked on a plan of its own, the small one's five. And it makes FIFO queues, of which the default plan has none.
+sql "UPDATE plans SET limits = limits || '{\"writesPerMinute\": 10000, \"fifoQueues\": 5}' WHERE id = '$default_plan'"
 # Alarms evaluated every 5 s, each minute as soon as it is over, and notifications sent every second, to this machine too.
 alarm_env=(FF_ALARM_INTERVAL_SECONDS=5 FF_ALARM_SETTLE_SECONDS=0 FF_NOTIFY_INTERVAL_SECONDS=1 FF_WEBHOOK_ALLOW_PRIVATE=true
   FF_KEY_RENEWAL_INTERVAL_SECONDS=5)
@@ -2216,6 +2216,41 @@ check "  ... and gives the message it got the queue it came from, its receive th
   "$(aws_sqs receive-message --queue-url "$dead_url" --wait-time-seconds 2 --attribute-names All |
     jq -r '.Messages[0] | "\(.Body) \(.Attributes.DeadLetterQueueSourceArn) \(.Attributes.ApproximateReceiveCount)"')"
 for url in "$jobs_url" "$dead_url"; do aws_sqs delete-queue --queue-url "$url"; done
+# A FIFO queue: each group's messages in the order they were sent, one of a group hidden holding its others back.
+fifo_url="$sqs_endpoint/$tenant/e2e-cli-orders.fifo"
+check "a FIFO queue, by the attribute FifoQueue, which a name ending with .fifo needs; FF's API names its type and settings" \
+  "refused InvalidParameterValue $fifo_url true true true queue" \
+  "$(outcome aws_sqs create-queue --queue-name e2e-cli-orders.fifo) \
+$(aws_sqs create-queue --queue-name e2e-cli-orders.fifo --attributes FifoQueue=true,ContentBasedDeduplication=true --query QueueUrl --output text) \
+$(aws_sqs get-queue-attributes --queue-url "$fifo_url" --attribute-names All | jq -r '.Attributes | "\(.FifoQueue) \(.ContentBasedDeduplication)"') \
+$(http GET /queues/e2e-cli-orders.fifo | jq -r '"\(.fifoQueue) \(.deduplicationScope)"')"
+# fifo_send <group> <body>: the message's ID and its sequence number.
+fifo_send() { aws_sqs send-message --queue-url "$fifo_url" --message-group-id "$1" --message-body "$2" --query '[MessageId, SequenceNumber]' --output text | tr '\t' ' '; }
+# fifo_receive <most> <visibility timeout>: the messages' bodies; each one's handle stays in $work/fifo.json.
+fifo_receive() {
+  aws_sqs receive-message --queue-url "$fifo_url" --max-number-of-messages "$1" --visibility-timeout "$2" --attribute-names All >"$work/fifo.json"
+  jq -r '[.Messages[]?.Body] | join(" ")' "$work/fifo.json"
+}
+fifo_delete() { aws_sqs delete-message --queue-url "$fifo_url" --receipt-handle "$(jq -r '.Messages[0].ReceiptHandle' "$work/fifo.json")"; }
+fifo_first="$(fifo_send shop-1 a1)"
+fifo_send shop-2 b1 >/dev/null
+fifo_later="$(fifo_send shop-1 a2)"
+fifo_send shop-2 b2 >/dev/null
+check "  ... a message sent again within five minutes is answered as the first was, a later one of its group has a greater number" "true true" \
+  "$([ "$(fifo_send shop-1 a1)" = "$fifo_first" ] && echo true) $([[ "${fifo_later#* }" > "${fifo_first#* }" ]] && echo true)"
+fifo_got="$(fifo_receive 1 60)"
+fifo_handle="$(jq -r '.Messages[0].ReceiptHandle' "$work/fifo.json")"
+check "  ... the first group's first message received, its group's others wait for it: the other group's two come, in order, and no more" \
+  "a1 b1 b2 none 2 2" \
+  "$fifo_got $(fifo_receive 10 60) $([ -z "$(fifo_receive 10 60)" ] && echo none) $(http GET /queues/e2e-cli-orders.fifo | jq -r '"\(.groups.total) \(.groups.inFlight)"')"
+aws_sqs delete-message --queue-url "$fifo_url" --receipt-handle "$fifo_handle"
+check "  ... once it is deleted, its group's next comes, with its group, its number and its ID, its body's SHA-256; the repeat never does" \
+  "a2 shop-1 ${fifo_later#* } $(printf a2 | sha256sum | cut -d' ' -f1)" \
+  "$(fifo_receive 10 1) $(jq -r '.Messages[0].Attributes | "\(.MessageGroupId) \(.SequenceNumber) \(.MessageDeduplicationId)"' "$work/fifo.json")"
+sleep 1.2
+check "  ... and a receipt past its time deletes nothing: the message comes again, and its new receipt deletes it" \
+  "refused InvalidParameterValue a2 accepted" "$(outcome fifo_delete) $(fifo_receive 1 60) $(outcome fifo_delete)"
+aws_sqs delete-queue --queue-url "$fifo_url"
 # AWS's SDK for JavaScript v3, pinned to the version ADR 0010 measured, fetched once into hack/.cache; boto3 from the
 # buckets' clients.
 sqs_clients="$FF_REPO_ROOT/hack/.cache/sqs-clients"
@@ -2224,10 +2259,10 @@ if [ ! -d "$sqs_clients/node_modules/@aws-sdk/client-sqs" ]; then
 fi
 MODULES="$sqs_clients/node_modules" ENDPOINT="$sqs_endpoint" ACCOUNT="$tenant" KEY="$queue_key_id" SECRET="$queue_key_secret" OTHER_URL="$other_url" \
   node "$FF_REPO_ROOT/hack/lib/sqs-clients/sdk.mjs" >"$work/sqs-sdk.jsonl" 2>"$work/sqs-sdk.log" || true
-client_checks "$work/sqs-sdk.jsonl" 15
+client_checks "$work/sqs-sdk.jsonl" 16
 ENDPOINT="$sqs_endpoint" ACCOUNT="$tenant" KEY="$queue_key_id" SECRET="$queue_key_secret" OTHER_URL="$other_url" \
   "$clients/venv/bin/python" "$FF_REPO_ROOT/hack/lib/sqs-clients/boto3_checks.py" >"$work/sqs-boto3.jsonl" 2>"$work/sqs-boto3.log" || true
-client_checks "$work/sqs-boto3.jsonl" 10
+client_checks "$work/sqs-boto3.jsonl" 11
 # Two messages left waiting in a queue, and an alarm on them, as a dead-letter queue is watched: judged at the end of
 # the queues' sections, by when a minute has sampled them.
 aws_sqs create-queue --queue-name e2e-waiting >/dev/null

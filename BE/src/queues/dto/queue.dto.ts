@@ -1,8 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsObject, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsObject, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
 import { IsTags, TAG_LIMITS } from '../../tags/tag-rules';
 import { MAX_MOVES_PER_SECOND, MoveTaskStatus } from '../queue-move-task.entity';
+import { QUEUE_NAME } from '../sqs-attributes';
 
 const POLICY_EXAMPLE = {
   Version: '2012-10-17',
@@ -101,6 +102,30 @@ export class QueueAttributesDto {
   @IsOptional()
   @IsObject()
   policy?: Record<string, unknown> | null;
+
+  @ApiPropertyOptional({
+    example: true,
+    description: "On a FIFO queue alone, SQS's ContentBasedDeduplication: a message sent without a deduplication ID gets its body's SHA-256; false by default, each message then needing its own",
+  })
+  @IsOptional()
+  @IsBoolean()
+  contentBasedDeduplication?: boolean;
+
+  @ApiPropertyOptional({
+    enum: ['queue', 'messageGroup'],
+    description: "On a FIFO queue alone, SQS's DeduplicationScope: whether one deduplication ID is one message in the whole queue, by default, or in each group",
+  })
+  @IsOptional()
+  @IsIn(['queue', 'messageGroup'])
+  deduplicationScope?: 'queue' | 'messageGroup';
+
+  @ApiPropertyOptional({
+    enum: ['perQueue', 'perMessageGroupId'],
+    description: "On a FIFO queue alone, SQS's FifoThroughputLimit, perMessageGroupId with the scope messageGroup alone: kept and given back, without effect on FF, where the plan's requests a second are the account's",
+  })
+  @IsOptional()
+  @IsIn(['perQueue', 'perMessageGroupId'])
+  fifoThroughputLimit?: 'perQueue' | 'perMessageGroupId';
 }
 
 /** A queue's attributes and its tags, which a make and a change take. */
@@ -120,10 +145,13 @@ class QueueAttributesAndTagsDto extends QueueAttributesDto {
 
 /** POST /queues. */
 export class CreateQueueDto extends QueueAttributesAndTagsDto {
-  @ApiProperty({ example: 'orders', description: "The queue's name, SQS's rule: 1 to 80 letters, digits, hyphens or underscores, the account's own" })
+  @ApiProperty({
+    example: 'orders',
+    description: "The queue's name, SQS's rule: 1 to 80 letters, digits, hyphens or underscores, the account's own. One ending with .fifo makes a FIFO queue, as orders.fifo, within the plan's fifoQueues",
+  })
   @IsString()
   @Length(1, 80)
-  @Matches(/^[A-Za-z0-9_-]+$/, { message: 'name must be 1 to 80 letters, digits, hyphens or underscores, as an SQS queue\'s name' })
+  @Matches(QUEUE_NAME, { message: "name must be 1 to 80 letters, digits, hyphens or underscores, as an SQS queue's name, a FIFO queue's ending with .fifo" })
   name: string;
 }
 
@@ -140,6 +168,15 @@ export class QueueMessagesView {
 
   @ApiProperty({ example: 0, description: 'Waiting for their delay: ApproximateNumberOfMessagesDelayed' })
   delayed: number;
+}
+
+/** A FIFO queue's groups of messages. */
+export class QueueGroupsView {
+  @ApiProperty({ example: 12, description: 'Those that have messages' })
+  total: number;
+
+  @ApiProperty({ example: 2, description: 'Those of them with a message received and hidden: no other receive gets their messages meanwhile' })
+  inFlight: number;
 }
 
 /** A queue, as the API shows it. */
@@ -177,11 +214,26 @@ export class QueueView {
   @ApiProperty({ type: 'object', additionalProperties: true, nullable: true, example: POLICY_EXAMPLE, description: "SQS's Policy, kept without effect" })
   policy: Record<string, unknown> | null;
 
+  @ApiProperty({ example: false, description: "Whether it is a FIFO queue, as its name's ending says: each group's messages received in the order they were sent, and one sent again within five minutes kept once" })
+  fifoQueue: boolean;
+
+  @ApiPropertyOptional({ example: false, description: "A FIFO queue's alone, as the two after it" })
+  contentBasedDeduplication?: boolean;
+
+  @ApiPropertyOptional({ enum: ['queue', 'messageGroup'] })
+  deduplicationScope?: 'queue' | 'messageGroup';
+
+  @ApiPropertyOptional({ enum: ['perQueue', 'perMessageGroupId'], description: 'Kept without effect' })
+  fifoThroughputLimit?: 'perQueue' | 'perMessageGroupId';
+
   @ApiPropertyOptional({ type: 'object', additionalProperties: { type: 'string' }, example: { team: 'orders' }, description: "Its tags, in a queue's own answer, as SQS's ListQueueTags gives them; not in the list" })
   tags?: Record<string, string>;
 
   @ApiProperty({ type: QueueMessagesView })
   messages: QueueMessagesView;
+
+  @ApiPropertyOptional({ type: QueueGroupsView, description: "A FIFO queue's groups, in its own answer; not in the list" })
+  groups?: QueueGroupsView;
 
   @ApiProperty({ example: 2_048, description: 'What its messages hold together, in bytes, as the plan counts them' })
   sizeBytes: number;
@@ -224,13 +276,22 @@ export class SendMessageDto {
   @ApiPropertyOptional({
     example: 'customer-42',
     maxLength: 128,
-    description: "Its group, as SQS's MessageGroupId: letters, digits and punctuation, given back when the message is received, with no effect on the order of a standard queue",
+    description: "Its group, as SQS's MessageGroupId: letters, digits and punctuation, given back when the message is received. A FIFO queue needs one and keeps its order; a standard queue's order it doesn't change",
   })
   @IsOptional()
   @IsString()
   messageGroupId?: string;
 
-  @ApiPropertyOptional({ example: 0, minimum: 0, maximum: 900, description: "How long it waits before it can be received; the queue's delay without it" })
+  @ApiPropertyOptional({
+    example: 'order-42',
+    maxLength: 128,
+    description: "On a FIFO queue alone, SQS's MessageDeduplicationId: one sent again within five minutes is answered as the first one was, and not kept. Needed unless the queue has contentBasedDeduplication",
+  })
+  @IsOptional()
+  @IsString()
+  messageDeduplicationId?: string;
+
+  @ApiPropertyOptional({ example: 0, minimum: 0, maximum: 900, description: "How long it waits before it can be received; the queue's delay without it, the only one a FIFO queue takes" })
   @IsOptional()
   @IsInt()
   @Min(0)
@@ -245,6 +306,9 @@ export class SentMessageView {
 
   @ApiProperty({ example: '0f4a0b7c3c2d5f0e1a9b8c7d6e5f4a3b' })
   md5OfBody: string;
+
+  @ApiPropertyOptional({ example: '10000000000000000042', description: "On a FIFO queue, SQS's SequenceNumber, which grows within a group. For a message sent again, it and the ID are the first one's" })
+  sequenceNumber?: string;
 }
 
 /** POST /queues/:name/receive: as SQS's ReceiveMessage. */
@@ -269,6 +333,14 @@ export class ReceiveMessagesDto {
   @Min(0)
   @Max(20)
   waitTimeSeconds?: number;
+
+  @ApiPropertyOptional({
+    maxLength: 128,
+    description: "On a FIFO queue alone, SQS's ReceiveRequestAttemptId: a receive asked again under it within five minutes, as after a lost answer, gives the same messages under the same receipt handles",
+  })
+  @IsOptional()
+  @IsString()
+  receiveRequestAttemptId?: string;
 }
 
 /** A message received: as it was sent, with the receipt handle that deletes it. */
@@ -287,6 +359,12 @@ export class ReceivedMessageView {
 
   @ApiPropertyOptional({ example: 'customer-42', description: 'The group it was sent with, if any' })
   messageGroupId?: string;
+
+  @ApiPropertyOptional({ example: 'order-42', description: "On a FIFO queue, its deduplication ID, as sent or made from its body" })
+  messageDeduplicationId?: string;
+
+  @ApiPropertyOptional({ example: '10000000000000000042', description: "On a FIFO queue, SQS's SequenceNumber, which grows within its group" })
+  sequenceNumber?: string;
 
   @ApiPropertyOptional({
     example: 'arn:aws:sqs:tn-tunis-1:000000000001:orders',

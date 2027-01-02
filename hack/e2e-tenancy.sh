@@ -550,7 +550,7 @@ done < <(jq -r '.paths | to_entries[] | .key as $path | .value | to_entries[] | 
 [ "${#routes[@]}" -gt 0 ] || fail "the OpenAPI document lists no routes"
 # The loops make more changes in a minute than a plan allows, and the rate limit would hold each a minute: the accounts
 # they run as, B and 2, are on a plan of the test's own, with the default plan's limits but that one.
-sql "INSERT INTO plans (id, name, limits) SELECT 'l5-loops', 'L5 loops', limits || '{\"writesPerMinute\": 10000}' FROM plans WHERE id = '$default_plan'"
+sql "INSERT INTO plans (id, name, limits) SELECT 'l5-loops', 'L5 loops', limits || '{\"writesPerMinute\": 10000, \"fifoQueues\": 1}' FROM plans WHERE id = '$default_plan'"
 as_b GET /me >/dev/null # development mode makes B's account on its first call
 sql "UPDATE accounts SET plan_id = 'l5-loops' WHERE id = '$account_b'"
 
@@ -1119,6 +1119,15 @@ check "  ... nor its policy read or changed, though a permission there names B: 
 $(sqs_with "$key_b_id" "$key_b_secret" add-permission --queue-url "$queue_a" --label l5-b --aws-account-ids "$account_b" --actions '*') \
 $(sqs_with "$key_b_id" "$key_b_secret" remove-permission --queue-url "$queue_a" --label l5-a) \
 $(sqs_with "$key_a_id" "$key_a_secret" get-queue-attributes --queue-url "$queue_a" --attribute-names Policy --query Attributes.Policy | jq -r '[.Statement[].Sid] | join(",")')"
+# A FIFO queue is held to its account as any other: B's, whose plan alone has them here.
+fifo_b="$(sqs_with "$key_b_id" "$key_b_secret" create-queue --queue-name l5-orders.fifo --attributes FifoQueue=true,ContentBasedDeduplication=true --query QueueUrl)"
+sqs_with "$key_b_id" "$key_b_secret" send-message --queue-url "$fifo_b" --message-group-id l5 --message-body "B's own" --query MessageId >/dev/null
+check "A's key on B's FIFO queue, a queue that doesn't exist: nothing sent to a group of it, nothing received, and FF's API answers 404" \
+  "refused AWS.SimpleQueueService.NonExistentQueue refused AWS.SimpleQueueService.NonExistentQueue 404 B's own" \
+  "$(sqs_with "$key_a_id" "$key_a_secret" send-message --queue-url "$fifo_b" --message-group-id l5 --message-body 'not mine' --query MessageId) \
+$(sqs_with "$key_a_id" "$key_a_secret" receive-message --queue-url "$fifo_b" --query 'Messages[].Body') $(as_a GET /queues/l5-orders.fifo >/dev/null; status) \
+$(sqs_with "$key_b_id" "$key_b_secret" receive-message --queue-url "$fifo_b" --max-number-of-messages 10 --query 'Messages[].Body')"
+sqs_with "$key_b_id" "$key_b_secret" delete-queue --queue-url "$fifo_b" >/dev/null
 # Each lists its own: this queue, and the one its account made through FF's API above.
 listed_by() { sqs_with "$1" "$2" list-queues --query QueueUrls | tr '\t' ' '; }
 check "ListQueues lists each key's own account's queues alone" \

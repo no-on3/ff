@@ -76,7 +76,7 @@ fn names_and_durations_sqs_wouldnt_take_are_refused_before_any_call() {
     let dir = with_key(&api.url);
 
     for (args, words) in [
-        (vec!["queues", "create", "orders.fifo"], "FF's queues are standard queues, and FIFO queues come later"),
+        (vec!["queues", "create", ".fifo"], "as SQS names queues, a FIFO queue's ending with .fifo"),
         (
             vec!["queues", "create", "my orders"],
             "can't be a queue's name: 1 to 80 letters, digits, hyphens and underscores",
@@ -320,7 +320,7 @@ fn metrics_show_a_row_per_period_what_the_queue_held_and_its_messages_and_the_ap
         .assert()
         .success()
         .stdout(predicate::str::contains("\"SentMessageSize\""));
-    ff(&dir).args(["queues", "metrics", "orders.fifo"]).assert().code(2);
+    ff(&dir).args(["queues", "metrics", "my orders"]).assert().code(2);
     ff(&dir).args(["queues", "metrics", "orders", "--period", "120"]).assert().code(2);
     assert_eq!(api.requests().len(), 2);
 }

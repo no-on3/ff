@@ -20,6 +20,7 @@ import { onePlan, plan } from '../plans/test-fixtures';
 import { ActiveKey, EXPIRED, StorageDirectory } from '../storage/storage-directory.service';
 import { notedUses, useLine } from '../storage/test-fixtures';
 import { ResourceTagsService } from '../tags/resource-tags.service';
+import { Outgoing, Sent } from './customer-messages';
 import { CustomerQueues } from './customer-queues';
 import { QueueEvents } from './queue-events';
 import { QueueMoveTasks } from './queue-move-tasks';
@@ -74,7 +75,7 @@ describe("queues' SQS endpoint, as AWS's SDK calls it", () => {
   const keyUses = notedUses();
   const queues = {
     find: jest.fn(async (accountId: string, name: string) => (accountId === KEY.accountId && name === 'orders' ? ORDERS : null)),
-    send: jest.fn(async () => undefined),
+    send: jest.fn(async (_queue: Queue, messages: Outgoing[]): Promise<Sent[]> => messages.map(({ messageId }) => ({ messageId, repeated: false }))),
     receive: jest.fn(async () => []),
   };
   /** A long poll's wait: until the client goes, as each test's wait is cut. */

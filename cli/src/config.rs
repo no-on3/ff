@@ -38,6 +38,11 @@ pub fn is_queue_name(text: &str) -> bool {
     is_word(text, 80)
 }
 
+/// SQS's rule for a FIFO queue's name, as the API's: a standard queue's characters, ending with .fifo, 80 in all.
+pub fn is_fifo_queue_name(text: &str) -> bool {
+    text.strip_suffix(".fifo").is_some_and(|stem| is_word(stem, 75))
+}
+
 /// AWS's prefixes and suffixes that no bucket of AWS's may have, and so no bucket of FF's.
 const RESERVED_PREFIXES: [&str; 3] = ["xn--", "sthree-", "amzn-s3-demo-"];
 const RESERVED_SUFFIXES: [&str; 4] = ["-s3alias", "--ol-s3", "--x-s3", "--table-s3"];

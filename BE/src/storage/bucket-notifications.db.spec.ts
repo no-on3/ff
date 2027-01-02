@@ -201,13 +201,17 @@ run("buckets' notifications, as S3's, through the S3 front door and FF's API (L2
       client.send(
         new PutBucketNotificationConfigurationCommand({
           Bucket: photos.name,
-          NotificationConfiguration: { LambdaFunctionConfigurations: [{ LambdaFunctionArn: arn, Events: ['s3:ObjectCreated:*'] }] },
+          NotificationConfiguration: arn.startsWith('arn:aws:sqs:')
+            ? { QueueConfigurations: [{ QueueArn: arn, Events: ['s3:ObjectCreated:*'] }] }
+            : { LambdaFunctionConfigurations: [{ LambdaFunctionArn: arn, Events: ['s3:ObjectCreated:*'] }] },
           ...(skip ? { SkipDestinationValidation: true } : {}),
         }),
       );
 
     expect(await refused(put(missing))).toBe(`InvalidArgument: Unable to validate the following destination configurations: ${missing}: the account has no such function, version, alias or queue`);
     expect(await refused(put(missing, true))).toBe('accepted');
+    const fifo = `arn:aws:sqs:${REGION}:${ACCOUNT}:orders.fifo`;
+    expect(await refused(put(fifo, true))).toBe(`InvalidArgument: A bucket's events go to a standard queue, as S3's: ${fifo} is a FIFO queue.`);
     expect(await refused(put(`arn:aws:lambda:${REGION}:${OTHER}:function:thumbnails`, true))).toBe(
       `InvalidArgument: A destination must be a function of the bucket's account, in ${REGION}: arn:aws:lambda:${REGION}:${OTHER}:function:thumbnails`,
     );

@@ -1,13 +1,14 @@
 import { isDeepStrictEqual } from 'node:util';
 import { policyOf, samePolicy } from './queue-policy';
 import { Queue, RedriveAllowPolicy, RedrivePolicy } from './queue.entity';
-import { SqsError, invalidAttributeName, invalidAttributeValue, invalidParameter } from './sqs-error';
+import { invalidAttributeName, invalidAttributeValue, invalidParameter, missingParameter } from './sqs-error';
+
+/** A FIFO queue's settings, which a standard one has at their defaults, without effect. */
+type FifoSettings = Pick<Queue, 'contentBasedDeduplication' | 'deduplicationScope' | 'fifoThroughputLimit'>;
 
 /** A queue's settings that SQS's attributes set, as a queue's row keeps them. */
-export type QueueSettings = Pick<
-  Queue,
-  'visibilityTimeout' | 'messageRetentionSeconds' | 'delaySeconds' | 'maximumMessageSize' | 'receiveWaitSeconds' | 'redrivePolicy' | 'redriveAllowPolicy' | 'policy'
->;
+export type QueueSettings = FifoSettings &
+  Pick<Queue, 'visibilityTimeout' | 'messageRetentionSeconds' | 'delaySeconds' | 'maximumMessageSize' | 'receiveWaitSeconds' | 'redrivePolicy' | 'redriveAllowPolicy' | 'policy'>;
 
 /** SQS's attributes that are whole numbers, with their ranges and defaults, and the settings they are. */
 export const NUMBER_ATTRIBUTES = {
@@ -19,6 +20,14 @@ export const NUMBER_ATTRIBUTES = {
 } as const satisfies Record<string, { min: number; max: number; default: number; setting: keyof QueueSettings }>;
 type NumberAttribute = keyof typeof NUMBER_ATTRIBUTES;
 
+/** SQS's attributes that a FIFO queue alone takes, each with the setting its texts stand for. */
+const FIFO_ATTRIBUTES = {
+  ContentBasedDeduplication: { setting: 'contentBasedDeduplication', values: { true: true, false: false } },
+  DeduplicationScope: { setting: 'deduplicationScope', values: { queue: 'queue', messageGroup: 'messageGroup' } },
+  FifoThroughputLimit: { setting: 'fifoThroughputLimit', values: { perQueue: 'perQueue', perMessageGroupId: 'perMessageGroupId' } },
+} as const satisfies { [name: string]: { setting: keyof FifoSettings; values: Record<string, FifoSettings[keyof FifoSettings]> } };
+type FifoAttribute = keyof typeof FIFO_ATTRIBUTES;
+
 /** The settings of a queue made with no attributes: SQS's defaults. */
 export const DEFAULT_SETTINGS: QueueSettings = {
   visibilityTimeout: NUMBER_ATTRIBUTES.VisibilityTimeout.default,
@@ -29,6 +38,9 @@ export const DEFAULT_SETTINGS: QueueSettings = {
   redrivePolicy: null,
   redriveAllowPolicy: null,
   policy: null,
+  contentBasedDeduplication: false,
+  deduplicationScope: 'queue',
+  fifoThroughputLimit: 'perQueue',
 };
 
 /** The attributes SQS answers but no one sets. */
@@ -36,16 +48,18 @@ const READ_ONLY = ['QueueArn', 'ApproximateNumberOfMessages', 'ApproximateNumber
 
 /** SQS's attributes for what FF's queues don't do, and why. */
 const NOT_OFFERED: Record<string, string> = {
-  FifoQueue: "FF's queues are standard queues: FIFO queues come later",
-  ContentBasedDeduplication: "FF's queues are standard queues: FIFO queues come later",
-  DeduplicationScope: "FF's queues are standard queues: FIFO queues come later",
-  FifoThroughputLimit: "FF's queues are standard queues: FIFO queues come later",
   KmsMasterKeyId: 'FF keeps messages in its own database, with no key of KMS',
   KmsDataKeyReusePeriodSeconds: 'FF keeps messages in its own database, with no key of KMS',
 };
 
 /** Every attribute name GetQueueAttributes takes, All aside. */
-export const ATTRIBUTE_NAMES = [...READ_ONLY, ...Object.keys(NUMBER_ATTRIBUTES), 'RedrivePolicy', 'RedriveAllowPolicy', 'Policy', 'SqsManagedSseEnabled'];
+export const ATTRIBUTE_NAMES = [...READ_ONLY, ...Object.keys(NUMBER_ATTRIBUTES), 'RedrivePolicy', 'RedriveAllowPolicy', 'Policy', 'SqsManagedSseEnabled', 'FifoQueue', ...Object.keys(FIFO_ATTRIBUTES)];
+
+/** A queue's name, SQS's rule: 1 to 80 letters, digits, hyphens or underscores; a FIFO queue's ends with .fifo, counted among the 80. */
+const NAME = '(?:[A-Za-z0-9_-]{1,80}|[A-Za-z0-9_-]{1,75}\\.fifo)';
+export const QUEUE_NAME = new RegExp(`^${NAME}$`);
+const QUEUE_ARN = new RegExp(`^arn:aws:sqs:([a-z]{2}(?:-[a-z]+)+-\\d+):(\\d{12}):(${NAME})$`);
+const QUEUE_PATH = new RegExp(`^/(\\d{12})/(${NAME})/?$`);
 
 /** Whether a queue of that name is a FIFO queue, as on SQS: its name alone says so. */
 export const isFifoName = (name: string): boolean => name.endsWith('.fifo');
@@ -55,17 +69,35 @@ export const queueArn = (region: string, accountId: string, name: string): strin
 
 /** What a queue's ARN names; undefined for any other string. */
 export function parseQueueArn(arn: string): { region: string; accountId: string; name: string } | undefined {
-  const match = /^arn:aws:sqs:([a-z]{2}(?:-[a-z]+)+-\d+):(\d{12}):([A-Za-z0-9_-]{1,80})$/.exec(arn);
+  const match = QUEUE_ARN.exec(arn);
   return match ? { region: match[1], accountId: match[2], name: match[3] } : undefined;
 }
 
-/** A queue's name, as SQS's rule has it: 1 to 80 letters, digits, hyphens or underscores; a FIFO queue's ends with .fifo, which comes later. */
-export function checkQueueName(name: unknown): string {
-  if (typeof name !== 'string' || name === '') throw new SqsError(400, 'MissingParameter', 'The request must contain the parameter QueueName.');
-  if (isFifoName(name)) throw invalidParameter("FF's queues are standard queues: FIFO queues come later.");
-  if (!/^[A-Za-z0-9_-]{1,80}$/.test(name)) throw invalidParameter('Can only include alphanumeric characters, hyphens, or underscores. 1 to 80 in length');
+/** What a queue's URL names, whatever its host: by its path, /<account>/<name>, which may come alone; undefined for any other string. */
+export function parseQueueUrl(url: string): { accountId: string; name: string } | undefined {
+  const match = QUEUE_PATH.exec(URL.canParse(url) ? new URL(url).pathname : url);
+  return match ? { accountId: match[1], name: match[2] } : undefined;
+}
+
+/** Whether CreateQueue's Attributes ask for a FIFO queue. */
+const asksFifo = (attributes: unknown): boolean => (attributes as { FifoQueue?: unknown } | null | undefined)?.FifoQueue === 'true';
+
+/** A new queue's name, as SQS checks it: one ending with .fifo goes with the attribute FifoQueue true, and no other name does. */
+export function checkQueueName(name: unknown, attributes?: unknown): string {
+  if (typeof name !== 'string' || name === '') throw missingParameter('QueueName');
+  const named = QUEUE_NAME.test(name);
+  if (asksFifo(attributes)) {
+    if (!named || !isFifoName(name)) {
+      throw invalidParameter('The name of a FIFO queue can only include alphanumeric characters, hyphens, or underscores, must end with .fifo suffix and be 1 to 80 in length.');
+    }
+    return name;
+  }
+  if (named && isFifoName(name)) throw invalidParameter(`${name} is a FIFO queue's name: a queue is made under it with the attribute FifoQueue, true.`);
+  if (!named) throw invalidParameter('Can only include alphanumeric characters, hyphens, or underscores. 1 to 80 in length');
   return name;
 }
+
+const unknownAttribute = (name: string) => invalidAttributeName(`Unknown Attribute ${name}.`);
 
 /** A redrive policy, as SetQueueAttributes takes it: JSON, its dead-letter queue another of the account's in FF's region; '' removes it. */
 function redrivePolicyOf(value: string, region: string, accountId: string): RedrivePolicy | null {
@@ -119,15 +151,31 @@ function redriveAllowPolicyOf(value: string): RedriveAllowPolicy | null {
 export const allowsSource = (policy: RedriveAllowPolicy | null, sourceArn: string): boolean =>
   policy === null || policy.redrivePermission === 'allowAll' || (policy.sourceQueueArns?.includes(sourceArn) ?? false);
 
+/** A FIFO queue's attribute, as SQS takes it, set among `settings`; on a standard queue, refused as SQS refuses it. */
+function setFifoAttribute(settings: Partial<QueueSettings>, name: FifoAttribute, value: string, fifo: boolean): void {
+  if (!fifo) throw name === 'ContentBasedDeduplication' ? unknownAttribute(name) : invalidAttributeName(`You can specify the ${name} only when FifoQueue is set to true.`);
+  const { setting, values } = FIFO_ATTRIBUTES[name];
+  if (!Object.hasOwn(values, value)) throw invalidAttributeValue(`Invalid value for the parameter ${name}.`);
+  Object.assign(settings, { [setting]: (values as Record<string, unknown>)[value] });
+}
+
+/** FifoQueue, which says what a queue is when it is made, and nothing else later: true on a standard queue, or false, is refused as SQS refuses it. */
+function checkFifoQueue(value: string, fifo: boolean): void {
+  if (!fifo) throw unknownAttribute('FifoQueue');
+  if (value !== 'true') throw invalidAttributeValue('Invalid value for the parameter FifoQueue. Reason: Modifying queue type is not supported.');
+}
+
 /**
- * The settings a CreateQueue's or a SetQueueAttributes' Attributes set: each a
- * string, as SQS takes them, in its range. An attribute for what FF's queues
- * don't do is refused, saying why; one that is only read, or unknown, as SQS
+ * The settings a CreateQueue's or a SetQueueAttributes' Attributes set, on the
+ * queue given, or on a new one without it: each a string, as SQS takes them,
+ * in its range. An attribute for what FF's queues don't do is refused, saying
+ * why; one that is only read, or unknown, or another kind of queue's, as SQS
  * refuses it.
  */
-export function settingsOf(attributes: unknown, region: string, accountId: string): Partial<QueueSettings> {
+export function settingsOf(attributes: unknown, region: string, accountId: string, queue?: Pick<Queue, 'fifo' | 'deduplicationScope' | 'fifoThroughputLimit'>): Partial<QueueSettings> {
   if (attributes === undefined || attributes === null) return {};
   if (typeof attributes !== 'object' || Array.isArray(attributes)) throw invalidParameter('Attributes must be a map of attribute names to strings.');
+  const fifo = queue ? queue.fifo : asksFifo(attributes);
   const settings: Partial<QueueSettings> = {};
   for (const [name, value] of Object.entries(attributes as Record<string, unknown>)) {
     if (typeof value !== 'string') throw invalidAttributeValue(`Invalid value for the parameter ${name}.`);
@@ -144,11 +192,20 @@ export function settingsOf(attributes: unknown, region: string, accountId: strin
       settings.policy = policyOf(value);
     } else if (name === 'SqsManagedSseEnabled') {
       if (value !== 'false') throw invalidAttributeValue('FF keeps messages in its own database, encrypted with its disk, not with keys of SQS: SqsManagedSseEnabled is false.');
+    } else if (name === 'FifoQueue') {
+      checkFifoQueue(value, fifo);
+    } else if (name in FIFO_ATTRIBUTES) {
+      setFifoAttribute(settings, name as FifoAttribute, value, fifo);
     } else if (name in NOT_OFFERED) {
       throw invalidAttributeName(`${NOT_OFFERED[name]}: ${name} is not taken.`);
     } else {
-      throw invalidAttributeName(`Unknown Attribute ${name}.`);
+      throw unknownAttribute(name);
     }
+  }
+  // What the queue will have, as the two may come in two requests.
+  const { deduplicationScope, fifoThroughputLimit } = { ...(queue ?? DEFAULT_SETTINGS), ...settings };
+  if (fifoThroughputLimit === 'perMessageGroupId' && deduplicationScope !== 'messageGroup') {
+    throw invalidAttributeValue('The FifoThroughputLimit can be perMessageGroupId only when the DeduplicationScope is messageGroup.');
   }
   return settings;
 }
@@ -160,6 +217,9 @@ const redriveAllowText = (policy: RedriveAllowPolicy): string => JSON.stringify(
 /** The first setting of the given ones a queue has another value for: CreateQueue's QueueNameExists names it. */
 export function differentSetting(queue: QueueSettings, settings: Partial<QueueSettings>): string | undefined {
   for (const [name, { setting }] of Object.entries(NUMBER_ATTRIBUTES)) {
+    if (settings[setting] !== undefined && settings[setting] !== queue[setting]) return name;
+  }
+  for (const [name, { setting }] of Object.entries(FIFO_ATTRIBUTES)) {
     if (settings[setting] !== undefined && settings[setting] !== queue[setting]) return name;
   }
   if (settings.redrivePolicy !== undefined && !isDeepStrictEqual(settings.redrivePolicy, queue.redrivePolicy)) return 'RedrivePolicy';
@@ -175,11 +235,17 @@ export interface QueueCounts {
   delayed: number;
 }
 
+/** How many groups a FIFO queue's messages are in, and how many of those have a message received and hidden. */
+export interface QueueGroups {
+  total: number;
+  inFlight: number;
+}
+
 /** GetQueueAttributes' answer: the attributes asked for, All or names, as SQS writes them, every value a string. */
 export function attributesOf(queue: Queue, counts: QueueCounts, names: unknown, region: string): Record<string, string> {
   const asked = Array.isArray(names) ? (names as unknown[]) : [];
   for (const name of asked) {
-    if (typeof name !== 'string' || (name !== 'All' && !ATTRIBUTE_NAMES.includes(name))) throw invalidAttributeName(`Unknown Attribute ${String(name)}.`);
+    if (typeof name !== 'string' || (name !== 'All' && !ATTRIBUTE_NAMES.includes(name))) throw unknownAttribute(String(name));
   }
   const all: Record<string, string> = {
     QueueArn: queueArn(region, queue.accountId, queue.name),
@@ -197,6 +263,7 @@ export function attributesOf(queue: Queue, counts: QueueCounts, names: unknown, 
     ...(queue.redrivePolicy ? { RedrivePolicy: redriveText(queue.redrivePolicy) } : {}),
     ...(queue.redriveAllowPolicy ? { RedriveAllowPolicy: redriveAllowText(queue.redriveAllowPolicy) } : {}),
     ...(queue.policy ? { Policy: queue.policy } : {}),
+    ...(queue.fifo ? { FifoQueue: 'true', ...Object.fromEntries(Object.entries(FIFO_ATTRIBUTES).map(([name, { setting }]) => [name, String(queue[setting])])) } : {}),
   };
   if (asked.includes('All')) return all;
   return Object.fromEntries(Object.entries(all).filter(([name]) => asked.includes(name)));

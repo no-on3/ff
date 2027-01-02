@@ -8,7 +8,7 @@ import { functionArn, parseFunctionArn } from '../functions/arns';
 import { Function } from '../functions/entities/function.entity';
 import { hasQualifier } from '../functions/qualifier';
 import { Queue, QueueKind } from '../queues/queue.entity';
-import { parseQueueArn, queueArn } from '../queues/sqs-attributes';
+import { isFifoName, parseQueueArn, queueArn } from '../queues/sqs-attributes';
 import { BucketEvents } from './bucket-events';
 import { ChangedBy, bucketChange } from './bucket-changes';
 import { NotificationConfigurationJson, NotificationRule, checkRules, rulesFromJson, rulesJson, testEvent } from './bucket-notifications';
@@ -77,6 +77,7 @@ export class BucketNotificationsService {
       if (named.accountId !== bucket.accountId || named.region !== this.region) {
         throw invalidArgument(`A destination must be a ${rule.target} of the bucket's account, in ${this.region}: ${rule.arn}`);
       }
+      if (rule.target === 'queue' && isFifoName(named.name)) throw invalidArgument(`A bucket's events go to a standard queue, as S3's: ${rule.arn} is a FIFO queue.`);
       const qualifier = rule.target === 'queue' ? undefined : parseFunctionArn(rule.arn)?.qualifier;
       if (!options.skipDestinationValidation && !(await this.exists(bucket.accountId, rule.target, named.name, qualifier))) unknown.push(rule.arn);
     }

@@ -1729,6 +1729,12 @@ export interface QueueMessages {
   delayed: number;
 }
 
+/** A FIFO queue's groups: those that have messages, and those of them with one received and hidden. */
+export interface QueueGroups {
+  total: number;
+  inFlight: number;
+}
+
 /** A customer's queue (ADR 0010), as GET /queues answers it: SQS's attributes by their names, in seconds and bytes. */
 export interface Queue {
   name: string;
@@ -1745,9 +1751,17 @@ export interface Queue {
   redriveAllowPolicy: RedriveAllowPolicy | null;
   /** SQS's Policy, kept for the move to AWS, without effect. */
   policy: Record<string, unknown> | null;
+  /** Whether it is a FIFO queue, as its name's ending says: the three after it are a FIFO queue's alone. */
+  fifoQueue: boolean;
+  contentBasedDeduplication?: boolean;
+  deduplicationScope?: 'queue' | 'messageGroup';
+  /** Kept without effect. */
+  fifoThroughputLimit?: 'perQueue' | 'perMessageGroupId';
   /** Its tags, in a queue's own answer alone. */
   tags?: Record<string, string>;
   messages: QueueMessages;
+  /** A FIFO queue's groups, in its own answer alone. */
+  groups?: QueueGroups;
   /** What its messages hold together, as the plan counts them. */
   sizeBytes: number;
   createdAt: string;
@@ -1767,15 +1781,32 @@ export const QUEUE_FIELDS = [
   'redrivePolicy',
   'redriveAllowPolicy',
   'policy',
+  'fifoQueue',
+  'contentBasedDeduplication',
+  'deduplicationScope',
+  'fifoThroughputLimit',
   'tags',
   'messages',
+  'groups',
   'sizeBytes',
   'createdAt',
   'updatedAt',
 ] as const satisfies ReadonlyArray<keyof Queue>;
 
 /** The attributes a queue is made or changed with: SQS's, each left as it is when not given; null removes a policy, of whichever kind. */
-export type QueueAttributes = Partial<Pick<Queue, 'visibilityTimeout' | 'messageRetentionPeriod' | 'delaySeconds' | 'maximumMessageSize' | 'receiveMessageWaitTimeSeconds'>> & {
+export type QueueAttributes = Partial<
+  Pick<
+    Queue,
+    | 'visibilityTimeout'
+    | 'messageRetentionPeriod'
+    | 'delaySeconds'
+    | 'maximumMessageSize'
+    | 'receiveMessageWaitTimeSeconds'
+    | 'contentBasedDeduplication'
+    | 'deduplicationScope'
+    | 'fifoThroughputLimit'
+  >
+> & {
   redrivePolicy?: RedrivePolicy | null;
   redriveAllowPolicy?: RedriveAllowPolicy | null;
   policy?: Record<string, unknown> | null;
@@ -1796,6 +1827,10 @@ export interface ReceivedMessage {
   attributes: Record<string, MessageAttribute>;
   /** The group it was sent with, if any. */
   messageGroupId?: string;
+  /** On a FIFO queue, its deduplication ID, as sent or made from its body. */
+  messageDeduplicationId?: string;
+  /** On a FIFO queue, a number of twenty digits that grows within its group: text, as JavaScript's numbers would round it. */
+  sequenceNumber?: string;
   /** In a dead-letter queue, the ARN of the queue it came from. */
   sourceQueueArn?: string;
   /** How many times it was received, this time included, in the queue it came from too. */
@@ -1806,7 +1841,19 @@ export interface ReceivedMessage {
 }
 
 /** A received message's fields, as the API's ReceivedMessageView names them: contract.test.ts checks them. */
-export const RECEIVED_MESSAGE_FIELDS = ['messageId', 'receiptHandle', 'body', 'attributes', 'messageGroupId', 'sourceQueueArn', 'receiveCount', 'senderId', 'sentAt'] as const satisfies ReadonlyArray<keyof ReceivedMessage>;
+export const RECEIVED_MESSAGE_FIELDS = [
+  'messageId',
+  'receiptHandle',
+  'body',
+  'attributes',
+  'messageGroupId',
+  'messageDeduplicationId',
+  'sequenceNumber',
+  'sourceQueueArn',
+  'receiveCount',
+  'senderId',
+  'sentAt',
+] as const satisfies ReadonlyArray<keyof ReceivedMessage>;
 
 /** A queue whose redrive policy names another as its dead-letter queue. */
 export interface DeadLetterSource {
@@ -1856,8 +1903,8 @@ export const queuesApi = {
   update: (name: string, attributes: QueueAttributes) => api.patch<Queue>(`/queues/${name}`, attributes),
   remove: (name: string) => api.delete(`/queues/${name}`),
   purge: (name: string) => api.post(`/queues/${name}/purge`),
-  send: (name: string, message: { body: string; messageGroupId?: string; delaySeconds?: number; attributes?: Record<string, MessageAttribute> }) =>
-    api.post<{ messageId: string; md5OfBody: string }>(`/queues/${name}/messages`, message),
+  send: (name: string, message: { body: string; messageGroupId?: string; messageDeduplicationId?: string; delaySeconds?: number; attributes?: Record<string, MessageAttribute> }) =>
+    api.post<{ messageId: string; md5OfBody: string; sequenceNumber?: string }>(`/queues/${name}/messages`, message),
   /** Each message received is hidden for its visibility timeout and its receive counted, as any receive's. */
   receive: (name: string, options: { maxMessages?: number; visibilityTimeout?: number; waitTimeSeconds?: number } = {}) =>
     api.post<ReceivedMessage[]>(`/queues/${name}/receive`, options),

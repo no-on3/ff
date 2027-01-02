@@ -35,6 +35,8 @@ const shown = (value: unknown): string => (typeof value === 'string' ? value : J
 /** A parameter's value refused, in SQS's words. */
 export const invalidValue = (value: unknown, parameter: string, reason: string) =>
   invalidParameter(`Value ${shown(value)} for parameter ${parameter} is invalid. Reason: ${reason}`);
+/** A parameter of the other kind of queue's, standard or FIFO, in SQS's words. */
+export const notForQueueType = (value: unknown, parameter: string) => invalidValue(value, parameter, 'The request include parameter that is not valid for this queue type.');
 export const missingParameter = (name: string) => new SqsError(400, 'MissingParameter', `The request must contain the parameter ${name}.`);
 export const invalidAttributeName = (message: string) => new SqsError(400, 'InvalidAttributeName', message);
 export const invalidAttributeValue = (message: string) => new SqsError(400, 'InvalidAttributeValue', message);

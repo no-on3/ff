@@ -11,7 +11,7 @@ import { AuditService } from '../audit/audit.service';
 import { plan } from '../plans/test-fixtures';
 import { ResourceTagsService, Tagged } from '../tags/resource-tags.service';
 import { tagsProblem } from '../tags/tag-rules';
-import { Outgoing, Received } from './customer-messages';
+import { Outgoing, Received, Sent, sequenceNumberText } from './customer-messages';
 import { CustomerQueues, QueuePage } from './customer-queues';
 import { QueueEvents } from './queue-events';
 import { QueueMoveTask } from './queue-move-task.entity';
@@ -21,7 +21,7 @@ import { QueueStore } from './queue-store';
 import { Queue, QueueKind } from './queue.entity';
 import { DEFAULT_SETTINGS } from './sqs-attributes';
 import { SqsError } from './sqs-error';
-import { MessageAttribute, messageSize, parseReceiptHandle, receiptHandle } from './sqs-messages';
+import { MessageAttribute, Receipt, messageSize, parseReceiptHandle, receiptHandle } from './sqs-messages';
 import { Caller, SqsOperations } from './sqs-operations';
 
 const BASE = 'http://localhost:3003';
@@ -35,7 +35,7 @@ const ORDERS: Queue = Object.assign(new Queue(), {
   name: 'orders',
   kind: QueueKind.CUSTOMER,
   functionId: null,
-  sizeBytes: '0',
+  fifo: false,
   ...DEFAULT_SETTINGS,
   createdAt: new Date('2026-10-23T08:00:00Z'),
   updatedAt: new Date('2026-10-23T08:00:00Z'),
@@ -47,6 +47,8 @@ interface Held {
   messageId: string;
   body: string;
   messageGroupId?: string;
+  deduplicationId?: string;
+  sequenceNumber?: string;
   meta: { senderId?: string; messageAttributes?: Record<string, MessageAttribute> };
   sentAt: string;
   receiveCount: number;
@@ -83,30 +85,31 @@ interface Example {
   notLookedFor?: boolean;
 }
 
-const table = JSON.parse(readFileSync(join(__dirname, 'sqs-examples.json'), 'utf8')) as { operations: Record<string, Example[]> };
+const table = JSON.parse(readFileSync(join(__dirname, 'sqs-examples.json'), 'utf8')) as Record<'operations' | 'fifo', Record<string, Example[]>>;
 
-/** The table's placeholders filled with this test's endpoint, account, region and key; {x*N}, N x's. */
-function filled<T>(value: T): T {
+/** The table's placeholders filled with this test's endpoint, account, region and key, and the queue of that name; {x*N}, N x's. */
+function filled<T>(value: T, queue = 'orders'): T {
   if (typeof value === 'string') {
     const many = /^\{x\*(\d+)\}$/.exec(value);
     if (many) return 'x'.repeat(Number(many[1])) as T;
     return value
-      .replaceAll('{queueUrl}', '{endpoint}/{account}/orders')
+      .replaceAll('{queueUrl}', `{endpoint}/{account}/${queue}`)
       .replaceAll('{endpoint}', BASE)
       .replaceAll('{account}', ACCOUNT)
       .replaceAll('{region}', REGION)
       .replaceAll('{keyId}', 'AKFFAAAAAAAAAAAAAAAA') as T;
   }
-  if (Array.isArray(value)) return value.map(filled) as T;
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, filled(item)])) as T;
+  if (Array.isArray(value)) return value.map((item) => filled(item as unknown, queue)) as T;
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, filled(item as unknown, queue)])) as T;
   return value;
 }
 
-/** An answer with each {messageId} the ID of the message kept, in order. */
-function withIds(value: unknown, sent: Outgoing[]): unknown {
+/** An answer with each {messageId} the ID of the message kept, in order, and {sequenceNumber} the number of the last one named. */
+function withIds(value: unknown, sent: Sent[]): unknown {
   let next = 0;
   const each = (item: unknown): unknown => {
     if (item === '{messageId}') return sent[next++]?.messageId;
+    if (item === '{sequenceNumber}') return sent[next - 1]?.sequenceNumber;
     if (Array.isArray(item)) return item.map(each);
     if (item && typeof item === 'object') return Object.fromEntries(Object.entries(item).map(([key, inner]) => [key, each(inner)]));
     return item;
@@ -150,6 +153,8 @@ function heldQueue(holds: Held[], at: string) {
             messageId: message.messageId,
             body: message.body,
             messageGroupId: message.messageGroupId,
+            deduplicationId: message.deduplicationId,
+            sequenceNumber: message.sequenceNumber,
             meta: message.meta,
             sentAt: new Date(message.sentAt),
             receiveCount: message.receiveCount,
@@ -168,6 +173,9 @@ function heldQueue(holds: Held[], at: string) {
       if (message) message.visibleAt = now + timeout * 1000;
       return message !== undefined;
     },
+    // A FIFO queue refuses the receipt of a message still there, received again since or visible again.
+    expired: (receipts: Receipt[]): Receipt[] =>
+      receipts.filter((receipt) => messages.some((message) => message.id === receipt.id && (!names(receipt)(message) || message.visibleAt <= now))),
   };
 }
 
@@ -178,11 +186,12 @@ function heldQueue(holds: Held[], at: string) {
  */
 function setup(options: { bytes?: number; receives?: Received[][]; holds?: Held[]; at?: string; queue?: Partial<Queue> } = {}) {
   const sent: Outgoing[] = [];
+  const answered: Sent[] = [];
   const receives = [...(options.receives ?? [])];
   const held = heldQueue(options.holds ?? [], options.at ?? new Date().toISOString());
   const orders: Queue = Object.assign(new Queue(), { ...ORDERS, ...options.queue });
   const queues = {
-    find: jest.fn(async (accountId: string, name: string) => (accountId === ACCOUNT && name === 'orders' ? orders : null)),
+    find: jest.fn(async (accountId: string, name: string) => (accountId === ACCOUNT && name === orders.name ? orders : null)),
     create: jest.fn(async (accountId: string, name: string, settings: object, _plan: object, _region: string, alongside?: (manager: EntityManager, queue: Queue) => Promise<void>) => {
       const queue = Object.assign(new Queue(), { ...ORDERS, id: `queue-${name}`, accountId, name, ...settings });
       await alongside?.({} as EntityManager, queue);
@@ -195,9 +204,14 @@ function setup(options: { bytes?: number; receives?: Received[][]; holds?: Held[
     delete: jest.fn(async () => undefined),
     purge: jest.fn(async () => undefined),
     counts: jest.fn(async () => held.counts()),
-    send: jest.fn(async (_queue: Queue, messages: Outgoing[]) => void sent.push(...messages)),
-    receive: jest.fn(async (_queue: Queue, max: number, visibility: number) => (options.receives ? (receives.shift() ?? []) : held.receive(max, visibility))),
-    deleteMessages: jest.fn(async () => undefined),
+    send: jest.fn(async (queue: Queue, messages: Outgoing[]): Promise<Sent[]> => {
+      const kept = messages.map(({ messageId }, n) => ({ messageId, repeated: false, ...(queue.fifo ? { sequenceNumber: sequenceNumberText(String(sent.length + n + 1)) } : {}) }));
+      sent.push(...messages);
+      answered.push(...kept);
+      return kept;
+    }),
+    receive: jest.fn(async (_queue: Queue, max: number, visibility: number, _now: Date, _attempt?: string) => (options.receives ? (receives.shift() ?? []) : held.receive(max, visibility))),
+    deleteMessages: jest.fn(async (queue: Queue, receipts: Receipt[]): Promise<Receipt[]> => (queue.fifo ? held.expired(receipts) : [])),
     changeVisibility: jest.fn(async (_queue: Queue, receipt: { id: string; receiveCount: number; messageId: string }, timeout: number) => held.changeVisibility(receipt, timeout)),
   };
   const store = { accountBytes: jest.fn(async () => options.bytes ?? 0) };
@@ -241,7 +255,7 @@ function setup(options: { bytes?: number; receives?: Received[][]; holds?: Held[
     BASE,
     REGION,
   );
-  return { operations, queues, store, events, sent, audit, counts, tags, moves };
+  return { operations, queues, store, events, sent, answered, audit, counts, tags, moves };
 }
 
 const caller = (extra: Partial<Caller> = {}): Caller => ({ accountId: ACCOUNT, keyId: 'AKFFAAAAAAAAAAAAAAAA', readOnly: false, plan: plan(), ...extra });
@@ -260,17 +274,18 @@ async function refusal(promise: Promise<unknown>): Promise<{ type: string; messa
  * Each case of the table's group, on a queue that holds what the case says: its answer, or its refusal, and what a send
  * kept, none when refused, each named by its title. Answers each case's stand-ins, for what only FF checks.
  */
-async function answersAsTheTableSays(group: string): Promise<Array<ReturnType<typeof setup>>> {
+async function answersAsTheTableSays(group: string, part: keyof typeof table = 'operations'): Promise<Array<ReturnType<typeof setup>>> {
   const ran: Array<ReturnType<typeof setup>> = [];
-  for (const example of table.operations[group]) {
-    const stage = setup({ holds: example.holds && filled(example.holds), at: example.at, queue: example.queue });
+  for (const example of table[part][group]) {
+    const queue: Partial<Queue> = { ...(part === 'fifo' ? { name: 'orders.fifo', fifo: true } : {}), ...example.queue };
+    const stage = setup({ holds: example.holds && filled(example.holds), at: example.at, queue });
     ran.push(stage);
-    const call = stage.operations.run(example.operation, filled(example.input), caller());
+    const call = stage.operations.run(example.operation, filled(example.input, queue.name), caller());
     if (example.refused) {
       expect([example.title, await refusal(call)]).toEqual([example.title, filled(example.refused)]);
       if (example.notLookedFor) expect([example.title, stage.queues.find.mock.calls]).toEqual([example.title, []]);
     } else {
-      expect([example.title, await call]).toEqual([example.title, withIds(filled(example.answer), stage.sent)]);
+      expect([example.title, await call]).toEqual([example.title, withIds(filled(example.answer, queue.name), stage.answered)]);
     }
     expect([example.title, stage.sent.map(({ messageId, ...kept }) => ({ messageId: /^[0-9a-f-]{36}$/.test(messageId), ...kept }))]).toEqual([
       example.title,
@@ -318,7 +333,7 @@ describe("SQS's operations on an account's queues", () => {
       await expect(operations.run('CreateQueue', { QueueName: 'invoices', Attributes: { VisibilityTimeout: '60' } }, caller())).resolves.toEqual({
         QueueUrl: `${BASE}/${ACCOUNT}/invoices`,
       });
-      expect(queues.create).toHaveBeenCalledWith(ACCOUNT, 'invoices', { visibilityTimeout: 60 }, { limit: plan().limits.queues, name: plan().name }, REGION, undefined);
+      expect(queues.create).toHaveBeenCalledWith(ACCOUNT, 'invoices', { visibilityTimeout: 60 }, { limit: plan().limits.queues, fifoLimit: plan().limits.fifoQueues, name: plan().name }, REGION, undefined);
     });
 
     it('makes a queue with its tags, kept in the transaction that makes it, which its entry in the audit log names', async () => {
@@ -329,7 +344,7 @@ describe("SQS's operations on an account's queues", () => {
       expect(audit.record).toHaveBeenCalledWith({ accountId: ACCOUNT, action: 'queue.create', resource: 'queue:invoices', details: { attributes: {}, tags: { team: 'billing', stage: 'dev' } } });
     });
 
-    it('refuses tags SQS would refuse, and FIFO queues', async () => {
+    it('refuses tags SQS would refuse', async () => {
       const { operations } = setup();
       expect(await refusal(operations.run('CreateQueue', { QueueName: 'invoices', tags: { 'aws:team': 'billing' } }, caller()))).toMatchObject({
         type: 'InvalidParameterValue',
@@ -338,7 +353,43 @@ describe("SQS's operations on an account's queues", () => {
       expect((await refusal(operations.run('CreateQueue', { QueueName: 'invoices', tags: ['team'] }, caller()))).message).toBe(
         "Value for parameter tags is invalid. Reason: It must map each tag's key to its value, a string.",
       );
-      expect((await refusal(operations.run('CreateQueue', { QueueName: 'invoices.fifo' }, caller()))).type).toBe('InvalidParameterValue');
+    });
+  });
+
+  describe('a FIFO queue', () => {
+    it("is made under a name ending with .fifo with the attribute FifoQueue, within the plan's, and keeps its own attributes", async () => {
+      const [made] = await answersAsTheTableSays('made', 'fifo');
+      const allowance = { limit: plan().limits.queues, fifoLimit: plan().limits.fifoQueues, name: plan().name };
+      expect(made.queues.create).toHaveBeenCalledWith(ACCOUNT, 'invoices.fifo', { contentBasedDeduplication: true }, allowance, REGION, undefined);
+      await answersAsTheTableSays('attributes', 'fifo');
+    });
+
+    it("keeps a message with its group and its deduplication ID, and answers its number; refuses one without them, or with a delay of its own", async () => {
+      await answersAsTheTableSays('sendKept', 'fifo');
+      await answersAsTheTableSays('sendRefused', 'fifo');
+    });
+
+    it("answers a message sent again with the first one's ID and number, and the MD5 sum of what was sent, which the SDKs check", async () => {
+      const { operations, queues } = setup({ queue: { name: 'orders.fifo', fifo: true } });
+      queues.send.mockResolvedValueOnce([{ messageId: 'the-first', sequenceNumber: '10000000000000000001', repeated: true }]);
+
+      await expect(
+        operations.run('SendMessage', { QueueUrl: `${URL_}.fifo`, MessageBody: 'message', MessageGroupId: 'customer-42', MessageDeduplicationId: 'order-1' }, caller()),
+      ).resolves.toEqual({ MessageId: 'the-first', MD5OfMessageBody: '78e731027d8fd50ed642340b7c9a63b3', SequenceNumber: '10000000000000000001' });
+    });
+
+    it("gives a message's group, deduplication ID and number back, and names its attempt to each look of a long poll", async () => {
+      const [{ queues }] = await answersAsTheTableSays('received', 'fifo');
+      expect(queues.receive.mock.calls.map(([, , , , attempt]) => attempt)).toEqual(['attempt-1']);
+
+      const polled = setup({ queue: { name: 'orders.fifo', fifo: true }, receives: [[], [received(1)]] });
+      await polled.operations.run('ReceiveMessage', { QueueUrl: `${URL_}.fifo`, WaitTimeSeconds: 5, ReceiveRequestAttemptId: 'attempt-2' }, caller());
+      expect(polled.queues.receive.mock.calls.map(([, , , , attempt]) => attempt)).toEqual(['attempt-2', 'attempt-2']);
+    });
+
+    it('refuses to delete by a receipt handle whose time has passed, which counts no message deleted', async () => {
+      const ran = await answersAsTheTableSays('deleted', 'fifo');
+      expect(ran.map(({ counts }) => (counts.count.mock.calls[0][0] as { deleted: number }).deleted)).toEqual([1, 0, 0, 1, 0]);
     });
   });
 
@@ -444,7 +495,7 @@ describe("SQS's operations on an account's queues", () => {
   describe('ReceiveMessage', () => {
     it('answers the messages there are, with their receipt handles and MD5 sums, and no attributes not asked for', async () => {
       const [{ queues, events }] = await answersAsTheTableSays('received');
-      expect(queues.receive).toHaveBeenCalledWith(ORDERS, 10, 45, expect.any(Date));
+      expect(queues.receive).toHaveBeenCalledWith(ORDERS, 10, 45, expect.any(Date), undefined);
       expect(events.wait).not.toHaveBeenCalled();
     });
 

@@ -101,14 +101,17 @@ export function checkSystemAttributes(attributes: unknown): Record<string, Messa
   return checked;
 }
 
-/** A message's group or deduplication ID, as SQS takes them: 1 to 128 letters, digits and punctuation; undefined when it isn't given. */
-export function checkToken(value: unknown, parameter: 'MessageGroupId' | 'MessageDeduplicationId'): string | undefined {
+/** A message's group or deduplication ID, or a receive's attempt, as SQS takes them: 1 to 128 letters, digits and punctuation; undefined when it isn't given. */
+export function checkToken(value: unknown, parameter: 'MessageGroupId' | 'MessageDeduplicationId' | 'ReceiveRequestAttemptId'): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'string' || !/^[!-~]{1,128}$/.test(value)) {
     throw invalidValue(value, parameter, `${parameter} can only include alphanumeric and punctuation characters. 1 to 128 in length.`);
   }
   return value;
 }
+
+/** The deduplication ID a queue with content-based deduplication gives a message sent without one, SQS's: its body's SHA-256, its attributes left out. */
+export const contentDeduplicationId = (body: string): string => createHash('sha256').update(body, 'utf8').digest('hex');
 
 /** SQS's MD5 of a message's attributes: each, by name, its name, its type and its value, each length-prefixed, a byte saying which kind of value. */
 export function attributesMd5(attributes: Record<string, MessageAttribute>): string | undefined {

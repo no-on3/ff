@@ -6,7 +6,7 @@ import { TRACE_ATTRIBUTE, traceRoot, traceSystemAttributes } from '../functions/
 import { PlanView } from '../plans/plan-limits';
 import { KeyNames, reachesQueue } from '../storage/key-reach';
 import { ChangedBy, ResourceTagsService, taggedQueue } from '../tags/resource-tags.service';
-import { MessageMeta, Outgoing, Received, systemAttributesOf } from './customer-messages';
+import { MessageMeta, Outgoing, Received, Sent, systemAttributesOf } from './customer-messages';
 import { CustomerQueues, QueuePage } from './customer-queues';
 import { QueueEvents } from './queue-events';
 import { MAX_MOVES_PER_SECOND, QueueMoveTask } from './queue-move-task.entity';
@@ -16,8 +16,8 @@ import { QueueStore } from './queue-store';
 import { billedRequests } from './queue-tally';
 import { labelOf, permissionOf, withPermission, withoutPermission } from './queue-policy';
 import { Queue } from './queue.entity';
-import { QueueSettings, attributesOf, checkQueueName, parseQueueArn, queueArn, settingsOf } from './sqs-attributes';
-import { SqsError, accessDenied, invalidParameter, invalidValue, missingParameter, overLimit, queueDoesNotExist, receiptHandleIsInvalid, resourceNotFound, unsupportedOperation } from './sqs-error';
+import { QueueSettings, attributesOf, checkQueueName, parseQueueArn, parseQueueUrl, queueArn, settingsOf } from './sqs-attributes';
+import { SqsError, accessDenied, invalidParameter, invalidValue, missingParameter, notForQueueType, overLimit, queueDoesNotExist, receiptHandleIsInvalid, resourceNotFound, unsupportedOperation } from './sqs-error';
 import {
   MessageAttribute,
   Receipt,
@@ -26,6 +26,7 @@ import {
   checkMessageAttributes,
   checkSystemAttributes,
   checkToken,
+  contentDeduplicationId,
   md5Hex,
   messageSize,
   parseReceiptHandle,
@@ -134,7 +135,7 @@ const asked = (names: unknown, name: string): boolean =>
   names.some((wanted) => typeof wanted === 'string' && (wanted === 'All' || wanted === '.*' || wanted === name || (wanted.endsWith('.*') && name.startsWith(wanted.slice(0, -1)))));
 
 /**
- * Amazon SQS's operations on an account's standard queues, as its JSON
+ * Amazon SQS's operations on an account's queues, standard and FIFO, as its JSON
  * protocol takes them: the caller's key reaches the account's queues, a
  * read-only one only reading them (ADR 0010). Queues' URLs are
  * <endpoint>/<account>/<name>, under the endpoint the caller reached; a URL
@@ -222,7 +223,7 @@ export class SqsOperations {
     SetQueueAttributes: async (input, caller, usage) => {
       const queue = await this.queueOf(input, caller, usage);
       if (input.Attributes === undefined) throw missingParameter('Attributes');
-      const settings = settingsOf(input.Attributes, this.region, caller.accountId);
+      const settings = settingsOf(input.Attributes, this.region, caller.accountId, queue);
       await this.queues.setAttributes(queue, settings, this.region);
       await this.record(caller, 'queue.update', queue.name, { attributes: auditedSettings(settings) });
       return {};
@@ -257,20 +258,13 @@ export class SqsOperations {
     SendMessage: (input, caller, usage) => this.sendMessage(input, caller, usage),
     SendMessageBatch: (input, caller, usage) => this.sendMessageBatch(input, caller, usage),
     ReceiveMessage: (input, caller, usage) => this.receiveMessage(input, caller, usage),
-    // A valid receipt handle counts as a message deleted, as CloudWatch counts one, an older one too.
     DeleteMessage: async (input, caller, usage) => {
       const queue = await this.queueOf(input, caller, usage);
-      await this.queues.deleteMessages(queue, [this.receipt(input.ReceiptHandle)], new Date());
-      usage.deleted = 1;
-      return {};
+      return this.deleteMessage(queue, input, usage);
     },
     DeleteMessageBatch: async (input, caller, usage) => {
       const queue = await this.queueOf(input, caller, usage);
-      return this.batch(input, async (entry) => {
-        await this.queues.deleteMessages(queue, [this.receipt(entry.ReceiptHandle)], new Date());
-        usage.deleted += 1;
-        return {};
-      });
+      return this.batch(input, (entry) => this.deleteMessage(queue, entry, usage));
     },
     ChangeMessageVisibility: async (input, caller, usage) => {
       const queue = await this.queueOf(input, caller, usage);
@@ -313,16 +307,10 @@ export class SqsOperations {
   private async queueOf(input: Input, caller: Caller, usage: Usage): Promise<Queue> {
     const url = text(input, 'QueueUrl');
     if (url === undefined) throw missingParameter('QueueUrl');
-    let path: string;
-    try {
-      path = new URL(url).pathname;
-    } catch {
-      path = url;
-    }
-    const match = /^\/(\d{12})\/([A-Za-z0-9_-]{1,80})\/?$/.exec(path);
-    if (!match || match[1] !== caller.accountId) throw queueDoesNotExist();
-    this.reach(caller, match[2], url);
-    const queue = await this.queues.find(caller.accountId, match[2]);
+    const named = parseQueueUrl(url);
+    if (!named || named.accountId !== caller.accountId) throw queueDoesNotExist();
+    this.reach(caller, named.name, url);
+    const queue = await this.queues.find(caller.accountId, named.name);
     if (!queue) throw queueDoesNotExist();
     usage.queue = queue;
     return queue;
@@ -379,13 +367,14 @@ export class SqsOperations {
   }
 
   private async createQueue(input: Input, caller: Caller, usage: Usage): Promise<Output> {
-    const name = checkQueueName(input.QueueName);
+    const name = checkQueueName(input.QueueName, input.Attributes);
     this.reach(caller, name, this.urlOf({ accountId: caller.accountId, name }, caller.endpoint));
     const settings = settingsOf(input.Attributes, this.region, caller.accountId);
     // A new queue's tags, checked and kept in the transaction that makes it; a queue there already keeps its own, as SQS's.
     const tags = input.tags === undefined ? {} : tagsOf(input.tags, 'tags');
     const tagged = Object.keys(tags).length > 0;
-    const plan = { limit: caller.plan.limits.queues, name: caller.plan.name };
+    const { queues: limit, fifoQueues: fifoLimit } = caller.plan.limits;
+    const plan = { name: caller.plan.name, limit, fifoLimit };
     const { queue, created } = await asSqs(
       this.queues.create(caller.accountId, name, settings, plan, this.region, tagged ? (manager, made) => this.tags.putNew(manager, caller.accountId, taggedQueue(made), tags) : undefined),
     );
@@ -418,8 +407,8 @@ export class SqsOperations {
     return page.queues.filter((queue) => !caller.reach || reachesQueue(caller.reach, queue.name)).map((queue) => this.urlOf(queue, caller.endpoint));
   }
 
-  /** A message to keep, checked as SQS checks one, its size the queue's maximum at most. */
-  private outgoing(queue: Queue, entry: Input, caller: Caller): Outgoing {
+  /** A message to keep, alone or a batch's entry, checked as SQS checks one, its size the queue's maximum at most. */
+  private outgoing(queue: Queue, entry: Input, caller: Caller, batched: boolean): Outgoing {
     const body = checkBody(entry.MessageBody);
     const messageAttributes = checkMessageAttributes(entry.MessageAttributes);
     const systemAttributes = checkSystemAttributes(entry.MessageSystemAttributes);
@@ -431,18 +420,39 @@ export class SqsOperations {
     if (sizeBytes > queue.maximumMessageSize) {
       throw invalidParameter(`One or more parameters are invalid. Reason: Message must be shorter than ${queue.maximumMessageSize} bytes.`);
     }
-    const messageGroupId = checkToken(entry.MessageGroupId, 'MessageGroupId');
-    const deduplicationId = checkToken(entry.MessageDeduplicationId, 'MessageDeduplicationId');
-    if (deduplicationId !== undefined) {
-      throw invalidValue(deduplicationId, 'MessageDeduplicationId', 'The request include parameter that is not valid for this queue type.');
-    }
     const meta: MessageMeta = {
       senderId: caller.keyId,
       ...(Object.keys(messageAttributes).length ? { messageAttributes } : {}),
       ...(Object.keys(systemAttributes).length ? { systemAttributes } : {}),
     };
+    return { messageId: randomUUID(), body, ...this.placeOf(queue, entry, body, batched), meta, sizeBytes };
+  }
+
+  /**
+   * A message's group, what a repeat of it is known by, and its delay. On a
+   * FIFO queue the group is required, the deduplication ID is the sender's or,
+   * where the queue has content-based deduplication, the body's, and the delay
+   * is the queue's: a message's own is refused, but for 0, which SQS takes and
+   * which changes nothing. On a standard queue, a deduplication ID is refused.
+   */
+  private placeOf(queue: Queue, entry: Input, body: string, batched: boolean): Pick<Outgoing, 'messageGroupId' | 'deduplicationId' | 'delaySeconds'> {
+    const messageGroupId = checkToken(entry.MessageGroupId, 'MessageGroupId');
+    const sent = checkToken(entry.MessageDeduplicationId, 'MessageDeduplicationId');
     const delaySeconds = integer(entry, 'DelaySeconds', 0, 900, queue.delaySeconds);
-    return { messageId: randomUUID(), body, ...(messageGroupId === undefined ? {} : { messageGroupId }), meta, sizeBytes, delaySeconds };
+    if (!queue.fifo) {
+      if (sent !== undefined) throw notForQueueType(sent, 'MessageDeduplicationId');
+      return { ...(messageGroupId === undefined ? {} : { messageGroupId }), delaySeconds };
+    }
+    if (messageGroupId === undefined) {
+      const missing = missingParameter('MessageGroupId');
+      throw batched ? invalidParameter(missing.message) : missing;
+    }
+    const deduplicationId = sent ?? (queue.contentBasedDeduplication ? contentDeduplicationId(body) : undefined);
+    if (deduplicationId === undefined) {
+      throw invalidParameter('The queue should either have ContentBasedDeduplication enabled or MessageDeduplicationId provided explicitly');
+    }
+    if (entry.DelaySeconds) throw notForQueueType(entry.DelaySeconds, 'DelaySeconds');
+    return { messageGroupId, deduplicationId, delaySeconds: queue.delaySeconds };
   }
 
   /** What the account's messages may hold together, the plan's; past it, sending is refused until some go. */
@@ -455,26 +465,27 @@ export class SqsOperations {
     }
   }
 
-  /** What SendMessage answers of a message kept: its ID, and the MD5 sums the SDKs check. */
-  private sent(message: Outgoing): Output {
+  /** What SendMessage answers of a message: its ID, and its number on a FIFO queue, the first one's for a repeat; and the MD5 sums of what was sent, which the SDKs check. */
+  private sent(message: Outgoing, { messageId, sequenceNumber }: Sent): Output {
     const attributes = attributesMd5(message.meta.messageAttributes ?? {});
     const system = attributesMd5(message.meta.systemAttributes ?? {});
     return {
-      MessageId: message.messageId,
+      MessageId: messageId,
       MD5OfMessageBody: md5Hex(message.body),
       ...(attributes ? { MD5OfMessageAttributes: attributes } : {}),
       ...(system ? { MD5OfMessageSystemAttributes: system } : {}),
+      ...(sequenceNumber ? { SequenceNumber: sequenceNumber } : {}),
     };
   }
 
   private async sendMessage(input: Input, caller: Caller, usage: Usage): Promise<Output> {
     const queue = await this.queueOf(input, caller, usage);
-    const message = this.outgoing(queue, input, caller);
+    const message = this.outgoing(queue, input, caller, false);
     await this.checkRoom(caller, message.sizeBytes);
-    await this.queues.send(queue, [message], new Date());
+    const [sent] = await this.queues.send(queue, [message], new Date());
     usage.payloadBytes = message.sizeBytes;
     usage.sentSizes = [message.sizeBytes];
-    return this.sent(message);
+    return this.sent(message, sent);
   }
 
   private async sendMessageBatch(input: Input, caller: Caller, usage: Usage): Promise<Output> {
@@ -484,7 +495,7 @@ export class SqsOperations {
     const failed: Output[] = [];
     for (const entry of entries) {
       try {
-        kept.push({ id: entry.Id as string, message: this.outgoing(queue, entry, caller) });
+        kept.push({ id: entry.Id as string, message: this.outgoing(queue, entry, caller, true) });
       } catch (error) {
         if (!(error instanceof SqsError)) throw error;
         failed.push({ Id: entry.Id, Code: error.type, SenderFault: true, Message: error.message });
@@ -495,10 +506,10 @@ export class SqsOperations {
       throw new SqsError(400, 'BatchRequestTooLong', `Batch requests cannot be longer than ${MAX_BATCH_BYTES} bytes. You have sent ${bytes} bytes.`);
     }
     await this.checkRoom(caller, bytes);
-    await this.queues.send(queue, kept.map(({ message }) => message), new Date());
+    const sent = await this.queues.send(queue, kept.map(({ message }) => message), new Date());
     usage.payloadBytes = bytes;
     usage.sentSizes = kept.map(({ message }) => message.sizeBytes);
-    return { Successful: kept.map(({ id, message }) => ({ Id: id, ...this.sent(message) })), Failed: failed };
+    return { Successful: kept.map(({ id, message }, place) => ({ Id: id, ...this.sent(message, sent[place]) })), Failed: failed };
   }
 
   /** A batch's entries, as SQS checks them: 1 to 10, each with an ID of its own. */
@@ -540,6 +551,18 @@ export class SqsOperations {
     return receipt;
   }
 
+  /**
+   * Deletes the message its receipt handle names. A valid one counts as a
+   * message deleted, as CloudWatch counts one, an older one too, which deletes
+   * nothing; on a FIFO queue, one whose time has passed is refused.
+   */
+  private async deleteMessage(queue: Queue, input: Input, usage: Usage): Promise<Output> {
+    const expired = await this.queues.deleteMessages(queue, [this.receipt(input.ReceiptHandle)], new Date());
+    if (expired.length > 0) throw invalidValue(input.ReceiptHandle, 'ReceiptHandle', 'The receipt handle has expired.');
+    usage.deleted += 1;
+    return {};
+  }
+
   private async changeVisibility(queue: Queue, input: Input): Promise<void> {
     const receipt = this.receipt(input.ReceiptHandle);
     if (input.VisibilityTimeout === undefined) throw missingParameter('VisibilityTimeout');
@@ -552,18 +575,21 @@ export class SqsOperations {
   /**
    * Up to MaxNumberOfMessages messages, each hidden for the visibility timeout;
    * with a wait, a long poll: none now, it waits for its queue's news, up to
-   * the wait, answering as soon as there are messages.
+   * the wait, answering as soon as there are messages. On a FIFO queue, one
+   * that names its attempt is answered as that attempt was.
    */
   private async receiveMessage(input: Input, caller: Caller, usage: Usage): Promise<Output> {
     const queue = await this.queueOf(input, caller, usage);
     const max = integer(input, 'MaxNumberOfMessages', 1, 10, 1);
     const visibility = integer(input, 'VisibilityTimeout', 0, 43_200, queue.visibilityTimeout);
     const wait = integer(input, 'WaitTimeSeconds', 0, 20, queue.receiveWaitSeconds);
+    const attempt = checkToken(input.ReceiveRequestAttemptId, 'ReceiveRequestAttemptId');
+    if (attempt !== undefined && !queue.fifo) throw notForQueueType(attempt, 'ReceiveRequestAttemptId');
     const deadline = Date.now() + wait * 1000;
-    let received = await this.queues.receive(queue, max, visibility, new Date());
+    let received = await this.queues.receive(queue, max, visibility, new Date(), attempt);
     while (received.length === 0 && Date.now() < deadline && !caller.signal?.aborted) {
       await this.events.wait(queue.id, Math.min(POLL_MS, deadline - Date.now()), caller.signal);
-      received = await this.queues.receive(queue, max, visibility, new Date());
+      received = await this.queues.receive(queue, max, visibility, new Date(), attempt);
     }
     usage.received = received.length;
     usage.payloadBytes = received.reduce((sum, message) => sum + message.sizeBytes, 0);

@@ -118,6 +118,25 @@ def cancelled():
 
 
 check("ok", "a move of a dead-letter queue's messages, cancelled: StartMessageMoveTask, CancelMessageMoveTask", cancelled)
+
+
+def in_order():
+    fifo = sqs.create_queue(QueueName="e2e-boto3-orders.fifo", Attributes={"FifoQueue": "true"})["QueueUrl"]
+    send = lambda n, **more: sqs.send_message(QueueUrl=fifo, MessageBody=f"step {n}", MessageGroupId="order-8", MessageDeduplicationId=f"step-{n}", **more)
+    first = send(1)
+    send(2)
+    repeated = send(1)
+    # Without its group, or its deduplication ID where the queue makes none, and with a delay of its own.
+    refused_as(lambda: sqs.send_message(QueueUrl=fifo, MessageBody="no group", MessageDeduplicationId="x"), "MissingParameter")
+    refused_as(lambda: sqs.send_message(QueueUrl=fifo, MessageBody="no ID", MessageGroupId="order-8"), "InvalidParameterValue")
+    refused_as(lambda: send(3, DelaySeconds=5), "InvalidParameterValue")
+    messages = sqs.receive_message(QueueUrl=fifo, MaxNumberOfMessages=10, AttributeNames=["All"]).get("Messages", [])
+    sqs.delete_queue(QueueUrl=fifo)
+    expect([(m["Body"], m["Attributes"]["MessageDeduplicationId"]) for m in messages], [("step 1", "step-1"), ("step 2", "step-2")])
+    return expect((repeated["MessageId"], repeated["SequenceNumber"]), (first["MessageId"], messages[0]["Attributes"]["SequenceNumber"]))
+
+
+check("ok", "a FIFO queue: two messages of a group in order, one sent twice kept once, and what a FIFO queue doesn't take refused", in_order)
 check("ok", "a queue that is not there: its query code, AWS.SimpleQueueService.NonExistentQueue",
       lambda: refused_as(lambda: sqs.get_queue_url(QueueName="nowhere"), "AWS.SimpleQueueService.NonExistentQueue"))
 check("ok", "another account's queue, by its URL: one that doesn't exist",

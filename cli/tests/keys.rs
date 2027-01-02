@@ -52,10 +52,10 @@ fn create_for_queues_alone_sends_their_names_held_to_sqss_rule_before_any_call()
     let dir = with_key(&api.url);
 
     ff(&dir)
-        .args(["keys", "create", "--queue", "orders.fifo"])
+        .args(["keys", "create", "--queue", "my orders"])
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("FIFO queues come later"));
+        .stderr(predicate::str::contains("can't be a queue's name"));
     ff(&dir).args(["keys", "create", "--queue", "orders", "--queue", "orders-dlq"]).assert().success().stdout(
         predicate::str::starts_with(format!("{KEY_ID} made, reaching the queues orders, orders-dlq: its secret")),
     );

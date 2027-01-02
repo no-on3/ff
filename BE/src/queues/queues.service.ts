@@ -22,7 +22,7 @@ import {
 import { QueueMoveTask } from './queue-move-task.entity';
 import { QueueMoveTasks, parseTaskHandle, taskHandle } from './queue-move-tasks';
 import { Queue } from './queue.entity';
-import { QueueCounts, queueArn } from './sqs-attributes';
+import { QueueCounts, isFifoName, queueArn } from './sqs-attributes';
 import { SqsError } from './sqs-error';
 import { MessageAttribute } from './sqs-messages';
 import { Caller, SqsOperations } from './sqs-operations';
@@ -44,6 +44,9 @@ function sqsAttributes(dto: QueueAttributesDto): Record<string, string> {
   else if (dto.redrivePolicy) attributes.RedrivePolicy = JSON.stringify({ deadLetterTargetArn: dto.redrivePolicy.deadLetterTargetArn, maxReceiveCount: dto.redrivePolicy.maxReceiveCount });
   if (dto.redriveAllowPolicy !== undefined) attributes.RedriveAllowPolicy = dto.redriveAllowPolicy === null ? '' : JSON.stringify(dto.redriveAllowPolicy);
   if (dto.policy !== undefined) attributes.Policy = dto.policy === null ? '' : JSON.stringify(dto.policy);
+  if (dto.contentBasedDeduplication !== undefined) attributes.ContentBasedDeduplication = String(dto.contentBasedDeduplication);
+  if (dto.deduplicationScope !== undefined) attributes.DeduplicationScope = dto.deduplicationScope;
+  if (dto.fifoThroughputLimit !== undefined) attributes.FifoThroughputLimit = dto.fifoThroughputLimit;
   return attributes;
 }
 
@@ -97,11 +100,12 @@ export class QueuesService {
     return queues.map((queue) => this.view(queue, bytes.get(queue.id), counts.get(queue.id)));
   }
 
-  /** A queue with its messages counted and its tags. */
+  /** A queue with its messages counted, a FIFO one's groups too, and its tags. */
   async get(accountId: string, name: string): Promise<QueueView> {
     const queue = await this.find(accountId, name);
-    const [counts, bytes] = await Promise.all([this.queues.counts(queue, new Date()), this.queues.bytesOf(accountId)]);
-    return { ...this.view(queue, bytes.get(queue.id), counts), tags: await this.tags.of(taggedQueue(queue)) };
+    const now = new Date();
+    const [counts, bytes, groups] = await Promise.all([this.queues.counts(queue, now), this.queues.bytesOf(accountId), queue.fifo ? this.queues.groups(queue, now) : undefined]);
+    return { ...this.view(queue, bytes.get(queue.id), counts), ...(groups ? { groups } : {}), tags: await this.tags.of(taggedQueue(queue)) };
   }
 
   /** The queues that use it as their dead-letter queue, by name, as SQS's ListDeadLetterSourceQueues. */
@@ -148,8 +152,10 @@ export class QueuesService {
   async create(principal: Principal, dto: CreateQueueDto): Promise<QueueView> {
     await this.open(principal.accountId);
     if (await this.queues.find(principal.accountId, dto.name)) throw new ConflictException(`The account has a queue named "${dto.name}" already`);
-    const { name, tags, ...attributes } = dto;
-    await this.run('CreateQueue', { QueueName: name, Attributes: sqsAttributes(attributes), ...(tags ? { tags } : {}) }, principal, name, HttpStatus.BAD_REQUEST);
+    const { name, tags, ...settings } = dto;
+    // Its name says what it is, here; SQS wants the attribute too.
+    const attributes = { ...(isFifoName(name) ? { FifoQueue: 'true' } : {}), ...sqsAttributes(settings) };
+    await this.run('CreateQueue', { QueueName: name, Attributes: attributes, ...(tags ? { tags } : {}) }, principal, name, HttpStatus.BAD_REQUEST);
     return this.get(principal.accountId, name);
   }
 
@@ -194,13 +200,18 @@ export class QueuesService {
         MessageBody: dto.body,
         ...(dto.attributes ? { MessageAttributes: attributes } : {}),
         ...(dto.messageGroupId !== undefined ? { MessageGroupId: dto.messageGroupId } : {}),
+        ...(dto.messageDeduplicationId !== undefined ? { MessageDeduplicationId: dto.messageDeduplicationId } : {}),
         ...(dto.delaySeconds !== undefined ? { DelaySeconds: dto.delaySeconds } : {}),
       },
       principal,
       name,
       HttpStatus.TOO_MANY_REQUESTS,
     );
-    return { messageId: sent.MessageId as string, md5OfBody: sent.MD5OfMessageBody as string };
+    return {
+      messageId: sent.MessageId as string,
+      md5OfBody: sent.MD5OfMessageBody as string,
+      ...(sent.SequenceNumber ? { sequenceNumber: sent.SequenceNumber as string } : {}),
+    };
   }
 
   /** As SQS's ReceiveMessage: each message hidden for its visibility timeout and its receive counted, as any receive; a long poll as there. */
@@ -214,6 +225,7 @@ export class QueuesService {
         ...(dto.maxMessages !== undefined ? { MaxNumberOfMessages: dto.maxMessages } : {}),
         ...(dto.visibilityTimeout !== undefined ? { VisibilityTimeout: dto.visibilityTimeout } : {}),
         ...(dto.waitTimeSeconds !== undefined ? { WaitTimeSeconds: dto.waitTimeSeconds } : {}),
+        ...(dto.receiveRequestAttemptId !== undefined ? { ReceiveRequestAttemptId: dto.receiveRequestAttemptId } : {}),
         MessageAttributeNames: ['All'],
         MessageSystemAttributeNames: ['All'],
       },
@@ -236,6 +248,8 @@ export class QueuesService {
           ]),
         ),
         ...(system.MessageGroupId ? { messageGroupId: system.MessageGroupId } : {}),
+        ...(system.MessageDeduplicationId ? { messageDeduplicationId: system.MessageDeduplicationId } : {}),
+        ...(system.SequenceNumber ? { sequenceNumber: system.SequenceNumber } : {}),
         ...(system.DeadLetterQueueSourceArn ? { sourceQueueArn: system.DeadLetterQueueSourceArn } : {}),
         receiveCount: Number(system.ApproximateReceiveCount),
         senderId: system.SenderId,
@@ -244,7 +258,7 @@ export class QueuesService {
     });
   }
 
-  /** As SQS's DeleteMessage: by the handle of its last receive; an older one deletes nothing. */
+  /** As SQS's DeleteMessage: by the handle of its last receive; an older one deletes nothing, and a FIFO queue refuses one whose time has passed. */
   async deleteMessage(principal: Principal, name: string, receiptHandle: string): Promise<void> {
     const queue = await this.find(principal.accountId, name);
     await this.run('DeleteMessage', { QueueUrl: this.urlOf(queue), ReceiptHandle: receiptHandle }, principal, name);
@@ -315,6 +329,10 @@ export class QueuesService {
       redrivePolicy: queue.redrivePolicy ? { deadLetterTargetArn: queue.redrivePolicy.deadLetterTargetArn, maxReceiveCount: queue.redrivePolicy.maxReceiveCount } : null,
       redriveAllowPolicy: queue.redriveAllowPolicy,
       policy: queue.policy ? (JSON.parse(queue.policy) as Record<string, unknown>) : null,
+      fifoQueue: queue.fifo,
+      ...(queue.fifo
+        ? { contentBasedDeduplication: queue.contentBasedDeduplication, deduplicationScope: queue.deduplicationScope, fifoThroughputLimit: queue.fifoThroughputLimit }
+        : {}),
       messages: { available: counts.visible, inFlight: counts.notVisible, delayed: counts.delayed },
       sizeBytes,
       createdAt: queue.createdAt,

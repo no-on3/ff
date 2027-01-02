@@ -33,7 +33,7 @@ run("FIFO queues' messages, in the database (L2)", () => {
   let n = 0;
 
   const newQueue = async (settings: Partial<Pick<Queue, 'delaySeconds' | 'deduplicationScope' | 'messageRetentionSeconds' | 'redrivePolicy'>> = {}): Promise<Queue> => {
-    const { queue } = await queues.create(ACCOUNT, `orders-${++n}.fifo`, {}, { limit: 1000, name: 'Order' }, REGION);
+    const { queue } = await queues.create(ACCOUNT, `orders-${++n}.fifo`, {}, { limit: 1000, fifoLimit: 1000, name: 'Order' }, REGION);
     if (Object.keys(settings).length > 0) await db.dataSource.getRepository(Queue).update({ id: queue.id }, settings);
     return db.dataSource.getRepository(Queue).findOneByOrFail({ id: queue.id });
   };

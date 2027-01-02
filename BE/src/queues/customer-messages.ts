@@ -57,6 +57,8 @@ export function systemAttributesOf(message: Received): Record<string, string> {
     SenderId: message.meta.senderId ?? '',
     ApproximateFirstReceiveTimestamp: String(message.firstReceivedAt.getTime()),
     ...(message.messageGroupId ? { MessageGroupId: message.messageGroupId } : {}),
+    ...(message.deduplicationId ? { MessageDeduplicationId: message.deduplicationId } : {}),
+    ...(message.sequenceNumber ? { SequenceNumber: message.sequenceNumber } : {}),
     ...(message.deadLetterOf ? { DeadLetterQueueSourceArn: message.deadLetterOf.sourceQueueArn } : {}),
     ...(trace ? { [TRACE_ATTRIBUTE]: trace } : {}),
   };

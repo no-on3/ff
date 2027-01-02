@@ -6,12 +6,19 @@ import { Outgoing, RECEIVED_COLUMNS, Received, Sent, Taken, takenOf } from './cu
 import { FifoStore } from './fifo-store';
 import { QueueEvents } from './queue-events';
 import { Queue, QueueKind } from './queue.entity';
-import { DEFAULT_SETTINGS, QueueCounts, QueueSettings, allowsSource, differentSetting, isFifoName, parseQueueArn, queueArn } from './sqs-attributes';
+import { DEFAULT_SETTINGS, QueueCounts, QueueGroups, QueueSettings, allowsSource, differentSetting, isFifoName, parseQueueArn, queueArn } from './sqs-attributes';
 import { SqsError, invalidAttributeValue, overLimit, queueDoesNotExist } from './sqs-error';
 import { Receipt } from './sqs-messages';
 
 /** How many of a queue's first messages are looked at together for those to move to its dead-letter queue, once a receive met one. */
 const SPENT_LOOK = 1000;
+
+/** How many queues the account's plan allows, by the plan's name; and FIFO ones among them, none unless it says. */
+export interface QueueAllowance {
+  name: string;
+  limit: number;
+  fifoLimit?: number;
+}
 
 /** A page of the account's queues, by name, and where the next begins. */
 export interface QueuePage {
@@ -55,7 +62,7 @@ export class CustomerQueues {
     accountId: string,
     name: string,
     settings: Partial<QueueSettings>,
-    plan: { limit: number; name: string },
+    plan: QueueAllowance,
     region: string,
     alongside?: (manager: EntityManager, queue: Queue) => Promise<void>,
   ): Promise<{ queue: Queue; created: boolean }> {
@@ -74,10 +81,20 @@ export class CustomerQueues {
       if (count >= plan.limit) {
         throw overLimit(`The ${plan.name} plan allows ${plan.limit === 1 ? '1 queue' : `${plan.limit} queues`} per account: delete one first.`);
       }
-      const queue = await manager.save(Queue, manager.create(Queue, { accountId, name, kind: QueueKind.CUSTOMER, functionId: null, fifo: isFifoName(name), ...DEFAULT_SETTINGS, ...settings }));
+      const fifo = isFifoName(name);
+      if (fifo) await this.checkFifoAllowance(manager, accountId, plan);
+      const queue = await manager.save(Queue, manager.create(Queue, { accountId, name, kind: QueueKind.CUSTOMER, functionId: null, fifo, ...DEFAULT_SETTINGS, ...settings }));
       await alongside?.(manager, queue);
       return { queue, created: true };
     });
+  }
+
+  /** One more FIFO queue within the plan's, which may have none. */
+  private async checkFifoAllowance(manager: EntityManager, accountId: string, { name, fifoLimit = 0 }: QueueAllowance): Promise<void> {
+    if (fifoLimit === 0) throw overLimit(`The ${name} plan has no FIFO queues.`);
+    if ((await manager.countBy(Queue, { accountId, kind: QueueKind.CUSTOMER, fifo: true })) >= fifoLimit) {
+      throw overLimit(`The ${name} plan allows ${fifoLimit === 1 ? '1 FIFO queue' : `${fifoLimit} FIFO queues`} per account: delete one first.`);
+    }
   }
 
   /** A redrive policy's dead-letter queue: another queue of the account, there now, which lets this one use it, as SQS checks it. */
@@ -178,6 +195,17 @@ export class CustomerQueues {
       [queue.id, now],
     );
     return { visible: Number(row.visible), notVisible: Number(row.not_visible), delayed: Number(row.delayed) };
+  }
+
+  /** A FIFO queue's groups: how many have messages, and how many have one received and hidden, so that no other receive gets them. */
+  async groups(queue: Queue, now: Date): Promise<QueueGroups> {
+    const [row] = await this.dataSource.query<Array<{ total: string; in_flight: string }>>(
+      `SELECT count(DISTINCT "message_group_id") AS "total",
+              count(DISTINCT "message_group_id") FILTER (WHERE "visible_at" > $2 AND "receive_count" > 0) AS "in_flight"
+         FROM "queue_messages" WHERE "queue_id" = $1 AND "expires_at" > $2`,
+      [queue.id, now],
+    );
+    return { total: Number(row.total), inFlight: Number(row.in_flight) };
   }
 
   /**

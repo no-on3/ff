@@ -6,6 +6,7 @@
  * after it, deleted by their last receipt only; delays, batches, a long poll
  * woken by PostgreSQL's NOTIFY, two consumers never holding one message, a
  * dead-letter queue taking what was received too often, retention, purges;
+ * a FIFO queue's groups in order, a repeat kept once, an old receipt refused;
  * the plan's queues and storage; tags; a read-only key and another account's. The
  * keys are FF's own, in its database. Each run works in a scratch database,
  * dropped afterwards.
@@ -28,6 +29,7 @@ import {
   ListQueuesCommand,
   PurgeQueueCommand,
   ReceiveMessageCommand,
+  ReceiveMessageCommandInput,
   RemovePermissionCommand,
   SQSClient,
   SQSServiceException,
@@ -73,8 +75,8 @@ const ACCOUNT = '800000000001';
 const OTHER = '800000000002';
 const REGION = 'tn-tunis-1';
 const BASE = 'http://sqs.localhost:3003';
-/** The plan of these tests: the default plan, with 4 queues and 1 MB of messages, to reach its limits soon. */
-const PLAN = plan({ queues: 4, queueStorageMb: 1 });
+/** The plan of these tests: the default plan, with 4 queues, 2 of them FIFO at most, and 1 MB of messages, to reach its limits soon. */
+const PLAN = plan({ queues: 4, fifoQueues: 2, queueStorageMb: 1 });
 
 run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
   const encryption = new EncryptionService({ getOrThrow: () => [{ id: 'test', key: randomBytes(32) }] } as unknown as ConfigService);
@@ -245,6 +247,88 @@ run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
       await sqs.send(new DeleteQueueCommand({ QueueUrl }));
       expect((await failure(sqs.send(new SendMessageCommand({ QueueUrl, MessageBody: 'too late' })))).name).toBe('QueueDoesNotExist');
       expect(await db.dataSource.query('SELECT count(*)::int AS n FROM queue_messages')).toEqual([{ n: 0 }]);
+    });
+  });
+
+  describe('FIFO queues', () => {
+    const newFifo = async (Attributes: Record<string, string> = {}) =>
+      (await sqs.send(new CreateQueueCommand({ QueueName: `queue-${++n}.fifo`, Attributes: { FifoQueue: 'true', ...Attributes } }))).QueueUrl as string;
+    const receive = async (QueueUrl: string, more: Partial<ReceiveMessageCommandInput> = {}) =>
+      (await sqs.send(new ReceiveMessageCommand({ QueueUrl, MaxNumberOfMessages: 10, MessageSystemAttributeNames: ['All'], ...more }))).Messages ?? [];
+
+    it("makes the plan's and no more, each with its attributes read back as they were sent; the same again is the same queue, other values refused", async () => {
+      const sent = { FifoQueue: 'true', ContentBasedDeduplication: 'true', DeduplicationScope: 'messageGroup', FifoThroughputLimit: 'perMessageGroupId' };
+      const QueueUrl = await newFifo(sent);
+      const { Attributes } = await sqs.send(new GetQueueAttributesCommand({ QueueUrl, AttributeNames: ['All'] }));
+      expect(Attributes).toMatchObject({ ...sent, QueueArn: `arn:aws:sqs:${REGION}:${ACCOUNT}:queue-${n}.fifo` });
+      expect((await sqs.send(new CreateQueueCommand({ QueueName: `queue-${n}.fifo`, Attributes: sent }))).QueueUrl).toBe(QueueUrl);
+      expect((await failure(sqs.send(new CreateQueueCommand({ QueueName: `queue-${n}.fifo`, Attributes: { ...sent, ContentBasedDeduplication: 'false' } })))).message).toBe(
+        'A queue already exists with the same name and a different value for attribute ContentBasedDeduplication',
+      );
+      // By the group, the rate goes with the IDs: the scope alone can't change back.
+      expect((await failure(sqs.send(new SetQueueAttributesCommand({ QueueUrl, Attributes: { DeduplicationScope: 'queue' } })))).name).toBe('InvalidAttributeValue');
+
+      await newFifo();
+      expect(await failure(newFifo())).toMatchObject({ name: 'OverLimit', message: `The ${DEFAULT_PLAN_NAME} plan allows 2 FIFO queues per account: delete one first.` });
+      await newQueue();
+    });
+
+    it('gives two groups each in its order, and keeps a message sent again within five minutes once, answering the first', async () => {
+      const QueueUrl = await newFifo();
+      const send = (MessageGroupId: string, MessageBody: string) => sqs.send(new SendMessageCommand({ QueueUrl, MessageGroupId, MessageBody, MessageDeduplicationId: `${MessageGroupId}-${MessageBody}` }));
+      const first = await send('a', '1');
+      for (const [group, body] of [['b', '1'], ['a', '2'], ['b', '2']]) await send(group, body);
+      expect(await send('a', '1')).toMatchObject({ MessageId: first.MessageId, SequenceNumber: first.SequenceNumber });
+
+      const received = await receive(QueueUrl);
+      const of = (group: string) => received.filter(({ Attributes }) => Attributes?.MessageGroupId === group);
+      expect([of('a'), of('b')].map((messages) => messages.map(({ Body }) => Body))).toEqual([['1', '2'], ['1', '2']]);
+      expect(of('a')[0].Attributes).toMatchObject({ MessageDeduplicationId: 'a-1', SequenceNumber: first.SequenceNumber });
+      // Twenty digits: past what a number holds exactly.
+      expect(BigInt(of('a')[1].Attributes?.SequenceNumber ?? 0)).toBeGreaterThan(BigInt(first.SequenceNumber ?? 0));
+    });
+
+    it("gives a batch's answers in its order, a repeat in it the first one's, where the queue makes the IDs of the bodies", async () => {
+      const QueueUrl = await newFifo({ ContentBasedDeduplication: 'true' });
+      const { Successful = [], Failed = [] } = await sqs.send(
+        new SendMessageBatchCommand({
+          QueueUrl,
+          Entries: [
+            { Id: 'one', MessageBody: 'same', MessageGroupId: 'a' },
+            { Id: 'none', MessageBody: 'no group' },
+            { Id: 'again', MessageBody: 'same', MessageGroupId: 'a' },
+            { Id: 'two', MessageBody: 'other', MessageGroupId: 'a' },
+          ],
+        }),
+      );
+
+      expect([Successful.map(({ Id }) => Id), Failed.map(({ Id, Code }) => [Id, Code])]).toEqual([['one', 'again', 'two'], [['none', 'InvalidParameterValue']]]);
+      expect([Successful[1].MessageId, Successful[1].SequenceNumber]).toEqual([Successful[0].MessageId, Successful[0].SequenceNumber]);
+      expect((await receive(QueueUrl)).map(({ Body }) => Body)).toEqual(['same', 'other']);
+    });
+
+    it('refuses to delete by a receipt whose time has passed, and answers a receive asked again under its attempt with the same receipts', async () => {
+      const QueueUrl = await newFifo({ ContentBasedDeduplication: 'true' });
+      await sqs.send(new SendMessageCommand({ QueueUrl, MessageBody: 'once', MessageGroupId: 'a' }));
+      const [late] = await receive(QueueUrl, { VisibilityTimeout: 1 });
+      const [again] = await receive(QueueUrl, { WaitTimeSeconds: 3, ReceiveRequestAttemptId: 'attempt' });
+
+      expect(await failure(sqs.send(new DeleteMessageCommand({ QueueUrl, ReceiptHandle: late.ReceiptHandle })))).toMatchObject({
+        name: 'InvalidParameterValue',
+        message: `Value ${late.ReceiptHandle} for parameter ReceiptHandle is invalid. Reason: The receipt handle has expired.`,
+      });
+      expect((await receive(QueueUrl, { ReceiveRequestAttemptId: 'attempt' })).map(({ ReceiptHandle }) => ReceiptHandle)).toEqual([again.ReceiptHandle]);
+      await sqs.send(new DeleteMessageCommand({ QueueUrl, ReceiptHandle: again.ReceiptHandle }));
+      expect(await receive(QueueUrl)).toEqual([]);
+    });
+
+    it("counts its groups in FF's API, those with a message in flight apart, and is another account's to no one", async () => {
+      const QueueUrl = await newFifo({ ContentBasedDeduplication: 'true' });
+      for (const MessageGroupId of ['a', 'b', 'c']) await sqs.send(new SendMessageCommand({ QueueUrl, MessageBody: `to ${MessageGroupId}`, MessageGroupId }));
+      await receive(QueueUrl, { MaxNumberOfMessages: 1 });
+
+      expect(await api.get(ACCOUNT, `queue-${n}.fifo`)).toMatchObject({ fifoQueue: true, contentBasedDeduplication: true, groups: { total: 3, inFlight: 1 }, messages: { available: 2, inFlight: 1 } });
+      expect((await failure(client(theirs).send(new ReceiveMessageCommand({ QueueUrl })))).name).toBe('QueueDoesNotExist');
     });
   });
 

@@ -20,6 +20,7 @@ const ORDERS: Queue = Object.assign(new Queue(), {
   name: 'orders',
   kind: QueueKind.CUSTOMER,
   functionId: null,
+  fifo: false,
   ...DEFAULT_SETTINGS,
   redrivePolicy: { deadLetterTargetArn: `arn:aws:sqs:tn-tunis-1:${ACCOUNT}:orders-dlq`, maxReceiveCount: 5 },
   createdAt: new Date('2026-10-23T08:00:00Z'),
@@ -44,7 +45,7 @@ const MOVE: QueueMoveTask = Object.assign(new QueueMoveTask(), {
 
 describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)", () => {
   let operations: { run: jest.Mock };
-  let queues: { find: jest.Mock; list: jest.Mock; counts: jest.Mock; countsOf: jest.Mock; bytesOf: jest.Mock };
+  let queues: { find: jest.Mock; list: jest.Mock; counts: jest.Mock; countsOf: jest.Mock; bytesOf: jest.Mock; groups: jest.Mock };
   let credit: { admit: jest.Mock };
   let moves: { latest: jest.Mock; find: jest.Mock };
   let account: { storageDisabledAt: Date | null; storageDisabledReason: string | null };
@@ -58,6 +59,7 @@ describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)
       counts: jest.fn(async () => ({ visible: 3, notVisible: 1, delayed: 0 })),
       countsOf: jest.fn(async () => new Map([[ORDERS.id, { visible: 3, notVisible: 1, delayed: 0 }]])),
       bytesOf: jest.fn(async () => new Map([[ORDERS.id, 2048]])),
+      groups: jest.fn(async () => ({ total: 12, inFlight: 2 })),
     };
     credit = { admit: jest.fn(async () => undefined) };
     moves = { latest: jest.fn(async () => [MOVE]), find: jest.fn(async () => MOVE) };
@@ -94,6 +96,7 @@ describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)
         redrivePolicy: { deadLetterTargetArn: `arn:aws:sqs:tn-tunis-1:${ACCOUNT}:orders-dlq`, maxReceiveCount: 5 },
         redriveAllowPolicy: null,
         policy: null,
+        fifoQueue: false,
         messages: { available: 3, inFlight: 1, delayed: 0 },
         sizeBytes: 2048,
         createdAt: ORDERS.createdAt,
@@ -114,6 +117,50 @@ describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)
       { accountId: ACCOUNT, keyId: 'user:u-1', readOnly: false, plan: expect.objectContaining({ id: DEFAULT_PLAN }), endpoint: BASE, signal: undefined },
     );
     expect(await status(service.create(user, { name: 'orders' }))).toEqual([409, 'The account has a queue named "orders" already']);
+  });
+
+  describe('a FIFO queue', () => {
+    const fifo: Queue = Object.assign(new Queue(), { ...ORDERS, name: 'orders.fifo', fifo: true, contentBasedDeduplication: true, redrivePolicy: null });
+
+    it("is made by its name's ending, its own attributes as SQS writes them, and answered with them and its groups counted", async () => {
+      queues.find.mockResolvedValueOnce(null).mockResolvedValue(fifo);
+      const made = await service.create(user, { name: 'orders.fifo', contentBasedDeduplication: true, deduplicationScope: 'messageGroup', fifoThroughputLimit: 'perMessageGroupId' });
+
+      expect(operations.run).toHaveBeenCalledWith(
+        'CreateQueue',
+        {
+          QueueName: 'orders.fifo',
+          Attributes: { FifoQueue: 'true', ContentBasedDeduplication: 'true', DeduplicationScope: 'messageGroup', FifoThroughputLimit: 'perMessageGroupId' },
+        },
+        expect.anything(),
+      );
+      expect(made).toMatchObject({ fifoQueue: true, contentBasedDeduplication: true, deduplicationScope: 'queue', fifoThroughputLimit: 'perQueue', groups: { total: 12, inFlight: 2 } });
+      await service.get(ACCOUNT, 'orders.fifo');
+      queues.find.mockResolvedValue(ORDERS);
+      expect(await service.get(ACCOUNT, 'orders')).not.toHaveProperty('groups');
+    });
+
+    it("sends with a deduplication ID and answers the message's number, and receives under an attempt with both back", async () => {
+      queues.find.mockResolvedValue(fifo);
+      operations.run.mockResolvedValueOnce({ MessageId: 'm-1', MD5OfMessageBody: 'md5', SequenceNumber: '10000000000000000042' });
+      expect(await service.send(user, 'orders.fifo', { body: 'hello', messageGroupId: 'customer-42', messageDeduplicationId: 'order-1' })).toEqual({
+        messageId: 'm-1',
+        md5OfBody: 'md5',
+        sequenceNumber: '10000000000000000042',
+      });
+      expect(operations.run).toHaveBeenLastCalledWith(
+        'SendMessage',
+        { QueueUrl: `${URL_}.fifo`, MessageBody: 'hello', MessageGroupId: 'customer-42', MessageDeduplicationId: 'order-1' },
+        expect.anything(),
+      );
+
+      const Attributes = { SentTimestamp: '0', ApproximateReceiveCount: '1', MessageGroupId: 'customer-42', MessageDeduplicationId: 'order-1', SequenceNumber: '10000000000000000042' };
+      operations.run.mockResolvedValueOnce({ Messages: [{ MessageId: 'm-1', ReceiptHandle: 'handle-1', Body: 'hello', Attributes }] });
+      expect(await service.receive(user, 'orders.fifo', { receiveRequestAttemptId: 'attempt-1' })).toMatchObject([
+        { messageGroupId: 'customer-42', messageDeduplicationId: 'order-1', sequenceNumber: '10000000000000000042' },
+      ]);
+      expect(operations.run).toHaveBeenLastCalledWith('ReceiveMessage', expect.objectContaining({ ReceiveRequestAttemptId: 'attempt-1' }), expect.anything());
+    });
   });
 
   it("answers SQS's errors as HTTP's: the plan's queues 400, a value refused 400 naming SQS's error, a key's denial 403", async () => {

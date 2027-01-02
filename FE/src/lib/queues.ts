@@ -1,14 +1,13 @@
 import type { Queue, QueueAttributes, QueueMessages, QueueMetrics, QueueMove, RedriveAllowPolicy, RedrivePolicy } from '../services/api';
 import { formatSize } from './databases';
 
-/** A queue's name, as the API takes it: SQS's rule. contract.test.ts checks it against the API's. */
-export const QUEUE_NAME = /^[A-Za-z0-9_-]+$/;
+/** A queue's name, as the API takes it: SQS's rule, a FIFO queue's ending with .fifo. contract.test.ts checks it against the API's. */
+export const QUEUE_NAME = /^(?:[A-Za-z0-9_-]{1,80}|[A-Za-z0-9_-]{1,75}\.fifo)$/;
 
 /** Why the API would refuse the name, said before sending it; null when it would take it. */
 export function queueNameProblem(name: string): string | null {
   if (name === '') return 'Give the queue a name';
-  if (name.endsWith('.fifo')) return "FF's queues are standard queues: FIFO queues come later";
-  if (name.length > 80 || !QUEUE_NAME.test(name)) return '1 to 80 letters, digits, hyphens or underscores, as SQS names queues';
+  if (!QUEUE_NAME.test(name)) return "1 to 80 letters, digits, hyphens or underscores, as SQS names queues, a FIFO queue's ending with .fifo";
   return null;
 }
 

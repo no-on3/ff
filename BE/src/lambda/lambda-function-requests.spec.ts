@@ -132,6 +132,7 @@ describe("CreateFunction's request, checked (L1)", () => {
       `DeadLetterConfig's TargetArn must be a queue of this account, in ${REGION}: arn:aws:sqs:${REGION}:${ACCOUNT}:failed.`,
     );
     expect(refused({ TargetArn: `arn:aws:sqs:eu-west-1:${ACCOUNT}:failed` })).toMatch(/^DeadLetterConfig's TargetArn must be a queue of this account/);
+    expect(refused({ TargetArn: `arn:aws:sqs:${REGION}:${ACCOUNT}:failed.fifo` })).toBe("DeadLetterConfig's TargetArn must be a standard queue, as Lambda's: failed.fifo is a FIFO queue.");
     expect(refused({ TargetArn: 'failed' })).toBe(`DeadLetterConfig's TargetArn must be a queue's ARN, ${example}, not failed.`);
     expect(refused({ TargetArn: 7 })).toBe(`DeadLetterConfig's TargetArn must be a queue's ARN, ${example}, not 7.`);
     expect(refused({ TargetArn: 'x', Queue: 'failed' })).toBe(`DeadLetterConfig takes TargetArn alone, a queue's ARN: ${example}.`);

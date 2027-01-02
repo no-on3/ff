@@ -95,12 +95,17 @@ describe('/queues (L1)', () => {
 
     expect((await call('POST', '/queues', body)).status).toBe(201);
     expect(queues.create).toHaveBeenCalledWith(principal, body);
+    const fifo = { name: 'orders.fifo', contentBasedDeduplication: true, deduplicationScope: 'messageGroup', fifoThroughputLimit: 'perMessageGroupId' };
+    expect((await call('POST', '/queues', fifo)).status).toBe(201);
+    expect(queues.create).toHaveBeenCalledWith(principal, fifo);
     expect((await call('PATCH', '/queues/orders', { redrivePolicy: null, delaySeconds: 10, tags: { team: 'shop' } })).status).toBe(200);
     expect(queues.update).toHaveBeenCalledWith(principal, 'orders', { redrivePolicy: null, delaySeconds: 10, tags: { team: 'shop' } });
   });
 
   it.each([
-    [{ name: 'orders.fifo' }, "name must be 1 to 80 letters, digits, hyphens or underscores, as an SQS queue's name"],
+    [{ name: 'orders.v2' }, "name must be 1 to 80 letters, digits, hyphens or underscores, as an SQS queue's name, a FIFO queue's ending with .fifo"],
+    [{ name: 'orders.fifo', contentBasedDeduplication: 'yes' }, 'contentBasedDeduplication must be a boolean value'],
+    [{ name: 'orders.fifo', deduplicationScope: 'account' }, 'deduplicationScope must be one of the following values: queue, messageGroup'],
     [{ name: 'x'.repeat(81) }, 'name must be shorter than or equal to 80 characters'],
     [{ name: 'orders', visibilityTimeout: 43_201 }, 'visibilityTimeout must not be greater than 43200'],
     [{ name: 'orders', messageRetentionPeriod: 59 }, 'messageRetentionPeriod must not be less than 60'],

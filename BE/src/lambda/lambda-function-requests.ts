@@ -6,7 +6,7 @@ import { Function, Runtime } from '../functions/entities/function.entity';
 import { environmentProblems } from '../functions/environment';
 import { LambdaUpdateFields } from '../functions/functions.service';
 import { PLATFORM_LIMITS, PlanView } from '../plans/plan-limits';
-import { parseQueueArn, queueArn } from '../queues/sqs-attributes';
+import { isFifoName, parseQueueArn, queueArn } from '../queues/sqs-attributes';
 import { tagsProblem } from '../tags/tag-rules';
 import { invalidParameterValue } from './lambda-error';
 import { defined, isEmpty, isObject, refuseUnknownFields, said } from './lambda-fields';
@@ -232,6 +232,7 @@ function deadLetterOf(sent: unknown, caller: Pick<LambdaCaller, 'accountId' | 'r
   if (named.accountId !== caller.accountId || named.region !== caller.region) {
     throw invalidParameterValue(`DeadLetterConfig's TargetArn must be a queue of this account, in ${caller.region}: ${queueArn(caller.region, caller.accountId, named.name)}.`);
   }
+  if (isFifoName(named.name)) throw invalidParameterValue(`DeadLetterConfig's TargetArn must be a standard queue, as Lambda's: ${named.name} is a FIFO queue.`);
   return arn as string;
 }
 

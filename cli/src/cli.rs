@@ -1398,7 +1398,8 @@ impl FunctionAccess {
 pub enum QueuesCommand {
     /// Make a queue: SQS's defaults for the attributes not given
     Create {
-        /// Its name: 1 to 80 letters, digits, hyphens and underscores, as SQS names standard queues
+        /// Its name: 1 to 80 letters, digits, hyphens and underscores; one ending with .fifo makes a FIFO queue, within
+        /// the plan's
         name: String,
 
         #[command(flatten)]

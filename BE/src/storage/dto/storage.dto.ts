@@ -17,6 +17,7 @@ import {
   ValidatorConstraintInterface,
 } from 'class-validator';
 import { FUNCTION_NAME } from '../../functions/dto/create-function.dto';
+import { QUEUE_NAME } from '../../queues/sqs-attributes';
 import { IsTags, TAG_LIMITS } from '../../tags/tag-rules';
 import { BucketStatus } from '../bucket.entity';
 import { ALL_FUNCTIONS, FUNCTION_ACCESS, FunctionAccess } from '../storage-key.entity';
@@ -143,7 +144,7 @@ export class CreateStorageKeyDto {
   @ArrayNotEmpty()
   @ArrayUnique()
   @ArrayMaxSize(100)
-  @Matches(/^[A-Za-z0-9_-]{1,80}$/, { each: true, message: "each of queues must be a queue's name: 1 to 80 letters, digits, hyphens or underscores" })
+  @Matches(QUEUE_NAME, { each: true, message: "each of queues must be a queue's name: 1 to 80 letters, digits, hyphens or underscores, a FIFO queue's ending with .fifo" })
   queues?: string[];
 
   @ApiPropertyOptional({ default: false, description: 'Its buckets, queues and mail read and listed only: no write, copy or delete' })

@@ -15,6 +15,7 @@ const queue = (values: Partial<Queue> = {}): Queue => ({
   redrivePolicy: null,
   redriveAllowPolicy: null,
   policy: null,
+  fifoQueue: false,
   messages: { available: 3, inFlight: 1, delayed: 0 },
   sizeBytes: 2048,
   createdAt: '2026-10-23T08:00:00.000Z',
@@ -22,16 +23,19 @@ const queue = (values: Partial<Queue> = {}): Queue => ({
   ...values,
 });
 
+const NAME_RULE = "1 to 80 letters, digits, hyphens or underscores, as SQS names queues, a FIFO queue's ending with .fifo";
+
 describe("a queue's name, as the API takes it", () => {
-  it.each(['orders', 'orders_2-eu', 'A'])('takes %s', (name) => {
+  it.each(['orders', 'orders_2-eu', 'A', 'x'.repeat(80), 'orders.fifo', `${'x'.repeat(75)}.fifo`])('takes %s', (name) => {
     expect(queueNameProblem(name)).toBeNull();
   });
 
   it.each([
     ['', 'Give the queue a name'],
-    ['orders.fifo', "FF's queues are standard queues: FIFO queues come later"],
-    ['with space', '1 to 80 letters, digits, hyphens or underscores, as SQS names queues'],
-    ['x'.repeat(81), '1 to 80 letters, digits, hyphens or underscores, as SQS names queues'],
+    ['with space', NAME_RULE],
+    ['x'.repeat(81), NAME_RULE],
+    ['.fifo', NAME_RULE],
+    [`${'x'.repeat(76)}.fifo`, NAME_RULE],
   ])('refuses %j, saying why', (name, problem) => {
     expect(queueNameProblem(name)).toBe(problem);
   });

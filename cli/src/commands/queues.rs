@@ -1,5 +1,5 @@
 //! `ff queues create|list|get|set|send|receive|delete-message|redrive|purge|delete`: the account's queues, as
-//! Amazon SQS's standard queues, through FF's API, which runs SQS's own operations: AWS's SDKs and CLI
+//! Amazon SQS's, through FF's API, which runs SQS's own operations: AWS's SDKs and CLI
 //! see the same queues at FF's SQS endpoint, with a key of `ff keys create`. Sending,
 //! receiving and deleting a message are there to debug a queue, or for a script.
 
@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use super::Context;
 use crate::api::{Call, Client};
 use crate::cli::QueueAttributeArgs;
-use crate::config::is_queue_name;
+use crate::config::{is_fifo_queue_name, is_queue_name};
 use crate::error::{Error, Kind};
 use crate::table::{table, time};
 
@@ -23,6 +23,14 @@ struct Messages {
     available: u64,
     in_flight: u64,
     delayed: u64,
+}
+
+/// A FIFO queue's groups: those that have messages, and those of them with one received and hidden.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Groups {
+    total: u64,
+    in_flight: u64,
 }
 
 /// Where a queue's messages go after too many receives.
@@ -50,10 +58,24 @@ pub(super) struct Queue {
     pub(super) redrive_allow_policy: Option<Value>,
     /// SQS's Policy, kept without effect.
     pub(super) policy: Option<Value>,
+    /// Whether it is a FIFO queue: an API from before them says nothing of it, and has none.
+    #[serde(default)]
+    fifo_queue: bool,
+    /// A FIFO queue's alone, as the two after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content_based_deduplication: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deduplication_scope: Option<String>,
+    /// Kept without effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fifo_throughput_limit: Option<String>,
     /// Its tags, in a queue's own answer alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) tags: Option<BTreeMap<String, String>>,
     messages: Messages,
+    /// A FIFO queue's groups, in its own answer alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    groups: Option<Groups>,
     size_bytes: u64,
     created_at: String,
     updated_at: String,
@@ -82,6 +104,12 @@ struct Received {
     /// The group it was sent with, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     message_group_id: Option<String>,
+    /// On a FIFO queue, its deduplication ID, as sent or made from its body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message_deduplication_id: Option<String>,
+    /// On a FIFO queue, a number of twenty digits that grows within its group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sequence_number: Option<String>,
     /// In a dead-letter queue, the ARN of the queue it came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_queue_arn: Option<String>,
@@ -112,16 +140,12 @@ struct Move {
 }
 
 pub fn checked_name(name: &str) -> Result<&str, Error> {
-    if name.ends_with(".fifo") {
-        return Err(Error::usage(format!(
-            "\"{name}\" is a FIFO queue's name: FF's queues are standard queues, and FIFO queues come later"
-        )));
-    }
-    if is_queue_name(name) {
+    if is_queue_name(name) || is_fifo_queue_name(name) {
         Ok(name)
     } else {
         Err(Error::usage(format!(
-            "\"{name}\" can't be a queue's name: 1 to 80 letters, digits, hyphens and underscores, as SQS names queues"
+            "\"{name}\" can't be a queue's name: 1 to 80 letters, digits, hyphens and underscores, as SQS names queues, \
+             a FIFO queue's ending with .fifo"
         )))
     }
 }
@@ -751,6 +775,7 @@ mod tests {
             "redrivePolicy": { "deadLetterTargetArn": "arn:aws:sqs:tn-tunis-1:000000000001:orders-dlq", "maxReceiveCount": 3 },
             "redriveAllowPolicy": null,
             "policy": null,
+            "fifoQueue": false,
             "tags": { "team": "shop" },
             "messages": { "available": 3, "inFlight": 1, "delayed": 0 },
             "sizeBytes": 2048,
@@ -782,9 +807,17 @@ mod tests {
 
     #[test]
     fn what_ff_reads_and_sends_has_the_apis_fields() {
-        let queue = queue();
+        let queue = Queue {
+            fifo_queue: true,
+            content_based_deduplication: Some(true),
+            deduplication_scope: Some("queue".into()),
+            fifo_throughput_limit: Some("perQueue".into()),
+            groups: Some(Groups { total: 2, in_flight: 1 }),
+            ..queue()
+        };
         assert_eq!(sorted_keys(&queue), sorted(api_fields("QueueView")));
         assert_eq!(sorted_keys(&queue.messages), sorted(api_fields("QueueMessagesView")));
+        assert_eq!(sorted_keys(queue.groups.as_ref().unwrap()), sorted(api_fields("QueueGroupsView")));
         assert_eq!(sorted_keys(queue.redrive_policy.as_ref().unwrap()), sorted(api_fields("RedrivePolicyDto")));
         let attribute = MessageAttribute {
             data_type: "String".into(),
@@ -798,6 +831,8 @@ mod tests {
             body: "b".into(),
             attributes: BTreeMap::new(),
             message_group_id: Some("g".into()),
+            message_deduplication_id: Some("d".into()),
+            sequence_number: Some("10000000000000000001".into()),
             source_queue_arn: Some("q".into()),
             receive_count: 1,
             sender_id: "s".into(),
@@ -823,28 +858,38 @@ mod tests {
         for policy in ["redrivePolicy", "redriveAllowPolicy", "policy"] {
             body.insert(policy.into(), Value::Null);
         }
+        for fifo in ["contentBasedDeduplication", "deduplicationScope", "fifoThroughputLimit"] {
+            body.insert(fifo.into(), Value::Null);
+        }
         assert_eq!(sorted_keys(&body), sorted(api_fields("QueueAttributesDto")));
         assert_eq!(api_fields("CreateQueueDto"), ["name"]);
         assert_eq!(
-            sorted(vec!["body".into(), "attributes".into(), "messageGroupId".into(), "delaySeconds".into()]),
+            sorted(
+                ["body", "attributes", "messageGroupId", "messageDeduplicationId", "delaySeconds"]
+                    .map(Into::into)
+                    .into()
+            ),
             sorted(api_fields("SendMessageDto"))
         );
         assert_eq!(
-            sorted(vec!["maxMessages".into(), "waitTimeSeconds".into(), "visibilityTimeout".into()]),
+            sorted(
+                ["maxMessages", "waitTimeSeconds", "visibilityTimeout", "receiveRequestAttemptId"]
+                    .map(Into::into)
+                    .into()
+            ),
             sorted(api_fields("ReceiveMessagesDto"))
         );
     }
 
     #[test]
-    fn names_follow_sqs_for_standard_queues_as_the_api_does() {
-        for name in ["orders", "A", "orders_2-eu", &"q".repeat(80)] {
+    fn names_follow_sqs_as_the_api_does_a_fifo_queues_ending_with_fifo() {
+        let (longest, too_long) = (format!("{}.fifo", "q".repeat(75)), format!("{}.fifo", "q".repeat(76)));
+        for name in ["orders", "A", "orders_2-eu", &"q".repeat(80), "orders.fifo", &longest] {
             assert!(checked_name(name).is_ok(), "{name}");
         }
-        for name in ["", "with space", "orders.v2", "é", &"q".repeat(81)] {
+        for name in ["", "with space", "orders.v2", "é", &"q".repeat(81), ".fifo", "orders.FIFO", &too_long] {
             assert!(checked_name(name).unwrap_err().message.contains("can't be a queue's name"), "{name}");
         }
-        let fifo = checked_name("orders.fifo").unwrap_err();
-        assert_eq!((fifo.exit_code(), fifo.message.contains("FIFO queues come later")), (2, true));
     }
 
     #[test]

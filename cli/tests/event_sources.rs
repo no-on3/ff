@@ -119,7 +119,7 @@ fn settings_out_of_lambdas_ranges_and_a_mapping_id_that_isnt_one_are_refused_bef
             vec!["event-sources", "add", "orders", "orders-worker", "--batching-window", "301s"],
             "--batching-window takes whole seconds from 0s to 5m",
         ),
-        (vec!["event-sources", "add", "orders.fifo", "orders-worker"], "FIFO queues come later"),
+        (vec!["event-sources", "add", "my orders", "orders-worker"], "can't be a queue's name"),
         (vec!["event-sources", "update", "not-a-uuid", "--enable"], "is no event source mapping's ID"),
         (vec!["event-sources", "update", UUID], "Say what changes"),
         (vec!["event-sources", "get", "orders"], "is no event source mapping's ID"),
