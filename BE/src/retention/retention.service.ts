@@ -13,6 +13,7 @@ import { CachesService } from '../caches/caches.service';
 import { DatabasesService } from '../databases/databases.service';
 import { BucketsService } from '../storage/buckets.service';
 import { parsePlanLimits } from '../plans/plan-limits';
+import { FifoStore } from '../queues/fifo-store';
 import { QueueStore } from '../queues/queue-store';
 
 const DAY_SECONDS = 86_400;
@@ -36,6 +37,8 @@ export const MOVE_DAYS = 30;
  *   complaints reviewed over the last 14 (ADR 0012);
  * - queues' messages past their expiry: an asynchronous call an hour past
  *   the longest age a function may give it, which its worker hasn't seen;
+ *   and the deduplication IDs and receive attempts that FIFO queues remember
+ *   for five minutes;
  * - moves of dead-letter queues' messages, 30 days after they end;
  * - packages that no function names, an hour after their upload;
  * - a closed account's functions, their history and logs, its packages, its
@@ -66,6 +69,7 @@ export class RetentionService implements OnModuleInit, OnModuleDestroy {
     private readonly audit: AuditService,
     private readonly config: ConfigService,
     private readonly queues: QueueStore,
+    private readonly fifo: FifoStore,
     private readonly caches: CachesService,
   ) {}
 
@@ -169,9 +173,9 @@ export class RetentionService implements OnModuleInit, OnModuleDestroy {
     return deleted;
   }
 
-  /** Deletes the queues' messages past their expiry, before the database's now (or `now`); returns how many. */
+  /** Deletes the queues' messages past their expiry by now (or `now`), and what FIFO queues remember for five minutes, past them; returns how many messages. */
   async purgeMessages(now?: Date): Promise<number> {
-    const deleted = await this.queues.purgeExpired(now, PURGE_BATCH);
+    const deleted = (await this.queues.purgeExpired(now, PURGE_BATCH)) + (await this.fifo.purgeExpired(now, PURGE_BATCH));
     if (deleted) this.logger.log(`Deleted ${deleted} message(s) past their expiry`);
     return deleted;
   }

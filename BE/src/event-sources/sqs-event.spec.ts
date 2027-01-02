@@ -6,7 +6,7 @@
  */
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { Received } from '../queues/customer-queues';
+import { Received } from '../queues/customer-messages';
 import { MessageAttribute, attributesMd5, md5Hex, parseReceiptHandle } from '../queues/sqs-messages';
 import { EVENT_ENVELOPE_BYTES, SqsRecord, failedMessages, recordBytes, sqsRecord } from './sqs-event';
 

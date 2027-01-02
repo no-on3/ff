@@ -52,6 +52,14 @@ Each way kept its order while consumers stopped before their delete and connecti
 
 Why: it alone keeps its speed when there are many groups, the use a FIFO queue is made for, one group for each customer or order. On few groups the others are faster, by a third to a half, and a group is then bound by its one consumer at a time in any way. Its cost is a row of 109 bytes for each group, and one of 225 bytes for each deduplication ID, for five minutes.
 
+**As built** (`BE/src/queues/fifo-store.ts`, the one module that reads or writes the groups, which `hack/ci.sh static` checks):
+
+- **`free_at` may be out of date, and the order holds.** A receive reads what it takes from the messages, under the group's lock: a time that is too early costs it a look, and it writes the right one. So a group whose messages all expired, or to which only repeats came, needs no care: the next receive drops its row.
+- **A repeat answers the first message's ID and number,** from `queue_deduplications`, for five minutes from the first one, received and deleted meanwhile or not. Two messages of one batch with the same ID are one.
+- **A message moved to a dead-letter queue takes a new number there,** under that queue's group's lock. With its old one it could come before a message a consumer holds, and give the group two holders. The move holds the groups of both queues, in the one order every transaction that holds several takes them in.
+- **A receive's attempt** is a row with the receipts it gave. Asked again within five minutes, while its messages are as it left them, it answers them again and hides them from then. Two receives under one attempt take turns, on an advisory lock.
+- **The lock can be left out,** by `FF_TEST_UNLOCK_QUEUE_GROUPS`, which production refuses: for the test of the order, which must then fail.
+
 **One group is as fast as one sender and one consumer:** about 800 to 1,500 messages a second sent one at a time, about 2,000 received ten at a time. More groups make a FIFO queue fast, on FF as on AWS.
 
 ## What every message costs a queue

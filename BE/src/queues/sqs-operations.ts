@@ -6,7 +6,8 @@ import { TRACE_ATTRIBUTE, traceRoot, traceSystemAttributes } from '../functions/
 import { PlanView } from '../plans/plan-limits';
 import { KeyNames, reachesQueue } from '../storage/key-reach';
 import { ChangedBy, ResourceTagsService, taggedQueue } from '../tags/resource-tags.service';
-import { CustomerQueues, MessageMeta, Outgoing, QueuePage, Received, systemAttributesOf } from './customer-queues';
+import { MessageMeta, Outgoing, Received, systemAttributesOf } from './customer-messages';
+import { CustomerQueues, QueuePage } from './customer-queues';
 import { QueueEvents } from './queue-events';
 import { MAX_MOVES_PER_SECOND, QueueMoveTask } from './queue-move-task.entity';
 import { QueueMoveTasks, parseTaskHandle, taskHandle } from './queue-move-tasks';
@@ -259,14 +260,14 @@ export class SqsOperations {
     // A valid receipt handle counts as a message deleted, as CloudWatch counts one, an older one too.
     DeleteMessage: async (input, caller, usage) => {
       const queue = await this.queueOf(input, caller, usage);
-      await this.queues.deleteMessages(queue, [this.receipt(input.ReceiptHandle)]);
+      await this.queues.deleteMessages(queue, [this.receipt(input.ReceiptHandle)], new Date());
       usage.deleted = 1;
       return {};
     },
     DeleteMessageBatch: async (input, caller, usage) => {
       const queue = await this.queueOf(input, caller, usage);
       return this.batch(input, async (entry) => {
-        await this.queues.deleteMessages(queue, [this.receipt(entry.ReceiptHandle)]);
+        await this.queues.deleteMessages(queue, [this.receipt(entry.ReceiptHandle)], new Date());
         usage.deleted += 1;
         return {};
       });

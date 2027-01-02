@@ -13,6 +13,7 @@ import { Orchestrator } from '../orchestrator/orchestrator.types';
 import { PackagesService } from '../packages/packages.service';
 import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { DEFAULT_LIMITS } from '../plans/test-fixtures';
+import { FifoStore } from '../queues/fifo-store';
 import { QueueStore } from '../queues/queue-store';
 import { DELIVERY_DAYS, EMAIL_DAYS, RetentionService } from './retention.service';
 
@@ -40,6 +41,7 @@ describe('RetentionService', () => {
   let orchestrator: { removeTenant: jest.Mock; deleteLogs: jest.Mock };
   let audit: { record: jest.Mock };
   const queues = { purgeExpired: jest.fn(async () => 0) };
+  const fifo = { purgeExpired: jest.fn(async () => 0) };
   let service: RetentionService;
   let errors: jest.SpyInstance;
   let logs: jest.SpyInstance;
@@ -117,6 +119,7 @@ describe('RetentionService', () => {
       audit as unknown as AuditService,
       config,
       queues as unknown as QueueStore,
+      fifo as unknown as FifoStore,
       caches as unknown as CachesService,
     );
     errors = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
@@ -432,6 +435,7 @@ describe('RetentionService', () => {
         audit as unknown as AuditService,
         config,
         queues as unknown as QueueStore,
+        fifo as unknown as FifoStore,
         caches as unknown as CachesService,
       );
       try {

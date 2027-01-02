@@ -23,6 +23,7 @@ import { Function, FunctionStatus, Runtime } from '../functions/entities/functio
 import { DEFAULT_PLAN_NAME, onePlan, plan } from '../plans/test-fixtures';
 import { CustomerQueues } from '../queues/customer-queues';
 import { Queue } from '../queues/queue.entity';
+import { customerQueuesOf } from '../queues/test-fixtures';
 import { QueueRequestCount } from '../queues/queue-request-count.entity';
 import { QueueRequestCounts } from '../queues/queue-request-counts.service';
 import { QueueEvents } from '../queues/queue-events';
@@ -86,7 +87,7 @@ run('functions reading queues, as Lambda\'s event source mappings (L2)', () => {
     await db.dataSource.runMigrations({ transaction: 'each' });
     await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Readers', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     events = new QueueEvents(db.dataSource);
-    queues = new CustomerQueues(db.dataSource, db.dataSource.getRepository(Queue), events);
+    queues = customerQueuesOf(db.dataSource, events);
     await events.onModuleInit();
     const functions = {
       findOne: async (accountId: string, id: string) => {

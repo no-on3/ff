@@ -414,6 +414,7 @@ describe('configuration', () => {
       ['pro-formas naming no real seller (P-35)', { FF_SELLER_NAME: undefined }, 'FF_SELLER_NAME must be set when NODE_ENV=production'],
       ['pro-formas with the example IBAN (P-35)', { FF_BANK_IBAN: 'TN59 1000 6035 1835 9847 8831' }, 'FF_BANK_IBAN must be set when NODE_ENV=production'],
       ["webhooks allowed into FF's own network", { FF_WEBHOOK_ALLOW_PRIVATE: 'true' }, "FF_WEBHOOK_ALLOW_PRIVATE is for development only: in production a customer's webhook must never reach FF's own network"],
+      ["FIFO queues without their groups' lock", { FF_TEST_UNLOCK_QUEUE_GROUPS: 'true' }, 'FF_TEST_UNLOCK_QUEUE_GROUPS is for a test alone: with it, FIFO queues lose the order of their messages'],
       ["customers' code on the node's own kernel, without a sandbox", { K8S_RUNTIME_CLASS: '' }, 'K8S_RUNTIME_CLASS must name the sandbox functions run in (gvisor) when NODE_ENV=production'],
       ["functions' environments sealed with the development key", { FF_ENCRYPTION_KEYS_FILE: undefined }, 'FF_ENCRYPTION_KEYS_FILE is required when NODE_ENV=production'],
       ['function URLs without TLS, the development default', { FF_FUNCTION_URL_BASE: undefined }, 'FF_FUNCTION_URL_BASE must be an https:// origin when NODE_ENV=production'],
@@ -545,7 +546,7 @@ describe('configuration', () => {
 
   describe("queues' SQS endpoint", () => {
     it("is served on port 3003, apart from the API, at localhost in development, naming FF's region", () => {
-      expect(configuration(dev).sqs).toEqual({ port: 3003, base: 'http://localhost:3003', region: 'tn-tunis-1', functionEndpoint: '' });
+      expect(configuration(dev).sqs).toEqual({ port: 3003, base: 'http://localhost:3003', region: 'tn-tunis-1', functionEndpoint: '', lockGroups: true });
     });
 
     it('takes an origin, a trailing slash dropped, and port 0 for none', () => {

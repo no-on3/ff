@@ -13,6 +13,8 @@ import { Queue } from './queue.entity';
 @Index(['expiresAt'])
 // The asynchronous calls due, of every function, without reading customers' queues.
 @Index(['visibleAt'], { where: `"function_id" IS NOT NULL` })
+// A FIFO queue's messages, each group's in its order.
+@Index(['queueId', 'messageGroupId', 'sequenceNumber'], { where: `"sequence_number" IS NOT NULL` })
 export class QueueMessage {
   @PrimaryGeneratedColumn('increment', { type: 'bigint' })
   id: string;
@@ -35,9 +37,17 @@ export class QueueMessage {
   @Column({ type: 'text' })
   body: string;
 
-  /** SQS's MessageGroupId, for a message sent with one: given back when it is received, with no effect on a standard queue's order. */
+  /** SQS's MessageGroupId, for a message sent with one: given back when it is received, with no effect on a standard queue's order; what a FIFO queue keeps the order of. */
   @Column({ type: 'varchar', length: 128, nullable: true })
   messageGroupId: string | null;
+
+  /** SQS's MessageDeduplicationId, as sent or made from the body: a FIFO queue's alone. */
+  @Column({ type: 'varchar', length: 128, nullable: true })
+  deduplicationId: string | null;
+
+  /** SQS's SequenceNumber, a FIFO queue's alone: taken from one sequence under its group's lock, so that a group's order is its numbers'. */
+  @Column({ type: 'bigint', nullable: true })
+  sequenceNumber: string | null;
 
   /** What a queue's kind keeps beside the body: an asynchronous call's failures, throttles and settled attempts. */
   @Column({ type: 'jsonb', nullable: true })

@@ -165,13 +165,13 @@ export class QueueStore {
     return count === 1;
   }
 
-  /** Deletes the messages past their expiry, before the database's now (or `now`), a batch at a time; returns how many. */
+  /** Deletes the messages past their expiry, before the database's now (or `now`), a batch at a time; returns how many. A FIFO queue's are FifoStore's to delete. */
   async purgeExpired(now?: Date, batch = 1000): Promise<number> {
     let deleted = 0;
     for (;;) {
       const [, count] = await this.dataSource.query<[unknown[], number]>(
         `DELETE FROM "queue_messages" WHERE "id" IN (
-           SELECT "id" FROM "queue_messages" WHERE "expires_at" < coalesce($1::timestamptz, now()) LIMIT $2)`,
+           SELECT "id" FROM "queue_messages" WHERE "expires_at" < coalesce($1::timestamptz, now()) AND "sequence_number" IS NULL LIMIT $2)`,
         [now ?? null, batch],
       );
       deleted += count;

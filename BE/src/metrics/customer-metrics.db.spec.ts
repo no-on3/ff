@@ -17,10 +17,8 @@ import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { monthPartitions } from '../usage/usage.service';
 import { Function, FunctionStatus, Runtime } from '../functions/entities/function.entity';
-import { CustomerQueues } from '../queues/customer-queues';
 import { QueueSamples } from '../queues/queue-samples.service';
-import { noReaders } from '../queues/test-fixtures';
-import { Queue } from '../queues/queue.entity';
+import { customerQueuesOf } from '../queues/test-fixtures';
 import { CustomerMetricsService } from './customer-metrics.service';
 import { MetricsWindow } from './customer-metrics';
 import { RefusedInvocationsService } from './refused-invocations.service';
@@ -279,7 +277,7 @@ run('metrics (L2)', () => {
   });
 
   it("samples each queue holding a message each minute, as SQS's approximate counts, and gives its metrics by its name, with its requests' counts, no other account's", async () => {
-    const queues = new CustomerQueues(db.dataSource, db.dataSource.getRepository(Queue), noReaders());
+    const queues = customerQueuesOf(db.dataSource);
     const made = async (accountId: string, name: string) => (await queues.create(accountId, name, {}, { limit: 10, name: DEFAULT_PLAN_NAME }, 'tn-tunis-1')).queue;
     const [orders, , theirs] = [await made(A, 'm-orders'), await made(A, 'm-empty'), await made(B, 'm-theirs')];
     const message = (body: string, delaySeconds = 0) => ({ messageId: randomUUID(), body, meta: {}, sizeBytes: Buffer.byteLength(body), delaySeconds });

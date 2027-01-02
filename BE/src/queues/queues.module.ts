@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { DataSource } from 'typeorm';
 import { AuditModule } from '../audit/audit.module';
 import { AuditService } from '../audit/audit.service';
 import { BillingModule } from '../billing/billing.module';
@@ -13,6 +14,7 @@ import { AsyncEventCount } from './async-event-count.entity';
 import { AsyncEventCounts } from './async-event-counts.service';
 import { BucketEventDelivery } from './bucket-event-delivery';
 import { CustomerQueues } from './customer-queues';
+import { FifoStore } from './fifo-store';
 import { QueueEvents } from './queue-events';
 import { QueueMessage } from './queue-message.entity';
 import { QueueMoveTasks } from './queue-move-tasks';
@@ -28,7 +30,8 @@ import { SqsOperations } from './sqs-operations';
 
 /**
  * The queue in FF's database (ADR 0010): its store, which functions'
- * asynchronous calls use, customers' queues, and their two ways in, the SQS
+ * asynchronous calls use, customers' queues, FIFO ones' messages in a store of
+ * their own (ADR 0021), and their two ways in, the SQS
  * endpoint that answers AWS's SDKs and CLI on a port of its own, with the keys
  * that reach the account's buckets, and FF's API, both running SQS's
  * operations; the moves of dead-letter queues' messages back to their queues;
@@ -43,6 +46,11 @@ import { SqsOperations } from './sqs-operations';
   providers: [
     QueueStore,
     QueueEvents,
+    {
+      provide: FifoStore,
+      inject: [DataSource, QueueEvents, ConfigService],
+      useFactory: (dataSource: DataSource, events: QueueEvents, config: ConfigService) => new FifoStore(dataSource, events, config.getOrThrow<boolean>('sqs.lockGroups')),
+    },
     CustomerQueues,
     QueueMoveTasks,
     QueueRequestCounts,
@@ -69,6 +77,6 @@ import { SqsOperations } from './sqs-operations';
     QueuesService,
     BucketEventDelivery,
   ],
-  exports: [QueueStore, QueueEvents, CustomerQueues, QueueRequestCounts, AsyncEventCounts, SqsFrontDoor],
+  exports: [QueueStore, FifoStore, QueueEvents, CustomerQueues, QueueRequestCounts, AsyncEventCounts, SqsFrontDoor],
 })
 export class QueuesModule {}

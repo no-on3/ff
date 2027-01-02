@@ -39,6 +39,12 @@ describe('planLimitRows', () => {
     ]);
   });
 
+  it('says how many of the queues may be FIFO queues, when the plan has them', () => {
+    const withFifo = { ...DEFAULT_PLAN, limits: { ...DEFAULT_PLAN.limits, fifoQueues: 4 } };
+
+    expect(planLimitRows(withFifo).find(([label]) => label === 'Queues')).toEqual(['Queues', '10, 4 of them FIFO at most']);
+  });
+
   it("says a plan's internet access is where an account starts, which FF changes for each account", () => {
     const open = { ...DEFAULT_PLAN, limits: { ...DEFAULT_PLAN.limits, internetEgress: true } };
 

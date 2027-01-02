@@ -19,6 +19,7 @@ import { QueueMoveTasks } from './queue-move-tasks';
 import { QueueRequestCounts } from './queue-request-counts.service';
 import { QueueUse } from './queue-tally';
 import { Queue } from './queue.entity';
+import { customerQueuesOf } from './test-fixtures';
 import { queueArn } from './sqs-attributes';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
@@ -64,7 +65,7 @@ run("dead-letter queues' messages sent back, in the database (L2)", () => {
     await db.dataSource.runMigrations({ transaction: 'each' });
     await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Move', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     events = new QueueEvents(db.dataSource);
-    queues = new CustomerQueues(db.dataSource, db.dataSource.getRepository(Queue), events);
+    queues = customerQueuesOf(db.dataSource, events);
   });
 
   beforeEach(() => {

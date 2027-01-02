@@ -432,6 +432,8 @@ const appShape = {
   FF_NOTIFY_INTERVAL_SECONDS: integer(10, 1, 3600),
   // Lets webhooks reach private addresses, such as a receiver on this machine: for development and tests only.
   FF_WEBHOOK_ALLOW_PRIVATE: flag(false),
+  // Leaves out the lock that keeps a FIFO queue's group to one receiver: for the test of the order alone, which must then fail.
+  FF_TEST_UNLOCK_QUEUE_GROUPS: flag(false),
   // How often alarms are evaluated, and how long a period has been over before it is judged; tests shorten both.
   FF_ALARM_INTERVAL_SECONDS: integer(60, 1, 3600),
   FF_ALARM_SETTLE_SECONDS: integer(60, 0, 3600),
@@ -774,6 +776,9 @@ function appRules(env: AppEnv): string[] {
     if (env.FF_WEBHOOK_ALLOW_PRIVATE) {
       problems.push("FF_WEBHOOK_ALLOW_PRIVATE is for development only: in production a customer's webhook must never reach FF's own network");
     }
+    if (env.FF_TEST_UNLOCK_QUEUE_GROUPS) {
+      problems.push('FF_TEST_UNLOCK_QUEUE_GROUPS is for a test alone: with it, FIFO queues lose the order of their messages');
+    }
     if (env.FF_DATA_DB_ADMIN_PASSWORD && (DEVELOPMENT_CREDENTIALS.FF_DATA_DB_ADMIN_PASSWORD as readonly string[]).includes(env.FF_DATA_DB_ADMIN_PASSWORD)) {
       problems.push('FF_DATA_DB_ADMIN_PASSWORD must not be the development default when NODE_ENV=production');
     }
@@ -1101,6 +1106,8 @@ export default function configuration(env: Env = process.env) {
       region: parsed.FF_REGION,
       // Where functions reach it with their own keys, inside the cluster; '': their pods get no AWS_ENDPOINT_URL_SQS.
       functionEndpoint: parsed.FF_SQS_FUNCTION_ENDPOINT?.replace(/\/$/, '') ?? '',
+      // Whether FIFO queues keep each group of messages to one receiver at a time: always, but for the test that must fail without it.
+      lockGroups: !parsed.FF_TEST_UNLOCK_QUEUE_GROUPS,
     },
     // Customers' mail (ADR 0012): the server that sends it, by its name, FF's own return path, and the DNS servers that
     // check domains' records, as for customers' own domains.

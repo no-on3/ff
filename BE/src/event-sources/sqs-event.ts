@@ -1,4 +1,4 @@
-import { Received, systemAttributesOf } from '../queues/customer-queues';
+import { Received, systemAttributesOf } from '../queues/customer-messages';
 import { MessageAttribute, attributesMd5, md5Hex, receiptHandle } from '../queues/sqs-messages';
 
 /** A message attribute as Lambda's SQS event gives it: its value, the lists SQS keeps empty, and its type. */

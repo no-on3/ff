@@ -67,6 +67,8 @@ export const planLimitsSchema = z.strictObject({
   siteTransferGbPerMonth: positive,
   /** Customers' queues, the account's together (ADR 0010). */
   queues: z.number().int().min(0),
+  /** How many of them may be FIFO queues (ADR 0021): 0, a plan without them. */
+  fifoQueues: z.number().int().min(0),
   /** The queues one function may read in batches: its event source mappings. */
   eventSourceMappingsPerFunction: z.number().int().min(0),
   /** SQS requests per second, the account's keys together. */

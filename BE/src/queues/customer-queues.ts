@@ -2,76 +2,13 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository, SelectQueryBuilder } from 'typeorm';
 import { afterCommit } from '../database/after-commit';
-import { TRACE_ATTRIBUTE } from '../functions/trace';
+import { Outgoing, RECEIVED_COLUMNS, Received, Sent, Taken, takenOf } from './customer-messages';
+import { FifoStore } from './fifo-store';
 import { QueueEvents } from './queue-events';
 import { Queue, QueueKind } from './queue.entity';
-import { DEFAULT_SETTINGS, QueueCounts, QueueSettings, allowsSource, differentSetting, parseQueueArn, queueArn } from './sqs-attributes';
+import { DEFAULT_SETTINGS, QueueCounts, QueueSettings, allowsSource, differentSetting, isFifoName, parseQueueArn, queueArn } from './sqs-attributes';
 import { SqsError, invalidAttributeValue, overLimit, queueDoesNotExist } from './sqs-error';
-import { MessageAttribute, Receipt } from './sqs-messages';
-
-/** What a customer's message keeps beside its body: its attributes as sent, its system attributes, and who sent it. */
-export interface MessageMeta {
-  messageAttributes?: Record<string, MessageAttribute>;
-  systemAttributes?: Record<string, MessageAttribute>;
-  senderId?: string;
-}
-
-/** A message to send: its ID, its body, its group if any and what it keeps, its size, and how long it waits before it can be received. */
-export interface Outgoing {
-  messageId: string;
-  body: string;
-  messageGroupId?: string;
-  meta: MessageMeta;
-  sizeBytes: number;
-  delaySeconds: number;
-}
-
-/** A message received: as it was sent, with its receive count in this queue, which its receipt handle names. */
-export interface Received {
-  id: string;
-  messageId: string;
-  body: string;
-  messageGroupId?: string;
-  meta: MessageMeta;
-  sentAt: Date;
-  receiveCount: number;
-  firstReceivedAt: Date;
-  /** In a dead-letter queue, the queue it came from, and its receives before it came. */
-  deadLetterOf?: { sourceQueueArn: string; receives: number };
-  /** Its body and attributes, as SQS sizes a message. */
-  sizeBytes: number;
-}
-
-/** A message's system attributes, as a receive answers them and a function's record has them, by SQS's names. */
-export function systemAttributesOf(message: Received): Record<string, string> {
-  const trace = message.meta.systemAttributes?.[TRACE_ATTRIBUTE]?.StringValue;
-  return {
-    ApproximateReceiveCount: String(message.receiveCount + (message.deadLetterOf?.receives ?? 0)),
-    SentTimestamp: String(message.sentAt.getTime()),
-    SenderId: message.meta.senderId ?? '',
-    ApproximateFirstReceiveTimestamp: String(message.firstReceivedAt.getTime()),
-    ...(message.messageGroupId ? { MessageGroupId: message.messageGroupId } : {}),
-    ...(message.deadLetterOf ? { DeadLetterQueueSourceArn: message.deadLetterOf.sourceQueueArn } : {}),
-    ...(trace ? { [TRACE_ATTRIBUTE]: trace } : {}),
-  };
-}
-
-interface ReceivedRow {
-  id: string;
-  message_id: string;
-  body: string;
-  message_group_id: string | null;
-  attributes: MessageMeta | null;
-  sent_at: Date;
-  receive_count: number;
-  first_received_at: Date;
-  size_bytes: number;
-  source_queue_arn: string | null;
-  earlier_receives: number;
-}
-
-/** A message a receive looked at: what it received, or its ID alone when it was spent. */
-type TakenRow = ReceivedRow | { id: string; message_id: null };
+import { Receipt } from './sqs-messages';
 
 /** How many of a queue's first messages are looked at together for those to move to its dead-letter queue, once a receive met one. */
 const SPENT_LOOK = 1000;
@@ -89,7 +26,8 @@ export interface QueuePage {
  * the queue's retention, hidden for its delay, then for each receive's
  * visibility timeout; a message received more often than the queue's redrive
  * policy allows moved to its dead-letter queue as it would be received. A
- * receipt handle names one receive: an older one deletes nothing.
+ * receipt handle names one receive: an older one deletes nothing. A FIFO
+ * queue's messages are FifoStore's, which this one hands each write to.
  */
 @Injectable()
 export class CustomerQueues {
@@ -97,6 +35,7 @@ export class CustomerQueues {
     private readonly dataSource: DataSource,
     @InjectRepository(Queue) private readonly queues: Repository<Queue>,
     private readonly events: QueueEvents,
+    private readonly fifo: FifoStore,
   ) {}
 
   /** The account's queue of that name. */
@@ -135,7 +74,7 @@ export class CustomerQueues {
       if (count >= plan.limit) {
         throw overLimit(`The ${plan.name} plan allows ${plan.limit === 1 ? '1 queue' : `${plan.limit} queues`} per account: delete one first.`);
       }
-      const queue = await manager.save(Queue, manager.create(Queue, { accountId, name, kind: QueueKind.CUSTOMER, functionId: null, ...DEFAULT_SETTINGS, ...settings }));
+      const queue = await manager.save(Queue, manager.create(Queue, { accountId, name, kind: QueueKind.CUSTOMER, functionId: null, fifo: isFifoName(name), ...DEFAULT_SETTINGS, ...settings }));
       await alongside?.(manager, queue);
       return { queue, created: true };
     });
@@ -200,6 +139,7 @@ export class CustomerQueues {
 
   /** Deletes every message of the queue. */
   async purge(queue: Queue): Promise<void> {
+    if (queue.fifo) return this.fifo.purge(queue);
     await this.dataSource.query('DELETE FROM "queue_messages" WHERE "queue_id" = $1', [queue.id]);
   }
 
@@ -243,10 +183,12 @@ export class CustomerQueues {
   /**
    * Keeps the messages, in one statement, in the transaction given: each
    * visible after its delay, kept for the queue's retention from now. Its
-   * readers are told once that transaction has committed.
+   * readers are told once that transaction has committed. Answers each
+   * message's ID, in the order given.
    */
-  async send(queue: Queue, messages: Outgoing[], now: Date, manager: EntityManager = this.dataSource.manager): Promise<void> {
-    if (messages.length === 0) return;
+  async send(queue: Queue, messages: Outgoing[], now: Date, manager: EntityManager = this.dataSource.manager): Promise<Sent[]> {
+    if (messages.length === 0) return [];
+    if (queue.fifo) return this.fifo.send(queue, messages, now, manager);
     const values: unknown[] = [];
     const rows = messages.map((message, n) => {
       const at = n * 7;
@@ -267,6 +209,7 @@ export class CustomerQueues {
       [queue.id, ...values, now],
     );
     afterCommit(manager, () => this.events.messageCame(queue.id));
+    return messages.map(({ messageId }) => ({ messageId, repeated: false }));
   }
 
   /**
@@ -275,17 +218,22 @@ export class CustomerQueues {
    * seconds and its receive counted. One received as often as the redrive
    * policy allows is spent: met on the way, it goes to the dead-letter queue,
    * kept there for that queue's retention from when it was sent, and the
-   * receive goes on behind it.
+   * receive goes on behind it. On a FIFO queue, a receive asked again under
+   * the ID of an attempt answers what that attempt did (FifoStore).
    */
-  async receive(queue: Queue, max: number, visibility: number, now: Date): Promise<Received[]> {
+  async receive(queue: Queue, max: number, visibility: number, now: Date, attemptId?: string): Promise<Received[]> {
     const received: Received[] = [];
     let allowed = queue.redrivePolicy?.maxReceiveCount ?? null;
     for (;;) {
-      const taken = await this.take(queue, max - received.length, visibility, now, allowed);
+      const most = max - received.length;
+      const taken = queue.fifo
+        ? await this.fifo.take(queue, most, visibility, now, allowed, attemptId === undefined ? undefined : { id: attemptId, earlier: received })
+        : await this.take(queue, most, visibility, now, allowed);
       received.push(...taken.received);
-      if (!taken.metSpent) return received;
+      if (taken.spent.length === 0) return received;
       const deadLetterQueue = await this.deadLetterQueueOf(queue);
-      if (deadLetterQueue) await this.moveToDeadLetters(queue, deadLetterQueue, now);
+      if (deadLetterQueue && queue.fifo) await this.fifo.moveToDeadLetters(queue, deadLetterQueue, taken.spent, now);
+      else if (deadLetterQueue) await this.moveToDeadLetters(queue, deadLetterQueue, now);
       // Its dead-letter queue is gone: its messages are received as often as they come back.
       else allowed = null;
     }
@@ -297,8 +245,9 @@ export class CustomerQueues {
    * but for those received `allowed` times already, which it leaves as they
    * are and says it met. One another receive holds is skipped.
    */
-  private async take(queue: Queue, max: number, visibility: number, now: Date, allowed: number | null): Promise<{ received: Received[]; metSpent: boolean }> {
-    const rows = await this.dataSource.query<TakenRow[]>(
+  private async take(queue: Queue, max: number, visibility: number, now: Date, allowed: number | null): Promise<Taken> {
+    return takenOf(
+      await this.dataSource.query(
       `WITH "first" AS MATERIALIZED (
          SELECT "id", "visible_at", "receive_count" FROM "queue_messages"
           WHERE "queue_id" = $1 AND "visible_at" <= $2 AND "expires_at" > $2
@@ -310,30 +259,13 @@ export class CustomerQueues {
                 "visible_at" = $2::timestamptz + make_interval(secs => $4)
            FROM "first" f
           WHERE m."id" = f."id" AND ($5::integer IS NULL OR f."receive_count" < $5)
-         RETURNING m."id", m."message_id", m."body", m."message_group_id", m."attributes", m."sent_at", m."receive_count", m."first_received_at", m."size_bytes",
-                   m."source_queue_arn", m."earlier_receives")
-       SELECT f."id", r."message_id", r."body", r."message_group_id", r."attributes", r."sent_at", r."receive_count", r."first_received_at", r."size_bytes",
-              r."source_queue_arn", r."earlier_receives"
+         RETURNING ${RECEIVED_COLUMNS})
+       SELECT r.*, f."id"
          FROM "first" f LEFT JOIN "received" r ON r."id" = f."id"
         ORDER BY f."visible_at", f."id"`,
       [queue.id, now, max, visibility, allowed],
+      ),
     );
-    const received = rows.filter((row): row is ReceivedRow => row.message_id !== null);
-    return {
-      metSpent: received.length < rows.length,
-      received: received.map((row) => ({
-        id: row.id,
-        messageId: row.message_id,
-        body: row.body,
-        ...(row.message_group_id === null ? {} : { messageGroupId: row.message_group_id }),
-        meta: row.attributes ?? {},
-        sentAt: row.sent_at,
-        receiveCount: row.receive_count,
-        firstReceivedAt: row.first_received_at,
-        ...(row.source_queue_arn === null ? {} : { deadLetterOf: { sourceQueueArn: row.source_queue_arn, receives: row.earlier_receives } }),
-        sizeBytes: row.size_bytes,
-      })),
-    };
   }
 
   /** The queue its redrive policy names, if the account has it still, and it is another. */
@@ -382,20 +314,24 @@ export class CustomerQueues {
   /**
    * Deletes the messages these receipts name, in one statement, each only if
    * its receipt is its last receive's: an older one deletes nothing, and isn't
-   * refused, as SQS's.
+   * refused, as SQS's. Answers the receipts refused: a FIFO queue's alone,
+   * whose visibility timeout has ended.
    */
-  async deleteMessages(queue: Queue, receipts: Receipt[]): Promise<void> {
-    if (receipts.length === 0) return;
+  async deleteMessages(queue: Queue, receipts: Receipt[], now: Date): Promise<Receipt[]> {
+    if (receipts.length === 0) return [];
+    if (queue.fifo) return this.fifo.delete(queue, receipts, now);
     await this.dataSource.query(
       `DELETE FROM "queue_messages" m
         USING unnest($2::bigint[], $3::integer[], $4::uuid[]) AS r("id", "receive_count", "message_id")
         WHERE m."id" = r."id" AND m."queue_id" = $1 AND m."receive_count" = r."receive_count" AND m."message_id" = r."message_id"`,
       [queue.id, receipts.map((receipt) => receipt.id), receipts.map((receipt) => receipt.receiveCount), receipts.map((receipt) => receipt.messageId)],
     );
+    return [];
   }
 
   /** Hides a message received for `timeout` seconds from now; false when it is not received any more, or another receive has it. */
   async changeVisibility(queue: Queue, receipt: Receipt, timeout: number, now: Date): Promise<boolean> {
+    if (queue.fifo) return this.fifo.changeVisibility(queue, receipt, timeout, now);
     const [, count] = await this.dataSource.query<[unknown[], number]>(
       `UPDATE "queue_messages" SET "visible_at" = $5::timestamptz + make_interval(secs => $6)
         WHERE "id" = $1 AND "queue_id" = $2 AND "receive_count" = $3 AND "message_id" = $4 AND "visible_at" > $5`,

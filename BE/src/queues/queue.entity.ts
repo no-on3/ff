@@ -20,8 +20,8 @@ export interface RedriveAllowPolicy {
 }
 
 /**
- * A queue (ADR 0010). A customer's, of the kind `customer`, is a standard
- * queue of Amazon SQS's, with SQS's attributes and their defaults. A
+ * A queue (ADR 0010). A customer's, of the kind `customer`, is a queue of
+ * Amazon SQS's, standard or FIFO, with SQS's attributes and their defaults. A
  * function's own, of the kind `function`, keeps its asynchronous calls until
  * they run: made at its first, it goes with the function, and no customer
  * lists it. Its messages are in queue_messages.
@@ -37,6 +37,9 @@ export interface RedriveAllowPolicy {
 @Check(`"delay_seconds" BETWEEN 0 AND 900`)
 @Check(`"maximum_message_size" BETWEEN 1024 AND 1048576`)
 @Check(`"receive_wait_seconds" BETWEEN 0 AND 20`)
+@Check(`"fifo" = ("name" LIKE '%.fifo')`)
+@Check(`"deduplication_scope" IN ('queue', 'messageGroup')`)
+@Check(`"fifo_throughput_limit" IN ('perQueue', 'perMessageGroupId')`)
 export class Queue {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -59,12 +62,24 @@ export class Queue {
   function?: Function;
 
   /**
-   * What its messages held together before queue_sizes (QueueSize) kept it:
-   * nothing writes or reads it since. It leaves with a later update, as the
-   * backend that runs while this one is installed still reads it.
+   * Whether it is a FIFO queue, its name ending with .fifo as on SQS: each
+   * group of its messages received in the order it was sent, and a message
+   * sent again within five minutes kept once (FifoStore). Set when it is made.
    */
-  @Column({ name: 'size_bytes', type: 'bigint', default: 0, select: false })
-  formerSizeBytes?: string;
+  @Column({ type: 'boolean', default: false })
+  fifo: boolean;
+
+  /** SQS's ContentBasedDeduplication, a FIFO queue's: a message sent with no deduplication ID gets its body's SHA-256. */
+  @Column({ type: 'boolean', default: false })
+  contentBasedDeduplication: boolean;
+
+  /** SQS's DeduplicationScope, a FIFO queue's: whether one deduplication ID in two groups is one message, or two. */
+  @Column({ type: 'text', default: 'queue' })
+  deduplicationScope: 'queue' | 'messageGroup';
+
+  /** SQS's FifoThroughputLimit, a FIFO queue's: kept and given back, without effect, as FF's rate is the account's. */
+  @Column({ type: 'text', default: 'perQueue' })
+  fifoThroughputLimit: 'perQueue' | 'perMessageGroupId';
 
   /** SQS's VisibilityTimeout, in seconds: how long a message received is hidden from other consumers. */
   @Column({ type: 'integer', default: 30 })

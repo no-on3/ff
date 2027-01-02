@@ -25,6 +25,7 @@ const DEFAULT_LIMITS: PlanLimits = {
   maxObjectMb: 5120,
   siteTransferGbPerMonth: 10,
   queues: 10,
+  fifoQueues: 0,
   eventSourceMappingsPerFunction: 5,
   queueRequestsPerSecond: 100,
   queueStorageMb: 100,
@@ -41,6 +42,12 @@ describe("a plan's limits, in a form (P-73)", () => {
     expect(limitsOfForm(formOfLimits(DEFAULT_LIMITS))).toEqual({ limits: DEFAULT_LIMITS });
   });
 
+  it('take 0 for what a plan may have none of', () => {
+    const none = { customDomains: 0, schedules: 0, databases: 0, buckets: 0, queues: 0, fifoQueues: 0, eventSourceMappingsPerFunction: 0, caches: 0, emailIdentities: 0, emailsPerDay: 0 };
+
+    expect(limitsOfForm(formOfLimits({ ...DEFAULT_LIMITS, ...none }))).toEqual({ limits: { ...DEFAULT_LIMITS, ...none } });
+  });
+
   it('read each field as its kind: whole numbers, Kubernetes quantities, on or off', () => {
     const form = { ...formOfLimits(DEFAULT_LIMITS), functions: ' 50 ', 'quota.cpu': '500m', internetEgress: 'true' };
 
@@ -48,13 +55,14 @@ describe("a plan's limits, in a form (P-73)", () => {
   });
 
   it('name each field that is not one', () => {
-    const form = { ...formOfLimits(DEFAULT_LIMITS), memoryMb: '1.5', 'quota.memory': '8 GB', idleSeconds: '0' };
+    const form = { ...formOfLimits(DEFAULT_LIMITS), memoryMb: '1.5', 'quota.memory': '8 GB', idleSeconds: '0', fifoQueues: '-1' };
 
     expect(limitsOfForm(form)).toEqual({
       problems: [
         'Memory per function: must be a whole number, 1 or more',
         'Quota: memory: must be a Kubernetes quantity, such as 8, 500m or 8Gi',
         'Idle time before scale to zero: must be a whole number, 1 or more',
+        'FIFO queues: must be a whole number, 0 or more',
       ],
     });
   });

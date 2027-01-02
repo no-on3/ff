@@ -75,6 +75,18 @@ async function migrateDownTo(dataSource: DataSource, name: string): Promise<void
     await dataSource.undoLastMigration({ transaction: 'each' });
   }
 }
+/** Applies the migrations that wait up to the named one, as a database whose backend stops there has them. */
+async function migrateUpTo(dataSource: DataSource, name: string): Promise<void> {
+  const all = dataSource.migrations;
+  const last = all.findIndex((migration) => migration.name === name);
+  if (last < 0) throw new Error(`There is no migration ${name}`);
+  Object.assign(dataSource, { migrations: all.slice(0, last + 1) });
+  try {
+    await dataSource.runMigrations({ transaction: 'each' });
+  } finally {
+    Object.assign(dataSource, { migrations: all });
+  }
+}
 const BASELINE = migrationNames[0];
 const SCALING_MODEL = migrationNames.find((name) => name.startsWith('ScalingModel')) as string;
 const API_KEYS = migrationNames.find((name) => name.startsWith('ApiKeys')) as string;
@@ -130,6 +142,7 @@ const LAMBDA_ENDPOINT = migrationNames.find((name) => name.startsWith('LambdaEnd
 const RESOURCE_TAGS = migrationNames.find((name) => name.startsWith('ResourceTags')) as string;
 const FUNCTION_DESCRIPTIONS = migrationNames.find((name) => name.startsWith('FunctionDescriptions')) as string;
 const SERVER_PRICES = migrationNames.find((name) => name.startsWith('ServerPrices')) as string;
+const QUEUE_SIZES = migrationNames.find((name) => name.startsWith('QueueSizes')) as string;
 /** A table's partition for the month `ahead` months from now, by the UTC calendar (P-20, P-21). */
 function monthPartition(table: string, ahead = 0): string {
   const now = new Date();
@@ -565,7 +578,7 @@ run('database schema (L2, real PostgreSQL)', () => {
         (await dataSource.query(`INSERT INTO queue_messages (queue_id, message_id, body, size_bytes, expires_at) VALUES ($1, gen_random_uuid(), 'harissa', $2, now() + interval '1 day') RETURNING id`, [queue, size]))[0].id;
       const before = await write(orders, 7);
 
-      await dataSource.runMigrations({ transaction: 'each' });
+      await migrateUpTo(dataSource, QUEUE_SIZES);
 
       const sizes = async () => Object.fromEntries((await dataSource.query(`SELECT q.name, sum(s.size_bytes)::int AS size FROM queues q JOIN queue_sizes s ON s.queue_id = q.id GROUP BY q.name`)).map((row: { name: string; size: number }) => [row.name, row.size]));
       const former = () => dataSource.query(`SELECT name, size_bytes FROM queues ORDER BY name`);
@@ -1953,7 +1966,7 @@ run('database schema (L2, real PostgreSQL)', () => {
         await migrateDownTo(dataSource, CODE_IMAGE_FORMATS);
         expect((await accounts(dataSource)).map(({ plan }: { plan: string }) => plan)).toEqual(['beta', 'beta', 'shop']);
         expect(await plans(dataSource)).toEqual(['beta Beta', 'shop Shop']);
-        expect((await defaultPlan(dataSource)).limits).toEqual({ ...DEFAULT_LIMITS, functions: 50 });
+        expect((await defaultPlan(dataSource)).limits).toEqual({ ...DEFAULT_LIMITS, fifoQueues: undefined, functions: 50 }); // a limit that came after them
       });
     });
 
@@ -2201,8 +2214,11 @@ run('database schema (L2, real PostgreSQL)', () => {
         'plans',
         'platform_settings',
         'price_books',
+        'queue_deduplications',
+        'queue_groups',
         'queue_messages',
         'queue_move_tasks',
+        'queue_receive_attempts',
         'queue_request_counts',
         'queue_samples',
         'queue_sizes',

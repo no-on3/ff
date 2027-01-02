@@ -93,6 +93,7 @@ import { MessageGroups1793820000000 } from './1793820000000-MessageGroups';
 import { QueuePolicies1793830000000 } from './1793830000000-QueuePolicies';
 import { DeadLetterSources1793840000000 } from './1793840000000-DeadLetterSources';
 import { QueueMoveTasks1793850000000 } from './1793850000000-QueueMoveTasks';
+import { FifoQueues1793860000000 } from './1793860000000-FifoQueues';
 
 /**
  * Every migration, oldest first. `npm run migration:generate -- src/migrations/<Name>`
@@ -195,4 +196,5 @@ export const MIGRATIONS: Array<new () => object> = [
   QueuePolicies1793830000000,
   DeadLetterSources1793840000000,
   QueueMoveTasks1793850000000,
+  FifoQueues1793860000000,
 ];

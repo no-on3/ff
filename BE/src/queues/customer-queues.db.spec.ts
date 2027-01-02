@@ -8,10 +8,12 @@ import { Account, AccountStatus } from '../accounts/entities/account.entity';
 import { databaseConfiguration } from '../config/configuration';
 import { ScratchDatabase, createScratchDatabase } from '../database/scratch-database';
 import { DEFAULT_PLAN } from '../plans/plan-limits';
-import { CustomerQueues, Outgoing } from './customer-queues';
+import { Outgoing } from './customer-messages';
+import { CustomerQueues } from './customer-queues';
 import { QueueEvents } from './queue-events';
 import { QueueStore } from './queue-store';
 import { Queue } from './queue.entity';
+import { customerQueuesOf } from './test-fixtures';
 import { QueueSettings } from './sqs-attributes';
 
 jest.setTimeout(60_000);
@@ -63,7 +65,7 @@ run("customers' queues under load, in the database (L2)", () => {
     await db.dataSource.getRepository(Account).save({ id: ACCOUNT, name: 'Load', planId: DEFAULT_PLAN, status: AccountStatus.ACTIVE });
     events = new QueueEvents(db.dataSource);
     await events.onModuleInit();
-    queues = new CustomerQueues(db.dataSource, db.dataSource.getRepository(Queue), events);
+    queues = customerQueuesOf(db.dataSource, events);
     store = new QueueStore(db.dataSource, { count: () => undefined } as never, events);
   });
 
@@ -97,7 +99,7 @@ run("customers' queues under load, in the database (L2)", () => {
       for (let turn = 0; turn < 20; turn++) {
         const received = await queues.receive(queue, 10, 0, new Date());
         // Half are deleted; the others come back, and go to the dead-letter queue at their third receive.
-        await queues.deleteMessages(queue, receipts(received.filter((_, index) => index % 2 === 0)));
+        await queues.deleteMessages(queue, receipts(received.filter((_, index) => index % 2 === 0)), new Date());
       }
     };
     await Promise.all([sender(), sender(), sender(), consumer(), consumer(), consumer()]);

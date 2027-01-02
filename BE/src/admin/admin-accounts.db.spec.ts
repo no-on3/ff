@@ -45,10 +45,8 @@ import { Bucket } from '../storage/bucket.entity';
 import { StoreBuckets } from '../storage/store-buckets';
 import { StorageKey } from '../storage/storage-key.entity';
 import { StorageKeysService } from '../storage/storage-keys.service';
-import { CustomerQueues } from '../queues/customer-queues';
-import { Queue } from '../queues/queue.entity';
 import { QueueStore } from '../queues/queue-store';
-import { noReaders } from '../queues/test-fixtures';
+import { customerQueuesOf, noReaders } from '../queues/test-fixtures';
 
 const DAY_MS = 86_400_000;
 
@@ -166,7 +164,7 @@ run('accounts, for operators (L2, P-71)', () => {
       } as never,
       // Its buckets' rows and samples are read from the database itself; nothing here makes or empties a bucket in the store.
       new BucketsService(ds.getRepository(Bucket), {} as StoreBuckets, plans, audit, new ConfigService({ storage: { base: 'https://s3.example.tn', region: 'tn-tunis-1' }, website: { base: 'https://site.example.tn' } }), {} as ResourceTagsService),
-      new CustomerQueues(ds, ds.getRepository(Queue), noReaders()),
+      customerQueuesOf(ds),
       new QueueStore(ds, { count: () => undefined } as never, noReaders()),
       {
         suspendAccount: async (accountId: string) => void databaseChanges.push(`caches suspend ${accountId}`),

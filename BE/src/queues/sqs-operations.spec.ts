@@ -11,7 +11,8 @@ import { AuditService } from '../audit/audit.service';
 import { plan } from '../plans/test-fixtures';
 import { ResourceTagsService, Tagged } from '../tags/resource-tags.service';
 import { tagsProblem } from '../tags/tag-rules';
-import { CustomerQueues, Outgoing, QueuePage, Received } from './customer-queues';
+import { Outgoing, Received } from './customer-messages';
+import { CustomerQueues, QueuePage } from './customer-queues';
 import { QueueEvents } from './queue-events';
 import { QueueMoveTask } from './queue-move-task.entity';
 import { QueueMoveTasks, taskHandle } from './queue-move-tasks';
@@ -487,12 +488,12 @@ describe("SQS's operations on an account's queues", () => {
 
     it("deletes the message its receipt handle names, and refuses a handle no receive gave", async () => {
       const [{ queues }] = await answersAsTheTableSays('deleted');
-      expect(queues.deleteMessages).toHaveBeenCalledWith(ORDERS, [parseReceiptHandle(handle)]);
+      expect(queues.deleteMessages).toHaveBeenCalledWith(ORDERS, [parseReceiptHandle(handle)], expect.any(Date));
     });
 
     it('answers each entry of a batch, a failed one beside the others', async () => {
       const [{ queues }] = await answersAsTheTableSays('deleteBatch');
-      expect(queues.deleteMessages).toHaveBeenCalledWith(ORDERS, [parseReceiptHandle(handle)]);
+      expect(queues.deleteMessages).toHaveBeenCalledWith(ORDERS, [parseReceiptHandle(handle)], expect.any(Date));
     });
 
     it('changes a received message\'s visibility, and answers MessageNotInflight for one not received any more', async () => {

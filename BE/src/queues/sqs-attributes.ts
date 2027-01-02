@@ -47,6 +47,9 @@ const NOT_OFFERED: Record<string, string> = {
 /** Every attribute name GetQueueAttributes takes, All aside. */
 export const ATTRIBUTE_NAMES = [...READ_ONLY, ...Object.keys(NUMBER_ATTRIBUTES), 'RedrivePolicy', 'RedriveAllowPolicy', 'Policy', 'SqsManagedSseEnabled'];
 
+/** Whether a queue of that name is a FIFO queue, as on SQS: its name alone says so. */
+export const isFifoName = (name: string): boolean => name.endsWith('.fifo');
+
 /** A queue's ARN, as SQS's: in FF's region, under its account. */
 export const queueArn = (region: string, accountId: string, name: string): string => `arn:aws:sqs:${region}:${accountId}:${name}`;
 
@@ -59,7 +62,7 @@ export function parseQueueArn(arn: string): { region: string; accountId: string;
 /** A queue's name, as SQS's rule has it: 1 to 80 letters, digits, hyphens or underscores; a FIFO queue's ends with .fifo, which comes later. */
 export function checkQueueName(name: unknown): string {
   if (typeof name !== 'string' || name === '') throw new SqsError(400, 'MissingParameter', 'The request must contain the parameter QueueName.');
-  if (name.endsWith('.fifo')) throw invalidParameter("FF's queues are standard queues: FIFO queues come later.");
+  if (isFifoName(name)) throw invalidParameter("FF's queues are standard queues: FIFO queues come later.");
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(name)) throw invalidParameter('Can only include alphanumeric characters, hyphens, or underscores. 1 to 80 in length');
   return name;
 }

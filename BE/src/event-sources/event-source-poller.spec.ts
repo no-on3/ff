@@ -4,7 +4,7 @@ import { AccountStatus } from '../accounts/entities/account.entity';
 import { InsufficientCreditException } from '../billing/credit-policy';
 import { InvocationSource } from '../functions/entities/function-invocation.entity';
 import { Function, FunctionStatus } from '../functions/entities/function.entity';
-import { Received } from '../queues/customer-queues';
+import { Received } from '../queues/customer-messages';
 import { Queue } from '../queues/queue.entity';
 import { EventSourceMapping } from './event-source-mapping.entity';
 import { EventSourcePoller } from './event-source-poller';

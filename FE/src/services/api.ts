@@ -902,6 +902,8 @@ export interface PlanLimits {
   siteTransferGbPerMonth: number;
   /** Customers' queues, all together. */
   queues: number;
+  /** How many of them may be FIFO queues; 0: none. */
+  fifoQueues: number;
   /** The queues one function may read in batches. */
   eventSourceMappingsPerFunction: number;
   /** SQS requests per second, all the keys together. */

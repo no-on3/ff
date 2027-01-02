@@ -29,6 +29,7 @@ export const DEFAULT_PLAN: Plan = {
     maxObjectMb: 5120,
     siteTransferGbPerMonth: 10,
     queues: 10,
+    fifoQueues: 0,
     eventSourceMappingsPerFunction: 5,
     queueRequestsPerSecond: 100,
     queueStorageMb: 100,

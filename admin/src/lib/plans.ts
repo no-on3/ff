@@ -26,6 +26,7 @@ export interface PlanLimits {
   maxObjectMb: number;
   siteTransferGbPerMonth: number;
   queues: number;
+  fifoQueues: number;
   eventSourceMappingsPerFunction: number;
   queueRequestsPerSecond: number;
   queueStorageMb: number;
@@ -43,7 +44,8 @@ export interface Plan {
   limits: PlanLimits;
 }
 
-type Kind = 'whole' | 'quantity' | 'boolean';
+/** What a limit is: a whole number of 1 or more, or one the backend lets be 0, for none; a Kubernetes quantity; on or off. */
+type Kind = 'whole' | 'none-or-more' | 'quantity' | 'boolean';
 
 /** Each limit, in the order the page shows them; quota's three are one limit of D5. */
 export const LIMIT_FIELDS: Array<{ path: [keyof PlanLimits] | ['quota', keyof PlanLimits['quota']]; label: string; unit?: string; kind: Kind }> = [
@@ -61,24 +63,25 @@ export const LIMIT_FIELDS: Array<{ path: [keyof PlanLimits] | ['quota', keyof Pl
   { path: ['historyRetentionDays'], label: 'History retention', unit: 'days', kind: 'whole' },
   { path: ['idleSeconds'], label: 'Idle time before scale to zero', unit: 's', kind: 'whole' },
   { path: ['internetEgress'], label: 'Internet egress, by default', kind: 'boolean' },
-  { path: ['customDomains'], label: "Customers' own domains", unit: "for their functions' URLs, all together", kind: 'whole' },
-  { path: ['schedules'], label: 'Schedules', unit: 'all functions together', kind: 'whole' },
-  { path: ['databases'], label: 'Databases', unit: 'PostgreSQL, all together', kind: 'whole' },
+  { path: ['customDomains'], label: "Customers' own domains", unit: "for their functions' URLs, all together", kind: 'none-or-more' },
+  { path: ['schedules'], label: 'Schedules', unit: 'all functions together', kind: 'none-or-more' },
+  { path: ['databases'], label: 'Databases', unit: 'PostgreSQL, all together', kind: 'none-or-more' },
   { path: ['databaseStorageMb'], label: 'Storage per database', unit: 'MB: past it, new sessions read-only', kind: 'whole' },
   { path: ['databaseConnections'], label: 'Sessions per database', unit: 'at once', kind: 'whole' },
-  { path: ['buckets'], label: 'Buckets', unit: 'all together', kind: 'whole' },
+  { path: ['buckets'], label: 'Buckets', unit: 'all together', kind: 'none-or-more' },
   { path: ['bucketStorageMb'], label: 'Storage of the buckets', unit: 'MB, all together', kind: 'whole' },
   { path: ['storageRequestsPerSecond'], label: 'Requests to the buckets', unit: 'per second, all keys together', kind: 'whole' },
   { path: ['maxObjectMb'], label: 'Largest file in one upload', unit: 'MB, in one PutObject', kind: 'whole' },
   { path: ['siteTransferGbPerMonth'], label: 'What sites send out', unit: 'GB a month, all together', kind: 'whole' },
-  { path: ['queues'], label: 'Queues', unit: 'all together', kind: 'whole' },
-  { path: ['eventSourceMappingsPerFunction'], label: 'Queues one function reads', unit: 'per function', kind: 'whole' },
+  { path: ['queues'], label: 'Queues', unit: 'all together', kind: 'none-or-more' },
+  { path: ['fifoQueues'], label: 'FIFO queues', unit: 'among the queues; 0: none', kind: 'none-or-more' },
+  { path: ['eventSourceMappingsPerFunction'], label: 'Queues one function reads', unit: 'per function', kind: 'none-or-more' },
   { path: ['queueRequestsPerSecond'], label: 'Requests to the queues', unit: 'per second, all keys together', kind: 'whole' },
   { path: ['queueStorageMb'], label: 'Messages waiting', unit: 'MB, all together, asynchronous calls included', kind: 'whole' },
-  { path: ['caches'], label: 'Caches', unit: 'all together', kind: 'whole' },
+  { path: ['caches'], label: 'Caches', unit: 'all together', kind: 'none-or-more' },
   { path: ['cacheMb'], label: 'Memory of a cache', unit: 'MB, each', kind: 'whole' },
-  { path: ['emailIdentities'], label: 'Domains to send mail from', unit: 'all together, proved addresses apart', kind: 'whole' },
-  { path: ['emailsPerDay'], label: 'E-mails a day', unit: 'each recipient one', kind: 'whole' },
+  { path: ['emailIdentities'], label: 'Domains to send mail from', unit: 'all together, proved addresses apart', kind: 'none-or-more' },
+  { path: ['emailsPerDay'], label: 'E-mails a day', unit: 'each recipient one', kind: 'none-or-more' },
   { path: ['emailsPerSecond'], label: 'E-mails a second', unit: 'at most', kind: 'whole' },
   { path: ['accessKeys'], label: 'Access keys', unit: "the account's own, for AWS's SDKs and CLI", kind: 'whole' },
 ];
@@ -105,7 +108,8 @@ export function limitsOfForm(form: Record<string, string>): { limits: PlanLimits
       if (!QUANTITY.test(text)) problems.push(`${label}: must be a Kubernetes quantity, such as 8, 500m or 8Gi`);
       value = text;
     } else {
-      if (!/^\d+$/.test(text) || Number(text) < 1) problems.push(`${label}: must be a whole number, 1 or more`);
+      const least = kind === 'none-or-more' ? 0 : 1;
+      if (!/^\d+$/.test(text) || Number(text) < least) problems.push(`${label}: must be a whole number, ${least} or more`);
       value = Number(text);
     }
     values[fieldName(path)] = value;

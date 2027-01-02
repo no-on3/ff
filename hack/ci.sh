@@ -166,6 +166,12 @@ no_pipe_into_grep_q() { ! git grep -nE '\| *grep -[a-zA-Z]*q' -- '*.sh'; }
 # Over TCP, only the server that stays answers.
 postgres_waited_over_tcp() { ! git grep -nE '^[^#]*pg_isready' -- '*.sh' '*.yml' '*.yaml' | grep -v -- '-h 127.0.0.1'; }
 
+# What keeps a FIFO queue's messages in order is a lock on each group's row, which one module takes: a query elsewhere
+# that wrote a group, or its messages by way of it, would break the order with no test to say so.
+queue_groups_in_one_module() {
+  ! git grep -n 'queue_groups' -- BE/src ':!BE/src/queues/fifo-store.ts' ':!BE/src/queues/queue-group.entity.ts' ':!BE/src/migrations' ':!*.spec.ts'
+}
+
 shell_scripts_parse() {
   local file
   while IFS= read -r file; do bash -n "$file" || { echo "  $file" >&2; return 1; }; done < <(git ls-files '*.sh')
@@ -175,6 +181,7 @@ stage_static() {
   step "backend: linter" in_dir BE npm run lint
   step "backend: types, tests included" in_dir BE npx tsc --noEmit -p tsconfig.json
   step "backend: build" backend_build
+  step "backend: FIFO queues' groups locked and written in one module" queue_groups_in_one_module
   step "console: linter" in_dir FE npm run lint
   step "console: types and build" in_dir FE npm run build
   step "admin app: linter" in_dir admin npm run lint

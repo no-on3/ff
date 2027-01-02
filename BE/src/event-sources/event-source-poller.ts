@@ -13,7 +13,8 @@ import { FunctionsService } from '../functions/functions.service';
 import { MAX_INPUT_BYTES } from '../functions/limits';
 import { qualifierText } from '../functions/qualifier';
 import { batchTrace } from '../functions/trace';
-import { CustomerQueues, Received } from '../queues/customer-queues';
+import { Received } from '../queues/customer-messages';
+import { CustomerQueues } from '../queues/customer-queues';
 import { Queue } from '../queues/queue.entity';
 import { QueueEvents } from '../queues/queue-events';
 import { QueueRequestCounts } from '../queues/queue-request-counts.service';
@@ -329,6 +330,7 @@ export class EventSourcePoller implements OnModuleInit, OnModuleDestroy {
       await this.queues.deleteMessages(
         queue,
         handled.map(({ message }) => ({ id: message.id, receiveCount: message.receiveCount, messageId: message.messageId })),
+        new Date(),
       );
       this.counts.count({ queueId: queue.id, accountId: queue.accountId, queueName: queue.name, requests: 0, deleted: handled.length });
     } catch (error) {

@@ -89,6 +89,10 @@ fn limits(limits: &serde_json::Map<String, Value>) -> Vec<String> {
     add("maxObjectMb", &|n| format!("{n} MB a file in one upload"));
     add("siteTransferGbPerMonth", &|n| format!("{n} GB a month from the sites"));
     add("queues", &|n| if n == 1 { "1 queue".to_string() } else { format!("{n} queues") });
+    // A plan without them has 0, and says nothing of them.
+    if number("fifoQueues").is_some_and(|fifo| fifo > 0) {
+        add("fifoQueues", &|n| format!("{n} of them FIFO at most"));
+    }
     add("eventSourceMappingsPerFunction", &|n| format!("{n} queues read by a function"));
     add("queueRequestsPerSecond", &|n| format!("{n} requests to the queues a second"));
     add("queueStorageMb", &|n| format!("{n} MB of messages waiting"));

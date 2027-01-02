@@ -33,7 +33,7 @@ import { AsyncEventCounts } from '../queues/async-event-counts.service';
 import { CustomerQueues } from '../queues/customer-queues';
 import { QueueEvents } from '../queues/queue-events';
 import { QueueStore } from '../queues/queue-store';
-import { Queue } from '../queues/queue.entity';
+import { customerQueuesOf } from '../queues/test-fixtures';
 import { DEFAULT_SETTINGS, queueArn } from '../queues/sqs-attributes';
 import { UsageRecord } from '../usage/usage-record.entity';
 import { UsageService } from '../usage/usage.service';
@@ -160,7 +160,7 @@ run('asynchronous calls, in the database (L2)', () => {
       ...noPackages(),
       noFunctionKeys(),
     );
-    customerQueues = new CustomerQueues(db.dataSource, db.dataSource.getRepository(Queue), events);
+    customerQueues = customerQueuesOf(db.dataSource, events);
     configs = new EventInvokeConfigService(db.dataSource.getRepository(FunctionEventInvokeConfig), functions, customerQueues, { record: async () => undefined } as never, {
       getOrThrow: () => 'tn-tunis-1',
     } as unknown as ConfigService);
