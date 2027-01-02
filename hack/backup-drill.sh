@@ -7,7 +7,8 @@
 #      backend's image), and Keycloak's database beside it; WAL archived to the second site by WAL-G, encrypted.
 #   3. A base backup; then rows written, the target time noted, and rows written after it.
 #   4. A new server restored from the second site to the target time: what came before is there, what came after
-#      isn't, in both databases; the ledger still balanced; the time it took, against the 4 hours promised.
+#      isn't, in both databases; the ledger still balanced; a FIFO queue's message deleted since is back, with its
+#      group, its topic and its subscription; the time it took, against the 4 hours promised.
 #   5. The customers' server (deploy/data-db), archiving under a prefix and a key of its own: two customers'
 #      databases made by the backend's own code, rows deleted by mistake after a target time; the whole server
 #      restored elsewhere to that time, archiving nothing, and that one database copied into a new one of the
@@ -129,19 +130,35 @@ credit() {
     SELECT t.id, a.id, CASE a.type WHEN 'wallet' THEN $2 ELSE -($2) END FROM t, ledger_accounts a
      WHERE a.currency = 'TND' AND (a.account_id = '$1' OR (a.account_id IS NULL AND a.type = 'provider_clearing'))" >/dev/null
 }
+# sent <what>: a message in the account's FIFO queue, as its topic gives it: in its group, which has a row.
+sent() {
+  psql_on "$prefix-primary" ff "
+    INSERT INTO queue_messages (queue_id, message_id, body, message_group_id, deduplication_id, sequence_number, size_bytes, expires_at)
+    SELECT id, gen_random_uuid(), 'drill:message $1', 'order-42', '$1', nextval('queue_message_numbers'), 20, now() + interval '4 days' FROM queues WHERE name = 'drill.fifo';
+    INSERT INTO queue_groups (queue_id, group_id, free_at)
+    SELECT id, 'order-42', now() FROM queues WHERE name = 'drill.fifo' ON CONFLICT DO NOTHING" >/dev/null
+}
 credit 900000000001 50000 drill:before
+psql_on "$prefix-primary" ff "
+  INSERT INTO queues (account_id, name, kind, fifo) VALUES ('900000000001', 'drill.fifo', 'customer', true);
+  INSERT INTO topics (account_id, name, fifo) VALUES ('900000000001', 'drill.fifo', true);
+  INSERT INTO topic_subscriptions (topic_id, account_id, protocol, endpoint, raw_delivery, confirmed_at)
+  SELECT id, account_id, 'sqs', 'arn:aws:sqs:tn-tunis-1:900000000001:drill.fifo', true, now() FROM topics WHERE name = 'drill.fifo'" >/dev/null
+sent before
 psql_on "$prefix-primary" keycloak "INSERT INTO realm VALUES ('before')" >/dev/null
 sleep 1
 target="$(psql_on "$prefix-primary" ff "SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'")"
 sleep 1
 credit 900000000002 70000 drill:after
+psql_on "$prefix-primary" ff "DELETE FROM queue_messages WHERE deduplication_id = 'before'" >/dev/null # its reader had handled it
+sent after
 psql_on "$prefix-primary" keycloak "INSERT INTO realm VALUES ('after')" >/dev/null
 check "the last segment archived, none failing" "t 0" "$(archive_now "$prefix-primary" ff)"
 rclone cat --max-size 100M --include '*' site:ff-backups/postgres >"$work/site.bin" 2>/dev/null || true
 # The rows are encrypted. WAL-G's own metadata names the databases and their tables, for partial restores: FF's
 # schema, which its repository shows anyway, but no customer's data.
-check "the second site holds no row readable without the key: neither an account nor a ledger key" "0 true" \
-  "$(grep -ac 'Drill 90000000000\|drill:before\|drill:after' "$work/site.bin" || true) $([ -s "$work/site.bin" ] && echo true || echo false)"
+check "the second site holds no row readable without the key: neither an account, nor a ledger key, nor a message" "0 true" \
+  "$(grep -ac 'Drill 90000000000\|drill:before\|drill:after\|drill:message' "$work/site.bin" || true) $([ -s "$work/site.bin" ] && echo true || echo false)"
 
 section "the restore, to the target time ($target)"
 restore_started="$(date +%s)"
@@ -161,6 +178,13 @@ check "FF's database: the account and the credit before the target, not after" "
   "$(psql_on "$prefix-restored" ff "SELECT string_agg(id, ' ') FROM accounts WHERE id LIKE '9000000000%'") $(psql_on "$prefix-restored" ff "SELECT to_char(sum(e.amount_minor) / 1000.0, 'FM999990.000') FROM ledger_entries e JOIN ledger_accounts a ON a.id = e.ledger_account_id WHERE a.type = 'wallet'")"
 check "the ledger still balanced, every migration there" "0 $migrations" \
   "$(psql_on "$prefix-restored" ff 'SELECT coalesce(sum(amount_minor), 0) FROM ledger_entries') $(psql_on "$prefix-restored" ff 'SELECT count(*) FROM migrations')"
+check "a FIFO queue's message deleted after the target is back, with its group, and the one sent after it isn't" "drill:message before order-42" \
+  "$(psql_on "$prefix-restored" ff "SELECT string_agg(m.body || ' ' || g.group_id, ' ') FROM queue_messages m JOIN queue_groups g ON g.queue_id = m.queue_id AND g.group_id = m.message_group_id")"
+check "  ... its topic too, the queue subscribed to it" "drill.fifo sqs true" \
+  "$(psql_on "$prefix-restored" ff "SELECT t.name || ' ' || s.protocol || ' ' || s.raw_delivery FROM topics t JOIN topic_subscriptions s ON s.topic_id = t.id")"
+psql_on "$prefix-restored" ff "SELECT setval('queue_message_numbers', (SELECT last_value FROM queue_message_numbers) + 1000000000)" >/dev/null # the runbook's step
+check "  ... and the next message's number, past every one given before the failure" true \
+  "$([ "$(psql_on "$prefix-restored" ff "SELECT nextval('queue_message_numbers')")" -gt "$(psql_on "$prefix-primary" ff "SELECT last_value + 1000000 FROM queue_message_numbers")" ] && echo true || echo false)"
 check "Keycloak's database: the same point in time" "before ff" "$(psql_on "$prefix-restored" keycloak 'SELECT string_agg(name, $$ $$ ORDER BY name) FROM realm')"
 check "the restored server archives too: its configuration came with the backup" "on" "$(psql_on "$prefix-restored" ff 'SHOW archive_mode')"
 check "within the 4 hours promised: $restore_seconds s here" true "$([ "$restore_seconds" -lt 14400 ] && echo true || echo false)"

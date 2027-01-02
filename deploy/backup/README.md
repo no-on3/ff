@@ -90,14 +90,17 @@ How long to keep them is the accountant's answer (section 9, question 5); until 
    - start it. It replays the WAL and opens.
 
    A managed PostgreSQL restores the provider's way, to a new instance.
-3. **Point the platform at it:** `DB_HOST` in the backend's settings and `KC_DB_URL_HOST` in Keycloak's, then `deploy/k8s/platform/deploy.sh <overlay>`. Its migrations Job finds none pending, or runs those the restored schema lacks.
-4. **The legal records and the packages,** if the bucket was lost: `rclone copy site:<bucket>/s3/<prefix> primary:<bucket>/<prefix>` for each prefix, `invoices`, `withholding-certificates` and `packages`. Then restart the backend (`kubectl -n ff-system rollout restart deployment/ff-backend`): at its start it makes again every code image the registry lacks, and rolls out the functions whose pods mounted one ([`deploy/k8s`](../k8s/README.md), "The code registry").
-5. **Check** before opening the doors:
+3. **Move the FIFO queues' numbers past those already given,** on the new server, in FF's database: `SELECT setval('queue_message_numbers', (SELECT last_value FROM queue_message_numbers) + 1000000000)`. The restore takes their sequence back too, and a reader that keeps the last `SequenceNumber` it handled would take new messages for old ones.
+4. **Point the platform at it:** `DB_HOST` in the backend's settings and `KC_DB_URL_HOST` in Keycloak's, then `deploy/k8s/platform/deploy.sh <overlay>`. Its migrations Job finds none pending, or runs those the restored schema lacks.
+5. **The legal records and the packages,** if the bucket was lost: `rclone copy site:<bucket>/s3/<prefix> primary:<bucket>/<prefix>` for each prefix, `invoices`, `withholding-certificates` and `packages`. Then restart the backend (`kubectl -n ff-system rollout restart deployment/ff-backend`): at its start it makes again every code image the registry lacks, and rolls out the functions whose pods mounted one ([`deploy/k8s`](../k8s/README.md), "The code registry").
+6. **Check** before opening the doors:
    - `npm run billing:reconcile` agrees with the restored usage;
    - the admin dashboard's Overview shows what you expect;
    - `/readyz` answers ready.
 
    Then tell the customers what, if anything, was lost: at most the minutes since the last segment.
+
+   **Queues and topics go back to the same moment.** They are rows of FF's database: queues, their messages, FIFO queues' groups, topics, subscriptions and the deliveries still to make. So a message handled and deleted after that moment is there again and is read a second time, a call that doesn't wait runs again, and an address gets a topic's message again; what was sent after it is lost. A FIFO queue keeps each group's order; a message its sender sends again is kept again, the five minutes of its deduplication ID being over. Say so to the customers, whose code must handle a message twice in any case.
 
 ## The drill
 
@@ -105,7 +108,7 @@ How long to keep them is the accountant's answer (section 9, question 5); until 
 - the reference server, FF's schema made by its migrations, and Keycloak's database;
 - a base backup, rows before and after a target time, and the last segment shipped;
 - a check that the second site holds no row readable without the key;
-- a new server restored from the second site to the target time: the rows before it there, those after it not, in both databases, the ledger still balanced, and the time it took;
+- a new server restored from the second site to the target time: the rows before it there, those after it not, in both databases, the ledger still balanced, a FIFO queue's message deleted since back with its group, its topic and its subscription, and the time it took;
 - the customers' server, archiving under its own prefix and key: two customers' databases made by the backend's own code, rows written and deleted by mistake after a target time; the server restored elsewhere to that time, archiving nothing, and that one database copied into a new one of the account's, as the runbook above does: the rows deleted back, those written after it not, owned by its new user, the live databases untouched, nothing from the scratch server at the second site;
 - the legal records copied by the cluster's own `mirror.sh`, one lost and brought back byte for byte;
 - functions' packages synced by the same script: one FF deleted, gone from the copy and set aside, and what was set aside 30 days ago gone; a bucket that lost them all, deleting nothing at the site; and all brought back byte for byte.
