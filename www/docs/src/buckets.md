@@ -56,7 +56,7 @@ aws s3 cp ./cat.jpg s3://photos/2026/cat.jpg
 aws s3 ls s3://photos/2026/
 ```
 
-`ff keys create` makes an access key that reaches the buckets you name, and prints it once, as the seven variables AWS's tools read: the key, the region, and FF's addresses for S3, SQS, SES and Lambda. `--read-only` makes a key that can't write. [AWS's CLI, SDKs, SAM and Terraform](aws-tools.md) has the details.
+`ff keys create` makes an access key that reaches the buckets you name, and prints it once, as the variables AWS's tools read: the key, the region, and FF's address for each service. `--read-only` makes a key that can't write. [AWS's CLI, SDKs, SAM and Terraform](aws-tools.md) has the details.
 
 ```bash
 ff keys list                   # each key: what it reaches, its last use; never its secret

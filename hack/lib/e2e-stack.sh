@@ -59,6 +59,8 @@ e2e_base_env=(
   FF_SES_PORT=0
   # Nor Lambda's endpoint, for the same reason.
   FF_LAMBDA_PORT=0
+  # Nor topics' SNS endpoint, for the same reason.
+  FF_SNS_PORT=0
   # Nor buckets' sites: a test that visits them gives a free port, and the base to match.
   FF_WEBSITE_PORT=0
   # Nor functions' own keys to buckets, nor customers' databases, caches and mail, whichever a developer's BE/.env names:

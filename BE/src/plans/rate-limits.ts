@@ -89,6 +89,12 @@ export async function countQueueRequest(storage: ThrottlerStorage, accountId: st
   return record.isBlocked ? record.timeToBlockExpire : undefined;
 }
 
+/** The same of a request to the account's topics, against its topicRequestsPerSecond. */
+export async function countTopicRequest(storage: ThrottlerStorage, accountId: string, limit: number): Promise<number | undefined> {
+  const record = await storage.increment(`topics:account:${accountId}`, 1_000, limit, 1_000, 'topics');
+  return record.isBlocked ? record.timeToBlockExpire : undefined;
+}
+
 /** The plan whose limits apply: the account's, else the plan a new account gets. */
 const planOf = (plans: PlansService, request: RateLimitedRequest): Promise<PlanView> =>
   plans.get(request.principal?.planId ?? DEFAULT_PLAN);

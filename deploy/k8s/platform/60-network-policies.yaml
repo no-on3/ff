@@ -50,6 +50,8 @@ spec:
           protocol: TCP
         - port: 3006
           protocol: TCP
+        - port: 3007
+          protocol: TCP
     # Functions, in the tenants' namespaces that the backend makes: buckets' S3 front door, queues' SQS endpoint,
     # mail's SES endpoint and Lambda's alone (ff-storage).
     - from:
@@ -67,6 +69,8 @@ spec:
         - port: 3005
           protocol: TCP
         - port: 3006
+          protocol: TCP
+        - port: 3007
           protocol: TCP
     - from:
         - namespaceSelector:

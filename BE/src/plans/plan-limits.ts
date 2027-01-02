@@ -11,6 +11,8 @@ export const PLATFORM_LIMITS = {
   /** Lambda's longest timeout. */
   timeoutSeconds: 900,
   instancesPerFunction: 100,
+  /** What one publish writes in its transaction: about 9 ms for a hundred queues. */
+  subscriptionsPerTopic: 100,
 } as const;
 
 /** The plan every new account starts on. */
@@ -75,6 +77,12 @@ export const planLimitsSchema = z.strictObject({
   queueRequestsPerSecond: positive,
   /** What the account's messages may hold together, in MB, its functions' asynchronous calls waiting to run among them. */
   queueStorageMb: positive,
+  /** Customers' topics, the account's together (ADR 0021): 0, a plan without them, which the SNS endpoint answers no one on. */
+  topics: z.number().int().min(0),
+  /** The subscriptions one topic may have: a publish writes each delivery itself, before it answers. */
+  subscriptionsPerTopic: z.number().int().min(1).max(PLATFORM_LIMITS.subscriptionsPerTopic),
+  /** SNS requests per second, the account's keys together. */
+  topicRequestsPerSecond: positive,
   /** Customers' caches, the account's together (ADR 0013). */
   caches: z.number().int().min(0),
   /** One cache's memory, in MB, as Valkey's maxmemory: past it, its least recently used keys go. */

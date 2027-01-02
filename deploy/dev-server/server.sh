@@ -485,11 +485,11 @@ else
 fi
 
 step "every hostname, through the server's proxy, as from the internet"
-# Let's Encrypt's certificates for the thirteen fixed names, which the proxy asks for once it has the route: a minute
+# Let's Encrypt's certificates for the fixed names, which the proxy asks for once it has the route: a minute
 # or so the first time. Checked against the system's roots alone. Each name needs its record in the DNS (README.md).
 # The status page answers once its own step has started its web server, and the downloads site, the website and the
 # documentation once their account has them (README.md); the proxy has their certificates before.
-for host in {api,console,admin,login,s3,sqs,email,lambda,status,get}."$domain" {www,docs}."$parent_domain" "$parent_domain"; do
+for host in {api,console,admin,login,s3,sqs,sns,email,lambda,status,get}."$domain" {www,docs}."$parent_domain" "$parent_domain"; do
   for i in $(seq 1 60); do
     curl -s -o /dev/null --cacert /etc/ssl/certs/ca-certificates.crt --resolve "$host:443:127.0.0.1" "https://$host/" && break
     [ "$i" -lt 60 ] || fail "no certificate from Let's Encrypt for $host after 3 minutes: the proxy's log says why (docker compose --project-directory $proxy logs caddy)"
@@ -543,6 +543,8 @@ if [ "$wildcards_tls" != internal ]; then
 fi
 check "queues' SQS endpoint: SQS's refusal of an unsigned request" "true" \
   "$(code="$(at "sqs.$domain" / -X POST)"; [ "${code:0:1}" = 4 ] && echo true || echo "false ($code)")"
+check "topics' SNS endpoint: SNS's refusal of an unsigned request" "403 MissingAuthenticationToken" \
+  "$(at "sns.$domain" / -X POST) $(sed -n 's|.*<Code>\(.*\)</Code>.*|\1|p' "$work/body")"
 check "customers' mail's SES endpoint: SES's refusal of an unsigned request" "403 MissingAuthenticationTokenException" \
   "$(at "email.$domain" /v2/email/account) $(header x-amzn-errortype | cut -d: -f1)"
 check "Lambda's endpoint: Lambda's refusal of an unsigned request" "403 MissingAuthenticationTokenException" \

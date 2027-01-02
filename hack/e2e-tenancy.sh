@@ -99,6 +99,7 @@ sqs_port_oidc="$(free_port)"
 ses_port="$(free_port)"
 # And Lambda's endpoint, the same way.
 lambda_port="$(free_port)"
+sns_port="$(free_port)"
 operator=operator@ff.test
 
 as_a() { http_at "$api" "$@"; }
@@ -432,7 +433,8 @@ e2e_start_backend "$work/backend.log" "$api" "${e2e_base_env[@]}" "${e2e_data_db
   FF_STORAGE_PORT="$storage_port" FF_STORAGE_BASE="http://s3.localhost:$storage_port" \
   FF_SQS_PORT="$sqs_port" FF_SQS_BASE="http://127.0.0.1:$sqs_port" \
   FF_SES_PORT="$ses_port" FF_SES_BASE="http://127.0.0.1:$ses_port" \
-  FF_LAMBDA_PORT="$lambda_port" FF_LAMBDA_BASE="http://127.0.0.1:$lambda_port"
+  FF_LAMBDA_PORT="$lambda_port" FF_LAMBDA_BASE="http://127.0.0.1:$lambda_port" \
+  FF_SNS_PORT="$sns_port" FF_SNS_BASE="http://127.0.0.1:$sns_port"
 # Its deletion job runs every 5 s instead of every hour, so that the last section sees a closed account's data deleted.
 e2e_start_backend "$work/backend-oidc.log" "$api_oidc" "${e2e_base_env[@]}" "${e2e_data_db_env[@]}" "${e2e_cache_env[@]}" "${e2e_mail_env[@]}" PORT="${api_oidc##*:}" \
   FF_AUTH_MODE=oidc FF_DEV_ACCOUNT_ID= FF_OIDC_ISSUER="$keycloak/realms/ff" FF_OIDC_AUDIENCE=ff-api \

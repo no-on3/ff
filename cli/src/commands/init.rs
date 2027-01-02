@@ -490,7 +490,7 @@ fn project_name_problem(name: &str) -> Option<String> {
 }
 
 /// The provider block's `endpoints`, as `tofu fmt` aligns them: Lambda's, S3's and SQS's, which the modules use, and
-/// SES's when FF has one. An FF without one of the three can't apply the modules: said, with what it lacks.
+/// SNS's and SES's when FF has them. An FF without one of the three can't apply the modules: said, with what it lacks.
 fn endpoints_block(aws: &AwsEndpoints) -> Result<String, Error> {
     let needed =
         [("lambda", &aws.lambda_endpoint, "Lambda"), ("s3", &aws.s3_endpoint, "S3"), ("sqs", &aws.sqs_endpoint, "SQS")];
@@ -502,9 +502,8 @@ fn endpoints_block(aws: &AwsEndpoints) -> Result<String, Error> {
     }
     let mut lines: Vec<(&str, &str)> =
         needed.iter().map(|(service, endpoint, _)| (*service, endpoint.as_str())).collect();
-    if !aws.ses_endpoint.is_empty() {
-        lines.push(("sesv2", &aws.ses_endpoint));
-    }
+    let optional = [("sns", aws.sns_endpoint.as_str()), ("sesv2", aws.ses_endpoint.as_str())];
+    lines.extend(optional.into_iter().filter(|(_, endpoint)| !endpoint.is_empty()));
     Ok(lines
         .iter()
         .map(|(service, endpoint)| format!("    {service:<6} = \"{endpoint}\""))
@@ -823,7 +822,8 @@ mod tests {
         assert!(
             providers.contains(
                 "  endpoints {\n    lambda = \"https://lambda.ffunc.cloud\"\n    s3     = \"https://s3.ffunc.cloud\"\n    \
-                 sqs    = \"https://sqs.ffunc.cloud\"\n    sesv2  = \"https://email.ffunc.cloud\"\n  }\n"
+                 sqs    = \"https://sqs.ffunc.cloud\"\n    sns    = \"https://sns.ffunc.cloud\"\n    \
+                 sesv2  = \"https://email.ffunc.cloud\"\n  }\n"
             ),
             "{providers}"
         );
@@ -859,10 +859,11 @@ mod tests {
     }
 
     #[test]
-    fn without_ses_its_line_is_left_out_and_without_lambda_s3_or_sqs_it_says_which_it_lacks() {
-        let without_ses = AwsEndpoints { ses_endpoint: String::new(), ..AwsEndpoints::ffunc() };
-        let files = terraform_files("shop", Runtime::Nodejs, "123456789012", &without_ses).unwrap();
-        assert!(!files[0].1.contains("sesv2"));
+    fn without_ses_or_sns_its_line_is_left_out_and_without_lambda_s3_or_sqs_it_says_which_it_lacks() {
+        let without_both =
+            AwsEndpoints { ses_endpoint: String::new(), sns_endpoint: String::new(), ..AwsEndpoints::ffunc() };
+        let files = terraform_files("shop", Runtime::Nodejs, "123456789012", &without_both).unwrap();
+        assert!(!files[0].1.contains("sesv2") && !files[0].1.contains("sns"));
 
         let without_lambda = AwsEndpoints { lambda_endpoint: String::new(), ..AwsEndpoints::ffunc() };
         let refused = terraform_files("shop", Runtime::Nodejs, "123456789012", &without_lambda).unwrap_err();

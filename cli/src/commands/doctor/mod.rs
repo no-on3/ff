@@ -411,7 +411,7 @@ mod tests {
                 ("providers.tf", Some(line_of("endpoints {")), "provider-endpoints"),
             ]
         );
-        assert!(report.findings[5].message.contains("its calls to lambda, s3, sqs and sesv2 elsewhere than AWS"));
+        assert!(report.findings[5].message.contains("its calls to lambda, s3, sqs, sns and sesv2 elsewhere than AWS"));
 
         // As its README says to move to AWS: the lines between the two "FF" comments removed.
         let start = providers.find("  # FF: from here").unwrap();

@@ -45,6 +45,15 @@ describe('planLimitRows', () => {
     expect(planLimitRows(withFifo).find(([label]) => label === 'Queues')).toEqual(['Queues', '10, 4 of them FIFO at most']);
   });
 
+  it('says how many topics and subscriptions, when the plan has topics', () => {
+    const withTopics = { ...DEFAULT_PLAN, limits: { ...DEFAULT_PLAN.limits, topics: 10 } };
+
+    expect(planLimitRows(withTopics).filter(([label]) => /topics/i.test(label))).toEqual([
+      ['Topics', '10, each with up to 20 subscriptions'],
+      ['Requests to the topics', '100 per second'],
+    ]);
+  });
+
   it("says a plan's internet access is where an account starts, which FF changes for each account", () => {
     const open = { ...DEFAULT_PLAN, limits: { ...DEFAULT_PLAN.limits, internetEgress: true } };
 

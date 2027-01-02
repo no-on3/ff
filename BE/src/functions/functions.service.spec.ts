@@ -2336,7 +2336,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
       await service.create('user-1', dto);
       await service.create('user-1', { ...dto, awsEndpoints: [AwsEndpoint.SESV2, AwsEndpoint.SQS] });
 
-      const every = [AwsEndpoint.S3, AwsEndpoint.SQS, AwsEndpoint.SESV2, AwsEndpoint.LAMBDA];
+      const every = [AwsEndpoint.S3, AwsEndpoint.SQS, AwsEndpoint.SESV2, AwsEndpoint.LAMBDA, AwsEndpoint.SNS];
       // Each create saves its record once; its end writes its status alone.
       expect(functionsRepo.save.mock.calls.map(([fn]) => (fn as Function).awsEndpoints)).toEqual([every, [AwsEndpoint.SQS, AwsEndpoint.SESV2]]);
       expect(functionKeys.credentialsFor.mock.calls.map(([fn]) => fn.awsEndpoints)).toEqual([every, [AwsEndpoint.SQS, AwsEndpoint.SESV2]]);
@@ -2347,7 +2347,7 @@ describe('FunctionsService (orchestrator-agnostic)', () => {
       functionsRepo.findOne.mockImplementation(async () => activeFunction());
 
       const left = await service.update('user-1', 'fn-1', { awsEndpoints: [AwsEndpoint.SQS, AwsEndpoint.S3] });
-      await service.update('user-1', 'fn-1', { awsEndpoints: [AwsEndpoint.LAMBDA, AwsEndpoint.SESV2, AwsEndpoint.SQS, AwsEndpoint.S3] });
+      await service.update('user-1', 'fn-1', { awsEndpoints: [AwsEndpoint.SNS, AwsEndpoint.LAMBDA, AwsEndpoint.SESV2, AwsEndpoint.SQS, AwsEndpoint.S3] });
 
       expect(left.awsEndpoints).toEqual([AwsEndpoint.S3, AwsEndpoint.SQS]);
       expect(orchestrator.update).toHaveBeenCalledTimes(1);

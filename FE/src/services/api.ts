@@ -910,6 +910,12 @@ export interface PlanLimits {
   queueRequestsPerSecond: number;
   /** What the account's messages may hold together, in MB, its functions' waiting asynchronous calls among them. */
   queueStorageMb: number;
+  /** Customers' topics, all together; 0: none. */
+  topics: number;
+  /** The subscriptions one topic may have. */
+  subscriptionsPerTopic: number;
+  /** SNS requests per second, all the keys together. */
+  topicRequestsPerSecond: number;
   /** Customers' caches, all together. */
   caches: number;
   /** One cache's memory, in MB: past it, its least recently used keys go. */
@@ -956,6 +962,7 @@ export interface AwsEndpoints {
   sqsFunctionEndpoint: string;
   sesEndpoint: string;
   lambdaEndpoint: string;
+  snsEndpoint: string;
 }
 
 export interface MeAccount {
@@ -1631,6 +1638,8 @@ export interface CreatedStorageKey extends StorageKey {
   sesEndpoint: string;
   /** Lambda's endpoint, AWS_ENDPOINT_URL_LAMBDA, for the account's functions. */
   lambdaEndpoint: string;
+  /** Topics' SNS endpoint, AWS_ENDPOINT_URL_SNS. */
+  snsEndpoint: string;
   region: string;
 }
 

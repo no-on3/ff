@@ -33,6 +33,9 @@ export const DEFAULT_PLAN: Plan = {
     eventSourceMappingsPerFunction: 5,
     queueRequestsPerSecond: 100,
     queueStorageMb: 100,
+    topics: 0,
+    subscriptionsPerTopic: 20,
+    topicRequestsPerSecond: 100,
     caches: 1,
     cacheMb: 64,
     emailIdentities: 2,
@@ -50,4 +53,5 @@ export const AWS_ENDPOINTS: AwsEndpoints = {
   sqsFunctionEndpoint: 'http://10.43.0.251:3003',
   sesEndpoint: 'https://email.ffunc.cloud',
   lambdaEndpoint: 'https://lambda.ffunc.cloud',
+  snsEndpoint: 'https://sns.ffunc.cloud',
 };

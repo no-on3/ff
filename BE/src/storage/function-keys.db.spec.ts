@@ -22,10 +22,11 @@ const ENDPOINT = 'http://10.43.0.251:3002';
 const SQS_ENDPOINT = 'http://10.43.0.251:3003';
 const SES_ENDPOINT = 'http://10.43.0.251:3005';
 const LAMBDA_ENDPOINT = 'http://10.43.0.251:3006';
-/** Where functions reach each endpoint, as the backend's settings give them: all four. */
-const EVERY_ENDPOINT = { s3: ENDPOINT, sqs: SQS_ENDPOINT, ses: SES_ENDPOINT, lambda: LAMBDA_ENDPOINT };
+const SNS_ENDPOINT = 'http://10.43.0.251:3007';
+/** Where functions reach each endpoint, as the backend's settings give them: all of them. */
+const EVERY_ENDPOINT = { s3: ENDPOINT, sqs: SQS_ENDPOINT, ses: SES_ENDPOINT, lambda: LAMBDA_ENDPOINT, sns: SNS_ENDPOINT };
 
-run("functions' own keys to their account's buckets, queues, mail and functions, in FF's database (L2)", () => {
+run("functions' own keys to their account's buckets, queues, mail, functions and topics, in FF's database (L2)", () => {
   /** The backend's settings, functions given the endpoints named alone. */
   const config = (given: Partial<typeof EVERY_ENDPOINT> = EVERY_ENDPOINT) =>
     new ConfigService({
@@ -33,6 +34,7 @@ run("functions' own keys to their account's buckets, queues, mail and functions,
       sqs: { base: 'https://sqs.example.tn', region: 'tn-tunis-1', functionEndpoint: given.sqs ?? '' },
       ses: { base: 'https://email.example.tn', region: 'tn-tunis-1', functionEndpoint: given.ses ?? '' },
       lambda: { base: 'https://lambda.example.tn', region: 'tn-tunis-1', functionEndpoint: given.lambda ?? '' },
+      sns: { base: 'https://sns.example.tn', region: 'tn-tunis-1', functionEndpoint: given.sns ?? '' },
     });
   let db: ScratchDatabase;
   let directory: StorageDirectory;
@@ -73,6 +75,7 @@ run("functions' own keys to their account's buckets, queues, mail and functions,
         AWS_ENDPOINT_URL_SQS: SQS_ENDPOINT,
         AWS_ENDPOINT_URL_SESV2: SES_ENDPOINT,
         AWS_ENDPOINT_URL_LAMBDA: LAMBDA_ENDPOINT,
+        AWS_ENDPOINT_URL_SNS: SNS_ENDPOINT,
       },
     });
     expect(again).toEqual(first);
@@ -237,6 +240,7 @@ run("functions' own keys to their account's buckets, queues, mail and functions,
     const queues = await new FunctionKeys(db.dataSource.getRepository(StorageKey), directory, config({ sqs: SQS_ENDPOINT })).credentialsFor(fn());
     const mail = await new FunctionKeys(db.dataSource.getRepository(StorageKey), directory, config({ ses: SES_ENDPOINT })).credentialsFor(fn());
     const functions = await new FunctionKeys(db.dataSource.getRepository(StorageKey), directory, config({ lambda: LAMBDA_ENDPOINT })).credentialsFor(fn());
+    const topics = await new FunctionKeys(db.dataSource.getRepository(StorageKey), directory, config({ sns: SNS_ENDPOINT })).credentialsFor(fn());
 
     expect(endpoints(buckets!.variables)).toEqual(['AWS_ENDPOINT_URL_S3']);
     expect(queues!.variables).toMatchObject({ AWS_ACCESS_KEY_ID: keyOf(queues), AWS_REGION: 'tn-tunis-1', AWS_ENDPOINT_URL_SQS: SQS_ENDPOINT });
@@ -245,6 +249,7 @@ run("functions' own keys to their account's buckets, queues, mail and functions,
     expect(endpoints(mail!.variables)).toEqual(['AWS_ENDPOINT_URL_SESV2']);
     expect(functions!.variables).toMatchObject({ AWS_ACCESS_KEY_ID: keyOf(functions), AWS_REGION: 'tn-tunis-1', AWS_ENDPOINT_URL_LAMBDA: LAMBDA_ENDPOINT });
     expect(endpoints(functions!.variables)).toEqual(['AWS_ENDPOINT_URL_LAMBDA']);
+    expect([endpoints(topics!.variables), topics!.variables.AWS_ENDPOINT_URL_SNS]).toEqual([['AWS_ENDPOINT_URL_SNS'], SNS_ENDPOINT]);
     // Every endpoint there is, for a function that takes them all: no new version, as before endpoints could be left out.
     expect([buckets!.revision, queues!.revision, mail!.revision, functions!.revision]).toEqual([keyOf(buckets), keyOf(queues), keyOf(mail), keyOf(functions)]);
   });

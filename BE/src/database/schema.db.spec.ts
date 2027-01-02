@@ -138,8 +138,8 @@ const CAPACITY_VERSIONS = migrationNames.find((name) => name.startsWith('Capacit
 const URL_ALIASES = migrationNames.find((name) => name.startsWith('UrlAliases')) as string;
 const TRIGGER_QUALIFIERS = migrationNames.find((name) => name.startsWith('TriggerQualifiers')) as string;
 const ALARM_DIMENSIONS = migrationNames.find((name) => name.startsWith('AlarmDimensions')) as string;
-const FUNCTION_KEY_RENEWAL = migrationNames.find((name) => name.startsWith('FunctionKeyRenewal')) as string;
 const LAMBDA_ENDPOINT = migrationNames.find((name) => name.startsWith('LambdaEndpoint')) as string;
+const SNS_ENDPOINT = migrationNames.find((name) => name.startsWith('SnsEndpoint')) as string;
 const RESOURCE_TAGS = migrationNames.find((name) => name.startsWith('ResourceTags')) as string;
 const FUNCTION_DESCRIPTIONS = migrationNames.find((name) => name.startsWith('FunctionDescriptions')) as string;
 const SERVER_PRICES = migrationNames.find((name) => name.startsWith('ServerPrices')) as string;
@@ -1257,10 +1257,14 @@ run('database schema (L2, real PostgreSQL)', () => {
     });
   });
 
-  it("the Lambda-endpoint migration gives a function and a version that took every endpoint Lambda's too, leaves one that sends a service to AWS as it was, and reverts with Lambda's in a list and a key's use of it", async () => {
+  it.each([
+    { added: 'lambda', migration: LAMBDA_ENDPOINT, every: 's3,sqs,sesv2' },
+    { added: 'sns', migration: SNS_ENDPOINT, every: 's3,sqs,sesv2,lambda' },
+  ])("the $added endpoint's migration gives it to a function and a version that took every one there was, leaves one that sends a service to AWS as it was, and reverts with it in a list and a key's use of it", async ({ added, migration, every: before }) => {
+    const previous = migrationNames[migrationNames.indexOf(migration) - 1];
     await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
       await dataSource.runMigrations({ transaction: 'each' });
-      await migrateDownTo(dataSource, FUNCTION_KEY_RENEWAL);
+      await migrateDownTo(dataSource, previous);
       await addAccount(dataSource);
       const fn = async (name: string, endpoints?: string): Promise<string> => {
         const columns = endpoints === undefined ? '' : ', aws_endpoints';
@@ -1279,7 +1283,7 @@ run('database schema (L2, real PostgreSQL)', () => {
            VALUES ($1, $2, $3, 'nodejs', 'index.handler', 'inline', 'v1', 'sha', 2, 'sha', 128, 5, 'lambda', $4)`,
           [every, number, ACCOUNT, endpoints],
         );
-      await version(1, '{s3,sqs,sesv2}');
+      await version(1, `{${before}}`);
       await version(2, '{sqs}');
       const use = (service: string) =>
         dataSource.query(`INSERT INTO key_uses (holder, service, resource, operation, account_id, first_day, last_day) VALUES ('AKFFAAAAAAAAAAAAAAAA', $1, 'orders', 'Get', $2, current_date, current_date)`, [service, ACCOUNT]);
@@ -1289,19 +1293,31 @@ run('database schema (L2, real PostgreSQL)', () => {
         ...(await dataSource.query(`SELECT version, aws_endpoints::text AS endpoints FROM function_versions ORDER BY version`)).map((row: { version: number; endpoints: string }) => `${row.version} ${row.endpoints}`),
       ];
 
-      await dataSource.runMigrations({ transaction: 'each' });
+      await migrateUpTo(dataSource, migration);
 
-      expect(await lists()).toEqual(['every {s3,sqs,sesv2,lambda}', 'mail-at-aws {s3,sqs}', '1 {s3,sqs,sesv2,lambda}', '2 {sqs}']);
+      const now = `{${before},${added}}`;
+      expect(await lists()).toEqual([`every ${now}`, 'mail-at-aws {s3,sqs}', `1 ${now}`, '2 {sqs}']);
       await fn('made-now');
-      await fn('lambda-alone', '{lambda}');
-      await use('lambda');
-      expect((await lists()).filter((row) => /^(made-now|lambda-alone) /.test(row))).toEqual(['lambda-alone {lambda}', 'made-now {s3,sqs,sesv2,lambda}']);
+      await fn('it-alone', `{${added}}`);
+      await use(added);
+      expect((await lists()).filter((row) => /^(made-now|it-alone) /.test(row))).toEqual([`it-alone {${added}}`, `made-now ${now}`]);
 
-      await migrateDownTo(dataSource, FUNCTION_KEY_RENEWAL);
-      expect(await lists()).toEqual(['every {s3,sqs,sesv2}', 'lambda-alone {}', 'made-now {s3,sqs,sesv2}', 'mail-at-aws {s3,sqs}', '1 {s3,sqs,sesv2}', '2 {sqs}']);
+      await migrateDownTo(dataSource, previous);
+      expect(await lists()).toEqual([`every {${before}}`, 'it-alone {}', `made-now {${before}}`, 'mail-at-aws {s3,sqs}', `1 {${before}}`, '2 {sqs}']);
       expect(await dataSource.query(`SELECT service::text FROM key_uses`)).toEqual([{ service: 's3' }]);
       await dataSource.runMigrations({ transaction: 'each' });
       expect(await schemaDrift(dataSource)).toEqual([]);
+    });
+  });
+
+  it("the SNS endpoint's migration gives every plan its three limits on topics, none of them on, and reverts without them", async () => {
+    await withScratchDatabase(settings, 'ff_test', async (dataSource) => {
+      await dataSource.runMigrations({ transaction: 'each' });
+      const topics = async () => (({ topics, subscriptionsPerTopic, topicRequestsPerSecond }) => [topics, subscriptionsPerTopic, topicRequestsPerSecond])((await defaultPlan(dataSource)).limits);
+      expect(await topics()).toEqual([0, 20, 100]);
+
+      await migrateDownTo(dataSource, migrationNames[migrationNames.indexOf(SNS_ENDPOINT) - 1]);
+      expect(await topics()).toEqual([undefined, undefined, undefined]);
     });
   });
 
@@ -1991,12 +2007,13 @@ run('database schema (L2, real PostgreSQL)', () => {
         expect(await plans(dataSource)).toEqual(['shop Shop', 'starter Starter']);
         expect((await defaultPlan(dataSource)).limits).toEqual({ ...DEFAULT_LIMITS, functions: 40 });
 
-        // An operator's change since goes back with the accounts.
+        // An operator's change since goes back with the accounts, and the limits that came after these migrations go.
+        const laterLimits = { fifoQueues: undefined, topics: undefined, subscriptionsPerTopic: undefined, topicRequestsPerSecond: undefined };
         await dataSource.query(`UPDATE plans SET limits = limits || '{"functions": 50}' WHERE id = 'starter'`);
         await migrateDownTo(dataSource, CODE_IMAGE_FORMATS);
         expect((await accounts(dataSource)).map(({ plan }: { plan: string }) => plan)).toEqual(['beta', 'beta', 'shop']);
         expect(await plans(dataSource)).toEqual(['beta Beta', 'shop Shop']);
-        expect((await defaultPlan(dataSource)).limits).toEqual({ ...DEFAULT_LIMITS, fifoQueues: undefined, functions: 50 }); // a limit that came after them
+        expect((await defaultPlan(dataSource)).limits).toEqual({ ...DEFAULT_LIMITS, ...laterLimits, functions: 50 });
       });
     });
 

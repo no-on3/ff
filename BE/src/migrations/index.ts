@@ -95,6 +95,7 @@ import { DeadLetterSources1793840000000 } from './1793840000000-DeadLetterSource
 import { QueueMoveTasks1793850000000 } from './1793850000000-QueueMoveTasks';
 import { FifoQueues1793860000000 } from './1793860000000-FifoQueues';
 import { FifoQueueMetrics1793870000000 } from './1793870000000-FifoQueueMetrics';
+import { SnsEndpoint1793880000000 } from './1793880000000-SnsEndpoint';
 
 /**
  * Every migration, oldest first. `npm run migration:generate -- src/migrations/<Name>`
@@ -199,4 +200,5 @@ export const MIGRATIONS: Array<new () => object> = [
   QueueMoveTasks1793850000000,
   FifoQueues1793860000000,
   FifoQueueMetrics1793870000000,
+  SnsEndpoint1793880000000,
 ];

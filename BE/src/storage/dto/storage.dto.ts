@@ -244,6 +244,9 @@ export class CreatedStorageKey extends StorageKeyView {
   @ApiProperty({ example: 'https://lambda.ffunc.cloud', description: "Lambda's endpoint to give them, AWS_ENDPOINT_URL_LAMBDA, for the account's functions: a key that reaches no function is refused there" })
   lambdaEndpoint: string;
 
+  @ApiProperty({ example: 'https://sns.ffunc.cloud', description: "The SNS endpoint to give them, AWS_ENDPOINT_URL_SNS, for the account's topics" })
+  snsEndpoint: string;
+
   @ApiProperty({ example: 'tn-tunis-1' })
   region: string;
 }

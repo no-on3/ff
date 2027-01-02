@@ -170,7 +170,8 @@ q() { "${compose[@]}" exec -T postgres psql -U postgres -d serverless_platform -
 # aws_cli: the AWS CLI, this machine's or its image's; each caller gives the key, the region and the endpoint.
 if command -v aws >/dev/null; then aws_cli=(aws); else
   aws_cli=(docker run --rm --network host -v "$work:$work" -w "$work" -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION
-    -e AWS_CONFIG_FILE -e AWS_SHARED_CREDENTIALS_FILE -e AWS_ENDPOINT_URL_SQS -e AWS_ENDPOINT_URL_SESV2 -e AWS_ENDPOINT_URL_LAMBDA amazon/aws-cli:2.34.32)
+    -e AWS_CONFIG_FILE -e AWS_SHARED_CREDENTIALS_FILE -e AWS_ENDPOINT_URL_SQS -e AWS_ENDPOINT_URL_SESV2 -e AWS_ENDPOINT_URL_LAMBDA
+    -e AWS_ENDPOINT_URL_SNS amazon/aws-cli:2.34.32)
 fi
 
 # other: a second account, the one development mode's X-FF-Dev-Account header names: neither reaches what the other owns.
@@ -315,6 +316,8 @@ website_port="$(free_port)"
 ses_port="$(free_port)"
 # Lambda's API on a sixth, at http://localhost:<port>; functions reach it at the cluster's gateway.
 lambda_port="$(free_port)"
+# Topics' SNS endpoint on a seventh, at http://localhost:<port>; functions reach it at the cluster's gateway.
+sns_port="$(free_port)"
 # Customers' domains are checked against a DNS server of the test's, its test zone's apex on this machine.
 dns_port="$(free_port)"
 be_env=("${e2e_base_env[@]}" PORT="$be_port" FF_AUTH_MODE=dev FF_DEV_ACCOUNT_ID="$tenant"
@@ -329,6 +332,8 @@ be_env=("${e2e_base_env[@]}" PORT="$be_port" FF_AUTH_MODE=dev FF_DEV_ACCOUNT_ID=
   FF_SES_FUNCTION_ENDPOINT="http://$cluster_gateway:$ses_port" FF_SES_FUNCTION_CIDRS="$cluster_gateway/32"
   FF_LAMBDA_PORT="$lambda_port" FF_LAMBDA_BASE="http://localhost:$lambda_port"
   FF_LAMBDA_FUNCTION_ENDPOINT="http://$cluster_gateway:$lambda_port" FF_LAMBDA_FUNCTION_CIDRS="$cluster_gateway/32"
+  FF_SNS_PORT="$sns_port" FF_SNS_BASE="http://localhost:$sns_port"
+  FF_SNS_FUNCTION_ENDPOINT="http://$cluster_gateway:$sns_port" FF_SNS_FUNCTION_CIDRS="$cluster_gateway/32"
   FF_DOMAIN_RESOLVERS="127.0.0.1:$dns_port" FF_EDGE_ADDRESSES=127.0.0.1 "${e2e_data_db_env[@]}" "${e2e_cache_env[@]}" "${e2e_mail_env[@]}")
 # Production refuses development settings, at boot (the same variables, with NODE_ENV=production).
 refused=0
@@ -346,8 +351,9 @@ e2e_migrate "${be_env[@]}"
 check "the migrations run from the build" true \
   "$(grep -q 'executed successfully' "$work/migrations.log" && echo true || echo false)"
 # The suite's account makes more changes in a minute than the default plan's 60, its sections one after another: the rate
-# limit is checked on a plan of its own, the small one's five. And it makes FIFO queues, of which the default plan has none.
-sql "UPDATE plans SET limits = limits || '{\"writesPerMinute\": 10000, \"fifoQueues\": 5}' WHERE id = '$default_plan'"
+# limit is checked on a plan of its own, the small one's five. And it makes FIFO queues and topics, of which the default
+# plan has none.
+sql "UPDATE plans SET limits = limits || '{\"writesPerMinute\": 10000, \"fifoQueues\": 5, \"topics\": 5}' WHERE id = '$default_plan'"
 # Alarms evaluated every 5 s, each minute as soon as it is over, and notifications sent every second, to this machine too.
 alarm_env=(FF_ALARM_INTERVAL_SECONDS=5 FF_ALARM_SETTLE_SECONDS=0 FF_NOTIFY_INTERVAL_SECONDS=1 FF_WEBHOOK_ALLOW_PRIVATE=true
   FF_KEY_RENEWAL_INTERVAL_SECONDS=5)
@@ -2344,7 +2350,8 @@ check "their pods get the SQS endpoint inside the cluster with their own key, th
   "http://$cluster_gateway:$sqs_port $(function_secret "$node_sqs" AWS_ACCESS_KEY_ID)" \
   "$(function_secret "$node_sqs" AWS_ENDPOINT_URL_SQS) $(env_q "SELECT id FROM storage_keys WHERE function_id = '$node_sqs' AND revoked_at IS NULL")"
 check "  ... and the SES endpoint for the account's mail, as AWS_ENDPOINT_URL_SESV2" "http://$cluster_gateway:$ses_port" "$(function_secret "$node_sqs" AWS_ENDPOINT_URL_SESV2)"
-check "  ... and Lambda's endpoint for the account's functions, as AWS_ENDPOINT_URL_LAMBDA" "http://$cluster_gateway:$lambda_port" "$(function_secret "$node_sqs" AWS_ENDPOINT_URL_LAMBDA)"
+check "  ... Lambda's endpoint for the account's functions, as AWS_ENDPOINT_URL_LAMBDA, and the SNS one for its topics, as AWS_ENDPOINT_URL_SNS" \
+  "http://$cluster_gateway:$lambda_port http://$cluster_gateway:$sns_port" "$(function_secret "$node_sqs" AWS_ENDPOINT_URL_LAMBDA) $(function_secret "$node_sqs" AWS_ENDPOINT_URL_SNS)"
 http PUT "/functions/$python_sqs" '{"environment": {"AWS_ENDPOINT_URL_SQS": "https://sqs.us-east-1.amazonaws.com"}}' >/dev/null
 check "a function can't point it elsewhere: AWS_ENDPOINT_URL_SQS is FF's" "400 AWS_ENDPOINT_URL_SQS is reserved: FF sets it, with the function's own key to its account's queues" \
   "$(status) $(jq -r '.message | join("; ")' "$work/body")"
@@ -2396,6 +2403,21 @@ check "the audit log names each change of a queue, whichever way it came: the CL
   "$(env_q "SELECT string_agg(action || ' ' || actor, '|' ORDER BY at) FROM audit_log WHERE account_id = '$tenant' AND resource IN ('queue:e2e-cli-orders', 'queue:e2e-api-orders') AND (resource = 'queue:e2e-api-orders' OR action = 'queue.create')")"
 }
 section_def queues section_queues keys budget=100
+
+section_topics() {
+section "customers' topics (ADR 0021): AWS's own clients through the SNS endpoint"
+topic_key="$(http POST /storage-keys '{"name": "e2e-topics"}')"
+# aws_sns <arguments…>: the AWS CLI at the SNS endpoint, from AWS_ENDPOINT_URL_SNS alone, with the topics' key or AWS_KEY's.
+aws_sns() { AWS_ACCESS_KEY_ID="${AWS_KEY:-$(jq -r .id <<<"$topic_key")}" AWS_SECRET_ACCESS_KEY="${AWS_SECRET:-$(jq -r .secretAccessKey <<<"$topic_key")}" \
+  AWS_DEFAULT_REGION=tn-tunis-1 AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_ENDPOINT_URL_SNS="http://localhost:$sns_port" \
+  "${aws_cli[@]}" sns "$@"; }
+check "a new key's answer names the SNS endpoint, where the AWS CLI lists the account's topics: none" "http://localhost:$sns_port 0" \
+  "$(jq -r .snsEndpoint <<<"$topic_key") $(aws_sns list-topics --output json | jq '.Topics | length')"
+check "  ... refused with another secret, and an operation FF doesn't offer by its name, in SNS's words" \
+  "refused SignatureDoesNotMatch refused InvalidAction FF's topics don't offer SetSMSAttributes: FF sends no text messages." \
+  "$(AWS_SECRET=not-the-secret outcome aws_sns list-topics) $(outcome aws_sns set-sms-attributes --attributes DefaultSMSType=Promotional) $(grep -o "FF's topics.*" "$work/aws.err")"
+}
+section_def topics section_topics keys budget=10
 
 section_buckets_room() {
 section "customers' buckets: the full account's room, made in their section, measured a minute on"
@@ -2771,8 +2793,12 @@ section_def mail_sent section_mail_sent mail budget=20
 section_key_life() {
 section "keys that end (ADR 0014, 5): a function's, copied out of it, refused past its end in each service's words; a fresh one from zero, at half its life, and for one from before keys ended"
 # A function's key lasts 12 hours, which this suite doesn't wait: its times move in SQL, as the hours would move them.
-# Asked for Lambda's endpoint, it calls it unsigned from its pod, and answers with the status and the error's name.
+# Asked for Lambda's endpoint or SNS's, it calls it unsigned from its pod, and answers with the status and the error's name.
 key_code='export async function handler(event) {
+  if (event.sns) {
+    const answer = await fetch(process.env.AWS_ENDPOINT_URL_SNS, { method: "POST", body: new URLSearchParams({ Action: "ListTopics" }) });
+    return { sns: `${answer.status} ${/<Code>(.*)<\/Code>/.exec(await answer.text())?.[1]}` };
+  }
   if (!event.lambda) return { key: process.env.AWS_ACCESS_KEY_ID };
   const answer = await fetch(`${process.env.AWS_ENDPOINT_URL_LAMBDA}/2015-03-31/functions/`);
   return { lambda: `${answer.status} ${answer.headers.get("x-amzn-errortype")}` };
@@ -2823,6 +2849,8 @@ check "  ... the old one revoked by the renewal's next turn, which finds its pod
 check "  ... copied out of it, the fresh one opens the function's URL" 200 "$(signed_url "$(copied_key)" GET / >/dev/null; url_status)"
 check "  ... and its pod reaches Lambda's endpoint, AWS_ENDPOINT_URL_LAMBDA, which refuses a call unsigned" "403 MissingAuthenticationTokenException" \
   "$(http POST "/functions/$key_fn/invoke" '{"input": {"lambda": true}}' | jq -r .output.lambda)"
+check "  ... and topics' SNS endpoint, AWS_ENDPOINT_URL_SNS, which does as well" "403 MissingAuthenticationToken" \
+  "$(http POST "/functions/$key_fn/invoke" '{"input": {"sns": true}}' | jq -r .output.sns)"
 
 # Six hours and a minute on: past half its life, which the renewal, every 5 s here, finds.
 sql "UPDATE storage_keys SET created_at = created_at - interval '6 hours 1 minute', expires_at = expires_at - interval '6 hours 1 minute' WHERE id = '$fresh_key'"

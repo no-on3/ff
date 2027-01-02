@@ -96,6 +96,11 @@ fn limits(limits: &serde_json::Map<String, Value>) -> Vec<String> {
     add("eventSourceMappingsPerFunction", &|n| format!("{n} queues read by a function"));
     add("queueRequestsPerSecond", &|n| format!("{n} requests to the queues a second"));
     add("queueStorageMb", &|n| format!("{n} MB of messages waiting"));
+    if number("topics").is_some_and(|topics| topics > 0) {
+        add("topics", &|n| if n == 1 { "1 topic".to_string() } else { format!("{n} topics") });
+        add("subscriptionsPerTopic", &|n| format!("{n} subscriptions a topic"));
+        add("topicRequestsPerSecond", &|n| format!("{n} requests to the topics a second"));
+    }
     add("caches", &|n| if n == 1 { "1 cache".to_string() } else { format!("{n} caches") });
     add("cacheMb", &|n| format!("{n} MB a cache"));
     add("emailIdentities", &|n| {

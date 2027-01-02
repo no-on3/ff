@@ -35,6 +35,7 @@ import { RetentionModule } from './retention/retention.module';
 import { SchedulesModule } from './schedules/schedules.module';
 import { StacksModule } from './stacks/stacks.module';
 import { StorageModule } from './storage/storage.module';
+import { TopicsModule } from './topics/topics.module';
 
 @Module({
   imports: [
@@ -76,6 +77,7 @@ import { StorageModule } from './storage/storage.module';
     SchedulesModule,
     StacksModule,
     StorageModule,
+    TopicsModule,
   ],
   controllers: [HealthController, LoginController],
   providers: [

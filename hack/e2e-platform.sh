@@ -490,7 +490,7 @@ kubectl -n e2e-probe run probe --image=ff-runtime-nodejs:24-v4 --image-pull-poli
 const net = require("node:net");
 const targets = { edge: ["ff-edge.ff-edge.svc", 443], backend: ["ff-backend.ff-system.svc", 80], urls: ["ff-backend.ff-system.svc", 3001], keycloak: ["keycloak.ff-system.svc", 8080],
   console: ["ff-console.ff-system.svc", 80], registry: ["ff-code-registry.ff-system.svc", 5000], buckets: ["10.43.0.251", 3002], queues: ["10.43.0.251", 3003],
-  lambda: ["ff-backend.ff-system.svc", 3006],
+  lambda: ["ff-backend.ff-system.svc", 3006], topics: ["ff-backend.ff-system.svc", 3007],
   function: [process.argv[1], 8080] };
 Promise.all(Object.entries(targets).map(([name, [host, port]]) => new Promise((resolve) => {
   const socket = net.connect({ host, port });
@@ -500,8 +500,8 @@ Promise.all(Object.entries(targets).map(([name, [host, port]]) => new Promise((r
   socket.once("error", () => done("refused"));
 }))).then((states) => console.log(states.join(" ")));' "fn-$fn.ff-t-$(printf %s "$account" | sha256sum | cut -c1-12).svc" >/dev/null
 kubectl -n e2e-probe wait --for=jsonpath='{.status.phase}'=Succeeded pod/probe --timeout=120s >/dev/null || true
-check "an ordinary pod reaches the edge, and neither the backend, its port for function URLs, Keycloak, the console, the code registry, buckets' and queues' address for functions, the backend's port for Lambda's API nor a function" \
-  "edge=open backend=refused urls=refused keycloak=refused console=refused registry=refused buckets=refused queues=refused lambda=refused function=refused" "$(kubectl -n e2e-probe logs probe | tail -1)"
+check "an ordinary pod reaches the edge, and neither the backend, its port for function URLs, Keycloak, the console, the code registry, buckets' and queues' address for functions, the backend's ports for Lambda's API and for topics nor a function" \
+  "edge=open backend=refused urls=refused keycloak=refused console=refused registry=refused buckets=refused queues=refused lambda=refused topics=refused function=refused" "$(kubectl -n e2e-probe logs probe | tail -1)"
 
 section "deploy.sh again"
 "$FF_REPO_ROOT/deploy/k8s/platform/deploy.sh" "$FF_REPO_ROOT/hack/k8s/platform-e2e" >"$work/redeploy.log" 2>&1 || { tail -20 "$work/redeploy.log" >&2; fail "deploy.sh failed the second time"; }

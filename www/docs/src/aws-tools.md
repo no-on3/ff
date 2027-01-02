@@ -17,7 +17,7 @@ The region is `tn-tunis-1`. The console's Account page shows the same addresses.
 ff keys create --name laptop
 ```
 
-`ff keys create` makes an access key, as IAM gives a user, and prints it once as seven `export` lines: the key's ID and secret, `AWS_REGION`, and the four addresses above. A key reaches what it names, and nothing else, as an IAM policy would say:
+`ff keys create` makes an access key, as IAM gives a user, and prints it once as `export` lines: the key's ID and secret, `AWS_REGION`, and FF's addresses, the four above among them. A key reaches what it names, and nothing else, as an IAM policy would say:
 
 | What you name | What the key reaches |
 |---|---|

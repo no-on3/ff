@@ -273,7 +273,7 @@ describe('the endpoints FF gives a function, as the API takes them', () => {
   });
 
   it('refuses a service FF gives no endpoint of, one named twice, and what is not a list', async () => {
-    expect(await validated(UpdateFunctionDto, { awsEndpoints: ['s3', 'dynamodb'] })).toEqual(['each value in awsEndpoints must be one of the following values: s3, sqs, sesv2, lambda']);
+    expect(await validated(UpdateFunctionDto, { awsEndpoints: ['s3', 'dynamodb'] })).toEqual(['each value in awsEndpoints must be one of the following values: s3, sqs, sesv2, lambda, sns']);
     expect(await validated(UpdateFunctionDto, { awsEndpoints: ['sqs', 'sqs'] })).toEqual(["All awsEndpoints's elements must be unique"]);
     expect(await validated(CreateFunctionDto, { ...create, awsEndpoints: 's3' })).toEqual(expect.arrayContaining(['awsEndpoints must be an array']));
   });

@@ -1,0 +1,684 @@
+{
+ "source": "botocore 1.43.127, botocore/data/sns/2010-03-31/service-2.json: each operation's name, its parameters, those it requires and its result's fields, none for an operation that answers nothing, and the errors' codes, as SNS's model has them",
+ "license": "Apache-2.0, as botocore's",
+ "apiVersion": "2010-03-31",
+ "namespace": "http://sns.amazonaws.com/doc/2010-03-31/",
+ "operations": [
+  {
+   "name": "AddPermission",
+   "parameters": [
+    "TopicArn",
+    "Label",
+    "AWSAccountId",
+    "ActionName"
+   ],
+   "required": [
+    "TopicArn",
+    "Label",
+    "AWSAccountId",
+    "ActionName"
+   ]
+  },
+  {
+   "name": "CheckIfPhoneNumberIsOptedOut",
+   "parameters": [
+    "phoneNumber"
+   ],
+   "required": [
+    "phoneNumber"
+   ],
+   "result": [
+    "isOptedOut"
+   ]
+  },
+  {
+   "name": "ConfirmSubscription",
+   "parameters": [
+    "TopicArn",
+    "Token",
+    "AuthenticateOnUnsubscribe"
+   ],
+   "required": [
+    "TopicArn",
+    "Token"
+   ],
+   "result": [
+    "SubscriptionArn"
+   ]
+  },
+  {
+   "name": "CreatePlatformApplication",
+   "parameters": [
+    "Name",
+    "Platform",
+    "Attributes"
+   ],
+   "required": [
+    "Name",
+    "Platform",
+    "Attributes"
+   ],
+   "result": [
+    "PlatformApplicationArn"
+   ]
+  },
+  {
+   "name": "CreatePlatformEndpoint",
+   "parameters": [
+    "PlatformApplicationArn",
+    "Token",
+    "CustomUserData",
+    "Attributes"
+   ],
+   "required": [
+    "PlatformApplicationArn",
+    "Token"
+   ],
+   "result": [
+    "EndpointArn"
+   ]
+  },
+  {
+   "name": "CreateSMSSandboxPhoneNumber",
+   "parameters": [
+    "PhoneNumber",
+    "LanguageCode"
+   ],
+   "required": [
+    "PhoneNumber"
+   ],
+   "result": []
+  },
+  {
+   "name": "CreateTopic",
+   "parameters": [
+    "Name",
+    "Attributes",
+    "Tags",
+    "DataProtectionPolicy"
+   ],
+   "required": [
+    "Name"
+   ],
+   "result": [
+    "TopicArn"
+   ]
+  },
+  {
+   "name": "DeleteEndpoint",
+   "parameters": [
+    "EndpointArn"
+   ],
+   "required": [
+    "EndpointArn"
+   ]
+  },
+  {
+   "name": "DeletePlatformApplication",
+   "parameters": [
+    "PlatformApplicationArn"
+   ],
+   "required": [
+    "PlatformApplicationArn"
+   ]
+  },
+  {
+   "name": "DeleteSMSSandboxPhoneNumber",
+   "parameters": [
+    "PhoneNumber"
+   ],
+   "required": [
+    "PhoneNumber"
+   ],
+   "result": []
+  },
+  {
+   "name": "DeleteTopic",
+   "parameters": [
+    "TopicArn"
+   ],
+   "required": [
+    "TopicArn"
+   ]
+  },
+  {
+   "name": "GetDataProtectionPolicy",
+   "parameters": [
+    "ResourceArn"
+   ],
+   "required": [
+    "ResourceArn"
+   ],
+   "result": [
+    "DataProtectionPolicy"
+   ]
+  },
+  {
+   "name": "GetEndpointAttributes",
+   "parameters": [
+    "EndpointArn"
+   ],
+   "required": [
+    "EndpointArn"
+   ],
+   "result": [
+    "Attributes"
+   ]
+  },
+  {
+   "name": "GetPlatformApplicationAttributes",
+   "parameters": [
+    "PlatformApplicationArn"
+   ],
+   "required": [
+    "PlatformApplicationArn"
+   ],
+   "result": [
+    "Attributes"
+   ]
+  },
+  {
+   "name": "GetSMSAttributes",
+   "parameters": [
+    "attributes"
+   ],
+   "required": [],
+   "result": [
+    "attributes"
+   ]
+  },
+  {
+   "name": "GetSMSSandboxAccountStatus",
+   "parameters": [],
+   "required": [],
+   "result": [
+    "IsInSandbox"
+   ]
+  },
+  {
+   "name": "GetSubscriptionAttributes",
+   "parameters": [
+    "SubscriptionArn"
+   ],
+   "required": [
+    "SubscriptionArn"
+   ],
+   "result": [
+    "Attributes"
+   ]
+  },
+  {
+   "name": "GetTopicAttributes",
+   "parameters": [
+    "TopicArn"
+   ],
+   "required": [
+    "TopicArn"
+   ],
+   "result": [
+    "Attributes"
+   ]
+  },
+  {
+   "name": "ListEndpointsByPlatformApplication",
+   "parameters": [
+    "PlatformApplicationArn",
+    "NextToken"
+   ],
+   "required": [
+    "PlatformApplicationArn"
+   ],
+   "result": [
+    "Endpoints",
+    "NextToken"
+   ]
+  },
+  {
+   "name": "ListOriginationNumbers",
+   "parameters": [
+    "NextToken",
+    "MaxResults"
+   ],
+   "required": [],
+   "result": [
+    "NextToken",
+    "PhoneNumbers"
+   ]
+  },
+  {
+   "name": "ListPhoneNumbersOptedOut",
+   "parameters": [
+    "nextToken"
+   ],
+   "required": [],
+   "result": [
+    "phoneNumbers",
+    "nextToken"
+   ]
+  },
+  {
+   "name": "ListPlatformApplications",
+   "parameters": [
+    "NextToken"
+   ],
+   "required": [],
+   "result": [
+    "PlatformApplications",
+    "NextToken"
+   ]
+  },
+  {
+   "name": "ListSMSSandboxPhoneNumbers",
+   "parameters": [
+    "NextToken",
+    "MaxResults"
+   ],
+   "required": [],
+   "result": [
+    "PhoneNumbers",
+    "NextToken"
+   ]
+  },
+  {
+   "name": "ListSubscriptions",
+   "parameters": [
+    "NextToken"
+   ],
+   "required": [],
+   "result": [
+    "Subscriptions",
+    "NextToken"
+   ]
+  },
+  {
+   "name": "ListSubscriptionsByTopic",
+   "parameters": [
+    "TopicArn",
+    "NextToken"
+   ],
+   "required": [
+    "TopicArn"
+   ],
+   "result": [
+    "Subscriptions",
+    "NextToken"
+   ]
+  },
+  {
+   "name": "ListTagsForResource",
+   "parameters": [
+    "ResourceArn"
+   ],
+   "required": [
+    "ResourceArn"
+   ],
+   "result": [
+    "Tags"
+   ]
+  },
+  {
+   "name": "ListTopics",
+   "parameters": [
+    "NextToken"
+   ],
+   "required": [],
+   "result": [
+    "Topics",
+    "NextToken"
+   ]
+  },
+  {
+   "name": "OptInPhoneNumber",
+   "parameters": [
+    "phoneNumber"
+   ],
+   "required": [
+    "phoneNumber"
+   ],
+   "result": []
+  },
+  {
+   "name": "Publish",
+   "parameters": [
+    "TopicArn",
+    "TargetArn",
+    "PhoneNumber",
+    "Message",
+    "Subject",
+    "MessageStructure",
+    "MessageAttributes",
+    "MessageDeduplicationId",
+    "MessageGroupId"
+   ],
+   "required": [
+    "Message"
+   ],
+   "result": [
+    "MessageId",
+    "SequenceNumber"
+   ]
+  },
+  {
+   "name": "PublishBatch",
+   "parameters": [
+    "TopicArn",
+    "PublishBatchRequestEntries"
+   ],
+   "required": [
+    "TopicArn",
+    "PublishBatchRequestEntries"
+   ],
+   "result": [
+    "Successful",
+    "Failed"
+   ]
+  },
+  {
+   "name": "PutDataProtectionPolicy",
+   "parameters": [
+    "ResourceArn",
+    "DataProtectionPolicy"
+   ],
+   "required": [
+    "ResourceArn",
+    "DataProtectionPolicy"
+   ]
+  },
+  {
+   "name": "RemovePermission",
+   "parameters": [
+    "TopicArn",
+    "Label"
+   ],
+   "required": [
+    "TopicArn",
+    "Label"
+   ]
+  },
+  {
+   "name": "SetEndpointAttributes",
+   "parameters": [
+    "EndpointArn",
+    "Attributes"
+   ],
+   "required": [
+    "EndpointArn",
+    "Attributes"
+   ]
+  },
+  {
+   "name": "SetPlatformApplicationAttributes",
+   "parameters": [
+    "PlatformApplicationArn",
+    "Attributes"
+   ],
+   "required": [
+    "PlatformApplicationArn",
+    "Attributes"
+   ]
+  },
+  {
+   "name": "SetSMSAttributes",
+   "parameters": [
+    "attributes"
+   ],
+   "required": [
+    "attributes"
+   ],
+   "result": []
+  },
+  {
+   "name": "SetSubscriptionAttributes",
+   "parameters": [
+    "SubscriptionArn",
+    "AttributeName",
+    "AttributeValue"
+   ],
+   "required": [
+    "SubscriptionArn",
+    "AttributeName"
+   ]
+  },
+  {
+   "name": "SetTopicAttributes",
+   "parameters": [
+    "TopicArn",
+    "AttributeName",
+    "AttributeValue"
+   ],
+   "required": [
+    "TopicArn",
+    "AttributeName"
+   ]
+  },
+  {
+   "name": "Subscribe",
+   "parameters": [
+    "TopicArn",
+    "Protocol",
+    "Endpoint",
+    "Attributes",
+    "ReturnSubscriptionArn"
+   ],
+   "required": [
+    "TopicArn",
+    "Protocol"
+   ],
+   "result": [
+    "SubscriptionArn"
+   ]
+  },
+  {
+   "name": "TagResource",
+   "parameters": [
+    "ResourceArn",
+    "Tags"
+   ],
+   "required": [
+    "ResourceArn",
+    "Tags"
+   ],
+   "result": []
+  },
+  {
+   "name": "Unsubscribe",
+   "parameters": [
+    "SubscriptionArn"
+   ],
+   "required": [
+    "SubscriptionArn"
+   ]
+  },
+  {
+   "name": "UntagResource",
+   "parameters": [
+    "ResourceArn",
+    "TagKeys"
+   ],
+   "required": [
+    "ResourceArn",
+    "TagKeys"
+   ],
+   "result": []
+  },
+  {
+   "name": "VerifySMSSandboxPhoneNumber",
+   "parameters": [
+    "PhoneNumber",
+    "OneTimePassword"
+   ],
+   "required": [
+    "PhoneNumber",
+    "OneTimePassword"
+   ],
+   "result": []
+  }
+ ],
+ "errors": [
+  {
+   "code": "AuthorizationError",
+   "status": 403,
+   "fault": "Sender"
+  },
+  {
+   "code": "BatchEntryIdsNotDistinct",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "BatchRequestTooLong",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "ConcurrentAccess",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "EmptyBatchRequest",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "EndpointDisabled",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "FilterPolicyLimitExceeded",
+   "status": 403,
+   "fault": "Sender"
+  },
+  {
+   "code": "InternalError",
+   "status": 500,
+   "fault": "Receiver"
+  },
+  {
+   "code": "InvalidBatchEntryId",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "InvalidParameter",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "ParameterValueInvalid",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "InvalidSecurity",
+   "status": 403,
+   "fault": "Sender"
+  },
+  {
+   "code": "InvalidState",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "KMSAccessDenied",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "KMSDisabled",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "KMSInvalidState",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "KMSNotFound",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "KMSOptInRequired",
+   "status": 403,
+   "fault": "Sender"
+  },
+  {
+   "code": "KMSThrottling",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "NotFound",
+   "status": 404,
+   "fault": "Sender"
+  },
+  {
+   "code": "OptedOut",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "PlatformApplicationDisabled",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "ReplayLimitExceeded",
+   "status": 403,
+   "fault": "Sender"
+  },
+  {
+   "code": "ResourceNotFound",
+   "status": 404,
+   "fault": "Sender"
+  },
+  {
+   "code": "StaleTag",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "SubscriptionLimitExceeded",
+   "status": 403,
+   "fault": "Sender"
+  },
+  {
+   "code": "TagLimitExceeded",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "TagPolicy",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "Throttled",
+   "status": 429,
+   "fault": "Sender"
+  },
+  {
+   "code": "TooManyEntriesInBatchRequest",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "TopicLimitExceeded",
+   "status": 403,
+   "fault": "Sender"
+  },
+  {
+   "code": "UserError",
+   "status": 400,
+   "fault": "Sender"
+  },
+  {
+   "code": "ValidationException",
+   "status": 400,
+   "fault": "Sender"
+  }
+ ]
+}

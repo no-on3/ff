@@ -30,6 +30,9 @@ export interface PlanLimits {
   eventSourceMappingsPerFunction: number;
   queueRequestsPerSecond: number;
   queueStorageMb: number;
+  topics: number;
+  subscriptionsPerTopic: number;
+  topicRequestsPerSecond: number;
   caches: number;
   cacheMb: number;
   emailIdentities: number;
@@ -78,6 +81,9 @@ export const LIMIT_FIELDS: Array<{ path: [keyof PlanLimits] | ['quota', keyof Pl
   { path: ['eventSourceMappingsPerFunction'], label: 'Queues one function reads', unit: 'per function', kind: 'none-or-more' },
   { path: ['queueRequestsPerSecond'], label: 'Requests to the queues', unit: 'per second, all keys together', kind: 'whole' },
   { path: ['queueStorageMb'], label: 'Messages waiting', unit: 'MB, all together, asynchronous calls included', kind: 'whole' },
+  { path: ['topics'], label: 'Topics', unit: 'all together; 0: none', kind: 'none-or-more' },
+  { path: ['subscriptionsPerTopic'], label: 'Subscriptions per topic', unit: '1 to 100', kind: 'whole' },
+  { path: ['topicRequestsPerSecond'], label: 'Requests to the topics', unit: 'per second, all keys together', kind: 'whole' },
   { path: ['caches'], label: 'Caches', unit: 'all together', kind: 'none-or-more' },
   { path: ['cacheMb'], label: 'Memory of a cache', unit: 'MB, each', kind: 'whole' },
   { path: ['emailIdentities'], label: 'Domains to send mail from', unit: 'all together, proved addresses apart', kind: 'none-or-more' },

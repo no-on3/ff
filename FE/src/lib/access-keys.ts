@@ -37,6 +37,7 @@ export const ENDPOINT_LABELS: Record<string, string> = {
   AWS_ENDPOINT_URL_SQS: 'SQS, for queues',
   AWS_ENDPOINT_URL_SESV2: 'SES, for mail',
   AWS_ENDPOINT_URL_LAMBDA: "Lambda's API, for functions",
+  AWS_ENDPOINT_URL_SNS: 'SNS, for topics',
 };
 
 /** The variables that say where FF is to AWS's SDKs and CLI: its region and its endpoints, functions' own aside. */
@@ -47,13 +48,14 @@ export function endpointVariables(aws: Omit<AwsEndpoints, 'sqsFunctionEndpoint'>
     ['AWS_ENDPOINT_URL_SQS', aws.sqsEndpoint],
     ['AWS_ENDPOINT_URL_SESV2', aws.sesEndpoint],
     ['AWS_ENDPOINT_URL_LAMBDA', aws.lambdaEndpoint],
+    ['AWS_ENDPOINT_URL_SNS', aws.snsEndpoint],
   ];
 }
 
 /** The variables AWS's SDKs and CLI read, for a key just made: to export in a shell, or set as a function's secrets. */
 export function awsVariables(key: CreatedStorageKey): Variables {
-  const { region, endpoint: s3Endpoint, sqsEndpoint, sesEndpoint, lambdaEndpoint } = key;
-  return [['AWS_ACCESS_KEY_ID', key.id], ['AWS_SECRET_ACCESS_KEY', key.secretAccessKey], ...endpointVariables({ region, s3Endpoint, sqsEndpoint, sesEndpoint, lambdaEndpoint })];
+  const { region, endpoint: s3Endpoint, sqsEndpoint, sesEndpoint, lambdaEndpoint, snsEndpoint } = key;
+  return [['AWS_ACCESS_KEY_ID', key.id], ['AWS_SECRET_ACCESS_KEY', key.secretAccessKey], ...endpointVariables({ region, s3Endpoint, sqsEndpoint, sesEndpoint, lambdaEndpoint, snsEndpoint })];
 }
 
 /** Variables as shell lines. */

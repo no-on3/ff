@@ -29,6 +29,9 @@ export const PLAN_LIMIT_KEYS = [
   'eventSourceMappingsPerFunction',
   'queueRequestsPerSecond',
   'queueStorageMb',
+  'topics',
+  'subscriptionsPerTopic',
+  'topicRequestsPerSecond',
   'caches',
   'cacheMb',
   'emailIdentities',
@@ -86,6 +89,13 @@ export function planLimitRows({ limits }: Pick<Plan, 'limits'>): Array<[label: s
     ['Queues one function reads', String(limits.eventSourceMappingsPerFunction)],
     ['Requests to the queues', `${limits.queueRequestsPerSecond} per second`],
     ['Messages waiting', `${formatMegabytes(limits.queueStorageMb)} together, asynchronous calls included`],
+    // A plan without topics says nothing of them.
+    ...(limits.topics > 0
+      ? ([
+          ['Topics', `${limits.topics}, each with up to ${limits.subscriptionsPerTopic} subscriptions`],
+          ['Requests to the topics', `${limits.topicRequestsPerSecond} per second`],
+        ] as Array<[string, string]>)
+      : []),
     ['Caches', String(limits.caches)],
     ['Memory of a cache', `${formatMegabytes(limits.cacheMb)}; past it, the least recently used keys go`],
     ['Domains to send mail from', String(limits.emailIdentities)],

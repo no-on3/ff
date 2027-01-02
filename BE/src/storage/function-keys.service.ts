@@ -40,9 +40,10 @@ const ENDPOINT_VARIABLES: Record<AwsEndpoint, string> = {
   [AwsEndpoint.SQS]: 'AWS_ENDPOINT_URL_SQS',
   [AwsEndpoint.SESV2]: 'AWS_ENDPOINT_URL_SESV2',
   [AwsEndpoint.LAMBDA]: 'AWS_ENDPOINT_URL_LAMBDA',
+  [AwsEndpoint.SNS]: 'AWS_ENDPOINT_URL_SNS',
 };
 
-/** What a function's pods get to reach its account's buckets, queues, mail and functions, as AWS Lambda gives a function its role's credentials. */
+/** What a function's pods get to reach what its account has, as AWS Lambda gives a function its role's credentials. */
 export interface FunctionCredentials {
   /**
    * What the process gets, as a version: the key's ID, and the endpoints given
@@ -68,15 +69,16 @@ export interface FunctionCredentials {
  * It reaches the function's pods in their environment's Secret, with the
  * region and the endpoints' addresses inside the cluster, where AWS's SDKs look
  * for them, so that `new S3Client({})`, `new SQSClient({})`, `new SESv2Client({})`,
- * `new LambdaClient({})` and boto3's `s3`, `sqs`, `sesv2` and `lambda` work unchanged, with no session token: the
- * renewal rolls the pods onto the new key. Never listed with the account's own
- * keys, nor counted against the plan's access keys. A function may leave an endpoint out
+ * `new LambdaClient({})`, `new SNSClient({})` and boto3's `s3`, `sqs`, `sesv2`,
+ * `lambda` and `sns` work unchanged, with no session token: the renewal rolls
+ * the pods onto the new key. Never listed with the account's own keys, nor
+ * counted against the plan's access keys. A function may leave an endpoint out
  * (its awsEndpoints), to reach that service at AWS while FF serves the others:
  * it still gets the key and the region, for those.
  */
 @Injectable()
 export class FunctionKeys {
-  /** Where functions reach buckets' S3 front door, queues' SQS endpoint, mail's SES endpoint and Lambda's; '' for one they aren't given. */
+  /** Where functions reach each service's endpoint, buckets' S3 front door among them; '' for one they aren't given. */
   private readonly endpoints: Record<AwsEndpoint, string>;
   private readonly region: string;
 
@@ -90,6 +92,7 @@ export class FunctionKeys {
       [AwsEndpoint.SQS]: config.get<string>('sqs.functionEndpoint') ?? '',
       [AwsEndpoint.SESV2]: config.get<string>('ses.functionEndpoint') ?? '',
       [AwsEndpoint.LAMBDA]: config.get<string>('lambda.functionEndpoint') ?? '',
+      [AwsEndpoint.SNS]: config.get<string>('sns.functionEndpoint') ?? '',
     };
     this.region = config.getOrThrow<string>('storage.region');
   }

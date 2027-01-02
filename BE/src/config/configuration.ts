@@ -57,6 +57,8 @@ export const DEV_FUNCTION_URL_BASE = 'http://fn.localhost:3001';
 export const DEV_STORAGE_BASE = 'http://s3.localhost:3002';
 /** Queues' SQS endpoint in development, which a queue's URL begins with: AWS's SDKs reach a queue at its URL. */
 export const DEV_SQS_BASE = 'http://localhost:3003';
+/** Topics' SNS endpoint in development: AWS's SDKs reach it as AWS_ENDPOINT_URL_SNS. */
+export const DEV_SNS_BASE = 'http://localhost:3007';
 /** SES v2's endpoint in development, for customers' mail: AWS's SDKs reach it as AWS_ENDPOINT_URL_SESV2. */
 export const DEV_SES_BASE = 'http://localhost:3005';
 /** Lambda's endpoint in development, for AWS's tools: they reach it as AWS_ENDPOINT_URL_LAMBDA. */
@@ -295,8 +297,8 @@ const websiteBase = {
   test: functionUrlBase.test,
   expected: "an origin whose host has a dot, such as https://site.example.tn, under which a bucket's site is https://<bucket>.site.example.tn/",
 };
-/** Queues' SQS endpoint: a scheme, a host and a port if any; no path. A queue's URL is <endpoint>/<account>/<name>. */
-const sqsBase = {
+/** An endpoint's address: a scheme, a host and a port if any; no path. */
+const endpointSuchAs = (expected: string) => ({
   test: (v: string) => {
     try {
       const url = new URL(v);
@@ -305,33 +307,21 @@ const sqsBase = {
       return false;
     }
   },
-  expected: 'an origin, such as https://sqs.example.tn, under which a queue is https://sqs.example.tn/<account>/<queue>',
-};
-/** Where functions reach queues' SQS endpoint inside the cluster: a scheme, a host and a port if any; no path. */
-const functionSqsEndpoint = {
-  test: sqsBase.test,
-  expected: "an origin, such as http://10.43.0.251:3003, at which functions reach queues' SQS endpoint inside the cluster",
-};
-/** Customers' mail's SES v2 endpoint: a scheme, a host and a port if any; no path. */
-const sesBase = {
-  test: sqsBase.test,
-  expected: 'an origin, such as https://email.example.tn, which AWS\'s SDKs and CLI are given as AWS_ENDPOINT_URL_SESV2',
-};
-/** Lambda's endpoint: a scheme, a host and a port if any; no path. */
-const lambdaBase = {
-  test: sqsBase.test,
-  expected: "an origin, such as https://lambda.example.tn, which AWS's SDKs, CLI and Terraform are given as AWS_ENDPOINT_URL_LAMBDA",
-};
-/** Where functions reach the SES endpoint inside the cluster: a scheme, a host and a port if any; no path. */
-const functionSesEndpoint = {
-  test: sqsBase.test,
-  expected: 'an origin, such as http://10.43.0.251:3005, at which functions reach the SES endpoint inside the cluster',
-};
-/** Where functions reach Lambda's endpoint inside the cluster: a scheme, a host and a port if any; no path. */
-const functionLambdaEndpoint = {
-  test: sqsBase.test,
-  expected: "an origin, such as http://10.43.0.251:3006, at which functions reach Lambda's endpoint inside the cluster",
-};
+  expected: `an origin, such as ${expected}`,
+});
+/** Queues' SQS endpoint. A queue's URL is <endpoint>/<account>/<name>. */
+const sqsBase = endpointSuchAs('https://sqs.example.tn, under which a queue is https://sqs.example.tn/<account>/<queue>');
+/** Topics' SNS endpoint. */
+const snsBase = endpointSuchAs("https://sns.example.tn, which AWS's SDKs, CLI and Terraform are given as AWS_ENDPOINT_URL_SNS");
+/** Customers' mail's SES v2 endpoint. */
+const sesBase = endpointSuchAs("https://email.example.tn, which AWS's SDKs and CLI are given as AWS_ENDPOINT_URL_SESV2");
+/** Lambda's endpoint. */
+const lambdaBase = endpointSuchAs("https://lambda.example.tn, which AWS's SDKs, CLI and Terraform are given as AWS_ENDPOINT_URL_LAMBDA");
+/** Where functions reach each of them inside the cluster. */
+const functionSqsEndpoint = endpointSuchAs("http://10.43.0.251:3003, at which functions reach queues' SQS endpoint inside the cluster");
+const functionSnsEndpoint = endpointSuchAs("http://10.43.0.251:3007, at which functions reach topics' SNS endpoint inside the cluster");
+const functionSesEndpoint = endpointSuchAs('http://10.43.0.251:3005, at which functions reach the SES endpoint inside the cluster');
+const functionLambdaEndpoint = endpointSuchAs("http://10.43.0.251:3006, at which functions reach Lambda's endpoint inside the cluster");
 /**
  * Where functions reach buckets' S3 front door inside the cluster: a scheme, an IP address, and a port if any; no path.
  * An address rather than a name: AWS's SDKs address buckets path-style at an IP address by themselves, where a name
@@ -516,6 +506,14 @@ const appShape = {
   // ff-system, on FF_SQS_PORT, as when the backend runs in the cluster).
   FF_SQS_FUNCTION_ENDPOINT: optionalText(functionSqsEndpoint),
   FF_SQS_FUNCTION_CIDRS: list(cidr),
+  // Topics' SNS endpoint (ADR 0021): the port of its server, apart from the API's (0: none), and the endpoint customers
+  // give AWS's SDKs, CLI and Terraform's provider. Functions reach it with their own keys at the function endpoint,
+  // inside the cluster (unset: their pods get no AWS_ENDPOINT_URL_SNS), their NetworkPolicy opening these addresses on
+  // its port (none: the backend's own pods in ff-system, on FF_SNS_PORT).
+  FF_SNS_PORT: integer(3007, 0, 65535),
+  FF_SNS_BASE: text(DEV_SNS_BASE, snsBase),
+  FF_SNS_FUNCTION_ENDPOINT: optionalText(functionSnsEndpoint),
+  FF_SNS_FUNCTION_CIDRS: list(cidr),
   // Customers' mail's SES v2 endpoint (ADR 0012): the port of its server, apart from the API's (0: none), and the
   // endpoint customers give AWS's SDKs and CLI. Functions reach it with their own keys at the function endpoint, inside
   // the cluster (unset: their pods get no AWS_ENDPOINT_URL_SESV2), their NetworkPolicy opening these addresses on its
@@ -749,6 +747,9 @@ function appRules(env: AppEnv): string[] {
     if (!env.FF_SQS_BASE.startsWith('https://')) {
       problems.push("FF_SQS_BASE must be an https:// origin when NODE_ENV=production, such as https://sqs.example.tn: queues' requests carry customers' messages");
     }
+    if (!env.FF_SNS_BASE.startsWith('https://')) {
+      problems.push("FF_SNS_BASE must be an https:// origin when NODE_ENV=production, such as https://sns.example.tn: its requests carry customers' messages");
+    }
     if (!env.FF_SES_BASE.startsWith('https://')) {
       problems.push("FF_SES_BASE must be an https:// origin when NODE_ENV=production, such as https://email.example.tn: its requests carry customers' mail");
     }
@@ -848,6 +849,7 @@ function readCertificate(name: string, path: string): string {
 const FUNCTION_ENDPOINTS = [
   { prefix: 'FF_STORAGE', uses: "functions' keys reach buckets through the S3 front door", server: "buckets' S3 front door" },
   { prefix: 'FF_SQS', uses: "functions' keys reach queues through the SQS endpoint", server: "queues' SQS endpoint" },
+  { prefix: 'FF_SNS', uses: "functions' keys reach topics through the SNS endpoint", server: "topics' SNS endpoint" },
   { prefix: 'FF_SES', uses: "functions' keys send mail through the SES endpoint", server: 'the SES endpoint' },
   { prefix: 'FF_LAMBDA', uses: "functions' keys reach their account's functions through Lambda's endpoint", server: "Lambda's endpoint" },
 ] as const;
@@ -1108,6 +1110,14 @@ export default function configuration(env: Env = process.env) {
       functionEndpoint: parsed.FF_SQS_FUNCTION_ENDPOINT?.replace(/\/$/, '') ?? '',
       // Whether FIFO queues keep each group of messages to one receiver at a time: always, but for the test that must fail without it.
       lockGroups: !parsed.FF_TEST_UNLOCK_QUEUE_GROUPS,
+    },
+    // Topics' SNS endpoint (ADR 0021): its server, the endpoint customers use, and the region their ARNs name.
+    sns: {
+      port: parsed.FF_SNS_PORT,
+      base: parsed.FF_SNS_BASE.replace(/\/$/, ''),
+      region: parsed.FF_REGION,
+      // Where functions reach it with their own keys, inside the cluster; '': their pods get no AWS_ENDPOINT_URL_SNS.
+      functionEndpoint: parsed.FF_SNS_FUNCTION_ENDPOINT?.replace(/\/$/, '') ?? '',
     },
     // Customers' mail (ADR 0012): the server that sends it, by its name, FF's own return path, and the DNS servers that
     // check domains' records, as for customers' own domains.

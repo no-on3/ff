@@ -88,11 +88,14 @@ struct CreatedKey {
     /// Lambda's endpoint, AWS_ENDPOINT_URL_LAMBDA, for the account's functions.
     #[serde(default)]
     lambda_endpoint: Option<String>,
+    /// Topics' SNS endpoint, AWS_ENDPOINT_URL_SNS.
+    #[serde(default)]
+    sns_endpoint: Option<String>,
     region: String,
 }
 
 impl CreatedKey {
-    /// The variables AWS's SDKs and CLI read, as shell lines: the SQS, SES and Lambda endpoints when the API gives them.
+    /// The variables AWS's SDKs and CLI read, as shell lines: each endpoint but S3's when the API gives it.
     fn export_lines(&self) -> String {
         let mut variables = vec![
             ("AWS_ACCESS_KEY_ID", self.key.id.as_str()),
@@ -104,6 +107,7 @@ impl CreatedKey {
             ("AWS_ENDPOINT_URL_SQS", &self.sqs_endpoint),
             ("AWS_ENDPOINT_URL_SESV2", &self.ses_endpoint),
             ("AWS_ENDPOINT_URL_LAMBDA", &self.lambda_endpoint),
+            ("AWS_ENDPOINT_URL_SNS", &self.sns_endpoint),
         ];
         variables.extend(given.iter().filter_map(|(name, endpoint)| {
             Some((*name, endpoint.as_deref().filter(|endpoint| !endpoint.is_empty())?))
@@ -404,6 +408,7 @@ mod tests {
             sqs_endpoint: None,
             ses_endpoint: None,
             lambda_endpoint: None,
+            sns_endpoint: None,
             region: String::new(),
         };
         let view = class_fields(DTO, "StorageKeyView");

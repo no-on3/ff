@@ -1,0 +1,198 @@
+/**
+ * L1: topics' SNS endpoint (ADR 0021), as AWS's clients call it: the requests
+ * the AWS CLI, the SDK for JavaScript, boto3, kombu and Terraform's provider
+ * signed and sent, recorded whole (hack/spikes/sns/recordings) and sent again
+ * as they were, at their own time; then what the endpoint refuses, each in
+ * SNS's words and under its name for it.
+ */
+import { ThrottlerStorage } from '@nestjs/throttler';
+import { SignatureV4 } from '@smithy/signature-v4';
+import { readFileSync, readdirSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { join } from 'node:path';
+import { AccountStatus } from '../accounts/entities/account.entity';
+import { MAX_PARAMETERS, QueryInput, QueryStructure } from '../common/query-protocol';
+import { Sha256 } from '../common/test-fixtures';
+import { onePlan, plan } from '../plans/test-fixtures';
+import { ActiveKey, EXPIRED, StorageDirectory } from '../storage/storage-directory.service';
+import { SNS_OPERATIONS, isSnsOperation } from './sns-api';
+import { SnsFrontDoor } from './sns-front-door';
+import { SnsCaller, SnsOperations } from './sns-operations';
+
+interface Recorded {
+  at: string;
+  tool: string;
+  service: string;
+  method: string;
+  target: string;
+  operation: string;
+  headers: Array<[string, string]>;
+  body: string;
+}
+
+const RECORDINGS = join(__dirname, '../../../hack/spikes/sns/recordings');
+const recorded: Recorded[] = readdirSync(RECORDINGS).flatMap((file) =>
+  readFileSync(join(RECORDINGS, file), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Recorded)
+    .filter(({ service, method }) => service === 'sns' && method === 'POST'),
+);
+const LIST = recorded.find(({ operation }) => operation === 'GetTopicAttributes')!;
+
+/** The key the recordings are signed with, made up for them. */
+const KEY: ActiveKey = {
+  id: 'AKFFSPIKETOPICS23456',
+  accountId: '000000000001',
+  name: 'topics',
+  functionId: null,
+  buckets: null,
+  queues: null,
+  functions: null,
+  functionAccess: null,
+  readOnly: false,
+  secret: 'the-spike-s-own-secret-not-a-real-one',
+};
+
+/** The timers a server needs real: the clock alone is the recordings'. */
+const REAL = ['nextTick', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'hrtime', 'performance', 'queueMicrotask'] as const;
+
+describe("topics' SNS endpoint, as AWS's clients call it (L1)", () => {
+  let frontDoor: SnsFrontDoor;
+  let port: number;
+  let key: ActiveKey | typeof EXPIRED | null;
+  let status: AccountStatus;
+  let view: ReturnType<typeof plan>;
+  let throttled: boolean;
+  const touched: string[] = [];
+  const run = jest.fn<Promise<QueryStructure | undefined>, [string, QueryInput, SnsCaller]>();
+
+  beforeAll(async () => {
+    const directory = { key: async () => key, account: async () => ({ id: KEY.accountId, status, planId: 'starter' }), touch: (id: string) => void touched.push(id) } as unknown as StorageDirectory;
+    const throttler = { increment: async () => ({ isBlocked: throttled, timeToBlockExpire: throttled ? 1 : 0 }) } as unknown as ThrottlerStorage;
+    frontDoor = new SnsFrontDoor(directory, { run }, { ...onePlan(), get: async () => view } as never, throttler);
+    port = (await frontDoor.listen(0, '127.0.0.1')).port;
+  });
+
+  beforeEach(() => {
+    [key, status, view, throttled] = [KEY, AccountStatus.ACTIVE, plan({ topics: 5 }), false];
+    touched.length = 0;
+    run.mockReset().mockResolvedValue({});
+    jest.useFakeTimers({ doNotFake: [...REAL], now: new Date(LIST.at) });
+  });
+
+  afterEach(() => void jest.useRealTimers());
+  afterAll(() => frontDoor.onModuleDestroy());
+
+  /** A request sent as given: its answer's status, request ID and XML. */
+  const send = ({ method, target, headers, body }: Pick<Recorded, 'method' | 'target' | 'headers' | 'body'>) =>
+    new Promise<{ status: number; id: string; type: string; text: string }>((resolve, reject) => {
+      const outgoing = httpRequest({ host: '127.0.0.1', port, method, path: target, headers: headers.flat() as never, setHost: false }, (response) => {
+        let text = '';
+        response.setEncoding('utf8').on('data', (chunk: string) => (text += chunk)).on('end', () => resolve({ status: response.statusCode ?? 0, id: String(response.headers['x-amzn-requestid']), type: String(response.headers['content-type']), text }));
+      });
+      outgoing.on('error', reject).end(Buffer.from(body, 'base64'));
+    });
+  const errorOf = (text: string) => [/<Code>(.*)<\/Code>/.exec(text)?.[1], /<Message>(.*)<\/Message>/.exec(text)?.[1]];
+
+  it('takes every request they signed, each in its own way, and runs its operation as the key', async () => {
+    const taken: string[] = [];
+    for (const sent of recorded) {
+      jest.setSystemTime(new Date(sent.at));
+      const answer = await send(sent);
+      taken.push(`${sent.tool} ${sent.operation} ${answer.status}`);
+    }
+
+    // One of them asks for the push applications, which FF refuses by name.
+    expect(taken).toEqual(recorded.map(({ tool, operation }) => `${tool} ${operation} ${isSnsOperation(operation) ? 200 : 400}`));
+    expect(new Set(recorded.map(({ tool }) => tool.split('/')[0])).size).toBeGreaterThanOrEqual(4);
+    expect(run.mock.calls.map(([operation]) => operation)).toEqual(recorded.map(({ operation }) => operation).filter(isSnsOperation));
+    expect(run.mock.calls[0][2]).toEqual({ accountId: KEY.accountId, keyId: KEY.id, readOnly: false, plan: view });
+    expect(new Set(touched)).toEqual(new Set([KEY.id]));
+  });
+
+  it("answers in SNS's XML, with the request's ID in it and in its header", async () => {
+    run.mockResolvedValue({ Attributes: new Map([['DisplayName', 'Shop & co']]) });
+    const { status: code, id, type, text } = await send(LIST);
+
+    expect([code, type]).toEqual([200, 'text/xml']);
+    expect(text).toContain('<GetTopicAttributesResult><Attributes><entry><key>DisplayName</key><value>Shop &#38; co</value></entry></Attributes></GetTopicAttributesResult>');
+    expect(text).toContain(`<ResponseMetadata><RequestId>${id}</RequestId></ResponseMetadata>`);
+  });
+
+  it('refuses a request it cannot trust: unsigned, changed on its way, too old, or signed with a key that is unknown, past its end or of another service', async () => {
+    const refused = async (sent: Parameters<typeof send>[0]) => {
+      const { status: code, text } = await send(sent);
+      return [code, errorOf(text)[0]];
+    };
+    const resigned = (from: RegExp, to: string) => ({ ...LIST, headers: LIST.headers.map(([name, value]): [string, string] => [name, name === 'Authorization' || name === 'authorization' ? value.replace(from, to) : value]) });
+
+    expect(await refused({ ...LIST, headers: LIST.headers.filter(([name]) => name.toLowerCase() !== 'authorization') })).toEqual([403, 'MissingAuthenticationToken']);
+    const changed = Buffer.from(LIST.body, 'base64').toString('utf8').replace('GetTopicAttributes', 'GetTopicAttributeS');
+    expect(await refused({ ...LIST, body: Buffer.from(changed).toString('base64') })).toEqual([403, 'SignatureDoesNotMatch']);
+    expect(await refused(resigned(/\/sns\/aws4_request/, '/sqs/aws4_request'))).toEqual([403, 'SignatureDoesNotMatch']);
+    jest.setSystemTime(new Date(Date.parse(LIST.at) + 20 * 60_000));
+    expect(await refused(LIST)).toEqual([403, 'SignatureDoesNotMatch']);
+    jest.setSystemTime(new Date(LIST.at));
+    key = null;
+    expect(await refused(LIST)).toEqual([403, 'InvalidClientTokenId']);
+    key = EXPIRED;
+    expect(await refused(LIST)).toEqual([403, 'ExpiredToken']);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("refuses an account that isn't active, a plan without topics, and a request over its rate, saying which", async () => {
+    status = AccountStatus.SUSPENDED;
+    expect(errorOf((await send(LIST)).text)).toEqual(['AuthorizationError', 'The account is suspended: its topics answer no key.']);
+    status = AccountStatus.ACTIVE;
+    view = plan({ topics: 0 });
+    expect(errorOf((await send(LIST)).text)).toEqual(['AuthorizationError', `The ${view.name} plan has no topics.`]);
+    view = plan({ topics: 1 });
+    throttled = true;
+    expect(errorOf((await send(LIST)).text)).toEqual(['Throttling', `Rate exceeded: the ${view.name} plan allows 100 requests to the topics a second.`]);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  describe('once the key is known to be good', () => {
+    /** Signatures are the recordings' alone: here the directory's key checks one over whatever form is given. */
+    const answer = async (form: string) => {
+      const signer = new SignatureV4({ service: 'sns', region: 'tn-tunis-1', credentials: { accessKeyId: KEY.id, secretAccessKey: KEY.secret }, sha256: Sha256 });
+      const signed = await signer.sign(
+        { method: 'POST', protocol: 'http:', hostname: '127.0.0.1', port, path: '/', query: {}, headers: { host: `127.0.0.1:${port}`, 'content-type': 'application/x-www-form-urlencoded' }, body: form },
+        { signingDate: new Date(LIST.at) },
+      );
+      const { status: code, text } = await send({ method: 'POST', target: '/', headers: [...Object.entries(signed.headers), ['content-length', String(Buffer.byteLength(form))]], body: Buffer.from(form).toString('base64') });
+      return [code, ...errorOf(text)];
+    };
+
+    it("names an operation FF doesn't have, and says why; one SNS doesn't have, in SNS's words", async () => {
+      expect(await answer('Action=SetSMSAttributes&Version=2010-03-31')).toEqual([400, 'InvalidAction', 'FF&#39;s topics don&#39;t offer SetSMSAttributes: FF sends no text messages.']);
+      expect(await answer('Action=MakeTopic&Version=2010-03-31')).toEqual([400, 'InvalidAction', 'Could not find operation MakeTopic for version 2010-03-31']);
+      expect(await answer('Action=Publish&Version=2009-01-01')).toEqual([400, 'InvalidAction', 'Could not find operation Publish for version 2009-01-01']);
+      expect(await answer('')).toEqual([400, 'InvalidAction', 'Could not find operation  for version 2010-03-31']);
+    });
+
+    it("refuses a form it can't read, and an input without what the operation requires", async () => {
+      expect(await answer('Action=Publish&Message=100%')).toEqual([400, 'MalformedQueryString', expect.stringContaining('begins no escape')]);
+      expect(await answer(`Action=Publish&${'a=&'.repeat(MAX_PARAMETERS)}`)).toEqual([400, 'MalformedQueryString', `The request has more than ${MAX_PARAMETERS} parameters.`]);
+      run.mockImplementation(async (_operation, input) => ({ MessageId: input.required('TopicArn') }));
+      expect(await answer('Action=Publish&Message=a')).toEqual([400, 'InvalidParameter', 'Invalid parameter: TopicArn Reason: no value for required parameter']);
+    });
+
+    it("answers a failure of FF's as SNS's own, without what failed, which the log has", async () => {
+      const logged = jest.spyOn((frontDoor as unknown as { logger: { error: () => void } }).logger, 'error').mockReturnValue(undefined);
+      run.mockRejectedValue(new Error('the database went away'));
+
+      expect(await answer('Action=ListTopics')).toEqual([500, 'InternalError', 'We encountered an internal error. Please try again.']);
+      expect(logged).toHaveBeenCalledWith(expect.stringMatching(/^An SNS request failed \(request [0-9a-f-]{36}\): the database went away$/), expect.any(String));
+      logged.mockRestore();
+    });
+  });
+
+  it('offers, for now, the list of topics alone, and names each other operation as one to come', async () => {
+    const operations = new SnsOperations();
+    const outcomes = await Promise.all(SNS_OPERATIONS.map((operation) => operations.run(operation, QueryInput.read(''), {} as SnsCaller).then(() => operation, () => 'to come')));
+
+    expect(outcomes.filter((outcome) => outcome !== 'to come')).toEqual(['ListTopics']);
+  });
+});

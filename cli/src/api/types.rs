@@ -322,8 +322,8 @@ impl MeAccount {
     }
 }
 
-/// FF's region and the endpoints AWS's tools reach the account's buckets, queues, mail and functions at, as
-/// `GET /me` gives them with each account; each but S3's empty where FF has none.
+/// FF's region and the endpoints AWS's tools reach the account's buckets, queues, mail, functions and topics
+/// at, as `GET /me` gives them with each account; each but S3's empty where FF has none.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AwsEndpoints {
@@ -338,6 +338,8 @@ pub struct AwsEndpoints {
     pub ses_endpoint: String,
     #[serde(default)]
     pub lambda_endpoint: String,
+    #[serde(default)]
+    pub sns_endpoint: String,
 }
 
 #[cfg(test)]
@@ -351,6 +353,7 @@ impl AwsEndpoints {
             sqs_function_endpoint: "http://10.43.0.251:3003".into(),
             ses_endpoint: "https://email.ffunc.cloud".into(),
             lambda_endpoint: "https://lambda.ffunc.cloud".into(),
+            sns_endpoint: "https://sns.ffunc.cloud".into(),
         }
     }
 }

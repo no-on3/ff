@@ -19,25 +19,25 @@
 }
 
 # FF's fixed names: certificates from Let's Encrypt, which this proxy gets and renews by itself.
-api.@DOMAIN@, console.@DOMAIN@, admin.@DOMAIN@, login.@DOMAIN@, sqs.@DOMAIN@, s3.@DOMAIN@, email.@DOMAIN@, lambda.@DOMAIN@ {
+api.@DOMAIN@, console.@DOMAIN@, admin.@DOMAIN@, login.@DOMAIN@, sqs.@DOMAIN@, s3.@DOMAIN@, email.@DOMAIN@, lambda.@DOMAIN@, sns.@DOMAIN@ {
 	import ff-edge
 }
 
-# The status page, the ninth: not through the edge but from a web server of its own beside the cluster (status/web),
+# The status page: not through the edge but from a web server of its own beside the cluster (status/web),
 # on this proxy's network under FF's alias for it, so that the page answers when the cluster or the backend doesn't.
 status.@DOMAIN@ {
 	header -Server
 	reverse_proxy ff-status-web:8080
 }
 
-# FF's downloads site, the tenth, where the release job publishes ff (README.md, "The downloads site"): a bucket's
+# FF's downloads site, where the release job publishes ff (README.md, "The downloads site"): a bucket's
 # site with its own domain, proved by its CNAME to the site's host, which the edge serves as any site's own domain;
 # its certificate from Let's Encrypt here.
 get.@DOMAIN@ {
 	import ff-edge
 }
 
-# FF's website and its documentation, the eleventh to the thirteenth, at the domain above the server's
+# FF's website and its documentation, at the domain above the server's
 # (www/README.md): www and docs, each the site of a bucket of the downloads account, its domain proved by its CNAME to
 # the site's host and served by the edge as the downloads site is; the bare name, an A record to the server, sent on
 # to www here. Their certificates from Let's Encrypt, as get's.

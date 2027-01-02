@@ -31,15 +31,16 @@ echo "== function URLs"
 # gives would reach nothing; a wildcard certificate needs the TSIG key that lets the edge write the DNS record.
 rendered="$(kubectl kustomize "$dir")"
 setting() { sed -n "s/^  $1: *//p" <<<"$rendered" | tr -d '"' | head -1; }
+# same_host <the edge's setting> <its host> <the backend's setting> <its address>: the host the edge serves must be the
+# one the backend names to customers, or their requests would reach nothing.
+same_host() {
+  local of_base="${4#*://}"
+  [ "${of_base%%[:/]*}" = "$2" ] || { echo "the edge's $1 ($2) must be the host of the backend's $3 ($4)" >&2; exit 1; }
+}
 base="$(setting FF_FUNCTION_URL_BASE)"
 domain="$(setting FF_FUNCTION_URL_DOMAIN)"
 tls="$(setting FF_FUNCTION_URL_TLS)"
-base_host="${base#*://}"
-base_host="${base_host%%[:/]*}"
-if [ "$base_host" != "$domain" ]; then
-  echo "the edge's FF_FUNCTION_URL_DOMAIN ($domain) must be the host of the backend's FF_FUNCTION_URL_BASE ($base)" >&2
-  exit 1
-fi
+same_host FF_FUNCTION_URL_DOMAIN "$domain" FF_FUNCTION_URL_BASE "$base"
 case "$tls" in
   wildcard)
     kubectl -n ff-edge get secret ff-edge-dns -o jsonpath='{.data.FF_DNS_TSIG_KEY}' 2>/dev/null | grep . >/dev/null || {
@@ -62,12 +63,7 @@ echo "== buckets' S3 front door"
 storage_base="$(setting FF_STORAGE_BASE)"
 storage_host="$(setting FF_STORAGE_HOST)"
 storage_tls="$(setting FF_STORAGE_TLS)"
-storage_base_host="${storage_base#*://}"
-storage_base_host="${storage_base_host%%[:/]*}"
-if [ "$storage_base_host" != "$storage_host" ]; then
-  echo "the edge's FF_STORAGE_HOST ($storage_host) must be the host of the backend's FF_STORAGE_BASE ($storage_base)" >&2
-  exit 1
-fi
+same_host FF_STORAGE_HOST "$storage_host" FF_STORAGE_BASE "$storage_base"
 case "$storage_tls" in
   wildcard)
     kubectl -n ff-edge get secret ff-edge-dns -o jsonpath='{.data.FF_DNS_TSIG_KEY}' 2>/dev/null | grep . >/dev/null || {
@@ -83,44 +79,14 @@ case "$storage_tls" in
     ;;
 esac
 
-echo "== queues' SQS endpoint"
-# The edge's SQS host must be the host of the backend's FF_SQS_BASE, which customers give AWS's SDKs and CLI and a
-# queue's URL begins with, or their requests would reach nothing.
-sqs_base="$(setting FF_SQS_BASE)"
-sqs_host="$(setting FF_SQS_HOST)"
-sqs_base_host="${sqs_base#*://}"
-sqs_base_host="${sqs_base_host%%[:/]*}"
-if [ "$sqs_base_host" != "$sqs_host" ]; then
-  echo "the edge's FF_SQS_HOST ($sqs_host) must be the host of the backend's FF_SQS_BASE ($sqs_base)" >&2
-  exit 1
-fi
-echo "queues at $sqs_host, with a certificate of its own"
-
-echo "== customers' mail's SES endpoint"
-# The edge's SES host must be the host of the backend's FF_SES_BASE, which customers give AWS's SDKs and CLI and an
-# address's link begins with, or their requests would reach nothing.
-ses_base="$(setting FF_SES_BASE)"
-ses_host="$(setting FF_SES_HOST)"
-ses_base_host="${ses_base#*://}"
-ses_base_host="${ses_base_host%%[:/]*}"
-if [ "$ses_base_host" != "$ses_host" ]; then
-  echo "the edge's FF_SES_HOST ($ses_host) must be the host of the backend's FF_SES_BASE ($ses_base)" >&2
-  exit 1
-fi
-echo "mail's SES endpoint at $ses_host, with a certificate of its own"
-
-echo "== Lambda's endpoint"
-# The edge's Lambda host must be the host of the backend's FF_LAMBDA_BASE, which customers give AWS's SDKs, CLI and
-# Terraform's provider, or their requests would reach nothing.
-lambda_base="$(setting FF_LAMBDA_BASE)"
-lambda_host="$(setting FF_LAMBDA_HOST)"
-lambda_base_host="${lambda_base#*://}"
-lambda_base_host="${lambda_base_host%%[:/]*}"
-if [ "$lambda_base_host" != "$lambda_host" ]; then
-  echo "the edge's FF_LAMBDA_HOST ($lambda_host) must be the host of the backend's FF_LAMBDA_BASE ($lambda_base)" >&2
-  exit 1
-fi
-echo "Lambda's endpoint at $lambda_host, with a certificate of its own"
+echo "== the other services' endpoints"
+# Each is one name, its certificate its own, which customers give AWS's SDKs, CLI and Terraform's provider; a queue's
+# URL begins with SQS's, the link that proves an address with SES's, and the one that confirms a subscription with SNS's.
+for endpoint in "FF_SQS queues, SQS's" "FF_SNS topics, SNS's" "FF_SES mail, SES's" "FF_LAMBDA functions, Lambda's"; do
+  name="${endpoint%% *}"
+  same_host "${name}_HOST" "$(setting "${name}_HOST")" "${name}_BASE" "$(setting "${name}_BASE")"
+  echo "${endpoint#* }: $(setting "${name}_HOST")"
+done
 
 echo "== buckets' sites"
 # The edge's sites' domain must be the host of the backend's FF_WEBSITE_BASE, which each site's address is under, or
@@ -128,12 +94,7 @@ echo "== buckets' sites"
 website_base="$(setting FF_WEBSITE_BASE)"
 website_domain="$(setting FF_WEBSITE_DOMAIN)"
 website_tls="$(setting FF_WEBSITE_TLS)"
-website_base_host="${website_base#*://}"
-website_base_host="${website_base_host%%[:/]*}"
-if [ "$website_base_host" != "$website_domain" ]; then
-  echo "the edge's FF_WEBSITE_DOMAIN ($website_domain) must be the host of the backend's FF_WEBSITE_BASE ($website_base)" >&2
-  exit 1
-fi
+same_host FF_WEBSITE_DOMAIN "$website_domain" FF_WEBSITE_BASE "$website_base"
 case "$website_tls" in
   wildcard)
     kubectl -n ff-edge get secret ff-edge-dns -o jsonpath='{.data.FF_DNS_TSIG_KEY}' 2>/dev/null | grep . >/dev/null || {

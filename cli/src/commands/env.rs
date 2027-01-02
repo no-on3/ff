@@ -57,13 +57,14 @@ pub const RESERVED: [&str; 27] = [
     "PATH",
 ];
 
-/// The names FF sets with a function's own key to its account's buckets, queues, mail and functions, and why, which the
-/// API refuses too. A test holds this list to the API's.
-pub const ENDPOINTS_RESERVED: [(&str, &str); 4] = [
+/// The names FF sets with a function's own key to its account's buckets, queues, mail, functions and topics, and why,
+/// which the API refuses too. A test holds this list to the API's.
+pub const ENDPOINTS_RESERVED: [(&str, &str); 5] = [
     ("AWS_ENDPOINT_URL_S3", "FF sets it, with the function's own key to its account's buckets"),
     ("AWS_ENDPOINT_URL_SQS", "FF sets it, with the function's own key to its account's queues"),
     ("AWS_ENDPOINT_URL_SESV2", "FF sets it, with the function's own key to its account's mail"),
     ("AWS_ENDPOINT_URL_LAMBDA", "FF sets it, with the function's own key to its account's functions"),
+    ("AWS_ENDPOINT_URL_SNS", "FF sets it, with the function's own key to its account's topics"),
 ];
 
 /// Why a name can't be a variable's, in the API's words, or none.

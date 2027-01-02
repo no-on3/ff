@@ -41,6 +41,7 @@ const production: Env = {
   FF_SQS_BASE: 'https://sqs.ff.example',
   FF_SES_BASE: 'https://email.ff.example',
   FF_LAMBDA_BASE: 'https://lambda.ff.example',
+  FF_SNS_BASE: 'https://sns.ff.example',
   FF_EMAIL_MAIL_HOST: 'mail.ff.example',
   FF_EMAIL_BOUNCE_DOMAIN: 'bounces.mail.ff.example',
   FF_WEBSITE_BASE: 'https://site.ff.example',
@@ -632,6 +633,24 @@ describe('configuration', () => {
         "FF_LAMBDA_FUNCTION_CIDRS is set, but FF_LAMBDA_FUNCTION_ENDPOINT is not: it names where functions reach Lambda's endpoint",
       ]);
       expect(problems({ ...dev, FF_LAMBDA_FUNCTION_ENDPOINT: 'http://10.43.0.251:3006/2015-03-31' })).toEqual([expect.stringMatching(/^FF_LAMBDA_FUNCTION_ENDPOINT must be an origin, such as http:\/\/10.43.0.251:3006/)]);
+    });
+  });
+
+  describe("topics' SNS endpoint", () => {
+    it("is served on port 3007, apart from the API, at localhost in development, naming FF's region; an origin over TLS in production", () => {
+      expect(configuration(dev).sns).toEqual({ port: 3007, base: 'http://localhost:3007', region: 'tn-tunis-1', functionEndpoint: '' });
+      expect(configuration({ ...production, FF_SNS_BASE: 'https://sns.example.tn/', FF_SNS_PORT: '0' }).sns).toMatchObject({ port: 0, base: 'https://sns.example.tn' });
+      expect(problems({ ...dev, FF_SNS_BASE: 'https://sns.example.tn/topics' })).toEqual([expect.stringMatching(/^FF_SNS_BASE must be an origin, such as https:\/\/sns.example.tn/)]);
+      expect(problems({ ...production, FF_SNS_BASE: 'http://sns.example.tn' })).toEqual([expect.stringMatching(/^FF_SNS_BASE must be an https:\/\/ origin when NODE_ENV=production/)]);
+    });
+
+    it("is reached by functions at a Service's fixed address, on its port, and not without the endpoint itself", () => {
+      const config = configuration({ ...production, FF_SNS_FUNCTION_ENDPOINT: 'http://10.43.0.251:3007/' });
+
+      expect([config.sns.functionEndpoint, config.kubernetes.platformEgress]).toEqual(['http://10.43.0.251:3007', [{ cidrs: [], port: 3007 }]]);
+      expect(problems({ ...dev, FF_SNS_PORT: '0', FF_SNS_FUNCTION_ENDPOINT: 'http://10.43.0.251:3007' })).toEqual([
+        "FF_SNS_FUNCTION_ENDPOINT is set, but FF_SNS_PORT is 0: functions' keys reach topics through the SNS endpoint, which isn't running",
+      ]);
     });
   });
 

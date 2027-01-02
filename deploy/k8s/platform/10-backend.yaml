@@ -42,13 +42,17 @@ spec:
     - name: lambda
       port: 3006
       targetPort: lambda
+    - name: sns
+      port: 3007
+      targetPort: sns
 ---
 # Buckets' S3 front door as functions reach it with their own keys (ADR 0009), at the address that the backend's
 # FF_STORAGE_FUNCTION_ENDPOINT names: an IP address, where AWS's SDKs address buckets path-style by themselves, so that
 # no name of FF's is needed inside the cluster; queues' SQS endpoint at the same address (ADR 0010), as
-# FF_SQS_FUNCTION_ENDPOINT names it, mail's SES endpoint (ADR 0012), as FF_SES_FUNCTION_ENDPOINT does, and Lambda's
-# (ADR 0014), as FF_LAMBDA_FUNCTION_ENDPOINT does. A fixed one, in the band of the cluster's Service range that Kubernetes keeps for
-# fixed addresses, beside the code registry's: k3s's range is 10.43.0.0/16; an overlay gives one of another.
+# FF_SQS_FUNCTION_ENDPOINT names it, mail's SES endpoint (ADR 0012), as FF_SES_FUNCTION_ENDPOINT does, Lambda's
+# (ADR 0014), as FF_LAMBDA_FUNCTION_ENDPOINT does, and topics' SNS endpoint (ADR 0021), as FF_SNS_FUNCTION_ENDPOINT
+# does. A fixed one, in the band of the cluster's Service range that Kubernetes keeps for fixed addresses, beside the
+# code registry's: k3s's range is 10.43.0.0/16; an overlay gives one of another.
 apiVersion: v1
 kind: Service
 metadata:
@@ -74,6 +78,9 @@ spec:
     - name: lambda
       port: 3006
       targetPort: lambda
+    - name: sns
+      port: 3007
+      targetPort: sns
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -139,6 +146,9 @@ spec:
             # FF_LAMBDA_PORT
             - name: lambda
               containerPort: 3006
+            # FF_SNS_PORT
+            - name: sns
+              containerPort: 3007
             - name: metrics
               containerPort: 9464
           startupProbe:

@@ -14,6 +14,7 @@ import { SesFrontDoor } from './email/ses-front-door';
 import { FunctionUrlGateway } from './function-urls/function-url.gateway';
 import { LambdaFrontDoor } from './lambda/lambda-front-door';
 import { SqsFrontDoor } from './queues/sqs-front-door';
+import { SnsFrontDoor } from './topics/sns-front-door';
 import { S3FrontDoor } from './storage/front-door';
 import { WebsiteServer } from './storage/website-server';
 
@@ -32,6 +33,7 @@ const PORT_SERVERS: readonly PortServer[] = [
   { setting: 'functionUrls', server: FunctionUrlGateway, answers: 'Function URLs' },
   { setting: 'storage', server: S3FrontDoor, answers: "Buckets' S3 requests" },
   { setting: 'sqs', server: SqsFrontDoor, answers: "Queues' SQS requests" },
+  { setting: 'sns', server: SnsFrontDoor, answers: "Topics' SNS requests" },
   { setting: 'ses', server: SesFrontDoor, answers: "Customers' mail's SES requests" },
   { setting: 'lambda', server: LambdaFrontDoor, answers: "Lambda's requests" },
   { setting: 'website', server: WebsiteServer, answers: "Buckets' sites", at: (base) => `each at <bucket>.${new URL(base).host}` },
@@ -58,8 +60,8 @@ async function bootstrap() {
   new Logger('Bootstrap').log(`Application is running on: ${await app.getUrl()}`);
 
   // Then the servers on ports of their own, each 0 for none: functions' URLs, which only the edge reaches in a
-  // cluster; buckets' S3 front door, queues' SQS endpoint, customers' mail's SES endpoint and Lambda's endpoint, which
-  // the edge and functions reach; and buckets' sites, which the edge reaches.
+  // cluster; buckets' S3 front door, queues' SQS endpoint, topics' SNS endpoint, customers' mail's SES endpoint and
+  // Lambda's, which the edge and functions reach; and buckets' sites, which the edge reaches.
   for (const { setting, server, answers, at } of PORT_SERVERS) {
     const serverPort = configService.getOrThrow<number>(`${setting}.port`);
     if (serverPort === 0) continue;

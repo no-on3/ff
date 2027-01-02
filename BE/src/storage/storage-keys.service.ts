@@ -79,8 +79,8 @@ export class StorageKeysService {
     });
     const { buckets, queues, functions, functionAccess, readOnly } = row;
     await this.audit.record({ accountId, action: 'storage_key.create', resource: `storage_key:${id}`, details: { name, buckets, queues, functions, functionAccess, readOnly } });
-    const { region, s3Endpoint, sqsEndpoint, sesEndpoint, lambdaEndpoint } = this.aws;
-    return { ...this.view(row), secretAccessKey, endpoint: s3Endpoint, sqsEndpoint, sesEndpoint, lambdaEndpoint, region };
+    const { region, s3Endpoint, sqsEndpoint, sesEndpoint, lambdaEndpoint, snsEndpoint } = this.aws;
+    return { ...this.view(row), secretAccessKey, endpoint: s3Endpoint, sqsEndpoint, sesEndpoint, lambdaEndpoint, snsEndpoint, region };
   }
 
   /** The key stops working at once: the front door refuses its next request. */

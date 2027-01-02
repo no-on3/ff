@@ -13,11 +13,9 @@
 #     mounted from their Secret where its settings look;
 #   - the production realm up to date with the development realm;
 #   - function URLs: the edge's function domain the backend's, the backend's port for them reached by the edge alone;
-#   - buckets' S3 front door, queues' SQS endpoint and mail's SES endpoint: the edge's host for each the backend's,
-#     the backend's port for each reached by the edge and tenants' functions alone, functions' fixed address for it,
-#     each host sent there; the mail server's names public ones;
-#   - Lambda's endpoint: the edge's host for it the backend's, the backend's port for it reached by the edge and
-#     functions alone, functions' address for it ff-storage's, its host sent there;
+#   - buckets' S3 front door, queues' SQS endpoint, topics' SNS endpoint, mail's SES endpoint and Lambda's: the edge's
+#     host for each the backend's, the backend's port for each reached by the edge and tenants' functions alone,
+#     functions' fixed address for it, each host sent there; the mail server's names public ones;
 #   - the edge's Caddyfile, with its settings, valid for Caddy, in the edge's image, both ways to function URLs' and
 #     buckets' certificates; behind a proxy, its allowlist believing X-Forwarded-For from FF_EDGE_TRUSTED_PROXIES
 #     alone, and that proxy's question before a certificate passed on to the backend, nobody else's, the edge run
@@ -221,14 +219,12 @@ section "buckets' S3 front door"
 check "the edge's storage host is the host of the backend's FF_STORAGE_BASE" "s3.example.tn s3.example.tn" \
   "$(sed -n 's/^FF_STORAGE_HOST=//p' "$platform/edge.env") $(sed -n 's#^FF_STORAGE_BASE=https://##p' "$platform/backend.env")"
 storage_port="$(sed -n 's/^FF_STORAGE_PORT=//p' "$platform/backend.env")"
-sqs_port="$(sed -n 's/^FF_SQS_PORT=//p' "$platform/backend.env")"
-ses_port="$(sed -n 's/^FF_SES_PORT=//p' "$platform/backend.env")"
-lambda_port="$(sed -n 's/^FF_LAMBDA_PORT=//p' "$platform/backend.env")"
+# The ports functions may reach: buckets', and each other service's endpoint's.
+functions_ports=("$storage_port" $(sed -nE 's/^FF_(SQS|SNS|SES|LAMBDA)_PORT=//p' "$platform/backend.env"))
 # reached_by <port>: the backend's Service port and container port for it, and who its NetworkPolicy lets in there,
-# the edge's pods or tenants' functions; "functions reach more" when functions reach a port other than buckets',
-# queues', mail's and Lambda's.
+# the edge's pods or tenants' functions; "functions reach more" when functions reach a port that isn't among theirs.
 reached_by() {
-  python3 - "$work/platform.yaml" "$1" "$storage_port" "$sqs_port" "$ses_port" "$lambda_port" <<'PY'
+  python3 - "$work/platform.yaml" "$1" "${functions_ports[@]}" <<'PY'
 import sys, yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
 port = int(sys.argv[2])
@@ -268,46 +264,28 @@ check "functions' address for it: the Service ff-storage's fixed one, on that po
 check "the edge sends both of its hosts there" "1 1" \
   "$(grep -c '^{\$FF_STORAGE_HOST}, \*\.{\$FF_STORAGE_HOST} {$' "$platform/edge/Caddyfile") $(grep -c "reverse_proxy ff-backend.ff-system.svc.cluster.local:$storage_port$" "$platform/edge/Caddyfile")"
 
-section "queues' SQS endpoint"
-# The edge serves the backend's SQS endpoint, one host, on the backend's port for it; functions reach that port at
-# ff-storage's address too, where the queues' URLs they are answered begin.
-check "the edge's SQS host is the host of the backend's FF_SQS_BASE" "sqs.example.tn sqs.example.tn" \
-  "$(sed -n 's/^FF_SQS_HOST=//p' "$platform/edge.env") $(sed -n 's#^FF_SQS_BASE=https://##p' "$platform/backend.env")"
-check "the backend's port for queues in its Service, reached by the edge and tenants' functions alone" "$sqs_port sqs edge,functions" \
-  "$(reached_by "$sqs_port")"
-check "functions' address for it: the Service ff-storage's fixed one, on that port, which the backend names to their pods" \
-  "10.43.0.251:$sqs_port sqs http://10.43.0.251:$sqs_port none" \
-  "$(ff_storage "$sqs_port") $(sed -n 's/^FF_SQS_FUNCTION_ENDPOINT=//p' "$platform/backend.env") $(grep -q '^FF_SQS_FUNCTION_CIDRS=.' "$platform/backend.env" && echo some || echo none)"
-check "the edge sends its host there" "1 1" \
-  "$(grep -c '^{\$FF_SQS_HOST} {$' "$platform/edge/Caddyfile") $(grep -c "reverse_proxy ff-backend.ff-system.svc.cluster.local:$sqs_port$" "$platform/edge/Caddyfile")"
-
-section "customers' mail's SES endpoint"
-# The edge serves the backend's SES endpoint, one host, on the backend's port for it; functions reach that port at
-# ff-storage's address too. The mail server's names are public ones, as production requires.
-check "the edge's SES host is the host of the backend's FF_SES_BASE" "email.example.tn email.example.tn" \
-  "$(sed -n 's/^FF_SES_HOST=//p' "$platform/edge.env") $(sed -n 's#^FF_SES_BASE=https://##p' "$platform/backend.env")"
-check "the backend's port for mail in its Service, reached by the edge and tenants' functions alone" "$ses_port ses edge,functions" \
-  "$(reached_by "$ses_port")"
-check "functions' address for it: the Service ff-storage's fixed one, on that port, which the backend names to their pods" \
-  "10.43.0.251:$ses_port ses http://10.43.0.251:$ses_port none" \
-  "$(ff_storage "$ses_port") $(sed -n 's/^FF_SES_FUNCTION_ENDPOINT=//p' "$platform/backend.env") $(grep -q '^FF_SES_FUNCTION_CIDRS=.' "$platform/backend.env" && echo some || echo none)"
-check "the edge sends its host there" "1 1" \
-  "$(grep -c '^{\$FF_SES_HOST} {$' "$platform/edge/Caddyfile") $(grep -c "reverse_proxy ff-backend.ff-system.svc.cluster.local:$ses_port$" "$platform/edge/Caddyfile")"
+# endpoint <section's title> <its settings' prefix> <its host> <its ports' name>: one of AWS's services at one name, which
+# the edge sends to the backend's port for it; functions reach that port at ff-storage's address too, with their keys.
+endpoint() {
+  local prefix=$2 host=$3 name=$4 port
+  section "$1"
+  port="$(sed -n "s/^${prefix}_PORT=//p" "$platform/backend.env")"
+  check "the edge's host for it is the host of the backend's ${prefix}_BASE" "$host $host" \
+    "$(sed -n "s/^${prefix}_HOST=//p" "$platform/edge.env") $(sed -n "s#^${prefix}_BASE=https://##p" "$platform/backend.env")"
+  check "the backend's port for it in its Service, reached by the edge and tenants' functions alone" "$port $name edge,functions" "$(reached_by "$port")"
+  check "functions' address for it: the Service ff-storage's fixed one, on that port, which the backend names to their pods" \
+    "10.43.0.251:$port $name http://10.43.0.251:$port none" \
+    "$(ff_storage "$port") $(sed -n "s/^${prefix}_FUNCTION_ENDPOINT=//p" "$platform/backend.env") $(grep -q "^${prefix}_FUNCTION_CIDRS=." "$platform/backend.env" && echo some || echo none)"
+  check "the edge sends its host there" "1 1" \
+    "$(grep -c "^{\$${prefix}_HOST} {\$" "$platform/edge/Caddyfile") $(grep -c "reverse_proxy ff-backend.ff-system.svc.cluster.local:$port\$" "$platform/edge/Caddyfile")"
+}
+endpoint "queues' SQS endpoint" FF_SQS sqs.example.tn sqs # where the queues' URLs that functions are answered begin
+endpoint "topics' SNS endpoint" FF_SNS sns.example.tn sns
+endpoint "customers' mail's SES endpoint" FF_SES email.example.tn ses
+# The mail server's names are public ones, as production requires.
 check "the mail server and FF's own return path by public names" "mail.example.tn bounces.mail.example.tn" \
   "$(sed -n 's/^FF_EMAIL_MAIL_HOST=//p' "$platform/backend.env") $(sed -n 's/^FF_EMAIL_BOUNCE_DOMAIN=//p' "$platform/backend.env")"
-
-section "Lambda's endpoint"
-# The edge serves the backend's Lambda endpoint, one host, on the backend's port for it; functions reach that port at
-# ff-storage's address too.
-check "the edge's Lambda host is the host of the backend's FF_LAMBDA_BASE" "lambda.example.tn lambda.example.tn" \
-  "$(sed -n 's/^FF_LAMBDA_HOST=//p' "$platform/edge.env") $(sed -n 's#^FF_LAMBDA_BASE=https://##p' "$platform/backend.env")"
-check "the backend's port for Lambda's API in its Service, reached by the edge and tenants' functions alone" "$lambda_port lambda edge,functions" \
-  "$(reached_by "$lambda_port")"
-check "functions' address for it: the Service ff-storage's fixed one, on that port, which the backend names to their pods" \
-  "10.43.0.251:$lambda_port lambda http://10.43.0.251:$lambda_port none" \
-  "$(ff_storage "$lambda_port") $(sed -n 's/^FF_LAMBDA_FUNCTION_ENDPOINT=//p' "$platform/backend.env") $(grep -q '^FF_LAMBDA_FUNCTION_CIDRS=.' "$platform/backend.env" && echo some || echo none)"
-check "the edge sends its host there" "1 1" \
-  "$(grep -c '^{\$FF_LAMBDA_HOST} {$' "$platform/edge/Caddyfile") $(grep -c "reverse_proxy ff-backend.ff-system.svc.cluster.local:$lambda_port$" "$platform/edge/Caddyfile")"
+endpoint "Lambda's endpoint" FF_LAMBDA lambda.example.tn lambda
 
 section "buckets' sites"
 # The edge serves every host under the sites' domain on the backend's port for sites, which nothing else reaches; a

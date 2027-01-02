@@ -157,13 +157,14 @@ ff_bin="$FF_REPO_ROOT/cli/target/e2e/ff"
 e2e_build
 # Function URLs on a port of their own, each at http://<id>.fn.localhost:<port>/, which curl takes to this machine.
 url_port="$(free_port)"
-# S3's front door at http://127.0.0.1:<port>, and the SQS, Lambda and mail endpoints at http://localhost:<port>: the
+# S3's front door at http://127.0.0.1:<port>, and the SQS, SNS, Lambda and mail endpoints at http://localhost:<port>: the
 # provider's resolver, Go's, finds localhost in /etc/hosts, where s3.localhost needs one that knows *.localhost, as
 # curl's does; S3's must have a dot, and the provider reaches it path-style, as providers.tf says.
 storage_port="$(free_port)"
 sqs_port="$(free_port)"
 lambda_port="$(free_port)"
 ses_port="$(free_port)"
+sns_port="$(free_port)"
 # Buckets' sites, each at http://<bucket>.site.localhost:<port>.
 website_port="$(free_port)"
 be_env=("${e2e_base_env[@]}" PORT="$be_port" FF_AUTH_MODE=dev FF_DEV_ACCOUNT_ID="$account"
@@ -172,6 +173,7 @@ be_env=("${e2e_base_env[@]}" PORT="$be_port" FF_AUTH_MODE=dev FF_DEV_ACCOUNT_ID=
   FF_SQS_PORT="$sqs_port" FF_SQS_BASE="http://localhost:$sqs_port"
   FF_LAMBDA_PORT="$lambda_port" FF_LAMBDA_BASE="http://localhost:$lambda_port"
   FF_SES_PORT="$ses_port" FF_SES_BASE="http://localhost:$ses_port"
+  FF_SNS_PORT="$sns_port" FF_SNS_BASE="http://localhost:$sns_port"
   FF_WEBSITE_PORT="$website_port" FF_WEBSITE_BASE="http://site.localhost:$website_port")
 e2e_migrate "${be_env[@]}"
 # A FIFO queue for each project, of which the default plan has none.
