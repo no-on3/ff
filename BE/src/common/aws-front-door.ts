@@ -33,10 +33,10 @@ export abstract class AwsFrontDoor extends PortServer {
   protected abstract answer(request: IncomingMessage, underWay: UnderWay): Promise<DoorAnswer>;
 
   /** The answer to the request of that ID, refused in the service's words; null for an error the service doesn't know. */
-  protected abstract refusal(error: unknown, id: string): DoorAnswer | null;
+  protected abstract refusal(error: unknown, id: string, request: IncomingMessage): DoorAnswer | null;
 
   /** The answer to the request of that ID, which failed for no fault of its own. */
-  protected abstract failure(id: string): DoorAnswer;
+  protected abstract failure(id: string, request: IncomingMessage): DoorAnswer;
 
   /** Stops taking requests, ends those that wait for something, and waits for the rest. */
   async onModuleDestroy(): Promise<void> {
@@ -53,9 +53,9 @@ export abstract class AwsFrontDoor extends PortServer {
     try {
       this.reply(request, response, id, await this.answer(request, { id, signal: over.signal }));
     } catch (error) {
-      const refusal = this.refusal(error, id);
+      const refusal = this.refusal(error, id, request);
       if (!refusal) this.logger.error(`${this.requestName} failed (request ${id}): ${describeError(error)}`, error instanceof Error ? error.stack : undefined);
-      this.reply(request, response, id, refusal ?? this.failure(id));
+      this.reply(request, response, id, refusal ?? this.failure(id, request));
     } finally {
       this.underWay.delete(over);
     }

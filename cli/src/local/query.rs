@@ -1,7 +1,8 @@
-//! AWS's Query protocol, which SNS speaks in every SDK, as FF's backend reads and writes it
-//! (`BE/src/common/query-protocol.ts`): a request is a form, the operation in Action and its input flattened into the
-//! names, a list's entries and a map's numbered from 1 (`TagKeys.member.1`, `Attributes.entry.1.key`); an answer is
-//! XML in the service's namespace, with the request's ID in it.
+//! AWS's Query protocol, which SNS speaks in every SDK, and SQS in those from before November 2023, as FF's backend
+//! reads and writes it (`BE/src/common/query-protocol.ts`): a request is a form, the operation in Action and its input
+//! flattened into the names, a list's entries and a map's numbered from 1 (`TagKeys.member.1`,
+//! `Attributes.entry.1.key`); an answer is XML in the service's namespace, with the request's ID in it. SQS's lists and
+//! maps are flat: nothing stands between the name and the number (`TagKey.1`, `Attribute.1.Name`).
 
 use std::collections::BTreeMap;
 
@@ -26,6 +27,8 @@ pub enum InputError {
 pub struct Input {
     /// This part's own name in the request, as a refusal names it.
     name: String,
+    /// Whether the form's lists and maps are flat.
+    flat: bool,
     value: Option<String>,
     parts: BTreeMap<String, Input>,
 }
@@ -40,22 +43,30 @@ fn shown(text: &str) -> String {
 impl Input {
     /// A form, or a query string, read whole; one with a name given twice is refused, as either could be the one meant.
     pub fn read(form: &str) -> Result<Input, InputError> {
+        Input::default().filled(form)
+    }
+
+    /// The same for a form whose lists and maps are flat.
+    pub fn read_flat(form: &str) -> Result<Input, InputError> {
+        Input { flat: true, ..Input::default() }.filled(form)
+    }
+
+    fn filled(mut self, form: &str) -> Result<Input, InputError> {
         let pairs: Vec<&str> = form.split('&').filter(|pair| !pair.is_empty()).take(MAX_PARAMETERS + 1).collect();
         if pairs.len() > MAX_PARAMETERS {
             return Err(InputError::Malformed(format!("The request has more than {MAX_PARAMETERS} parameters.")));
         }
         let decoded = |text: &str| decode_escapes(&text.replace('+', " "));
-        let mut input = Input::default();
         for pair in pairs {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
             let name = decoded(name);
-            let part = input.part(&name)?;
+            let part = self.part(&name)?;
             if part.value.is_some() {
                 return Err(InputError::Malformed(format!("The request gives {} twice.", shown(&name))));
             }
             part.value = Some(decoded(value));
         }
-        Ok(input)
+        Ok(self)
     }
 
     /// The part of that name, made when it isn't there.
@@ -67,8 +78,8 @@ impl Input {
         }
         let mut part = self;
         for one in names {
-            let named = part.named(one);
-            part = part.parts.entry(one.to_owned()).or_insert_with(|| Input { name: named, ..Input::default() });
+            let (name, flat) = (part.named(one), part.flat);
+            part = part.parts.entry(one.to_owned()).or_insert_with(|| Input { name, flat, ..Input::default() });
         }
         Ok(part)
     }
@@ -83,6 +94,11 @@ impl Input {
         self.parts.get(name)?.value.as_deref()
     }
 
+    /// This part's own text, empty when it has none, as AWS's CLI sends an empty one.
+    pub fn held(&self) -> &str {
+        self.value.as_deref().unwrap_or_default()
+    }
+
     /// A parameter's text, which must be there; it may be empty.
     pub fn required(&self, name: &str) -> Result<&str, InputError> {
         self.text(name).ok_or_else(|| InputError::Missing(self.named(name)))
@@ -91,6 +107,12 @@ impl Input {
     /// A list's entries in their numbers' order, `most` at most; none when it isn't there.
     pub fn list(&self, name: &str, most: usize) -> Result<Vec<&Input>, InputError> {
         self.entries(name, "member", most)
+    }
+
+    /// A list of texts.
+    pub fn texts(&self, name: &str, most: usize) -> Result<Vec<&str>, InputError> {
+        let text = |entry: &Input| InputError::Invalid(format!("{} must be a text.", entry.name));
+        self.list(name, most)?.into_iter().map(|entry| entry.value.as_deref().ok_or_else(|| text(entry))).collect()
     }
 
     /// A map's entries, each under its key, a text of the name `key`, with the part named `value` that holds its
@@ -113,16 +135,25 @@ impl Input {
         Ok(map)
     }
 
-    /// What is under `<name>.<kind>.<number>`, by number.
+    /// What is under `<name>.<kind>.<number>`, or `<name>.<number>` in a flat form, by number; a flat list of one may
+    /// leave its number out, as boto 2 does.
     fn entries(&self, name: &str, kind: &str, most: usize) -> Result<Vec<&Input>, InputError> {
-        let Some(listed) = self.parts.get(name).and_then(|part| part.parts.get(kind)) else { return Ok(Vec::new()) };
+        let Some(part) = self.parts.get(name) else { return Ok(Vec::new()) };
+        if self.flat && !part.parts.keys().any(|number| number.starts_with(|first: char| first.is_ascii_digit())) {
+            return Ok(vec![part]);
+        }
+        let (listed, within) = match self.flat {
+            true => (Some(part), self.named(name)),
+            false => (part.parts.get(kind), format!("{}.{kind}", self.named(name))),
+        };
+        let Some(listed) = listed else { return Ok(Vec::new()) };
         let mut numbered = Vec::new();
         for (number, entry) in &listed.parts {
             let digits = number.len() <= 9 && number.bytes().all(|byte| byte.is_ascii_digit());
             match number.parse::<u32>() {
                 Ok(place) if digits && !number.starts_with('0') => numbered.push((place, entry)),
                 _ => {
-                    let message = format!("{}.{kind}.{number} isn't a numbered entry.", self.named(name));
+                    let message = format!("{within}.{number} isn't a numbered entry.");
                     return Err(InputError::Malformed(message));
                 }
             }
@@ -143,6 +174,8 @@ pub enum Output {
     List(Vec<Output>),
     Map(Vec<(&'static str, String)>),
     Structure(Vec<(&'static str, Output)>),
+    /// Elements written already, each by `text_element` or around one: an answer's whose lists are flat.
+    Elements(String),
 }
 
 impl From<&str> for Output {
@@ -157,10 +190,21 @@ impl From<String> for Output {
     }
 }
 
-/// An element of an answer. A carriage return is escaped too: a parser would read one before a line feed as the line
-/// feed alone.
+/// A text made safe in an answer. A carriage return is escaped too: a parser would read one before a line feed as the
+/// line feed alone. What XML can't hold, which a refusal may repeat from a request, is replaced.
+fn text(held: &str) -> String {
+    let can_hold = |one: char| matches!(one, '\t' | '\n' | '\r' | ' '..='\u{FFFD}' | '\u{10000}'..);
+    let held: String = held.chars().map(|one| if can_hold(one) { one } else { '\u{FFFD}' }).collect();
+    escape_xml(&held).replace('\r', "&#13;")
+}
+
+/// An element that holds a text.
+pub fn text_element(name: &str, held: &str) -> String {
+    format!("<{name}>{}</{name}>", text(held))
+}
+
+/// An element of an answer.
 fn element(name: &str, value: &Output) -> String {
-    let text = |text: &str| escape_xml(text).replace('\r', "&#13;");
     let inside: String = match value {
         Output::Text(held) => text(held),
         Output::List(entries) => entries.iter().map(|entry| element("member", entry)).collect(),
@@ -169,6 +213,7 @@ fn element(name: &str, value: &Output) -> String {
             .map(|(key, held)| format!("<entry><key>{}</key><value>{}</value></entry>", text(key), text(held)))
             .collect(),
         Output::Structure(members) => members.iter().map(|(member, held)| element(member, held)).collect(),
+        Output::Elements(written) => written.clone(),
     };
     format!("<{name}>{inside}</{name}>")
 }
@@ -256,6 +301,22 @@ pub mod tests {
         assert_eq!(input.list("N", 1).unwrap_err(), InputError::Invalid("N has 2 entries, and may have 1.".to_owned()));
         let missing = input.list("N", 2).unwrap()[0].required("Id").unwrap_err();
         assert_eq!(missing, InputError::Missing("N.member.1.Id".to_owned()));
+    }
+
+    #[test]
+    fn reads_a_flat_form_a_list_of_one_with_its_number_or_without() {
+        let form = "TagKey.10=b&TagKey.2=a&A.1.Name=x&A.1.Value.Type=t&One=alone&B.Name=y&C.0=a&C.1=b";
+        let input = Input::read_flat(form).unwrap();
+
+        assert_eq!(input.texts("TagKey", 5).unwrap(), ["a", "b"]);
+        let map = input.map("A", 5, "Name", "Value").unwrap();
+        assert_eq!((map[0].0, map[0].1.unwrap().text("Type")), ("x", Some("t")));
+        assert_eq!(input.texts("One", 5).unwrap(), ["alone"]);
+        assert_eq!(input.map("B", 5, "Name", "Value").unwrap()[0].0, "y");
+        let malformed = InputError::Malformed("C.0 isn't a numbered entry.".to_owned());
+        assert_eq!(input.list("C", 5).unwrap_err(), malformed);
+        assert!(input.texts("Absent", 5).unwrap().is_empty());
+        assert_eq!(text_element("Message", "a\u{1}<b>\u{FFFF}"), "<Message>a\u{FFFD}&#60;b&#62;\u{FFFD}</Message>");
     }
 
     #[test]

@@ -1,9 +1,8 @@
 //! Amazon SQS on the template's queues, as FF answers it (ADR 0010): its operations as the backend has them
 //! (`BE/src/queues/sqs-operations.ts`, `sqs-messages.ts`, `sqs-attributes.ts`), what the queues' SQL does
-//! (`customer-queues.ts`) done in memory, and its JSON protocol at the front door (`sqs-front-door.ts`): POST / with
-//! `X-Amz-Target: AmazonSQS.<operation>`, each error by SQS's two names for it. A signed request is checked against
-//! the local key; an unsigned one is taken as the local key's, for `curl`, where FF refuses it (ADR 0017). Its cases
-//! are `BE/src/queues/sqs-examples.json`'s, which the backend's tests read too.
+//! (`customer-queues.ts`) done in memory, and its two protocols at the front door (`protocol`). A signed request is
+//! checked against the local key; an unsigned one is taken as the local key's, for `curl`, where FF refuses it
+//! (ADR 0017). Its cases are `BE/src/queues/sqs-examples.json`'s, which the backend's tests read too.
 //!
 //! The queues are the template's, kept while `ff local start` runs. A message waits for its delay, is hidden for its
 //! visibility timeout once received, its receipt handle naming that receive alone, and is kept until its retention
@@ -14,6 +13,7 @@
 
 mod fifo;
 mod moves;
+mod protocol;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -27,20 +27,17 @@ use serde_json::{Map, Value, json};
 
 use super::http::{Request, Response};
 use super::key::Key;
+use super::s3::requests::signed_service;
 use super::schedule_expression::Millis;
 use super::sqs_event;
 use crate::config::is_fifo_queue_name;
 use crate::md5;
 use crate::sigv4::Words;
 pub(super) use fifo::{Repeats, Sent, sequence_number};
+use protocol::Protocol;
 
-/// SQS's JSON protocol: its content type, and the target's prefix before the operation's name.
-const CONTENT_TYPE: &str = "application/x-amz-json-1.0";
-const TARGET_PREFIX: &str = "AmazonSQS.";
 /// The service a request's signature is scoped to.
 const SERVICE: &str = "sqs";
-/// The most a request's body holds: a batch of messages of 1 MiB together, in JSON, binary attributes in base64.
-pub const MAX_BODY_BYTES: usize = 3 * 1024 * 1024;
 /// SQS's most attributes on one message, entries in a batch, and bytes a batch's messages hold together.
 const MAX_MESSAGE_ATTRIBUTES: usize = 100;
 const MAX_BATCH: usize = 10;
@@ -83,8 +80,8 @@ const ATTRIBUTE_NAMES: [&str; 19] = [
     "FifoThroughputLimit",
 ];
 
-/// An error as SQS answers it in its JSON protocol: its status, the body's `__type` after `com.amazonaws.sqs#`, its
-/// message, and the `x-amzn-query-error` header, `<code>;<Sender|Receiver>`, which the AWS CLI and boto3 read.
+/// An error as SQS has it in its JSON protocol: its status, the body's `__type` after `com.amazonaws.sqs#`, its
+/// message, and whose fault it is.
 #[derive(Debug, PartialEq)]
 pub struct SqsError {
     pub status: u16,
@@ -113,18 +110,9 @@ impl SqsError {
         }
     }
 
-    /// The answer SQS sends.
-    pub fn response(&self) -> Response {
-        let document = json!({ "__type": format!("com.amazonaws.sqs#{}", self.kind), "message": self.message });
-        let fault = if self.sender { "Sender" } else { "Receiver" };
-        Response {
-            status: self.status,
-            headers: vec![
-                ("content-type".into(), CONTENT_TYPE.into()),
-                ("x-amzn-query-error".into(), format!("{};{fault}", self.query_code())),
-            ],
-            body: document.to_string().into_bytes(),
-        }
+    /// Whose fault it is, as both protocols say it.
+    fn fault(&self) -> &'static str {
+        if self.sender { "Sender" } else { "Receiver" }
     }
 }
 
@@ -845,19 +833,37 @@ fn text<'a>(input: &'a Value, name: &str) -> Option<&'a str> {
     input.get(name).and_then(Value::as_str)
 }
 
-/// Whether a request is SQS's: its target names one of SQS's operations, or it is to `/`, which only SQS answers.
+/// Whether a request is SQS's: signed for it; its target one of SQS's operations; or to `/`, which only SQS answers, or
+/// to a queue's path, `/<account>/<name>`, where older clients send what they ask of it.
 pub fn is_sqs(request: &Request) -> bool {
-    let path = request.target.split('?').next().unwrap_or_default();
-    request.header("x-amz-target").is_some_and(|target| target.starts_with(TARGET_PREFIX)) || path == "/"
+    let (path, query) = request.target.split_once('?').unwrap_or((request.target.as_str(), ""));
+    request.header("x-amz-target").is_some_and(|target| target.starts_with(protocol::TARGET_PREFIX))
+        || path == "/"
+        || protocol::is_queue_path(path)
+        || signed_service(request.header("authorization"), query).is_some_and(|service| service == SERVICE)
+}
+
+/// Whether a request that isn't signed asks SQS in its older protocol, in a form or after the `?`.
+pub fn is_form(request: &Request) -> bool {
+    is_sqs(request) && Protocol::of(request) == Some(Protocol::Query)
+}
+
+/// The most the body of a request to SQS holds, by its protocol.
+pub fn max_body_bytes(head: &Request) -> usize {
+    Protocol::of(head).unwrap_or(Protocol::Json).max_body_bytes()
+}
+
+fn too_large(most: usize) -> SqsError {
+    SqsError::new(413, "RequestEntityTooLarge", format!("The request is over {most} bytes."))
 }
 
 /// SQS's answer to a request it couldn't read: over what a body holds, or not HTTP.
-pub fn unreadable(too_large: bool) -> Response {
-    let refused = match too_large {
-        true => SqsError::new(413, "RequestEntityTooLarge", format!("The request is over {MAX_BODY_BYTES} bytes.")),
+pub fn unreadable(head: &Request, is_too_large: bool, request_id: &str) -> Response {
+    let refused = match is_too_large {
+        true => too_large(max_body_bytes(head)),
         false => SqsError::new(400, "IncompleteRequest", "The client went before its request ended."),
     };
-    refused.response()
+    Protocol::of(head).unwrap_or(Protocol::Json).refusal(&refused, request_id)
 }
 
 /// The template's queues, kept in memory while ff local start runs.
@@ -939,52 +945,30 @@ impl Queues {
         Ok(())
     }
 
-    /// A request at the front door, in SQS's JSON protocol: signed with the local key, or unsigned, as the local
+    /// A request at the front door, answered in its own protocol: signed with the local key, or unsigned, as the local
     /// key's; `other_key` is told of a key that isn't it, which no caller learns.
-    pub fn answer(&self, request: &Request, key: &Key, endpoint: &str, other_key: impl Fn(&str)) -> Response {
-        let answered = self.answered(request, key, endpoint, other_key);
-        match answered {
-            Ok(document) => Response {
-                status: 200,
-                headers: vec![("content-type".into(), CONTENT_TYPE.into())],
-                body: document.to_string().into_bytes(),
-            },
-            Err(error) => error.response(),
-        }
-    }
-
-    fn answered(
+    pub fn answer(
         &self,
         request: &Request,
         key: &Key,
         endpoint: &str,
+        request_id: &str,
         other_key: impl Fn(&str),
-    ) -> Result<Value, SqsError> {
-        let target = request.header("x-amz-target").unwrap_or_default();
-        let content_type = request.header("content-type").unwrap_or_default();
-        if request.method != "POST" || !target.starts_with(TARGET_PREFIX) || !content_type.starts_with(CONTENT_TYPE) {
-            return Err(unsupported(
-                "FF's SQS endpoint speaks SQS's JSON protocol: POST / with X-Amz-Target AmazonSQS.<operation>, as AWS's SDKs and CLI send it.",
-            ));
-        }
-        if request.body.len() > MAX_BODY_BYTES {
-            return Err(SqsError::new(
-                413,
-                "RequestEntityTooLarge",
-                format!("The request is over {MAX_BODY_BYTES} bytes."),
-            ));
-        }
-        key.check(request, SERVICE, self.now() / 1000, other_key).map_err(signature_refusal)?;
-        let input: Value = match request.body.is_empty() {
-            true => json!({}),
-            false => {
-                serde_json::from_slice(&request.body).map_err(|_| invalid_parameter("The request body is not JSON."))?
-            }
+    ) -> Response {
+        let Some(protocol) = Protocol::of(request) else {
+            let message = "FF's SQS endpoint speaks SQS's two protocols, as AWS's SDKs and CLI send them: JSON, a POST with X-Amz-Target AmazonSQS.<operation>, and the older one, a form with the operation in Action.";
+            return Protocol::Json.refusal(&unsupported(message), request_id);
         };
-        if !input.is_object() {
-            return Err(invalid_parameter("The request body must be a JSON object."));
-        }
-        self.run(&target[TARGET_PREFIX.len()..], &input, &Caller { key_id: &key.id, endpoint })
+        let answered = || {
+            if request.body.len() > protocol.max_body_bytes() {
+                return Err(too_large(protocol.max_body_bytes()));
+            }
+            key.check(request, SERVICE, self.now() / 1000, other_key).map_err(signature_refusal)?;
+            let (operation, input) = protocol.read(request)?;
+            let output = self.run(&operation, &input, &Caller { key_id: &key.id, endpoint })?;
+            Ok(protocol.answer(&operation, &output, request_id))
+        };
+        answered().unwrap_or_else(|refused| protocol.refusal(&refused, request_id))
     }
 
     /// The operation's answer, by SQS's name for it.

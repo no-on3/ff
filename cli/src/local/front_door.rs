@@ -9,7 +9,7 @@
 //! as the backend answers it for `$LATEST`. Each function's URL is at `http://<function>.fn.localhost:<port>`, served
 //! as FF's gateway serves one (`BE/src/function-urls/function-url.gateway.ts`), its CORS applied, and one that takes
 //! the account's credentials refused without the local key's signature. A function's schedules run as asynchronous
-//! calls, on time ([`super::schedules`]) or now, when `ff local run` asks. SQS's JSON protocol, at `/` or by its
+//! calls, on time ([`super::schedules`]) or now, when `ff local run` asks. SQS, at `/`, at a queue's path or by its
 //! `X-Amz-Target`, is answered by the template's queues ([`super::sqs`]), its signature checked as Lambda's is; an
 //! asynchronous call's record and its dead letter go to them, or to a topic, as FF sends both. SNS's Query protocol, a
 //! form at `/`, is answered by the template's topics ([`super::sns`]), which call its functions and fill its queues. S3
@@ -857,8 +857,8 @@ impl<R: Runner> FrontDoor<R> {
     }
 
     /// Whether a request is S3's: signed for S3; or unsigned, at a bucket's host, or naming one of the template's
-    /// buckets by its path, or the service itself. Never a function URL's, nor a site's, nor one of SQS's JSON
-    /// protocol, nor SES's, nor SNS's.
+    /// buckets by its path, or the service itself. Never a function URL's, nor a site's, nor SQS's, in either of its
+    /// protocols, nor SES's, nor SNS's.
     fn is_s3(&self, head: &Request) -> bool {
         if self.url_of(head).is_some()
             || self.is_site(head)
@@ -871,6 +871,9 @@ impl<R: Runner> FrontDoor<R> {
         let (path, query) = head.target.split_once('?').unwrap_or((head.target.as_str(), ""));
         if let Some(service) = signed_service(head.header("authorization"), query) {
             return service == "s3";
+        }
+        if sqs::is_form(head) {
+            return false;
         }
         let address = address_of(head.header("host"), path, &OWN_HOSTS);
         address.style == Style::VirtualHosted
@@ -891,11 +894,11 @@ impl<R: Runner> FrontDoor<R> {
         }
     }
 
-    /// A request in SQS's JSON protocol, answered by the queues, their URLs under the address it reached: this
-    /// machine's, or the one the functions reach it at.
-    fn sqs(&self, request: &Request) -> Response {
+    /// A request to SQS, in either of its protocols, answered by the queues, their URLs under the address it reached:
+    /// this machine's, or the one the functions reach it at.
+    fn sqs(&self, request: &Request, request_id: &str) -> Response {
         let endpoint = format!("http://{}", request.header("host").unwrap_or("127.0.0.1"));
-        self.queues.answer(request, &self.key, &endpoint, |key_id| self.not_the_local_key(key_id))
+        self.queues.answer(request, &self.key, &endpoint, request_id, |key_id| self.not_the_local_key(key_id))
     }
 }
 
@@ -910,7 +913,7 @@ impl<R: Runner> Answers for FrontDoor<R> {
             });
         }
         if sqs::is_sqs(request) {
-            return self.sqs(request);
+            return self.sqs(request, request_id);
         }
         if mail::is_ses(request) {
             return self.mail.answer(request, &self.key, |key_id| self.not_the_local_key(key_id));
@@ -935,7 +938,7 @@ impl<R: Runner> Answers for FrontDoor<R> {
                 400,
                 "UnknownOperationException",
                 &format!(
-                    "ff local doesn't offer {method} {path}: its front door answers Lambda's Invoke, POST /2015-03-31/functions/<name>/invocations, GetFunctionConfiguration, GET /2015-03-31/functions/<name>/configuration, SQS's JSON protocol, POST / with X-Amz-Target AmazonSQS.<operation>, SNS's Query protocol, POST / with a form's Action, SES v2's SendEmail, POST /v2/email/outbound-emails, and ff local run's POST /ff-local/schedules/[<function>/]<schedule>"
+                    "ff local doesn't offer {method} {path}: its front door answers Lambda's Invoke, POST /2015-03-31/functions/<name>/invocations, GetFunctionConfiguration, GET /2015-03-31/functions/<name>/configuration, SQS's JSON protocol, POST / with X-Amz-Target AmazonSQS.<operation>, SQS's older protocol and SNS's, POST / with a form's Action, SES v2's SendEmail, POST /v2/email/outbound-emails, and ff local run's POST /ff-local/schedules/[<function>/]<schedule>"
                 ),
             )),
         };
@@ -961,8 +964,8 @@ impl<R: Runner> Answers for FrontDoor<R> {
         if head.is_some_and(sns::is_sns) {
             return sns::unreadable(too_large);
         }
-        if head.is_some_and(sqs::is_sqs) {
-            return sqs::unreadable(too_large);
+        if let Some(head) = head.filter(|head| sqs::is_sqs(head)) {
+            return sqs::unreadable(head, too_large, &request_id());
         }
         if head.is_some_and(mail::is_ses) {
             return mail::unreadable(too_large);
@@ -979,7 +982,7 @@ impl<R: Runner> Answers for FrontDoor<R> {
 
     fn limit(&self, head: &Request) -> usize {
         if self.is_sqs(head) {
-            sqs::MAX_BODY_BYTES
+            sqs::max_body_bytes(head)
         } else if self.is_ses(head) {
             mail::MAX_BODY_BYTES
         } else if self.is_sns(head) {
@@ -1982,6 +1985,45 @@ mod tests {
         assert_eq!(door.stand.starts.load(Ordering::SeqCst), 0, "SQS starts no function");
     }
 
+    /// SQS's older protocol at the door: a form signed at the queue's path, as clients from before November 2023 send
+    /// it, or an operation after the queue's URL, unsigned; answered in XML, its errors too.
+    #[test]
+    fn sqs_in_its_older_protocol_is_answered_in_xml_by_the_queues_path_signed_or_not() {
+        let door = door();
+        let (now, path) = (amz_date(SystemTime::now()), format!("/{ACCOUNT}/orders"));
+        let form_type = ("Content-Type".to_owned(), "application/x-www-form-urlencoded".to_owned());
+        let send = |method: &str, target: &str, signer: Option<&Key>, body: &str| {
+            let mut headers = match signer {
+                Some(key) => signed_to("127.0.0.1:3700", method, key, target, body.as_bytes(), &now, "sqs"),
+                None => vec![("Host".into(), "127.0.0.1:3700".into())],
+            };
+            headers.extend((method == "POST").then(|| form_type.clone()));
+            let borrowed: Vec<(&str, &str)> =
+                headers.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+            let response = door.send(method, target, &borrowed, body.as_bytes());
+            (response.status, String::from_utf8(response.body).unwrap())
+        };
+
+        let (status, sent) = send("POST", &path, Some(&key()), "Action=SendMessage&MessageBody=an+order");
+        assert_eq!((status, sent.contains("<SendMessageResult><MD5OfMessageBody>")), (200, true), "{sent}");
+        assert!(sent.contains("<ResponseMetadata><RequestId>a-request</RequestId></ResponseMetadata>"), "{sent}");
+        let (status, received) = send("GET", &format!("{path}?Action=ReceiveMessage&AttributeName=SenderId"), None, "");
+        assert_eq!((status, received.contains("<Body>an order</Body>")), (200, true), "{received}");
+        let sender = format!("<Attribute><Name>SenderId</Name><Value>{}</Value></Attribute>", key().id);
+        assert!(received.contains(&sender), "{received}");
+
+        let code = |(status, body): (u16, String)| {
+            let code = body.split("<Code>").nth(1).and_then(|rest| rest.split("</Code>").next());
+            (status, code.unwrap_or(&body).to_owned())
+        };
+        let gone = send("GET", &format!("/{ACCOUNT}/gone?Action=PurgeQueue"), None, "");
+        assert_eq!(code(gone), (400, "AWS.SimpleQueueService.NonExistentQueue".to_owned()));
+        let created = send("POST", "/", None, "Action=CreateQueue&QueueName=more&Version=2012-11-05");
+        assert_eq!(code(created), (400, "AWS.SimpleQueueService.UnsupportedOperation".to_owned()));
+        let wrong = Key { secret: "b".repeat(40), ..key() };
+        assert_eq!(code(send("POST", "/", Some(&wrong), "Action=ListQueues")), (403, "SignatureDoesNotMatch".into()));
+    }
+
     #[test]
     fn sqs_answers_a_signed_request_its_queues_urls_under_the_address_it_reached() {
         let door = door();
@@ -2065,6 +2107,7 @@ mod tests {
         assert!(is_s3("GET", "photos.host.docker.internal:3700", "/a.jpg", &[]), "from a function");
         assert!(is_s3("GET", "127.0.0.1:3700", "/photos/a.jpg", &[]), "unsigned, naming a bucket");
         assert!(is_s3("GET", "127.0.0.1:3700", "/", &[]), "unsigned, the service");
+        assert!(!is_s3("GET", "127.0.0.1:3700", "/?Action=ListQueues", &[]), "SQS's older protocol unsigned");
         assert!(!is_s3("POST", "127.0.0.1:3700", "/", &[("Authorization", &sqs), target]));
         assert!(!is_s3("POST", "127.0.0.1:3700", "/", &[target]), "SQS's JSON protocol unsigned");
         assert!(!is_s3("POST", "127.0.0.1:3700", invoke, &[("Authorization", &lambda)]));
@@ -2072,7 +2115,10 @@ mod tests {
         assert!(!is_s3("GET", "orders.fn.localhost:3700", "/photos/a.jpg", &[]), "a function's URL");
         assert!(door.door.streams(&head_to("GET", "127.0.0.1:3700", "/photos/a.jpg", &[])));
         assert!(!door.door.streams(&head_to("POST", "127.0.0.1:3700", invoke, &[])));
-        assert_eq!(door.door.limit(&head_to("POST", "127.0.0.1:3700", "/", &[target])), sqs::MAX_BODY_BYTES);
+        let json = [target, ("Content-Type", "application/x-amz-json-1.0")];
+        assert_eq!(door.door.limit(&head_to("POST", "127.0.0.1:3700", "/", &json)), 3 * 1024 * 1024);
+        let form = [("Authorization", sqs.as_str()), ("Content-Type", "application/x-www-form-urlencoded")];
+        assert_eq!(door.door.limit(&head_to("POST", "127.0.0.1:3700", "/", &form)), 4 * 1024 * 1024);
 
         let put = head_to("PUT", "photos.localhost:3700", "/a.txt", &[("Content-Length", "5")]);
         assert_eq!(streamed(&door, &put, b"hello").0, 200);

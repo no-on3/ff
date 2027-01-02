@@ -56,7 +56,7 @@ FF has the part of AWS a small backend needs, and says no to the rest by name in
 - **No CloudFormation, API Gateway, DynamoDB, SNS, Step Functions or VPC.** A SAM template that names one is refused at its line: `ff doctor template.yaml` lists them.
 - **Lambda:** no layers, container images, SnapStart or X-Ray segments. Two runtimes: Node.js 24 and Python 3.13.
 - **S3:** no object versions. One copy of your files, in one place.
-- **SQS:** a standard queue's groups are kept but not shared fairly, and FF speaks SQS's JSON protocol alone, not the older Query protocol: AWS's SDKs speak it since November 2023, boto3 from 1.28.82, the SDK for JavaScript v3 from 3.447.0, the AWS CLI from 1.29.82.
+- **SQS:** a standard queue's groups are kept but not shared fairly.
 - **SES:** the API only, no SMTP.
 
 ## Tell us what breaks

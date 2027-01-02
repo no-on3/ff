@@ -1,11 +1,13 @@
-import { XML_DECLARATION, escapeXml } from './xml';
+import { XML_DECLARATION, asXmlText, escapeXml } from './xml';
 
 /**
- * AWS's Query protocol, which SNS speaks in every SDK: a request is a form,
- * the operation in Action and its input flattened into the names, a list's
- * entries and a map's numbered from 1 (TagKeys.member.1,
- * Attributes.entry.1.key); an answer is XML in the service's namespace, with
- * the request's ID in it.
+ * AWS's Query protocol, which SNS speaks in every SDK, and SQS in those from
+ * before November 2023: a request is a form, the operation in Action and its
+ * input flattened into the names, a list's entries and a map's numbered from 1
+ * (TagKeys.member.1, Attributes.entry.1.key); an answer is XML in the
+ * service's namespace, with the request's ID in it. SQS's lists and maps are
+ * flat: nothing stands between the name and the number (TagKey.1,
+ * Attribute.1.Name), and in an answer each entry is an element of its own.
  */
 
 /** The most parameters a request has: a batch of ten messages with a hundred attributes each is under half of it. */
@@ -36,12 +38,15 @@ export class QueryInput {
   private value?: string;
   private readonly parts = new Map<string, QueryInput>();
 
-  /** `name`: this part's own in the request, as a refusal names it. */
-  private constructor(private readonly name = '') {}
+  /** `name`: this part's own in the request, as a refusal names it; `flat`: whether its lists and maps are. */
+  private constructor(
+    private readonly name = '',
+    private readonly flat = false,
+  ) {}
 
-  /** A form, or a query string, read whole; one with a name given twice is refused, as either could be the one meant. */
-  static read(form: string): QueryInput {
-    const input = new QueryInput();
+  /** A form, or a query string, read whole, its lists and maps flat or not; one with a name given twice is refused, as either could be the one meant. */
+  static read(form: string, { flat = false } = {}): QueryInput {
+    const input = new QueryInput('', flat);
     const pairs = form.split('&', MAX_PARAMETERS + 1).filter(Boolean);
     if (pairs.length > MAX_PARAMETERS) throw new QueryInputError('malformed', `The request has more than ${MAX_PARAMETERS} parameters.`);
     for (const pair of pairs) {
@@ -52,7 +57,7 @@ export class QueryInput {
       let part: QueryInput = input;
       for (const [depth, one] of names.entries()) {
         let next = part.parts.get(one);
-        if (!next) part.parts.set(one, (next = new QueryInput(names.slice(0, depth + 1).join('.'))));
+        if (!next) part.parts.set(one, (next = new QueryInput(names.slice(0, depth + 1).join('.'), flat)));
         part = next;
       }
       if (part.value !== undefined) throw new QueryInputError('malformed', `The request gives ${shown(name)} twice.`);
@@ -115,21 +120,23 @@ export class QueryInput {
     for (const entry of this.entries(name, 'entry', most)) {
       const named = entry.required(key);
       if (map.has(named)) throw new QueryInputError('invalid', `${this.named(name)} names ${shown(named)} twice.`);
-      map.set(named, entry.parts.get(value) ?? new QueryInput(`${entry.name}.${value}`));
+      map.set(named, entry.parts.get(value) ?? new QueryInput(`${entry.name}.${value}`, this.flat));
     }
     return map;
   }
 
   /** A map of texts; an entry with no value is an empty one, as AWS's CLI sends it. */
-  textMap(name: string, most: number): Map<string, string> {
-    return new Map([...this.map(name, most)].map(([key, { value }]) => [key, value ?? '']));
+  textMap(name: string, most: number, names: { key?: string; value?: string } = {}): Map<string, string> {
+    return new Map([...this.map(name, most, names)].map(([key, { value }]) => [key, value ?? '']));
   }
 
-  /** What is under `<name>.<kind>.<number>`, by number. */
+  /** What is under `<name>.<kind>.<number>`, or `<name>.<number>` in a flat form, by number; a flat list of one may leave its number out, as boto 2 does. */
   private entries(name: string, kind: 'member' | 'entry', most: number): QueryInput[] {
-    const numbered = [...(this.parts.get(name)?.parts.get(kind)?.parts ?? [])];
+    const part = this.parts.get(name);
+    const numbered = [...((this.flat ? part : part?.parts.get(kind))?.parts ?? [])];
+    if (this.flat && part && !numbered.some(([number]) => /^\d/.test(number))) return [part];
     for (const [number] of numbered) {
-      if (!/^[1-9]\d{0,8}$/.test(number)) throw new QueryInputError('malformed', `${this.named(name)}.${kind}.${number} isn't a numbered entry.`);
+      if (!/^[1-9]\d{0,8}$/.test(number)) throw new QueryInputError('malformed', `${this.named(name)}${this.flat ? '' : `.${kind}`}.${number} isn't a numbered entry.`);
     }
     if (numbered.length > most) throw new QueryInputError('invalid', `${this.named(name)} has ${numbered.length} entries, and may have ${most}.`);
     return numbered.sort(([a], [b]) => Number(a) - Number(b)).map(([, entry]) => entry);
@@ -153,14 +160,24 @@ function decoded(text: string): string {
   }
 }
 
+/** A flat list in an answer: an element of the list's name for each entry. */
+export class FlatList {
+  constructor(readonly entries: readonly QueryOutput[]) {}
+}
+
 /** What an answer holds: a text, a number or a flag; a list; a map of texts; or a structure, whose absent members are left out. */
-export type QueryOutput = string | number | boolean | readonly QueryOutput[] | ReadonlyMap<string, string> | QueryStructure;
+export type QueryOutput = string | number | boolean | readonly QueryOutput[] | FlatList | ReadonlyMap<string, string> | QueryStructure;
 export interface QueryStructure {
   readonly [name: string]: QueryOutput | undefined;
 }
 
-/** An element of an answer. A carriage return is escaped too: a parser would read "\r\n" as a line feed alone, and a policy comes back as it was sent. */
+/**
+ * An element of an answer. A carriage return is escaped too: a parser would
+ * read "\r\n" as a line feed alone, and a policy comes back as it was sent.
+ * What XML can't hold, which a refusal may repeat from a request, is replaced.
+ */
 function element(name: string, value: QueryOutput): string {
+  if (value instanceof FlatList) return value.entries.map((entry) => element(name, entry)).join('');
   const inside =
     value instanceof Map
       ? [...(value as ReadonlyMap<string, string>)].map(([key, text]) => `<entry>${element('key', key)}${element('value', text)}</entry>`).join('')
@@ -168,7 +185,7 @@ function element(name: string, value: QueryOutput): string {
         ? (value as readonly QueryOutput[]).map((entry) => element('member', entry)).join('')
         : typeof value === 'object'
           ? elements(value as QueryStructure)
-          : escapeXml(String(value)).replace(/\r/g, '&#13;');
+          : escapeXml(asXmlText(String(value))).replace(/\r/g, '&#13;');
   return `<${name}>${inside}</${name}>`;
 }
 

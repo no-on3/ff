@@ -4,6 +4,7 @@
  * its plan's rate and its credit, the endpoint functions reach in the cluster, stays here.
  */
 import { GetQueueUrlCommand, ReceiveMessageCommand, SQSClient, SQSServiceException, SendMessageBatchCommand, SendMessageCommand } from '@aws-sdk/client-sqs';
+import { SignatureV4 } from '@smithy/signature-v4';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ThrottlerStorage } from '@nestjs/throttler';
@@ -15,6 +16,7 @@ import { AccountStatus } from '../accounts/entities/account.entity';
 import { AuditService } from '../audit/audit.service';
 import { InsufficientCreditException } from '../billing/credit-policy';
 import { CreditService } from '../billing/credit.service';
+import { Sha256 } from '../common/test-fixtures';
 import { DEFAULT_PLAN } from '../plans/plan-limits';
 import { onePlan, plan } from '../plans/test-fixtures';
 import { ActiveKey, EXPIRED, StorageDirectory } from '../storage/storage-directory.service';
@@ -152,13 +154,17 @@ describe("queues' SQS endpoint, as AWS's SDK calls it", () => {
     throw new Error('not refused');
   }
 
-  /** A request as raw HTTP: its status, its headers and its JSON body. */
+  /** A request as raw HTTP: its status, its headers and its body, read as JSON, or `text` alone when it isn't. */
   function raw(options: { method?: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; headers: Record<string, unknown>; body: Record<string, unknown> }> {
     return new Promise((resolve, reject) => {
       const request = httpRequest({ host: '127.0.0.1', port, path: '/', method: options.method ?? 'POST', headers: options.headers }, (response) => {
         const chunks: Buffer[] = [];
         response.on('data', (chunk: Buffer) => chunks.push(chunk));
-        response.on('end', () => resolve({ status: response.statusCode ?? 0, headers: response.headers, body: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown> }));
+        response.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          const body = response.headers['content-type'] === 'text/xml' ? { text } : (JSON.parse(text || '{}') as Record<string, unknown>);
+          resolve({ status: response.statusCode ?? 0, headers: response.headers, body });
+        });
       });
       request.on('error', reject);
       request.end(options.body);
@@ -306,8 +312,69 @@ describe("queues' SQS endpoint, as AWS's SDK calls it", () => {
     expect((await raw(unsigned.request!)).headers['x-amzn-requestid']).toMatch(/^[0-9a-f-]{36}$/);
   });
 
-  it("answers what isn't SQS's JSON protocol as an operation it doesn't support", async () => {
+  it("answers what is in neither of SQS's protocols as an operation it doesn't support", async () => {
     await answersAsTheTableSays('protocol');
+  });
+
+  describe("in SQS's older protocol, Query", () => {
+    const QUEUE_PATH = `/${KEY.accountId}/orders`;
+
+    /** A form posted to a path, or asked with a GET, signed with the key as AWS's SDKs sign for SQS, or not signed: its answer's status, type, request ID and XML. */
+    async function query(form: string, { method = 'POST', path = '/', key = KEY }: { method?: string; path?: string; key?: ActiveKey | null } = {}) {
+      const headers: Record<string, string> = { host: `127.0.0.1:${port}`, ...(method === 'POST' ? { 'content-type': 'application/x-www-form-urlencoded; charset=utf-8' } : {}) };
+      const body = method === 'POST' ? form : undefined;
+      const asked = method === 'POST' ? undefined : Object.fromEntries(new URLSearchParams(form));
+      const signer = key && new SignatureV4({ service: 'sqs', region: 'tn-tunis-1', credentials: { accessKeyId: key.id, secretAccessKey: key.secret }, sha256: Sha256 });
+      const signed = signer ? await signer.sign({ method, protocol: 'http:', hostname: '127.0.0.1', port, path, query: asked, headers, body }) : { headers };
+      const answer = await fetch(`http://127.0.0.1:${port}${path}${asked ? `?${form}` : ''}`, { method, headers: signed.headers, body });
+      return { status: answer.status, type: answer.headers.get('content-type'), id: answer.headers.get('x-amzn-requestid'), queryError: answer.headers.get('x-amzn-query-error'), text: await answer.text() };
+    }
+    const errorOf = (text: string): string[] => ['Type', 'Code', 'Message'].map((name) => new RegExp(`<${name}>([^<]*)</${name}>`).exec(text)?.[1] ?? '(none)');
+
+    it('runs the operation a form names and answers in XML, with the request ID in it; the use of the key noted as ever', async () => {
+      const { status, type, id, text } = await query('Action=GetQueueUrl&Version=2012-11-05&QueueName=orders');
+      expect([status, type]).toEqual([200, 'text/xml']);
+      expect(text).toContain(`<GetQueueUrlResult><QueueUrl>${URL_}</QueueUrl></GetQueueUrlResult><ResponseMetadata><RequestId>${id}</RequestId></ResponseMetadata>`);
+      expect(keyUses.seen.map(useLine).at(-1)).toBe(`${KEY.id} sqs orders GetQueueUrl`);
+    });
+
+    it("takes a queue by the path the request is sent to, in a POST and in a GET", async () => {
+      queues.send.mockClear();
+      const sent = [await query('Action=SendMessage&MessageBody=by+POST', { path: QUEUE_PATH }), await query('Action=SendMessage&MessageBody=byGET', { method: 'GET', path: QUEUE_PATH })];
+      expect(sent.map(({ status, text }) => [status, text.includes('<SendMessageResult><MessageId>')])).toEqual([[200, true], [200, true]]);
+      expect(queues.send.mock.calls.map(([queue, [{ body }]]) => [queue.name, body])).toEqual([['orders', 'by POST'], ['orders', 'byGET']]);
+    });
+
+    it("refuses in XML too, each error by its older name, at the older protocol's status, without the JSON protocol's header", async () => {
+      const gone = await query('Action=SendMessage&MessageBody=hi', { path: `/${KEY.accountId}/gone` });
+      expect([gone.status, gone.queryError, ...errorOf(gone.text)]).toEqual([400, null, 'Sender', 'AWS.SimpleQueueService.NonExistentQueue', 'The specified queue does not exist for this wsdl version.']);
+      expect(gone.text).toContain(`<RequestId>${gone.id}</RequestId></ErrorResponse>`);
+      expect(errorOf((await query('Action=FooBar')).text)).toEqual(['Sender', 'InvalidAction', 'The action FooBar is not valid for this endpoint.']);
+      throttled = true;
+      const late = await query('Action=ListQueues');
+      expect([late.status, errorOf(late.text)[1]]).toEqual([403, 'RequestThrottled']);
+    });
+
+    it('asks for the same key, and for the same credit to send', async () => {
+      const codeOf = async (sent: ReturnType<typeof query>) => [(await sent).status, errorOf((await sent).text)[1]];
+      expect(await codeOf(query('Action=ListQueues', { key: null }))).toEqual([403, 'MissingAuthenticationToken']);
+      expect(await codeOf(query('Action=FooBar', { method: 'GET', key: null }))).toEqual([403, 'MissingAuthenticationToken']);
+      expect(await codeOf(query('Action=ListQueues', { key: { ...KEY, secret: 'b'.repeat(40) } }))).toEqual([403, 'SignatureDoesNotMatch']);
+      creditless = true;
+      expect(await codeOf(query('Action=SendMessage&MessageBody=hi', { path: QUEUE_PATH }))).toEqual([403, 'AccessDenied']);
+    });
+
+    it('takes a form of 4 MiB, a batch whose bytes are each three in it, and answers its own failure in XML', async () => {
+      const long = await query(`Action=SendMessage&MessageBody=${'%C3%A9'.repeat(600_000)}`, { path: QUEUE_PATH });
+      expect([long.status, errorOf(long.text)[1]]).toEqual([400, 'InvalidParameterValue']);
+      const tooLong = await raw({ headers: { 'content-type': 'application/x-www-form-urlencoded', 'content-length': String(4 * 1024 * 1024 + 1) } });
+      expect([tooLong.status, errorOf(String(tooLong.body.text))[1]]).toEqual([413, 'RequestEntityTooLarge']);
+      const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      queues.find.mockRejectedValueOnce(new Error('the database went away'));
+      const failed = await query('Action=GetQueueUrl&QueueName=orders');
+      expect([failed.status, ...errorOf(failed.text).slice(0, 2)]).toEqual([500, 'Receiver', 'InternalError']);
+      logged.mockRestore();
+    });
   });
 
   it('refuses a body over 3 MiB before reading it', async () => {

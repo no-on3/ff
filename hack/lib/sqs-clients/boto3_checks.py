@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # boto3 against FF's SQS endpoint, with its defaults, as a customer's code has them: only the endpoint, the region and
-# the key are given. One JSON line per check, {client, want, got, what}, for hack/e2e.sh.
+# the key are given; run with today's boto3, which speaks SQS's JSON protocol, and with the last one that speaks the
+# older one, Query. One JSON line per check, {client, want, got, what}, for hack/e2e.sh.
 #   ENDPOINT=http://localhost:<port> ACCOUNT=<12 digits> KEY=… SECRET=… OTHER_URL=<a queue of another account's> \
-#   python boto3_checks.py
+#   SPEAKS=<the content type this boto3 sends> python boto3_checks.py
 import json
 import os
 import threading
@@ -11,10 +12,18 @@ import time
 import boto3
 
 endpoint, account, other_url = os.environ["ENDPOINT"], os.environ["ACCOUNT"], os.environ["OTHER_URL"]
+spoken = set()
+
+
+def spoke(request, **_):
+    content_type = request.headers["Content-Type"]
+    spoken.add((content_type if isinstance(content_type, str) else content_type.decode()).split(";")[0])
 
 
 def client(key=os.environ["KEY"], secret=os.environ["SECRET"]):
-    return boto3.client("sqs", endpoint_url=endpoint, region_name="tn-tunis-1", aws_access_key_id=key, aws_secret_access_key=secret)
+    made = boto3.client("sqs", endpoint_url=endpoint, region_name="tn-tunis-1", aws_access_key_id=key, aws_secret_access_key=secret)
+    made.meta.events.register("before-send.sqs", spoke)
+    return made
 
 
 sqs = client()
@@ -28,7 +37,7 @@ def check(want, what, run):
         got = "refused"
         code = getattr(error, "response", {}).get("Error", {}).get("Code", "")
         detail = f"{type(error).__name__}{f' ({code})' if code else ''}: {error}"
-    print(json.dumps({"client": "boto3", "want": want, "got": got, "what": what, "detail": detail[:200]}), flush=True)
+    print(json.dumps({"client": f"boto3 {boto3.__version__}", "want": want, "got": got, "what": what, "detail": detail[:200]}), flush=True)
 
 
 def expect(actual, wanted):
@@ -144,3 +153,4 @@ check("ok", "another account's queue, by its URL: one that doesn't exist",
 check("ok", "a wrong secret: SignatureDoesNotMatch", lambda: refused_as(lambda: client(secret="wrong-secret").list_queues(), "SignatureDoesNotMatch"))
 check("ok", "PurgeQueue, then DeleteQueue", lambda: (sqs.purge_queue(QueueUrl=url), sqs.delete_queue(QueueUrl=url),
                                                        expect(sqs.list_queues(QueueNamePrefix="e2e-boto3-").get("QueueUrls", []), []))[-1])
+check("ok", f"all of it in {os.environ['SPEAKS']}", lambda: expect(sorted(spoken), [os.environ["SPEAKS"]]))

@@ -56,8 +56,8 @@
 # room and let in again once it has some; the requests counted by the minute; its
 # metrics, and an alarm on its errors firing; a bucket deleted empty, or emptied
 # first when asked, its alarm with it. Then customers' queues: the AWS CLI, AWS's
-# SDK for JavaScript v3 and boto3 through the SQS endpoint, only their endpoint
-# changed (queues made and listed, messages with attributes sent and received,
+# SDK for JavaScript v3 and boto3, today's and one that speaks SQS's older
+# protocol, through the SQS endpoint, only their endpoint changed (queues made and listed, messages with attributes sent and received,
 # long polls, batches, visibility, a dead-letter queue, tags, a queue that isn't there,
 # another account's, a wrong secret, an unknown key); two functions with no
 # setting at all, the SDK's own queue URL inside the cluster and boto3 with one
@@ -2313,9 +2313,26 @@ fi
 MODULES="$sqs_clients/node_modules" ENDPOINT="$sqs_endpoint" ACCOUNT="$tenant" KEY="$queue_key_id" SECRET="$queue_key_secret" OTHER_URL="$other_url" \
   node "$FF_REPO_ROOT/hack/lib/sqs-clients/sdk.mjs" >"$work/sqs-sdk.jsonl" 2>"$work/sqs-sdk.log" || true
 client_checks "$work/sqs-sdk.jsonl" 16
-ENDPOINT="$sqs_endpoint" ACCOUNT="$tenant" KEY="$queue_key_id" SECRET="$queue_key_secret" OTHER_URL="$other_url" \
-  "$clients/venv/bin/python" "$FF_REPO_ROOT/hack/lib/sqs-clients/boto3_checks.py" >"$work/sqs-boto3.jsonl" 2>"$work/sqs-boto3.log" || true
-client_checks "$work/sqs-boto3.jsonl" 11
+# boto3, today's and the last that speaks SQS's older protocol, Query, a form answered in XML: botocore is pinned with
+# it, as the one after speaks JSON.
+boto3_in_query="$FF_REPO_ROOT/hack/.cache/boto3-query"
+if [ ! -x "$boto3_in_query/bin/python" ]; then
+  python3 -m venv "$boto3_in_query"
+  "$boto3_in_query/bin/pip" install --quiet --disable-pip-version-check boto3==1.28.80 botocore==1.31.80
+fi
+boto3_checks() { # <python> <content type> <log's name>
+  ENDPOINT="$sqs_endpoint" ACCOUNT="$tenant" KEY="$queue_key_id" SECRET="$queue_key_secret" OTHER_URL="$other_url" SPEAKS="$2" \
+    "$1" "$FF_REPO_ROOT/hack/lib/sqs-clients/boto3_checks.py" >"$work/$3.jsonl" 2>"$work/$3.log" || true
+  client_checks "$work/$3.jsonl" 12
+}
+boto3_checks "$clients/venv/bin/python" application/x-amz-json-1.0 sqs-boto3
+boto3_checks "$boto3_in_query/bin/python" application/x-www-form-urlencoded sqs-boto3-query
+# What a hand or an old script sends: an operation after a queue's URL.
+aws_sqs create-queue --queue-name e2e-by-url >/dev/null
+by_url() { curl -s --user "$queue_key_id:$queue_key_secret" --aws-sigv4 "aws:amz:tn-tunis-1:sqs" "$sqs_endpoint/$tenant/e2e-by-url?Action=$1"; }
+check "the older protocol after a queue's URL, signed by curl: a message sent, then received" "sent <Body>by-url</Body>" \
+  "$(by_url 'SendMessage&MessageBody=by-url' | grep -o '<SendMessageResult>' | sed 's/.*/sent/') $(by_url ReceiveMessage | grep -o '<Body>[^<]*</Body>')"
+aws_sqs delete-queue --queue-url "$sqs_endpoint/$tenant/e2e-by-url"
 # What people read a FIFO queue with on top of those: sqs-consumer, and Celery, whose worker signs its own requests.
 if [ ! -d "$sqs_clients/node_modules/sqs-consumer" ]; then
   npm install --prefix "$sqs_clients" --no-audit --no-fund --silent sqs-consumer@15.0.5 @aws-sdk/client-sqs@3.1156.0 >/dev/null

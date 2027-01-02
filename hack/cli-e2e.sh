@@ -3649,6 +3649,9 @@ check "  ... sends a batch, each entry answered" "a,b" \
 sqs_cli purge-queue --queue-url "$url/Records"
 check "  ... and purges a queue" 0 \
   "$(sqs_cli get-queue-attributes --queue-url "$url/Records" --attribute-names ApproximateNumberOfMessages | jq -r .Attributes.ApproximateNumberOfMessages)"
+check "  ... and curl, unsigned, in SQS's older protocol: an operation after a queue's URL" "<SendMessageResult> <Body>by-url</Body>" \
+  "$(curl -s "$url/Records?Action=SendMessage&MessageBody=by-url" | grep -o '<SendMessageResult>') $(curl -s "$url/Records?Action=ReceiveMessage" | grep -o '<Body>[^<]*</Body>')"
+sqs_cli purge-queue --queue-url "$url/Records"
 sqs_cli send-message --queue-url "$url/Orders" --message-body poison >/dev/null
 received Orders --visibility-timeout 0 >/dev/null
 received Orders --visibility-timeout 0 >/dev/null

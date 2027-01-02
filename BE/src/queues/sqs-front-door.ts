@@ -15,15 +15,10 @@ import { namesOf } from '../storage/key-reach';
 import { KeyUses } from '../storage/key-uses.service';
 import { activeAccount, keyActor, signedKey } from '../storage/signed-key';
 import { StorageDirectory } from '../storage/storage-directory.service';
-import { SqsError, accessDenied, internalError, invalidParameter, requestThrottled, unsupportedOperation } from './sqs-error';
+import { SqsError, accessDenied, internalError, requestThrottled, unsupportedOperation } from './sqs-error';
 import { Caller, SENDING_OPERATIONS, SqsOperations } from './sqs-operations';
+import { JSON_PROTOCOL, protocolOf } from './sqs-protocols';
 import { SQS } from './sqs-signature';
-
-/** The most a request's body holds: a batch of messages of 1 MiB together, in JSON, binary attributes in base64. */
-const MAX_BODY_BYTES = 3 * 1024 * 1024;
-
-const CONTENT_TYPE = 'application/x-amz-json-1.0';
-const TARGET_PREFIX = 'AmazonSQS.';
 
 const BODY_REFUSALS: BodyRefusals = {
   tooLarge: (limit) => new SqsError(413, 'RequestEntityTooLarge', `The request is over ${limit} bytes.`),
@@ -31,22 +26,17 @@ const BODY_REFUSALS: BodyRefusals = {
   incomplete: () => new SqsError(400, 'IncompleteRequest', 'The client went before its request ended.'),
 };
 
-/** An answer in SQS's JSON protocol. */
-const json = (status: number, document: unknown, headers: Record<string, string> = {}): DoorAnswer => ({ status, headers: { 'content-type': CONTENT_TYPE, ...headers }, body: JSON.stringify(document) });
-const refused = (error: SqsError): DoorAnswer => json(error.status, error.document(), { 'x-amzn-query-error': error.queryError() });
-
 /**
  * The SQS endpoint (ADR 0010): a server of its own, on FF_SQS_PORT, which
- * answers AWS's SDKs and CLI as Amazon SQS does, in its JSON protocol, with
- * only the endpoint changed: POST /, the operation in X-Amz-Target, signed
- * with Signature Version 4 for the service sqs by one of FF's access keys,
- * which reach the account's queues, or those they name, a read-only one only
- * reading them. Every key is checked the same way as at the S3 front door:
- * its account active, its databases, buckets, queues and topics on, the plan's queue
- * requests per second; sending, the account's credit too, while receiving
- * and deleting go on.
- * Each answer carries its request ID, x-amzn-RequestId; each error SQS's two
- * names for it, the body's __type and the x-amzn-query-error header.
+ * answers AWS's SDKs and CLI as Amazon SQS does, with only the endpoint
+ * changed, in its JSON protocol, or in Query, the older one, each request in
+ * its own: signed with Signature Version 4 for the service sqs by one of FF's
+ * access keys, which reach the account's queues, or those they name, a
+ * read-only one only reading them. Every key is checked the same way as at the
+ * S3 front door: its account active, its databases, buckets, queues and topics
+ * on, the plan's queue requests per second; sending, the account's credit too,
+ * while receiving and deleting go on. Each answer carries its request ID,
+ * x-amzn-RequestId.
  */
 @Injectable()
 export class SqsFrontDoor extends AwsFrontDoor {
@@ -70,37 +60,17 @@ export class SqsFrontDoor extends AwsFrontDoor {
     this.functionEndpoint = { url: sqs.functionEndpoint ?? '', host: sqs.functionEndpoint ? new URL(sqs.functionEndpoint).host : '' };
   }
 
-  protected async answer(request: IncomingMessage, { signal }: UnderWay): Promise<DoorAnswer> {
-    return json(200, await this.run(request, signal));
-  }
-
-  protected refusal(error: unknown): DoorAnswer | null {
-    return error instanceof SqsError ? refused(error) : null;
-  }
-
-  protected failure(): DoorAnswer {
-    return refused(internalError());
-  }
-
   /** The operation's answer, once the request is signed by a key that reaches its account's queues. */
-  private async run(request: IncomingMessage, signal: AbortSignal): Promise<unknown> {
-    const target = single(request.headers['x-amz-target']) ?? '';
-    const contentType = single(request.headers['content-type']) ?? '';
-    if (request.method !== 'POST' || !target.startsWith(TARGET_PREFIX) || !contentType.startsWith(CONTENT_TYPE)) {
-      throw unsupportedOperation("FF's SQS endpoint speaks SQS's JSON protocol: POST / with X-Amz-Target AmazonSQS.<operation>, as AWS's SDKs and CLI send it.");
+  protected async answer(request: IncomingMessage, { id, signal }: UnderWay): Promise<DoorAnswer> {
+    const protocol = protocolOf(request);
+    if (!protocol) {
+      throw unsupportedOperation("FF's SQS endpoint speaks SQS's two protocols, as AWS's SDKs and CLI send them: JSON, a POST with X-Amz-Target AmazonSQS.<operation>, and the older one, a form with the operation in Action.");
     }
-    const body = await readBody(request, MAX_BODY_BYTES, BODY_REFUSALS);
+    const body = await readBody(request, protocol.maxBodyBytes, BODY_REFUSALS);
     const key = await signedKey(this.directory, request, body, SQS);
-    let input: Record<string, unknown>;
-    try {
-      input = body.length ? (JSON.parse(body.toString('utf8')) as Record<string, unknown>) : {};
-    } catch {
-      throw invalidParameter('The request body is not JSON.');
-    }
-    if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalidParameter('The request body must be a JSON object.');
-    const operation = target.slice(TARGET_PREFIX.length);
+    const { operation, input } = protocol.read(request, body);
     const caller = await this.admit(key.accountId, key.id, key.readOnly, SENDING_OPERATIONS.has(operation), signal);
-    return this.operations.run(operation, input, {
+    const output = await this.operations.run(operation, input, {
       ...caller,
       endpoint: this.endpointOf(request),
       reach: namesOf(key),
@@ -110,6 +80,15 @@ export class SqsFrontDoor extends AwsFrontDoor {
       used: (sqsOperation, queue) => this.keyUses.note({ key, service: AwsEndpoint.SQS, resource: queue, operation: sqsOperation }),
       traceHeader: single(request.headers[TRACE_HEADER]),
     });
+    return protocol.answer(operation, output, id);
+  }
+
+  protected refusal(error: unknown, id: string, request: IncomingMessage): DoorAnswer | null {
+    return error instanceof SqsError ? (protocolOf(request) ?? JSON_PROTOCOL).refusal(error, id) : null;
+  }
+
+  protected failure(id: string, request: IncomingMessage): DoorAnswer {
+    return (protocolOf(request) ?? JSON_PROTOCOL).refusal(internalError(), id);
   }
 
   /**

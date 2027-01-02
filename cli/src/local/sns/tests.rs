@@ -63,6 +63,7 @@ fn written(output: &Output) -> Value {
         Output::Structure(fields) => {
             fields.iter().map(|(name, value)| ((*name).to_owned(), written(value))).collect::<Map<_, _>>().into()
         }
+        Output::Elements(_) => unreachable!("SQS's answers alone are written so"),
     }
 }
 
