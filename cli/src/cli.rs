@@ -372,9 +372,9 @@ pub enum Command {
     },
 
     /// Serve ff's commands to an AI coding agent as the Model Context Protocol's tools, on stdin and stdout: the
-    /// functions, their logs, calls and metrics, usage, balance, the cost on AWS, queues, buckets, databases, caches
+    /// functions, their logs, calls and metrics, usage, balance, the cost on AWS, queues, topics, buckets, databases, caches
     /// and doctor, each run with this profile's login or key and answered with its JSON document; with
-    /// --allow-write, deploy, invoke, env set, publish, alias set, queues send and sites deploy too
+    /// --allow-write, deploy, invoke, env set, publish, alias set, queues send, topics publish and sites deploy too
     Mcp {
         /// Run the tools that change the account, which are refused without it; still none that deletes, nor keys,
         /// secrets or the login
