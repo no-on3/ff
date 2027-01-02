@@ -3184,7 +3184,7 @@ check "a request there gets the function's answer, from Lambda's URL event" "200
 local_stopped
 check "and Ctrl-C removes its container too" 0 "$(leftover)"
 }
-section_def local section_local backend budget=45
+section_def local section_local failures url budget=45
 
 section_local_template() {
 section "ff local start template.yaml: the template's functions behind one front door, each started at its first call"
