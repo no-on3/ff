@@ -1,5 +1,5 @@
 //! The export's `terraform/`, for AWS's provider, which OpenTofu runs as Terraform does: the
-//! functions, queues and buckets of the SAM template as AWS's resources, each function with a role
+//! functions, queues, topics and buckets of the SAM template as AWS's resources, each function with a role
 //! of its own that allows what its keys used, action by action, as Terraform has no policy
 //! templates; the schedules off until `schedule_state` says `ENABLED`, and the buckets' events until
 //! `bucket_events` says `true`, so that no schedule runs on both and the files' copy calls nothing.
@@ -8,12 +8,14 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde_json::Value;
 
-use super::account::{Account, BucketRecord, FunctionRecord, Named, Notification, OnAws};
+use super::account::{
+    Account, BucketRecord, FunctionRecord, Named, Notification, OnAws, Resource, Senders, TopicRecord,
+};
 use super::aliases;
 use super::hcl::{Block, Hcl, file, literal};
 use super::names::{ResourceNames, lambda_names};
 use super::roles::{self, Target};
-use super::template::{Parameter, lambda_runtime};
+use super::template::{Parameter, host_of, lambda_runtime};
 use crate::api::types::{DEFAULT_MAX_INSTANCES, name_in_arn};
 
 /// The AWS provider the files take, and OpenTofu's or Terraform's version.
@@ -52,6 +54,7 @@ pub fn terraform(account: &Account, with_values: bool, header: &str) -> Terrafor
     let mut builder = Builder::new(account, with_values);
     let functions: Vec<Block> = account.functions.iter().flat_map(|record| builder.function(record)).collect();
     let queues = builder.queues();
+    let topics = builder.topics();
     let buckets = builder.buckets();
     let outputs = builder.outputs();
     let mut files = vec![
@@ -61,6 +64,7 @@ pub fn terraform(account: &Account, with_values: bool, header: &str) -> Terrafor
     for (path, blocks) in [
         ("terraform/functions.tf", functions),
         ("terraform/queues.tf", queues),
+        ("terraform/topics.tf", topics),
         ("terraform/buckets.tf", buckets),
         ("terraform/outputs.tf", outputs),
     ] {
@@ -136,6 +140,13 @@ fn queue_policy(policy: &str, queue: &str, document: Hcl) -> Block {
         .attribute("policy", document)
 }
 
+/// A topic's policy, by the topic's name in the files.
+fn topic_policy(policy: &str, topic: &str, document: Hcl) -> Block {
+    resource("aws_sns_topic_policy", policy)
+        .attribute("arn", Hcl::reference(format!("aws_sns_topic.{topic}.arn")))
+        .attribute("policy", document)
+}
+
 /// A notification's prefix and suffix, as the provider names them.
 fn key_filter(mut block: Block, notification: &Notification) -> Block {
     let rules = notification.filter.iter().flat_map(|filter| &filter.key.filter_rules);
@@ -152,6 +163,7 @@ struct Builder<'a> {
     /// Each function's names, by its name on FF.
     functions: HashMap<&'a str, Names>,
     queues: HashMap<&'a str, String>,
+    topics: HashMap<&'a str, String>,
     buckets: HashMap<&'a str, String>,
     /// The variable of each bucket's name on S3: the files', and the sites' a role or a function's variable uses.
     bucket_variables: HashMap<&'a str, String>,
@@ -180,6 +192,11 @@ impl<'a> Builder<'a> {
             .queues
             .iter()
             .map(|queue| (queue.name.as_str(), names.give("aws_sqs_queue", &queue.name)))
+            .collect();
+        let topics = account
+            .topics
+            .iter()
+            .map(|TopicRecord { topic, .. }| (topic.name.as_str(), names.give("aws_sns_topic", &topic.name)))
             .collect();
         let buckets: HashMap<&str, String> = account
             .buckets
@@ -212,6 +229,7 @@ impl<'a> Builder<'a> {
             names,
             functions,
             queues,
+            topics,
             buckets,
             bucket_variables,
             proved,
@@ -249,8 +267,8 @@ impl<'a> Builder<'a> {
         (name, block)
     }
 
-    /// A variable that names one of the account's buckets or queues: the bucket's variable, since S3's names are global,
-    /// or the queue's own name, URL or ARN.
+    /// A variable that names one of the account's buckets, queues or topics: the bucket's variable, since S3's names are
+    /// global, or the queue's own name, URL or ARN, or the topic's ARN.
     fn named(&self, value: &Value) -> Option<Hcl> {
         match self.account.named_by(value)? {
             Named::Bucket(bucket) => {
@@ -259,6 +277,7 @@ impl<'a> Builder<'a> {
             Named::Queue(queue) => self.queue_attribute(queue, "name"),
             Named::QueueUrl(queue) => self.queue_attribute(queue, "url"),
             Named::QueueArn(queue) => self.queue_attribute(queue, "arn"),
+            Named::TopicArn(topic) => self.topics.contains_key(topic).then(|| self.topic_arn(topic)),
         }
     }
 
@@ -270,6 +289,13 @@ impl<'a> Builder<'a> {
     fn queue_arn(&self, queue: &str) -> Hcl {
         self.queue_attribute(queue, "arn")
             .unwrap_or_else(|| Hcl::template(&format!("arn:aws:sqs:{REGION}:{ACCOUNT_ID}:{}", literal(queue))))
+    }
+
+    fn topic_arn(&self, topic: &str) -> Hcl {
+        match self.topics.get(topic) {
+            Some(name) => Hcl::reference(format!("aws_sns_topic.{name}.arn")),
+            None => Hcl::template(&format!("arn:aws:sns:{REGION}:{ACCOUNT_ID}:{}", literal(topic))),
+        }
     }
 
     fn function_arn(&self, function: &str) -> Hcl {
@@ -292,6 +318,7 @@ impl<'a> Builder<'a> {
                 }
             }
             Target::Queue(queue) => self.queue_arn(queue),
+            Target::Topic(topic) => self.topic_arn(topic),
             Target::Function(function) => self.function_arn(function),
             Target::Identity(identity) => {
                 Hcl::template(&format!("arn:aws:ses:{REGION}:{ACCOUNT_ID}:identity/{}", literal(identity)))
@@ -316,10 +343,10 @@ impl<'a> Builder<'a> {
         }
         for arn in record.sends_to() {
             let name = name_in_arn(arn).to_owned();
-            if arn.starts_with("arn:aws:sqs:") {
-                allow(Target::Queue(name), &["sqs:SendMessage"]);
-            } else {
-                allow(Target::Function(name), &["lambda:InvokeFunction"]);
+            match arn.split(':').nth(2) {
+                Some("sqs") => allow(Target::Queue(name), &["sqs:SendMessage"]),
+                Some("sns") => allow(Target::Topic(name), &["sns:Publish"]),
+                _ => allow(Target::Function(name), &["lambda:InvokeFunction"]),
             }
         }
         allowed
@@ -555,15 +582,19 @@ impl<'a> Builder<'a> {
         blocks
     }
 
-    /// Where a function sends its calls' records or its dead letters: a queue's or a function's ARN, of the files by its
-    /// attribute, another's in the account and region.
+    /// Where a function sends its calls' records or its dead letters: a queue's, a topic's or a function's ARN, of the
+    /// files by its attribute, another's in the account and region.
     fn sent_to(&self, arn: &str) -> Hcl {
         let name = name_in_arn(arn);
-        if arn.starts_with("arn:aws:sqs:") { self.queue_arn(name) } else { self.function_arn(name) }
+        match arn.split(':').nth(2) {
+            Some("sqs") => self.queue_arn(name),
+            Some("sns") => self.topic_arn(name),
+            _ => self.function_arn(name),
+        }
     }
 
-    /// The queues, which queues may use each as their dead-letter queue, and the policy of each one a bucket sends its
-    /// events to, which lets S3 send them from those buckets alone, in the account.
+    /// The queues, which queues may use each as their dead-letter queue, and the policy of each one, its own or the one
+    /// that lets what sends to it do so.
     fn queues(&mut self) -> Vec<Block> {
         let raised = self.account.raised_visibility();
         let mut blocks = Vec::new();
@@ -618,58 +649,165 @@ impl<'a> Builder<'a> {
         for queue in &self.account.queues {
             let Some(held) = &queue.policy else { continue };
             let name = &self.queues[queue.name.as_str()];
-            let to = OnAws {
-                region: REGION,
-                account: ACCOUNT_ID,
-                bucket: &|bucket| self.buckets.get(bucket).map(|name| format!("${{aws_s3_bucket.{name}.bucket}}")),
-                literal,
-            };
-            let text =
-                |text: &str| self.account.policy_text(queue, text, &to, |queue| self.queue_arn(queue), Hcl::template);
-            let Some(document) = Hcl::json_with(held, &text) else { continue };
+            let Some(document) = self.held_policy(&queue.arn, held) else { continue };
             let policy = self.names.give("aws_sqs_queue_policy", name);
-            blocks.push(queue_policy(&policy, name, Hcl::call("jsonencode", document)));
+            blocks.push(queue_policy(&policy, name, document));
         }
-        let without_policy = |queue: &str| self.account.queue_named(queue).is_none_or(|queue| queue.policy.is_none());
-        for (queue, buckets) in self.account.senders(|bucket| self.buckets.contains_key(bucket)) {
-            if !without_policy(queue) {
+        for (queue, senders) in self.account.queue_senders(|bucket| self.buckets.contains_key(bucket)) {
+            if self.account.queue_named(queue).is_none_or(|queue| queue.policy.is_some()) {
                 continue;
             }
             let name = self.queues[queue].clone();
-            let document = self.names.give("aws_iam_policy_document", &format!("{queue} from buckets"));
-            let sources = Hcl::list(
-                buckets.iter().map(|bucket| Hcl::reference(format!("aws_s3_bucket.{}.arn", self.buckets[bucket]))),
-            );
-            blocks.push(
-                Block::new("data", &["aws_iam_policy_document", &document]).block(
-                    Block::new("statement", &[])
-                        .attribute("actions", Hcl::list([Hcl::from("sqs:SendMessage")]))
-                        .attribute("resources", Hcl::list([Hcl::reference(format!("aws_sqs_queue.{name}.arn"))]))
-                        .block(
-                            Block::new("principals", &[])
-                                .attribute("type", "Service")
-                                .attribute("identifiers", Hcl::list([Hcl::from("s3.amazonaws.com")])),
-                        )
-                        .block(
-                            Block::new("condition", &[])
-                                .attribute("test", "ArnLike")
-                                .attribute("variable", "aws:SourceArn")
-                                .attribute("values", sources),
-                        )
-                        .block(
-                            Block::new("condition", &[])
-                                .attribute("test", "StringEquals")
-                                .attribute("variable", "aws:SourceAccount")
-                                .attribute(
-                                    "values",
-                                    Hcl::list([Hcl::reference("data.aws_caller_identity.current.account_id")]),
-                                ),
-                        ),
-                ),
-            );
+            let arn = Hcl::reference(format!("aws_sqs_queue.{name}.arn"));
+            let (data, document) = self.senders_policy(queue, &senders, "sqs:SendMessage", arn);
+            blocks.push(data);
             let policy = self.names.give("aws_sqs_queue_policy", &name);
-            let document = Hcl::reference(format!("data.aws_iam_policy_document.{document}.json"));
             blocks.push(queue_policy(&policy, &name, document));
+        }
+        blocks
+    }
+
+    /// A policy a queue or a topic holds, `holder` its ARN, as it is in the files' account and region.
+    fn held_policy(&self, holder: &str, policy: &Value) -> Option<Hcl> {
+        let to = OnAws {
+            region: REGION,
+            account: ACCOUNT_ID,
+            bucket: &|bucket| self.buckets.get(bucket).map(|name| format!("${{aws_s3_bucket.{name}.bucket}}")),
+            literal,
+        };
+        let named = |named: Resource| match named {
+            Resource::Queue(queue) => self.queue_arn(queue),
+            Resource::Topic(topic) => self.topic_arn(topic),
+        };
+        let text = |text: &str| self.account.policy_text(holder, text, &to, named, Hcl::template);
+        Some(Hcl::call("jsonencode", Hcl::json_with(policy, &text)?))
+    }
+
+    /// The document that lets these buckets, in the account, and these topics do this on a queue or a topic, and
+    /// nothing else; and what gives its JSON.
+    fn senders_policy(&mut self, name: &str, senders: &Senders, action: &str, arn: Hcl) -> (Block, Hcl) {
+        let from = match (senders.buckets.is_empty(), senders.topics.is_empty()) {
+            (false, true) => "buckets",
+            (true, false) => "topics",
+            _ => "buckets and topics",
+        };
+        let document = self.names.give("aws_iam_policy_document", &format!("{name} from {from}"));
+        let buckets = senders.buckets.iter();
+        let buckets: Vec<Hcl> =
+            buckets.map(|bucket| Hcl::reference(format!("aws_s3_bucket.{}.arn", self.buckets[bucket]))).collect();
+        let topics: Vec<Hcl> = senders.topics.iter().map(|topic| self.topic_arn(topic)).collect();
+        let condition = |test: &str, variable: &str, values: Vec<Hcl>| {
+            Block::new("condition", &[])
+                .attribute("test", test)
+                .attribute("variable", variable)
+                .attribute("values", Hcl::List(values))
+        };
+        let mut data = Block::new("data", &["aws_iam_policy_document", &document]);
+        // A topic's ARN says its account, where a bucket's doesn't.
+        for (service, sources, in_the_account) in
+            [("s3.amazonaws.com", buckets, true), ("sns.amazonaws.com", topics, false)]
+        {
+            if sources.is_empty() {
+                continue;
+            }
+            let mut statement = Block::new("statement", &[])
+                .attribute("actions", Hcl::list([Hcl::from(action)]))
+                .attribute("resources", Hcl::list([arn.clone()]))
+                .block(
+                    Block::new("principals", &[])
+                        .attribute("type", "Service")
+                        .attribute("identifiers", Hcl::list([Hcl::from(service)])),
+                )
+                .block(condition("ArnLike", "aws:SourceArn", sources));
+            if in_the_account {
+                let account = Hcl::reference("data.aws_caller_identity.current.account_id");
+                statement = statement.block(condition("StringEquals", "aws:SourceAccount", vec![account]));
+            }
+            data = data.block(statement);
+        }
+        (data, Hcl::reference(format!("data.aws_iam_policy_document.{document}.json")))
+    }
+
+    /// The topics, the policy of each one, its own or the one that lets buckets publish to it, and what gets their
+    /// messages: queues, functions, each with the permission that lets the topic call it, and addresses.
+    fn topics(&mut self) -> Vec<Block> {
+        let account = self.account;
+        let mut blocks = Vec::new();
+        for TopicRecord { topic, .. } in &account.topics {
+            let mut block =
+                resource("aws_sns_topic", &self.topics[topic.name.as_str()]).attribute("name", topic.name.as_str());
+            if !topic.display_name.is_empty() {
+                block = block.attribute("display_name", topic.display_name.as_str());
+            }
+            if topic.fifo_topic {
+                block = block
+                    .attribute("fifo_topic", true)
+                    .attribute("content_based_deduplication", topic.content_based_deduplication)
+                    .attribute("fifo_throughput_scope", topic.fifo_throughput_scope.as_str());
+            }
+            block = block
+                .attribute("signature_version", Hcl::reference(topic.signature_version.as_str()))
+                .attribute("maximum_message_size", topic.maximum_message_size);
+            if let Some(policy) = &topic.delivery_policy {
+                block = block.attribute("delivery_policy", Hcl::call("jsonencode", Hcl::exact_json(policy)));
+            }
+            blocks.push(block);
+        }
+        for TopicRecord { topic, .. } in &account.topics {
+            let Some(document) = topic.policy.as_ref().and_then(|policy| self.held_policy(&topic.arn, policy)) else {
+                continue;
+            };
+            let name = &self.topics[topic.name.as_str()];
+            let policy = self.names.give("aws_sns_topic_policy", name);
+            blocks.push(topic_policy(&policy, name, document));
+        }
+        for (topic, senders) in account.topic_senders(|bucket| self.buckets.contains_key(bucket)) {
+            if account.topics.iter().any(|held| held.topic.name == topic && held.topic.policy.is_some()) {
+                continue;
+            }
+            let name = self.topics[topic].clone();
+            let arn = Hcl::reference(format!("aws_sns_topic.{name}.arn"));
+            let (data, document) = self.senders_policy(topic, &senders, "sns:Publish", arn);
+            blocks.push(data);
+            let policy = self.names.give("aws_sns_topic_policy", &name);
+            blocks.push(topic_policy(&policy, &name, document));
+        }
+        for record in &account.topics {
+            for subscription in account.delivered(record) {
+                let topic = &record.topic.name;
+                let name = name_in_arn(&subscription.endpoint);
+                let (to, endpoint) = match subscription.protocol.as_str() {
+                    "sqs" => (name, self.queue_arn(name)),
+                    "lambda" => {
+                        let called = self.functions[name].clone();
+                        let source = self.topic_arn(topic);
+                        blocks.push(self.permission(&called, &format!("sns-{topic}"), "sns.amazonaws.com", source).1);
+                        (name, self.invoked(&called))
+                    }
+                    _ => (host_of(&subscription.endpoint), Hcl::from(subscription.endpoint.as_str())),
+                };
+                let id = self.names.give("aws_sns_topic_subscription", &format!("{topic} to {to}"));
+                let mut block = resource("aws_sns_topic_subscription", &id)
+                    .attribute("topic_arn", self.topic_arn(topic))
+                    .attribute("protocol", subscription.protocol.as_str())
+                    .attribute("endpoint", endpoint);
+                if let Some(policy) = &subscription.filter_policy {
+                    block = block
+                        .attribute("filter_policy_scope", subscription.filter_policy_scope.as_str())
+                        .attribute("filter_policy", Hcl::call("jsonencode", Hcl::exact_json(policy)));
+                }
+                if subscription.raw_message_delivery {
+                    block = block.attribute("raw_message_delivery", true);
+                }
+                if let Some(policy) = &subscription.delivery_policy {
+                    block = block.attribute("delivery_policy", Hcl::call("jsonencode", Hcl::exact_json(policy)));
+                }
+                if let Some(queue) = &subscription.dead_letter_queue_arn {
+                    let policy = Hcl::object([("deadLetterTargetArn", self.queue_arn(name_in_arn(queue)))]);
+                    block = block.attribute("redrive_policy", Hcl::call("jsonencode", policy));
+                }
+                blocks.push(block);
+            }
         }
         blocks
     }
@@ -683,7 +821,7 @@ impl<'a> Builder<'a> {
         notification.lambda_function_arn.as_deref().and_then(|arn| self.functions.get(name_in_arn(arn))).cloned()
     }
 
-    /// Whether a bucket of the files sends its events to a function or a queue of them.
+    /// Whether a bucket of the files sends its events to a function, a queue or a topic of them.
     fn has_bucket_events(&self) -> bool {
         self.held_buckets().any(|bucket| {
             bucket
@@ -693,6 +831,9 @@ impl<'a> Builder<'a> {
                 .any(|notification| self.called(notification).is_some())
                 || bucket.notifications.queue_configurations.iter().any(|notification| {
                     notification.queue_arn.as_deref().is_some_and(|arn| self.queues.contains_key(name_in_arn(arn)))
+                })
+                || bucket.notifications.topic_configurations.iter().any(|notification| {
+                    notification.topic_arn.as_deref().is_some_and(|arn| self.topics.contains_key(name_in_arn(arn)))
                 })
         })
     }
@@ -732,19 +873,25 @@ impl<'a> Builder<'a> {
                     .attribute("events", Hcl::list(configuration.events.iter().map(|event| Hcl::from(event.as_str()))));
                 notification = notification.block(key_filter(block, configuration));
             }
-            for configuration in &bucket.notifications.queue_configurations {
-                let queue = configuration.queue_arn.as_deref().map(name_in_arn).unwrap_or_default();
-                let Some(queue_name) = self.queues.get(queue) else { continue };
-                let policy = format!("aws_sqs_queue_policy.{queue_name}");
-                if !depends_on.contains(&Hcl::reference(policy.clone())) {
-                    depends_on.push(Hcl::reference(policy));
+            let queues = bucket.notifications.queue_configurations.iter().filter_map(|configuration| {
+                let name = self.queues.get(name_in_arn(configuration.queue_arn.as_deref()?))?;
+                Some((configuration, "queue", "aws_sqs_queue", name))
+            });
+            let topics = bucket.notifications.topic_configurations.iter().filter_map(|configuration| {
+                let name = self.topics.get(name_in_arn(configuration.topic_arn.as_deref()?))?;
+                Some((configuration, "topic", "aws_sns_topic", name))
+            });
+            for (configuration, kind, its_resource, target) in queues.chain(topics) {
+                let policy = Hcl::reference(format!("{its_resource}_policy.{target}"));
+                if !depends_on.contains(&policy) {
+                    depends_on.push(policy);
                 }
-                let mut block = Block::new("queue", &[]);
+                let mut block = Block::new(kind, &[]);
                 if let Some(id) = &configuration.id {
                     block = block.attribute("id", id.as_str());
                 }
                 block = block
-                    .attribute("queue_arn", Hcl::reference(format!("aws_sqs_queue.{queue_name}.arn")))
+                    .attribute(&format!("{kind}_arn"), Hcl::reference(format!("{its_resource}.{target}.arn")))
                     .attribute("events", Hcl::list(configuration.events.iter().map(|event| Hcl::from(event.as_str()))));
                 notification = notification.block(key_filter(block, configuration));
             }
@@ -827,7 +974,9 @@ impl<'a> Builder<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fixtures::{add_fifo, allow_orders_alone, hold_a_policy, keep_dead_letters, shop};
+    use super::super::fixtures::{
+        add_fifo, allow_orders_alone, hold_a_policy, hold_a_topics_policy, keep_dead_letters, shop,
+    };
     use super::*;
 
     const HEADER: &str = "# ff export wrote this on 2026-10-31 from FF's account 123456789012.\n";
@@ -842,6 +991,7 @@ mod tests {
             ("terraform/variables.tf", include_str!("testdata/shop-terraform/variables.tf")),
             ("terraform/functions.tf", include_str!("testdata/shop-terraform/functions.tf")),
             ("terraform/queues.tf", include_str!("testdata/shop-terraform/queues.tf")),
+            ("terraform/topics.tf", include_str!("testdata/shop-terraform/topics.tf")),
             ("terraform/buckets.tf", include_str!("testdata/shop-terraform/buckets.tf")),
             ("terraform/outputs.tf", include_str!("testdata/shop-terraform/outputs.tf")),
         ];
@@ -855,18 +1005,24 @@ mod tests {
     }
 
     #[test]
-    fn values_go_in_when_asked_and_an_account_without_queues_buckets_or_urls_has_fewer_files() {
+    fn values_go_in_when_asked_and_an_account_without_queues_topics_buckets_or_urls_has_fewer_files() {
         let mut account = shop();
         let with_values = terraform(&account, true, "");
         let functions =
             &with_values.files.iter().find(|(path, _)| path == "terraform/functions.tf").expect("functions.tf").1;
         assert!(
-            functions.contains("      LOG_LEVEL    = \"info\"\n      DATABASE_URL = var.send_receipts_database_url\n"),
+            functions.contains(
+                "      LOG_LEVEL        = \"info\"
+      ORDERS_TOPIC_ARN = aws_sns_topic.orders_placed.arn
+      DATABASE_URL     = var.send_receipts_database_url
+"
+            ),
             "{functions}"
         );
         assert_eq!(with_values.to_fill.len(), 1);
 
         account.queues.clear();
+        account.topics.clear();
         account.buckets.clear();
         for record in &mut account.functions {
             record.url = None;
@@ -917,7 +1073,57 @@ mod tests {
 }
 "#;
         assert!(queues.contains(policy), "{queues}");
-        assert!(!queues.contains("aws_iam_policy_document"), "{queues}");
+        // The dead-letter queue, which holds none, has the one that lets the topic send to it.
+        assert_eq!(queues.matches("data \"aws_iam_policy_document\"").count(), 1, "{queues}");
+    }
+
+    #[test]
+    fn a_topics_own_policy_goes_with_it_and_a_filters_null_stays_where_hcl_has_one() {
+        let mut account = shop();
+        hold_a_topics_policy(&mut account);
+        let terraform = terraform(&account, false, "");
+        let topics = &terraform.files.iter().find(|(path, _)| path == "terraform/topics.tf").expect("topics.tf").1;
+
+        for block in [
+            r#"resource "aws_sns_topic_policy" "orders_placed" {
+  arn = aws_sns_topic.orders_placed.arn
+  policy = jsonencode({
+    Statement = [
+      {
+        Action = "sns:Publish"
+        Condition = {
+          ArnEquals = {
+            "aws:SourceArn" = aws_sqs_queue.orders.arn
+          }
+        }
+        Effect = "Allow"
+        Principal = {
+          AWS = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root"
+        }
+        Resource = aws_sns_topic.orders_placed.arn
+      },
+    ]
+  })
+}
+"#,
+            "  delivery_policy = jsonencode({
+    http = {
+      defaultHealthyRetryPolicy = {
+        numRetries = 7
+      }
+    }
+  })
+",
+            "  filter_policy = jsonencode({
+    order = {
+      voucher = [null]
+    }
+  })
+",
+        ] {
+            assert!(topics.contains(block), "{block} in {topics}");
+        }
+        assert!(!topics.contains("aws_iam_policy_document"), "{topics}");
     }
 
     #[test]
@@ -970,7 +1176,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fifo_queue_is_one_on_aws_with_its_settings() {
+    fn a_fifo_queue_or_topic_is_one_on_aws_with_its_settings() {
         let mut account = shop();
         add_fifo(&mut account);
         let terraform = terraform(&account, false, "");
@@ -987,6 +1193,14 @@ mod tests {
             assert!(written.any(|other| other == line), "{line} in its turn in {queues}");
         }
         assert_eq!(queues.matches("fifo_queue").count(), 1);
+        let topics = &terraform.files.iter().find(|(path, _)| path == "terraform/topics.tf").expect("topics.tf").1;
+        let topic = r#"resource "aws_sns_topic" "steps_fifo" {
+  name                        = "steps.fifo"
+  fifo_topic                  = true
+  content_based_deduplication = true
+  fifo_throughput_scope       = "MessageGroup"
+"#;
+        assert!(topics.contains(topic), "{topics}");
     }
 
     #[test]
@@ -1001,9 +1215,10 @@ mod tests {
             let terraform = terraform(&account, with_values, "");
             let functions =
                 &terraform.files.iter().find(|(path, _)| path == "terraform/functions.tf").expect("functions.tf").1;
-            for line in
-                ["      ORDERS       = aws_sqs_queue.orders.name\n", "      PHOTOS       = var.photos_bucket_name\n"]
-            {
+            for line in [
+                "      ORDERS           = aws_sqs_queue.orders.name\n",
+                "      PHOTOS           = var.photos_bucket_name\n",
+            ] {
                 assert!(functions.contains(line), "{line} in {functions}");
             }
             assert!(!terraform.to_fill.iter().any(|parameter| ["PHOTOS", "ORDERS"].contains(&parameter.name.as_str())));

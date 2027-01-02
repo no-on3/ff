@@ -18,7 +18,7 @@ use crate::progress::Progress;
 use crate::table::time;
 
 /// The services a function's key reaches through FF's endpoints, as its key uses name them, with AWS's names.
-const SERVICES: [(&str, &str); 3] = [("s3", "S3"), ("sqs", "SQS"), ("sesv2", "SES")];
+const SERVICES: [(&str, &str); 4] = [("s3", "S3"), ("sqs", "SQS"), ("sns", "SNS"), ("sesv2", "SES")];
 
 #[derive(Debug, Serialize)]
 pub struct AccountFinding {
@@ -275,9 +275,9 @@ mod tests {
         let message = |resource: &str, check: &str| messages[&(resource.to_owned(), check)][0].clone();
         assert_eq!(
             message("function send-receipts", "ff-endpoints"),
-            "reached FF's S3 (archive, photos, www), SQS (failed-receipts, invoices, orders) and SES (receipts@shop.tn) \
-             through the endpoints FF sets in its environment, last on 2026-10-31: on AWS, AWS's own, its role allowing \
-             what it used"
+            "reached FF's S3 (archive, photos, www), SQS (failed-receipts, invoices, orders), SNS (orders-placed) and SES \
+             (receipts@shop.tn) through the endpoints FF sets in its environment, last on 2026-10-31: on AWS, AWS's own, \
+             its role allowing what it used"
         );
         assert_eq!(
             message("function make-thumbnail", "ff-endpoints"),

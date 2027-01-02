@@ -35,7 +35,7 @@ fn queue(name: &str, visibility: u32) -> Value {
 }
 
 /// The replies, in the order ff export asks: the account, the function, what calls it and what its
-/// keys used, the queues, the buckets, the databases, caches and mail, then
+/// keys used, the queues, the topics and each one's subscriptions, the buckets, the databases, caches and mail, then
 /// the function's code.
 fn account(zip: &[u8]) -> Vec<Reply> {
     vec![
@@ -91,6 +91,20 @@ fn account(zip: &[u8]) -> Vec<Reply> {
         Reply::json(200, json!([queue("failed-receipts", 30), queue("orders", 30)])),
         Reply::json(
             200,
+            json!([{ "name": "placed", "arn": format!("arn:aws:sns:tn-tunis-1:{ACCOUNT}:placed"), "fifoTopic": false,
+                     "contentBasedDeduplication": false, "fifoThroughputScope": "Topic", "displayName": "", "signatureVersion": "1",
+                     "maximumMessageSize": 262_144, "deliveryPolicy": null, "policy": null,
+                     "subscriptions": { "confirmed": 1, "pending": 0, "deleted": 0 }, "createdAt": AT, "updatedAt": AT }]),
+        ),
+        Reply::json(
+            200,
+            json!([{ "id": "5f0c2a34-7a55-4f0e-8a6e-1b8f2f1d9c10", "arn": format!("arn:aws:sns:tn-tunis-1:{ACCOUNT}:placed:5f0c2a34-7a55-4f0e-8a6e-1b8f2f1d9c10"),
+                     "topic": "placed", "protocol": "sqs", "endpoint": format!("arn:aws:sqs:tn-tunis-1:{ACCOUNT}:orders"), "status": "confirmed",
+                     "rawMessageDelivery": true, "filterPolicy": null, "filterPolicyScope": "MessageAttributes", "deliveryPolicy": null,
+                     "deadLetterQueueArn": null, "createdAt": AT }]),
+        ),
+        Reply::json(
+            200,
             json!([{ "name": "uploads", "status": "active", "region": "tn-tunis-1", "endpoint": "https://s3.ff.tn",
                                   "url": "https://uploads.s3.ff.tn", "sizeBytes": null, "objects": null, "measuredAt": null, "createdAt": AT }]),
         ),
@@ -141,6 +155,8 @@ fn an_export_reads_the_account_and_writes_the_template_the_code_and_the_runbook(
             "/functions/f1/event-invoke-config",
             "/functions/f1/key-uses",
             "/queues",
+            "/topics",
+            "/topics/placed/subscriptions",
             "/buckets",
             "/buckets/uploads/website",
             "/buckets/uploads/notifications",
@@ -150,7 +166,7 @@ fn an_export_reads_the_account_and_writes_the_template_the_code_and_the_runbook(
             "/functions/f1/code?javascript=true",
         ]
     );
-    assert_eq!(api.requests()[19].header("accept"), Some("application/zip"));
+    assert_eq!(api.requests()[21].header("accept"), Some("application/zip"));
     assert_eq!(std::fs::read(folder.join("code/send-receipts.zip")).unwrap(), zip);
     let read = |path: &str| std::fs::read_to_string(folder.join(path)).unwrap();
     let template = read("template.yaml");
@@ -166,6 +182,7 @@ fn an_export_reads_the_account_and_writes_the_template_the_code_and_the_runbook(
         "      AutoPublishAlias: live\n",
         "      BucketName: !Ref UploadsBucketName\n",
         "      VisibilityTimeout: 60\n",
+        "  PlacedToOrdersSubscription:\n    Type: AWS::SNS::Subscription\n",
         "        - S3ReadPolicy:\n            BucketName: !Ref UploadsBucketName\n",
         "        - SQSSendMessagePolicy:\n            QueueName: !GetAtt OrdersQueue.QueueName\n",
     ] {
@@ -182,6 +199,8 @@ fn an_export_reads_the_account_and_writes_the_template_the_code_and_the_runbook(
         assert!(functions.contains(line), "{line:?} in:\n{functions}");
     }
     assert!(read("terraform/buckets.tf").contains("  count  = var.bucket_events ? 1 : 0\n"));
+    assert!(read("terraform/topics.tf").contains("resource \"aws_sns_topic_subscription\" \"placed_to_orders\" {\n"));
+    assert!(read("data/sns.md").contains("> **In this account:** "), "{}", read("data/sns.md"));
     assert!(read("terraform/terraform.tfvars.example").contains("\nsend_receipts_database_url = \"\"\n"));
     assert_eq!(
         read("secrets.template.env").lines().filter(|line| !line.starts_with('#')).collect::<Vec<_>>(),

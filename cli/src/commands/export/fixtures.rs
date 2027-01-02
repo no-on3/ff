@@ -1,11 +1,11 @@
 //! An account for the export's tests, read as the API answers: three functions, one with a name
-//! from before Lambda's rule, two with what their keys used; three queues, a bucket with events and
-//! a site, a database, a cache and a mail domain.
+//! from before Lambda's rule, two with what their keys used; three queues, a topic, a bucket with
+//! events and a site, a database, a cache and a mail domain.
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::account::{Account, AliasUrl, BucketRecord, FunctionRecord};
+use super::account::{Account, AliasUrl, BucketRecord, FunctionRecord, TopicRecord};
 use super::roles::KeyUse;
 
 const ACCOUNT: &str = "123456789012";
@@ -39,7 +39,7 @@ fn function(id: &str, name: &str, runtime: &str, settings: Value) -> Value {
 fn arn(service: &str, name: &str) -> String {
     match service {
         "lambda" => format!("arn:aws:lambda:tn-tunis-1:{ACCOUNT}:function:{name}"),
-        _ => format!("arn:aws:sqs:tn-tunis-1:{ACCOUNT}:{name}"),
+        _ => format!("arn:aws:{service}:tn-tunis-1:{ACCOUNT}:{name}"),
     }
 }
 
@@ -49,6 +49,22 @@ fn queue(name: &str, visibility: u32, dead_letters: Option<&str>) -> Value {
             "receiveMessageWaitTimeSeconds": 0,
             "redrivePolicy": dead_letters.map(|name| json!({ "deadLetterTargetArn": arn("sqs", name), "maxReceiveCount": 5 })),
             "messages": { "available": 0, "inFlight": 0, "delayed": 0 }, "sizeBytes": 0, "createdAt": AT, "updatedAt": AT })
+}
+
+/// A topic with SNS's own settings.
+fn topic(name: &str) -> Value {
+    json!({ "name": name, "arn": arn("sns", name), "fifoTopic": false, "contentBasedDeduplication": false,
+            "fifoThroughputScope": "Topic", "displayName": "", "signatureVersion": "1", "maximumMessageSize": 262_144,
+            "deliveryPolicy": null, "policy": null, "subscriptions": { "confirmed": 0, "pending": 0, "deleted": 0 },
+            "createdAt": AT, "updatedAt": AT })
+}
+
+/// A subscription confirmed, which gets every message of its topic's as SNS writes it.
+fn subscription(topic: &str, protocol: &str, endpoint: &str) -> Value {
+    let id = "0b7f2f0e-7c55-4c55-9f0e-4f3b6f1f2a10";
+    json!({ "id": id, "arn": format!("{}:{id}", arn("sns", topic)), "topic": topic, "protocol": protocol, "endpoint": endpoint,
+            "status": "confirmed", "rawMessageDelivery": false, "filterPolicy": null, "filterPolicyScope": "MessageAttributes",
+            "deliveryPolicy": null, "deadLetterQueueArn": null, "createdAt": AT })
 }
 
 fn schedule(name: &str, expression: &str, input: Value, enabled: bool) -> Value {
@@ -77,7 +93,8 @@ pub fn shop() -> Account {
             "f1",
             "send-receipts",
             "nodejs",
-            json!({ "memory": 256, "timeout": 60, "environment": { "LOG_LEVEL": "info" } }),
+            json!({ "memory": 256, "timeout": 60,
+                    "environment": { "LOG_LEVEL": "info", "ORDERS_TOPIC_ARN": arn("sns", "orders-placed") } }),
         )),
         secrets: vec!["DATABASE_URL".to_owned()],
         url: Some(read(json!({ "functionUrl": "https://abc.fn.ff.tn/", "functionId": "f1", "authType": "AWS_IAM",
@@ -127,6 +144,7 @@ pub fn shop() -> Account {
             ("s3", "www", "PutObject"),
             ("sesv2", "", "GetAccount"),
             ("sesv2", "receipts@shop.tn", "SendEmail"),
+            ("sns", "orders-placed", "Publish"),
             ("sqs", "failed-receipts", "SendMessage"),
             ("sqs", "invoices", "SendMessageBatch"),
             ("sqs", "orders", "GetQueueAttributes"),
@@ -174,9 +192,31 @@ pub fn shop() -> Account {
                                                "lambdaFunctionArn": format!("{}:beta", arn("lambda", "make-thumbnail")) }],
             "queueConfigurations": [{ "id": "removed", "events": ["s3:ObjectRemoved:Delete", "s3:ObjectRemoved:DeleteMarkerCreated"],
                                       "queueArn": arn("sqs", "orders") }],
+            "topicConfigurations": [{ "id": "copies", "events": ["s3:ObjectCreated:Copy"],
+                                      "filter": { "key": { "filterRules": [{ "name": "prefix", "value": "out/" }] } },
+                                      "topicArn": arn("sns", "orders-placed") }],
         })),
         website: None,
         site_domains: Vec::new(),
+    };
+    // Its queue gets some of its messages as they are, its function those its filter wants of their text, and a partner's
+    // address every one; another address never confirmed.
+    let to_queue = subscription("orders-placed", "sqs", &arn("sqs", "orders"));
+    let to_queue =
+        with(to_queue, "filterPolicy", json!({ "total": [{ "numeric": [">=", 0.5] }], "kind": ["new", "changed"] }));
+    let to_function = subscription("orders-placed", "lambda", &format!("{}:live", arn("lambda", "send-receipts")));
+    let to_function = with(to_function, "filterPolicy", json!({ "order": { "paid": [true] } }));
+    let to_address = subscription("orders-placed", "https", "https://partner.tn/hooks/orders?shop=7");
+    let to_address = with(to_address, "deliveryPolicy", json!({ "healthyRetryPolicy": { "numRetries": 5 } }));
+    let never_confirmed = subscription("orders-placed", "https", "https://old.partner.tn/hooks");
+    let orders_placed = TopicRecord {
+        topic: read(with(topic("orders-placed"), "displayName", json!("Orders"))),
+        subscriptions: vec![
+            read(with(to_queue, "rawMessageDelivery", json!(true))),
+            read(with(to_function, "filterPolicyScope", json!("MessageBody"))),
+            read(with(to_address, "deadLetterQueueArn", json!(arn("sqs", "orders-dlq")))),
+            read(with(never_confirmed, "status", json!("pending"))),
+        ],
     };
     let www = BucketRecord {
         name: "www".to_owned(),
@@ -195,6 +235,7 @@ pub fn shop() -> Account {
             read(queue("orders", 30, Some("orders-dlq"))),
             read(queue("orders-dlq", 30, None)),
         ],
+        topics: vec![orders_placed],
         buckets: vec![photos, www],
         databases: vec![read(
             json!({ "id": "d1", "name": "shop", "status": "available", "host": "db.ff.tn", "port": 5432, "database": "shop",
@@ -247,7 +288,19 @@ pub fn keep_dead_letters(account: &mut Account) {
     environment.insert("FAILED_ARN".to_owned(), json!(arn("sqs", "failed-receipts")));
 }
 
-/// A FIFO queue more, `steps.fifo`, which nothing names.
+/// The topic `orders-placed`, to which the bucket `photos` sends its events, with a policy of its own, which names it, the
+/// queue `orders` and the account, and with a delivery policy; and a filter with a null.
+pub fn hold_a_topics_policy(account: &mut Account) {
+    let record = &mut account.topics[0];
+    record.topic.policy = Some(json!({
+        "Statement": [{ "Effect": "Allow", "Principal": { "AWS": format!("arn:aws:iam::{ACCOUNT}:root") }, "Action": "sns:Publish",
+                        "Resource": arn("sns", "orders-placed"), "Condition": { "ArnEquals": { "aws:SourceArn": arn("sqs", "orders") } } }],
+    }));
+    record.topic.delivery_policy = Some(json!({ "http": { "defaultHealthyRetryPolicy": { "numRetries": 7 } } }));
+    record.subscriptions[1].filter_policy = Some(json!({ "order": { "voucher": [null] } }));
+}
+
+/// A FIFO queue more, `steps.fifo`, and a FIFO topic of that name, which sends to it.
 pub fn add_fifo(account: &mut Account) {
     let settings = [
         ("fifoQueue", json!(true)),
@@ -258,4 +311,12 @@ pub fn add_fifo(account: &mut Account) {
     let steps =
         settings.into_iter().fold(queue("steps.fifo", 30, None), |queue, (field, value)| with(queue, field, value));
     account.queues.push(read(steps));
+    let settings = [
+        ("fifoTopic", json!(true)),
+        ("contentBasedDeduplication", json!(true)),
+        ("fifoThroughputScope", json!("MessageGroup")),
+    ];
+    let steps = settings.into_iter().fold(topic("steps.fifo"), |topic, (field, value)| with(topic, field, value));
+    let to_queue = subscription("steps.fifo", "sqs", &arn("sqs", "steps.fifo"));
+    account.topics.push(TopicRecord { topic: read(steps), subscriptions: vec![read(to_queue)] });
 }

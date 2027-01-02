@@ -83,6 +83,7 @@ Resources:
       Environment:
         Variables:
           LOG_LEVEL: !Ref SendReceiptsLogLevel
+          ORDERS_TOPIC_ARN: !Ref OrdersPlacedTopic
           DATABASE_URL: !Ref SendReceiptsDatabaseUrl
       Policies:
         - S3ReadPolicy:
@@ -95,6 +96,8 @@ Resources:
             QueueName: !GetAtt FailedReceiptsQueue.QueueName
         - SQSSendMessagePolicy:
             QueueName: invoices
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt OrdersPlacedTopic.TopicName
         - Version: '2012-10-17'
           Statement:
             - Effect: Allow
@@ -153,6 +156,15 @@ Resources:
               - ReportBatchItemFailures
             ScalingConfig:
               MaximumConcurrency: 5
+        OrdersPlacedTopic:
+          Type: SNS
+          Properties:
+            Topic: !Ref OrdersPlacedTopic
+            FilterPolicy:
+              order:
+                paid:
+                  - true
+            FilterPolicyScope: MessageBody
   FailedReceiptsQueue:
     Type: AWS::SQS::Queue
     Properties:
@@ -183,10 +195,44 @@ Resources:
       DelaySeconds: 0
       MaximumMessageSize: 1048576
       ReceiveMessageWaitTimeSeconds: 0
+  OrdersPlacedTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: orders-placed
+      DisplayName: Orders
+      SignatureVersion: '1'
+  OrdersPlacedToOrdersSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref OrdersPlacedTopic
+      Protocol: sqs
+      Endpoint: !GetAtt OrdersQueue.Arn
+      FilterPolicy:
+        kind:
+          - new
+          - changed
+        total:
+          - numeric:
+              - '>='
+              - 0.5
+      FilterPolicyScope: MessageAttributes
+      RawMessageDelivery: true
+  OrdersPlacedToPartnerTnSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref OrdersPlacedTopic
+      Protocol: https
+      Endpoint: https://partner.tn/hooks/orders?shop=7
+      DeliveryPolicy:
+        healthyRetryPolicy:
+          numRetries: 5
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt OrdersDlqQueue.Arn
   PhotosBucket:
     Type: AWS::S3::Bucket
     DependsOn:
       - OrdersQueuePolicy
+      - OrdersPlacedTopicPolicy
     Properties:
       BucketName: !Ref PhotosBucketName
       NotificationConfiguration:
@@ -195,6 +241,14 @@ Resources:
             Queue: !GetAtt OrdersQueue.Arn
           - Event: s3:ObjectRemoved:DeleteMarkerCreated
             Queue: !GetAtt OrdersQueue.Arn
+        TopicConfigurations:
+          - Event: s3:ObjectCreated:Copy
+            Topic: !Ref OrdersPlacedTopic
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: out/
   OrdersQueuePolicy:
     Type: AWS::SQS::QueuePolicy
     Properties:
@@ -208,6 +262,51 @@ Resources:
               Service: s3.amazonaws.com
             Action: sqs:SendMessage
             Resource: !GetAtt OrdersQueue.Arn
+            Condition:
+              ArnLike:
+                aws:SourceArn:
+                  - !Sub 'arn:aws:s3:::${PhotosBucketName}'
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+          - Effect: Allow
+            Principal:
+              Service: sns.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt OrdersQueue.Arn
+            Condition:
+              ArnLike:
+                aws:SourceArn:
+                  - !Ref OrdersPlacedTopic
+  OrdersDlqQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref OrdersDlqQueue
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: sns.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt OrdersDlqQueue.Arn
+            Condition:
+              ArnLike:
+                aws:SourceArn:
+                  - !Ref OrdersPlacedTopic
+  OrdersPlacedTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref OrdersPlacedTopic
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: s3.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref OrdersPlacedTopic
             Condition:
               ArnLike:
                 aws:SourceArn:

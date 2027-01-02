@@ -28,5 +28,11 @@ resource "aws_s3_bucket_notification" "photos" {
     queue_arn = aws_sqs_queue.orders.arn
     events    = ["s3:ObjectRemoved:Delete", "s3:ObjectRemoved:DeleteMarkerCreated"]
   }
-  depends_on = [aws_lambda_permission.make_thumbnail_s3_photos, aws_sqs_queue_policy.orders]
+  topic {
+    id            = "copies"
+    topic_arn     = aws_sns_topic.orders_placed.arn
+    events        = ["s3:ObjectCreated:Copy"]
+    filter_prefix = "out/"
+  }
+  depends_on = [aws_lambda_permission.make_thumbnail_s3_photos, aws_sqs_queue_policy.orders, aws_sns_topic_policy.orders_placed]
 }

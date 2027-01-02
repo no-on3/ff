@@ -14,6 +14,7 @@ const POSTGRES: &str = include_str!("../../../templates/export/data/postgres.md"
 const ELASTICACHE: &str = include_str!("../../../templates/export/data/elasticache.md");
 const SES: &str = include_str!("../../../templates/export/data/ses.md");
 const SQS: &str = include_str!("../../../templates/export/data/sqs.md");
+const SNS: &str = include_str!("../../../templates/export/data/sns.md");
 const S3_WEBSITE: &str = include_str!("../../../templates/export/data/s3-website.md");
 const S3_SYNC: &str = include_str!("../../../templates/export/data/s3-sync.sh");
 
@@ -110,6 +111,10 @@ fn tfvars(terraform: &Terraform) -> String {
     text
 }
 
+fn topic_names(account: &Account) -> Vec<String> {
+    account.topics.iter().map(|record| record.topic.name.clone()).collect()
+}
+
 fn data_pages(account: &Account) -> Vec<File> {
     let mut pages = Vec::new();
     let functions: Vec<String> = account.functions.iter().map(|record| record.function.name.clone()).collect();
@@ -146,6 +151,10 @@ fn data_pages(account: &Account) -> Vec<File> {
     if !queues.is_empty() {
         pages.push(File::new("data/sqs.md", page(SQS, &format!("{}.", named("queue", "queues", &queues)))));
     }
+    let topics = topic_names(account);
+    if !topics.is_empty() {
+        pages.push(File::new("data/sns.md", page(SNS, &format!("{}.", named("topic", "topics", &topics)))));
+    }
     let sites: Vec<String> = account
         .buckets
         .iter()
@@ -170,7 +179,7 @@ fn data_pages(account: &Account) -> Vec<File> {
 }
 
 /// The parent plan's runbook with the account's own resources, in the order that works: the data,
-/// then the queues, then the functions, each served by FF until its callers move.
+/// then the queues and the topics, then the functions, each served by FF until its callers move.
 fn migration(account: &Account, template: &Template, read_on: &str) -> String {
     let stored: Vec<String> =
         account.buckets.iter().filter(|bucket| bucket.website.is_none()).map(|bucket| bucket.name.clone()).collect();
@@ -180,6 +189,7 @@ fn migration(account: &Account, template: &Template, read_on: &str) -> String {
     let mut held = vec![count(account.functions.len(), "function", "functions")];
     for (n, one, many) in [
         (account.queues.len(), "queue", "queues"),
+        (account.topics.len(), "topic", "topics"),
         (stored.len(), "bucket", "buckets"),
         (sites.len(), "site", "sites"),
         (account.databases.len(), "database", "databases"),
@@ -193,7 +203,7 @@ fn migration(account: &Account, template: &Template, read_on: &str) -> String {
     let mut text = format!(
         "# Moving {} from FF to AWS\n\n\
          `ff export` wrote this folder on {read_on} from FF's account {}: {}. It holds:\n\n\
-         - `template.yaml`, for AWS SAM: the functions with their roles, URLs, schedules, queues read and settings for calls that don't wait, the queues and the buckets with their events;\n\
+         - `template.yaml`, for AWS SAM: the functions with their roles, URLs, schedules, queues read and settings for calls that don't wait, the queues, the topics with what gets their messages, and the buckets with their events;\n\
          - `terraform/`, the same for OpenTofu or Terraform with AWS's provider, each role action by action, and `terraform.tfvars.example` there, its values to fill;\n",
         account.name,
         account.id,
@@ -206,7 +216,7 @@ fn migration(account: &Account, template: &Template, read_on: &str) -> String {
         "- `code/`, each function's zip as Lambda runs it;\n\
          - `secrets.template.env`, the values the template takes and this export doesn't write;\n\
          - `data/`, how each kind of resource moves, a page each.\n\n\
-         The steps go in the order that works: the data first, then the queues, then the functions, each still served by FF until its callers move.\n",
+         The steps go in the order that works: the data first, then the queues and the topics, then the functions, each still served by FF until its callers move.\n",
     );
     if !template.notes.is_empty() {
         text.push_str("\n## What the template changes, or leaves to you\n\n");
@@ -244,7 +254,7 @@ fn migration(account: &Account, template: &Template, read_on: &str) -> String {
     ));
     if let Some((first, last)) = seen_between(account.functions.iter().flat_map(|record| &record.uses)) {
         text.push_str(&format!(
-            "\nEach function's role allows what its keys used of the account's buckets, queues and mail on FF from {first} to {last}, as FF noted each use: one FF didn't see then, such as a monthly job's, AWS refuses with `AccessDenied` until the function's `Policies` allow it.\n"
+            "\nEach function's role allows what its keys used of the account's buckets, queues, topics and mail on FF from {first} to {last}, as FF noted each use: one FF didn't see then, such as a monthly job's, AWS refuses with `AccessDenied` until the function's `Policies` allow it.\n"
         ));
     }
     text.push_str(
@@ -313,13 +323,21 @@ fn migration(account: &Account, template: &Template, read_on: &str) -> String {
     if step == 1 {
         text.push_str("Nothing: the account has no database, bucket, site, cache or mail.\n");
     }
-    text.push_str("\n## 4. The queues\n\n");
-    if account.queues.is_empty() {
+    text.push_str("\n## 4. The queues and the topics\n\n");
+    let topics = topic_names(account);
+    if account.queues.is_empty() && topics.is_empty() {
         text.push_str("None.\n");
-    } else {
+    }
+    if !topics.is_empty() {
+        text.push_str(&format!(
+            "- {}: as `data/sns.md` says, what gets their messages on AWS is ready first, then what publishes to them publishes to AWS's from now on, without `AWS_ENDPOINT_URL_SNS` and with AWS's credentials, then FF's are deleted.\n",
+            capital(&named("topic", "topics", &topics))
+        ));
+    }
+    if !account.queues.is_empty() {
         let names: Vec<String> = account.queues.iter().map(|queue| queue.name.clone()).collect();
         text.push_str(&format!(
-            "{}: as `data/sqs.md` says, the senders send to AWS's from now on (their environment without `AWS_ENDPOINT_URL_SQS`, and with AWS's credentials), FF's readers empty FF's, then FF's are deleted.\n",
+            "- {}: as `data/sqs.md` says, the senders send to AWS's from now on (their environment without `AWS_ENDPOINT_URL_SQS`, and with AWS's credentials), FF's readers empty FF's, then FF's are deleted.\n",
             capital(&named("queue", "queues", &names))
         ));
     }
@@ -370,6 +388,22 @@ fn migration(account: &Account, template: &Template, read_on: &str) -> String {
         if !read.is_empty() {
             moves.push(format!("reads {} on AWS once the senders send there", listed(&read)));
         }
+        let topics: Vec<String> = account
+            .topics
+            .iter()
+            .filter(|record| {
+                record.subscriptions.iter().any(|subscription| {
+                    subscription.protocol == "lambda" && name_in_arn(&subscription.endpoint) == function.name
+                })
+            })
+            .map(|record| record.topic.name.clone())
+            .collect();
+        if !topics.is_empty() {
+            moves.push(format!(
+                "called by {} on AWS once what publishes publishes there",
+                named("topic", "topics", &topics)
+            ));
+        }
         let callers: Vec<String> = account
             .buckets
             .iter()
@@ -400,7 +434,7 @@ fn migration(account: &Account, template: &Template, read_on: &str) -> String {
          1. **Watch AWS:** each function's `Errors` and `Throttles` in CloudWatch, its log with `sam logs --stack-name <stack> --tail`.\n\
          2. **Watch FF go quiet:** `ff metrics <function> --since 1d` for each, until nothing calls it.\n\
          3. **What still points at FF:** `ff doctor --deployed` names it, a line each, a domain to move or a storage key still in use among it; `--strict` fails until nothing does.\n\
-         4. **Then delete on FF** what moved, as each page of `data/` says last: the functions (`ff delete <function>`), the queues, the buckets, the databases, the caches, the mail. Until then, FF bills what it keeps.\n",
+         4. **Then delete on FF** what moved, as each page of `data/` says last: the functions (`ff delete <function>`), the topics, the queues, the buckets, the databases, the caches, the mail. Until then, FF bills what it keeps.\n",
     );
     text
 }
@@ -432,6 +466,7 @@ mod tests {
                 "terraform/variables.tf",
                 "terraform/functions.tf",
                 "terraform/queues.tf",
+                "terraform/topics.tf",
                 "terraform/buckets.tf",
                 "terraform/outputs.tf",
                 "terraform/terraform.tfvars.example",
@@ -440,6 +475,7 @@ mod tests {
                 "data/elasticache.md",
                 "data/ses.md",
                 "data/sqs.md",
+                "data/sns.md",
                 "data/s3-website.md",
                 "data/s3-sync.sh",
                 "MIGRATION.md",
@@ -459,6 +495,7 @@ mod tests {
         let mut empty = shop();
         empty.functions.clear();
         empty.queues.clear();
+        empty.topics.clear();
         empty.buckets.clear();
         empty.databases.clear();
         empty.caches.clear();
@@ -508,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn the_runbook_moves_the_data_then_the_queues_then_the_functions_with_the_accounts_own_names() {
+    fn the_runbook_moves_the_data_then_the_queues_and_the_topics_then_the_functions_with_the_accounts_own_names() {
         let account = shop();
         let template = template(&account, false, "");
 
@@ -516,14 +553,16 @@ mod tests {
         let at = |heading: &str| runbook.find(heading).unwrap_or_else(|| panic!("{heading} in:\n{runbook}"));
         assert!(at("## 3. The data") < at("## 4. The queues") && at("## 4. The queues") < at("## 5. The functions"));
         for line in [
-            "`ff export` wrote this folder on 2026-10-31 from FF's account 123456789012: 3 functions, 3 queues, 1 bucket, 1 site, 1 database, 1 cache, 1 mail identity.",
+            "`ff export` wrote this folder on 2026-10-31 from FF's account 123456789012: 3 functions, 3 queues, 1 topic, 1 bucket, 1 site, 1 database, 1 cache, 1 mail identity.",
             "2. **Deploy it:** `sam deploy --guided --template-file template-before-copy.yaml`",
             "**The buckets' events,** once their files are copied: `sam deploy --template-file template.yaml` adds them",
             "- **make-thumbnail**: called by the events of `photos` on S3 once they are there.",
             "- **report.v1**: `report_v1` on Lambda.",
-            "- **send-receipts**: its URL's callers from https://abc.fn.ff.tn/ to the address in the stack's output `SendReceiptsUrl`; its alias `stable`'s URL's callers from https://stable.fn.ff.tn/ to the address `aws lambda create-function-url-config` answers; `api.shop.tn` and `stable.shop.tn` through CloudFront, as `data/lambda.md` says; `ff schedule disable send-receipts nightly`; reads `orders` on AWS once the senders send there.",
+            "- **send-receipts**: its URL's callers from https://abc.fn.ff.tn/ to the address in the stack's output `SendReceiptsUrl`; its alias `stable`'s URL's callers from https://stable.fn.ff.tn/ to the address `aws lambda create-function-url-config` answers; `api.shop.tn` and `stable.shop.tn` through CloudFront, as `data/lambda.md` says; `ff schedule disable send-receipts nightly`; reads `orders` on AWS once the senders send there; called by the topic `orders-placed` on AWS once what publishes publishes there.",
+            "- The topic `orders-placed`: as `data/sns.md` says, what gets their messages on AWS is ready first",
+            "- The queues `failed-receipts`, `orders` and `orders-dlq`: as `data/sqs.md` says",
             "`sam deploy --parameter-overrides ScheduleState=ENABLED` turns AWS's on",
-            "Each function's role allows what its keys used of the account's buckets, queues and mail on FF from 2026-10-21 to 2026-10-31",
+            "Each function's role allows what its keys used of the account's buckets, queues, topics and mail on FF from 2026-10-21 to 2026-10-31",
             "**Or with OpenTofu or Terraform,** from `terraform/`",
             "4. **The code:** `ff doctor` in each function's folder",
             "3. **What still points at FF:** `ff doctor --deployed` names it",

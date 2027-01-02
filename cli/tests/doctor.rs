@@ -199,7 +199,8 @@ fn what_of_a_template_ff_deploy_wouldnt_take_is_a_warning_each_its_parameters_as
 const AT: &str = "2026-10-21T09:00:00.000Z";
 
 /// The replies, in the order `ff doctor --deployed` asks: the account, its function and what calls it or what its
-/// keys used, the queues, buckets, databases, caches and mail, then the storage keys, which a developer can't list.
+/// keys used, the queues, topics, buckets, databases, caches and mail, then the storage keys, which a developer can't
+/// list.
 fn account() -> Vec<Reply> {
     let function = json!({ "id": "f1", "name": "orders", "runtime": "nodejs", "code": "", "packageType": "inline",
                            "handler": "function.handler", "memory": 128, "timeout": 3, "status": "ACTIVE",
@@ -227,6 +228,7 @@ fn account() -> Vec<Reply> {
             200,
             json!({ "uses": [{ "service": "sqs", "resource": "orders", "operation": "SendMessage", "firstDay": "2026-10-22", "lastDay": "2026-10-31" }] }),
         ),
+        Reply::json(200, json!([])),
         Reply::json(200, json!([])),
         Reply::json(200, json!([])),
         Reply::json(200, json!([])),

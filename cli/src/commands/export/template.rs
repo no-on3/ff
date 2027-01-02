@@ -1,19 +1,25 @@
-//! The export's SAM template: the functions with their roles, URLs, schedules, queues read, buckets'
-//! events and settings for calls that don't wait; the queues; the buckets. What AWS takes otherwise
-//! than FF has it is written as AWS takes it, and said in the notes `MIGRATION.md` lists.
+//! The export's SAM template: the functions with their roles, URLs, schedules, queues read, topics' and
+//! buckets' events and settings for calls that don't wait; the queues; the topics with what gets their
+//! messages; the buckets. What AWS takes otherwise than FF has it is written as AWS takes it, and said
+//! in the notes `MIGRATION.md` lists.
 
 use std::collections::{BTreeMap, HashMap};
 
 use serde_json::Value;
 
 use super::super::queues::Queue;
-use super::account::{Account, AsyncConfig, BucketRecord, FunctionRecord, Named, Notification, OnAws};
+use super::super::topics::Subscription;
+use super::account::{
+    Account, AsyncConfig, BucketRecord, FunctionRecord, Named, Notification, Notifications, OnAws, Resource, Senders,
+    TopicRecord,
+};
 use super::aliases;
 use super::names::{LogicalIds, lambda_names, renamed};
 use super::roles::{self, Role, Target};
 use super::yaml::Yaml;
-use crate::api::types::{DEFAULT_MAX_INSTANCES, name_in_arn};
+use crate::api::types::{DEFAULT_MAX_INSTANCES, name_in_arn, qualified_name_in_arn};
 use crate::cli::Runtime;
+use crate::sam::plan::topics::DEFAULT_MESSAGE_BYTES;
 
 /// The parameter that turns the schedules on at AWS, off until the move, so that none runs twice.
 pub const SCHEDULES_STATE: &str = "ScheduleState";
@@ -83,13 +89,15 @@ struct Builder<'a> {
     /// Each function's logical ID and name on Lambda, by its name on FF.
     functions: HashMap<&'a str, (String, String)>,
     queues: HashMap<&'a str, String>,
+    topics: HashMap<&'a str, String>,
     buckets: HashMap<&'a str, String>,
     /// Each bucket's parameter for its name on S3: the template's, and the sites' a role uses.
     bucket_names: HashMap<&'a str, String>,
     /// Each function's role, by its name on FF.
     roles: HashMap<&'a str, Role>,
-    /// The policy of each queue a bucket sends its events to.
-    policies: HashMap<&'a str, String>,
+    /// The policy of each queue that has one on FF or that a bucket or a topic sends to, and of each topic.
+    queue_policies: HashMap<&'a str, String>,
+    topic_policies: HashMap<&'a str, String>,
     exported: Vec<Exported>,
     parameters: Vec<Parameter>,
     notes: Vec<String>,
@@ -139,40 +147,37 @@ impl<'a> Builder<'a> {
             })
             .map(|bucket| (bucket.name.as_str(), ids.give(&bucket.name, "BucketName")))
             .collect();
-        let mut policies: HashMap<&str, String> = HashMap::new();
-        for queue in account.queues.iter().filter(|queue| queue.policy.is_some()) {
-            policies.insert(&queue.name, ids.give(&queue.name, "QueuePolicy"));
-        }
-        for bucket in account.buckets.iter().filter(|bucket| buckets.contains_key(bucket.name.as_str())) {
-            for queue in bucket
-                .notifications
-                .queue_configurations
-                .iter()
-                .filter_map(|notification| notification.queue_arn.as_deref())
-            {
-                let queue = name_in_arn(queue);
-                if !policies.contains_key(queue) {
-                    policies.insert(queue, ids.give(queue, "QueuePolicy"));
-                }
-            }
-        }
+        let held = account.queues.iter().filter(|queue| queue.policy.is_some()).map(|queue| queue.name.as_str());
+        let sent_to = account.queue_senders(|bucket| buckets.contains_key(bucket));
+        let queue_policies = policy_ids(held.chain(sent_to.iter().map(|(queue, _)| *queue)), "QueuePolicy", &mut ids);
+        let topics = account
+            .topics
+            .iter()
+            .map(|TopicRecord { topic, .. }| (topic.name.as_str(), ids.give(&topic.name, "Topic")))
+            .collect();
+        let held = account.topics.iter().filter(|record| record.topic.policy.is_some());
+        let held = held.map(|record| record.topic.name.as_str());
+        let sent_to = account.topic_senders(|bucket| buckets.contains_key(bucket));
+        let topic_policies = policy_ids(held.chain(sent_to.iter().map(|(topic, _)| *topic)), "TopicPolicy", &mut ids);
         Builder {
             account,
             with_values,
             ids,
             functions,
             queues,
+            topics,
             buckets,
             bucket_names,
             roles,
-            policies,
+            queue_policies,
+            topic_policies,
             exported,
             parameters: Vec::new(),
             notes: Vec::new(),
         }
     }
 
-    /// Whether a bucket of the template sends its events to a function or a queue of it.
+    /// Whether a bucket of the template sends its events to a function, a queue or a topic of it.
     fn has_bucket_events(&self) -> bool {
         self.account.buckets.iter().filter(|bucket| self.buckets.contains_key(bucket.name.as_str())).any(|bucket| {
             bucket
@@ -181,6 +186,7 @@ impl<'a> Builder<'a> {
                 .iter()
                 .any(|notification| self.calls_exported(notification))
                 || !bucket.notifications.queue_configurations.is_empty()
+                || !bucket.notifications.topic_configurations.is_empty()
         })
     }
 
@@ -256,13 +262,15 @@ impl<'a> Builder<'a> {
                 self.queue(queue, visibility.get(queue.name.as_str()).copied()),
             ));
         }
+        for record in &account.topics {
+            resources.push((self.topics[record.topic.name.as_str()].clone(), self.topic(record)));
+            resources.extend(self.subscriptions(record));
+        }
         for bucket in account.buckets.iter().filter(|bucket| self.buckets.contains_key(bucket.name.as_str())) {
             resources.push((self.buckets[bucket.name.as_str()].clone(), self.bucket(bucket, bucket_events)));
         }
         resources.extend(self.held_policies());
-        if bucket_events {
-            resources.extend(self.queue_policies());
-        }
+        resources.extend(self.senders_policies(bucket_events));
         self.policy_notes();
         self.site_notes();
         let mut document = vec![
@@ -420,7 +428,7 @@ impl<'a> Builder<'a> {
         let function = &record.function.name;
         if record.uses.is_empty() {
             self.notes.push(format!(
-                "**{function}**'s keys used no bucket, queue or mail of the account on FF: its role allows none."
+                "**{function}**'s keys used no bucket, queue, topic or mail of the account on FF: its role allows none."
             ));
             return None;
         }
@@ -442,9 +450,11 @@ impl<'a> Builder<'a> {
                 )),
             }
         }
-        for queue in role.queues().into_iter().filter(|queue| !self.queues.contains_key(queue)) {
+        let queues = role.queues().into_iter().filter(|queue| !self.queues.contains_key(queue));
+        let topics = role.topics().into_iter().filter(|topic| !self.topics.contains_key(topic));
+        for (kind, gone) in queues.map(|queue| ("queue", queue)).chain(topics.map(|topic| ("topic", topic))) {
             self.notes.push(format!(
-                "**{function}**'s keys used the queue `{queue}`, which the account no longer has: its role allows it by that name all the same, in the stack's account and region."
+                "**{function}**'s keys used the {kind} `{gone}`, which the account no longer has: its role allows it by that name all the same, in the stack's account and region."
             ));
         }
         let mut policies: Vec<Yaml> = role
@@ -456,6 +466,9 @@ impl<'a> Builder<'a> {
                 }
                 roles::Template::Queue(name, queue) => {
                     Yaml::map([(*name, Yaml::map([("QueueName", self.queue_name(queue))]))])
+                }
+                roles::Template::Topic(name, topic) => {
+                    Yaml::map([(*name, Yaml::map([("TopicName", self.topic_name(topic))]))])
                 }
             })
             .collect();
@@ -472,8 +485,8 @@ impl<'a> Builder<'a> {
         (!policies.is_empty()).then_some(Yaml::List(policies))
     }
 
-    /// A variable that names one of the account's buckets or queues: what the template calls it, the bucket's parameter,
-    /// said in the notes, since S3's names are global, or the queue's own name, URL or ARN.
+    /// A variable that names one of the account's buckets, queues or topics: what the template calls it, the bucket's
+    /// parameter, said in the notes, since S3's names are global, or the queue's own name, URL or ARN, or the topic's ARN.
     fn named(&mut self, function: &str, variable: &str, value: &Value) -> Option<Yaml> {
         match self.account.named_by(value)? {
             Named::Bucket(bucket) => {
@@ -486,6 +499,7 @@ impl<'a> Builder<'a> {
             Named::Queue(queue) => self.queues.get(queue).map(|id| Yaml::attribute(id, "QueueName")),
             Named::QueueUrl(queue) => self.queues.get(queue).map(|id| Yaml::reference(id)),
             Named::QueueArn(queue) => self.queues.get(queue).map(|id| Yaml::attribute(id, "Arn")),
+            Named::TopicArn(topic) => self.topics.get(topic).map(|id| Yaml::reference(id)),
         }
     }
 
@@ -504,6 +518,19 @@ impl<'a> Builder<'a> {
         self.queues.get(queue).map_or_else(|| named_queue_arn(queue), |id| Yaml::attribute(id, "Arn"))
     }
 
+    /// A topic's name: its attribute when the template holds it, FF's otherwise.
+    fn topic_name(&self, topic: &str) -> Yaml {
+        self.topics.get(topic).map_or_else(|| Yaml::from(topic), |id| Yaml::attribute(id, "TopicName"))
+    }
+
+    /// A topic's ARN: what `!Ref` gives when the template holds it, else in the stack's account and region.
+    fn topic_arn(&self, topic: &str) -> Yaml {
+        self.topics.get(topic).map_or_else(
+            || Yaml::sub(format!("arn:aws:sns:${{AWS::Region}}:${{AWS::AccountId}}:{topic}")),
+            |id| Yaml::reference(id),
+        )
+    }
+
     /// What a statement of a role allows its actions on, as IAM names it.
     fn resource(&self, target: &Target) -> Yaml {
         match target {
@@ -515,6 +542,7 @@ impl<'a> Builder<'a> {
                 }
             }
             Target::Queue(queue) => self.queue_arn(queue),
+            Target::Topic(topic) => self.topic_arn(topic),
             // `${!` is a `${` that `!Sub` leaves as it is, which an address may hold.
             Target::Identity(identity) => Yaml::sub(format!(
                 "arn:aws:ses:${{AWS::Region}}:${{AWS::AccountId}}:identity/{}",
@@ -552,26 +580,30 @@ impl<'a> Builder<'a> {
         (!properties.is_empty()).then_some(Yaml::Map(properties))
     }
 
-    /// Where a function sends its calls' records or its dead letters, by its type and ARN: a queue of the template by
-    /// its attribute, a function by its ARN, written from its name, so that two functions naming each other make no
-    /// cycle; said in the notes when the template doesn't hold it.
+    /// Where a function sends its calls' records or its dead letters, by its type and ARN: a queue or a topic of the
+    /// template by its attribute, a function by its ARN, written from its name, so that two functions naming each other
+    /// make no cycle; said in the notes when the template doesn't hold it.
     fn sent_to(&mut self, arn: &str, function: &str, what: &str) -> (&'static str, Yaml) {
         let name = name_in_arn(arn);
-        let (is_queue, lambda_name) = (arn.starts_with("arn:aws:sqs:"), self.functions.get(name).map(|(_, name)| name));
-        if !(if is_queue { self.queues.contains_key(name) } else { lambda_name.is_some() }) {
-            let kind = if is_queue { "queue" } else { "function" };
+        let (kind, is_held, service, target) = match arn.split(':').nth(2) {
+            Some("sqs") => ("queue", self.queues.contains_key(name), "SQS", self.queue_arn(name)),
+            Some("sns") => ("topic", self.topics.contains_key(name), "SNS", self.topic_arn(name)),
+            _ => {
+                let held = self.functions.get(name);
+                let lambda_name = held.map_or(name, |(_, lambda_name)| lambda_name);
+                let arn = format!("arn:aws:lambda:${{AWS::Region}}:${{AWS::AccountId}}:function:{lambda_name}");
+                ("function", held.is_some(), "Lambda", Yaml::sub(arn))
+            }
+        };
+        if !is_held {
             self.notes.push(format!(
                 "**{function}** sends {what} to the {kind} `{name}`, which this export doesn't hold: it must be in the same AWS account and region."
             ));
         }
-        if is_queue {
-            return ("SQS", self.queue_arn(name));
-        }
-        let lambda_name = lambda_name.map_or(name, String::as_str);
-        ("Lambda", Yaml::sub(format!("arn:aws:lambda:${{AWS::Region}}:${{AWS::AccountId}}:function:{lambda_name}")))
+        (service, target)
     }
 
-    /// The function's events: its schedules, the queues it reads, and the buckets' that call it.
+    /// The function's events: its schedules, the queues it reads, and the topics' and the buckets' that call it.
     fn events(&mut self, record: &FunctionRecord, bucket_events: bool) -> Vec<(String, Yaml)> {
         let mut ids = LogicalIds::default();
         let mut events = Vec::new();
@@ -621,6 +653,19 @@ impl<'a> Builder<'a> {
                 ids.give(name, "Queue"),
                 Yaml::map([("Type", Yaml::from("SQS")), ("Properties", Yaml::Map(properties))]),
             ));
+        }
+        for topic in &self.account.topics {
+            for subscription in self.account.delivered(topic).filter(|subscription| subscription.protocol == "lambda") {
+                if name_in_arn(&subscription.endpoint) != record.function.name {
+                    continue;
+                }
+                let Some(mut properties) = self.subscription(subscription) else { continue };
+                properties.insert(0, ("Topic".to_owned(), self.topic_arn(&topic.topic.name)));
+                events.push((
+                    ids.give(&topic.topic.name, "Topic"),
+                    Yaml::map([("Type", Yaml::from("SNS")), ("Properties", Yaml::Map(properties))]),
+                ));
+            }
         }
         if bucket_events {
             for bucket in &self.account.buckets {
@@ -703,34 +748,164 @@ impl<'a> Builder<'a> {
         Yaml::map([("Type", Yaml::from("AWS::SQS::Queue")), ("Properties", Yaml::Map(properties))])
     }
 
-    /// A bucket, its name a parameter, with its events to queues: SAM's `S3` events give the functions'.
+    /// A topic, and in the notes what the template can't say of it.
+    fn topic(&mut self, record: &TopicRecord) -> Yaml {
+        let topic = &record.topic;
+        let mut properties = vec![("TopicName".to_owned(), Yaml::from(topic.name.as_str()))];
+        if !topic.display_name.is_empty() {
+            properties.push(("DisplayName".to_owned(), Yaml::from(topic.display_name.as_str())));
+        }
+        if topic.fifo_topic {
+            properties.extend([
+                ("FifoTopic".to_owned(), Yaml::from(true)),
+                ("ContentBasedDeduplication".to_owned(), Yaml::from(topic.content_based_deduplication)),
+                ("FifoThroughputScope".to_owned(), Yaml::from(topic.fifo_throughput_scope.as_str())),
+            ]);
+        }
+        properties.push(("SignatureVersion".to_owned(), Yaml::from(topic.signature_version.as_str())));
+        // SNS's own default otherwise, which goes unsaid: the SAM CLI's linter doesn't know the property yet.
+        if topic.maximum_message_size != u64::from(DEFAULT_MESSAGE_BYTES) {
+            properties.push(("MaximumMessageSize".to_owned(), Yaml::from(topic.maximum_message_size)));
+            self.notes.push(format!(
+                "The topic **{}** takes messages of up to {} bytes, its `MaximumMessageSize`, which CloudFormation has and the linter in the SAM CLI 1.169.0 doesn't: where `sam validate --lint` finds that property alone, `sam deploy` takes the template.",
+                topic.name, topic.maximum_message_size
+            ));
+        }
+        if let Some(policy) = &topic.delivery_policy {
+            self.notes.push(format!(
+                "The topic **{}** says how addresses are delivered to, which CloudFormation's topics don't take: on AWS, `aws sns set-topic-attributes --topic-arn <its ARN> --attribute-name DeliveryPolicy --attribute-value {}`; Terraform's files give it.",
+                topic.name,
+                shell_json(policy)
+            ));
+        }
+        self.subscription_notes(record);
+        Yaml::map([("Type", Yaml::from("AWS::SNS::Topic")), ("Properties", Yaml::Map(properties))])
+    }
+
+    /// The topic's subscriptions of its queues and its addresses: SAM's `SNS` events give the functions'.
+    fn subscriptions(&mut self, record: &TopicRecord) -> Vec<(String, Yaml)> {
+        let account = self.account;
+        let mut resources = Vec::new();
+        for subscription in account.delivered(record).filter(|subscription| subscription.protocol != "lambda") {
+            let Some(rest) = self.subscription(subscription) else { continue };
+            let (to, endpoint) = match subscription.protocol.as_str() {
+                "sqs" => (name_in_arn(&subscription.endpoint), self.queue_arn(name_in_arn(&subscription.endpoint))),
+                _ => (host_of(&subscription.endpoint), Yaml::from(subscription.endpoint.as_str())),
+            };
+            let mut properties = vec![
+                ("TopicArn".to_owned(), self.topic_arn(&record.topic.name)),
+                ("Protocol".to_owned(), Yaml::from(subscription.protocol.as_str())),
+                ("Endpoint".to_owned(), endpoint),
+            ];
+            properties.extend(rest);
+            resources.push((
+                self.ids.give(&format!("{} to {to}", record.topic.name), "Subscription"),
+                Yaml::map([("Type", Yaml::from("AWS::SNS::Subscription")), ("Properties", Yaml::Map(properties))]),
+            ));
+        }
+        resources
+    }
+
+    /// What a subscription says of the messages it gets, as a subscription's resource and SAM's event both take it; none
+    /// when its filter holds a null, which no template may hold.
+    fn subscription(&self, subscription: &Subscription) -> Option<Vec<(String, Yaml)>> {
+        let mut properties = Vec::new();
+        if let Some(policy) = &subscription.filter_policy {
+            if holds_null(policy) {
+                return None;
+            }
+            properties.push(("FilterPolicy".to_owned(), Yaml::json(policy)?));
+            properties.push(("FilterPolicyScope".to_owned(), Yaml::from(subscription.filter_policy_scope.as_str())));
+        }
+        if subscription.raw_message_delivery {
+            properties.push(("RawMessageDelivery".to_owned(), Yaml::from(true)));
+        }
+        if let Some(policy) = subscription.delivery_policy.as_ref().and_then(Yaml::json) {
+            properties.push(("DeliveryPolicy".to_owned(), policy));
+        }
+        if let Some(queue) = &subscription.dead_letter_queue_arn {
+            let policy = Yaml::map([("deadLetterTargetArn", self.queue_arn(name_in_arn(queue)))]);
+            properties.push(("RedrivePolicy".to_owned(), policy));
+        }
+        Some(properties)
+    }
+
+    /// What of a topic's subscriptions the files leave out, or what their addresses have to do.
+    fn subscription_notes(&mut self, record: &TopicRecord) {
+        let (account, topic) = (self.account, &record.topic.name);
+        for subscription in &record.subscriptions {
+            let (protocol, endpoint) = (subscription.protocol.as_str(), subscription.endpoint.as_str());
+            let (kind, name) = match protocol {
+                "sqs" => ("The queue ", name_in_arn(endpoint)),
+                "lambda" => ("The function ", qualified_name_in_arn(endpoint)),
+                _ => ("", endpoint),
+            };
+            let note = if subscription.status != "confirmed" {
+                format!(
+                    "never confirmed that it takes the messages of the topic **{topic}** on FF: the files leave it out"
+                )
+            } else if !account.holds(subscription) {
+                format!(
+                    "gets the messages of the topic **{topic}** on FF, and this export doesn't hold it: subscribe it on AWS once it is there, `aws sns subscribe --topic-arn <its ARN> --protocol {protocol} --notification-endpoint <its ARN>`"
+                )
+            } else if subscription.filter_policy.as_ref().is_some_and(holds_null) {
+                let policy = subscription.filter_policy.as_ref().map(shell_json).unwrap_or_default();
+                format!(
+                    "gets the messages of the topic **{topic}** that its filter wants, which has a null, and CloudFormation takes none: the template leaves the subscription out, Terraform's files have it, and `aws sns subscribe` takes it with `FilterPolicy` {policy}"
+                )
+            } else if protocol == "https" {
+                format!(
+                    "gets the messages of the topic **{topic}**: it confirms AWS's subscription as it confirmed FF's, within two days of the deploy, and checks a signature by a certificate at AWS's own address, as `data/sns.md` says"
+                )
+            } else {
+                continue;
+            };
+            self.notes.push(format!("{kind}`{name}` {note}."));
+        }
+    }
+
+    /// A bucket, its name a parameter, with its events to queues and topics: SAM's `S3` events give the functions'.
     fn bucket(&self, bucket: &BucketRecord, bucket_events: bool) -> Yaml {
         let mut properties = vec![("BucketName".to_owned(), Yaml::reference(&self.bucket_names[bucket.name.as_str()]))];
         let mut depends_on: Vec<Yaml> = Vec::new();
         let mut configurations = Vec::new();
-        for notification in bucket.notifications.queue_configurations.iter().filter(|_| bucket_events) {
-            let name = notification.queue_arn.as_deref().map(name_in_arn).unwrap_or_default();
-            let (Some(queue), Some(policy)) = (self.queues.get(name), self.policies.get(name)) else { continue };
-            if !depends_on.contains(&Yaml::from(policy.as_str())) {
-                depends_on.push(Yaml::from(policy.as_str()));
-            }
-            // CloudFormation takes one event a configuration, where S3's API takes a list.
-            for event in &notification.events {
-                let mut configuration = vec![
-                    ("Event".to_owned(), Yaml::from(event.as_str())),
-                    ("Queue".to_owned(), Yaml::attribute(queue, "Arn")),
-                ];
-                if let Some(filter) = key_filter(notification) {
-                    configuration.push(("Filter".to_owned(), filter));
+        let Notifications { queue_configurations, topic_configurations, .. } = &bucket.notifications;
+        let to_queues = |notification: &Notification| {
+            let name = notification.queue_arn.as_deref().map(name_in_arn)?;
+            Some((Yaml::attribute(self.queues.get(name)?, "Arn"), self.queue_policies.get(name)?))
+        };
+        let to_topics = |notification: &Notification| {
+            let name = notification.topic_arn.as_deref().map(name_in_arn)?;
+            Some((Yaml::reference(self.topics.get(name)?), self.topic_policies.get(name)?))
+        };
+        type To<'b> = &'b dyn Fn(&Notification) -> Option<(Yaml, &'b String)>;
+        let kinds: [(&str, &str, &[Notification], To); 2] = [
+            ("QueueConfigurations", "Queue", queue_configurations, &to_queues),
+            ("TopicConfigurations", "Topic", topic_configurations, &to_topics),
+        ];
+        for (property, field, notifications, to) in kinds.into_iter().filter(|_| bucket_events) {
+            let mut of_kind = Vec::new();
+            for notification in notifications {
+                let Some((target, policy)) = to(notification) else { continue };
+                if !depends_on.contains(&Yaml::from(policy.as_str())) {
+                    depends_on.push(Yaml::from(policy.as_str()));
                 }
-                configurations.push(Yaml::Map(configuration));
+                // CloudFormation takes one event a configuration, where S3's API takes a list.
+                for event in &notification.events {
+                    let mut configuration =
+                        vec![("Event".to_owned(), Yaml::from(event.as_str())), (field.to_owned(), target.clone())];
+                    if let Some(filter) = key_filter(notification) {
+                        configuration.push(("Filter".to_owned(), filter));
+                    }
+                    of_kind.push(Yaml::Map(configuration));
+                }
+            }
+            if !of_kind.is_empty() {
+                configurations.push((property.to_owned(), Yaml::List(of_kind)));
             }
         }
         if !configurations.is_empty() {
-            properties.push((
-                "NotificationConfiguration".to_owned(),
-                Yaml::map([("QueueConfigurations", Yaml::List(configurations))]),
-            ));
+            properties.push(("NotificationConfiguration".to_owned(), Yaml::Map(configurations)));
         }
         let mut resource = vec![("Type".to_owned(), Yaml::from("AWS::S3::Bucket"))];
         if !depends_on.is_empty() {
@@ -740,39 +915,53 @@ impl<'a> Builder<'a> {
         Yaml::Map(resource)
     }
 
-    /// For each queue a bucket sends its events to, the policy that lets S3 send them, from those
-    /// buckets alone, in the stack's account.
-    fn queue_policies(&self) -> Vec<(String, Yaml)> {
-        let senders = self.account.senders(|bucket| self.buckets.contains_key(bucket));
-        senders
-            .into_iter()
-            .filter(|(queue, _)| self.account.queue_named(queue).is_none_or(|queue| queue.policy.is_none()))
-            .filter_map(|(queue, buckets)| {
-                let (id, policy) = (self.queues.get(queue)?, self.policies.get(queue)?);
-                let sources = Yaml::list(
-                    buckets.iter().map(|bucket| Yaml::sub(format!("arn:aws:s3:::${{{}}}", self.bucket_names[bucket]))),
-                );
-                let statement = Yaml::map([
-                    ("Effect", Yaml::from("Allow")),
-                    ("Principal", Yaml::map([("Service", Yaml::from("s3.amazonaws.com"))])),
-                    ("Action", Yaml::from("sqs:SendMessage")),
-                    ("Resource", Yaml::attribute(id, "Arn")),
-                    (
-                        "Condition",
-                        Yaml::map([
-                            ("ArnLike", Yaml::map([("aws:SourceArn", sources)])),
-                            ("StringEquals", Yaml::map([("aws:SourceAccount", Yaml::reference("AWS::AccountId"))])),
-                        ]),
-                    ),
-                ]);
-                let document =
-                    Yaml::map([("Version", Yaml::from("2012-10-17")), ("Statement", Yaml::list([statement]))]);
-                Some((policy.clone(), queue_policy(id, document)))
-            })
-            .collect()
+    /// For each queue and each topic that holds no policy of its own, the policy that lets what sends to it do so, and
+    /// nothing else: the buckets, in the stack's account, once they send their events, and the topics.
+    fn senders_policies(&self, bucket_events: bool) -> Vec<(String, Yaml)> {
+        let sends = |bucket: &str| bucket_events && self.buckets.contains_key(bucket);
+        let queues = self.account.queue_senders(sends).into_iter().filter_map(|(name, senders)| {
+            let (id, policy) = (self.queues.get(name)?, self.queue_policies.get(name)?);
+            let document = self.senders_policy(&senders, "sqs:SendMessage", &Yaml::attribute(id, "Arn"));
+            self.account.queue_named(name)?.policy.is_none().then(|| (policy.clone(), queue_policy(id, document)))
+        });
+        let topics = self.account.topic_senders(sends).into_iter().filter_map(|(name, senders)| {
+            let (id, policy) = (self.topics.get(name)?, self.topic_policies.get(name)?);
+            let document = self.senders_policy(&senders, "sns:Publish", &Yaml::reference(id));
+            let holds_none =
+                self.account.topics.iter().any(|held| held.topic.name == name && held.topic.policy.is_none());
+            holds_none.then(|| (policy.clone(), topic_policy(id, document)))
+        });
+        queues.chain(topics).collect()
     }
 
-    /// The policies the queues hold, which FF keeps without effect and AWS applies.
+    /// A policy that lets these buckets and topics do this on a queue or a topic. A topic's ARN says its account, where
+    /// a bucket's doesn't.
+    fn senders_policy(&self, senders: &Senders, action: &str, resource: &Yaml) -> Yaml {
+        let statement = |service: &str, sources: Vec<Yaml>, account: bool| {
+            let mut condition = vec![("ArnLike", Yaml::map([("aws:SourceArn", Yaml::List(sources))]))];
+            if account {
+                let account = Yaml::map([("aws:SourceAccount", Yaml::reference("AWS::AccountId"))]);
+                condition.push(("StringEquals", account));
+            }
+            Yaml::map([
+                ("Effect", Yaml::from("Allow")),
+                ("Principal", Yaml::map([("Service", Yaml::from(service))])),
+                ("Action", Yaml::from(action)),
+                ("Resource", resource.clone()),
+                ("Condition", Yaml::map(condition)),
+            ])
+        };
+        let bucket = |bucket: &&str| Yaml::sub(format!("arn:aws:s3:::${{{}}}", self.bucket_names[bucket]));
+        let buckets: Vec<Yaml> = senders.buckets.iter().map(bucket).collect();
+        let topics: Vec<Yaml> = senders.topics.iter().map(|topic| self.topic_arn(topic)).collect();
+        let statements = [("s3.amazonaws.com", buckets, true), ("sns.amazonaws.com", topics, false)]
+            .into_iter()
+            .filter(|(_, sources, _)| !sources.is_empty())
+            .map(|(service, sources, account)| statement(service, sources, account));
+        Yaml::map([("Version", Yaml::from("2012-10-17")), ("Statement", Yaml::list(statements))])
+    }
+
+    /// The policies the queues and the topics hold, which FF keeps without effect and AWS applies.
     fn held_policies(&self) -> Vec<(String, Yaml)> {
         let to = OnAws {
             region: "${AWS::Region}",
@@ -780,26 +969,54 @@ impl<'a> Builder<'a> {
             bucket: &|bucket| self.bucket_names.get(bucket).map(|parameter| format!("${{{parameter}}}")),
             literal: |text| text.replace("${", "${!"),
         };
-        let held = self.account.queues.iter().filter_map(|queue| {
-            let (id, resource) = (self.queues.get(queue.name.as_str())?, self.policies.get(queue.name.as_str())?);
-            let text = |text: &str| {
-                self.account.policy_text(queue, text, &to, |queue| self.queue_arn(queue), |text| Yaml::sub(text))
-            };
-            Some((resource.clone(), queue_policy(id, Yaml::json_with(queue.policy.as_ref()?, &text)?)))
+        let named = |named: Resource| match named {
+            Resource::Queue(queue) => self.queue_arn(queue),
+            Resource::Topic(topic) => self.topic_arn(topic),
+        };
+        let moved = |holder: &str, policy: &Value| {
+            let text = |text: &str| self.account.policy_text(holder, text, &to, named, |text| Yaml::sub(text));
+            Yaml::json_with(policy, &text)
+        };
+        let queues = self.account.queues.iter().filter_map(|queue| {
+            let (id, policy) = (self.queues.get(queue.name.as_str())?, self.queue_policies.get(queue.name.as_str())?);
+            Some((policy.clone(), queue_policy(id, moved(&queue.arn, queue.policy.as_ref()?)?)))
         });
-        held.collect()
+        let topics = self.account.topics.iter().filter_map(|TopicRecord { topic, .. }| {
+            let (id, policy) = (self.topics.get(topic.name.as_str())?, self.topic_policies.get(topic.name.as_str())?);
+            Some((policy.clone(), topic_policy(id, moved(&topic.arn, topic.policy.as_ref()?)?)))
+        });
+        queues.chain(topics).collect()
     }
 
-    /// The queues that hold a policy and a bucket sends its events to: AWS wants that policy to let S3 send them.
+    /// The queues and the topics that hold a policy and that a bucket or a topic sends to: AWS wants that policy to let it.
     fn policy_notes(&mut self) {
-        for (name, buckets) in self.account.senders(|bucket| self.buckets.contains_key(bucket)) {
-            if self.account.queue_named(name).is_some_and(|queue| queue.policy.is_some()) {
-                self.notes.push(format!(
-                    "The queue **{name}** keeps the policy it has on FF, which applies none: check that it lets S3 send the events of {}, as AWS refuses a bucket's events to a queue that doesn't.",
-                    buckets.iter().map(|bucket| format!("**{bucket}**")).collect::<Vec<_>>().join(" and ")
+        let held = |bucket: &str| self.buckets.contains_key(bucket);
+        let holds = |name: &str| self.account.queue_named(name).is_some_and(|queue| queue.policy.is_some());
+        let queues = self.account.queue_senders(held).into_iter().filter(|(name, _)| holds(name));
+        let holds =
+            |name: &str| self.account.topics.iter().any(|held| held.topic.name == name && held.topic.policy.is_some());
+        let topics = self.account.topic_senders(held).into_iter().filter(|(name, _)| holds(name));
+        let bold = |names: &[&str]| names.iter().map(|name| format!("**{name}**")).collect::<Vec<_>>().join(" and ");
+        let mut notes = Vec::new();
+        for (kind, (name, Senders { buckets, topics })) in
+            queues.map(|queue| ("queue", queue)).chain(topics.map(|topic| ("topic", topic)))
+        {
+            let keeps =
+                format!("The {kind} **{name}** keeps the policy it has on FF, which applies none: check that it lets");
+            if !buckets.is_empty() {
+                notes.push(format!(
+                    "{keeps} S3 send the events of {}, as AWS refuses a bucket's events to a {kind} that doesn't.",
+                    bold(&buckets)
+                ));
+            }
+            if !topics.is_empty() {
+                notes.push(format!(
+                    "{keeps} SNS send the messages of {}, as AWS drops a topic's messages to a {kind} that doesn't.",
+                    bold(&topics)
                 ));
             }
         }
+        self.notes.extend(notes);
     }
 
     /// The sites, which `data/s3-website.md`'s own template serves through CloudFront, as FF serves
@@ -812,14 +1029,45 @@ impl<'a> Builder<'a> {
             ));
             if !bucket.notifications.lambda_function_configurations.is_empty()
                 || !bucket.notifications.queue_configurations.is_empty()
+                || !bucket.notifications.topic_configurations.is_empty()
             {
                 self.notes.push(format!(
-                    "The site **{}** sends its events to functions or queues: give the bucket the site's template makes the same notifications.",
+                    "The site **{}** sends its events to functions, queues or topics: give the bucket the site's template makes the same notifications.",
                     bucket.name
                 ));
             }
         }
     }
+}
+
+/// A policy's logical ID for each of these queues or topics, each named once or more.
+fn policy_ids<'a>(names: impl Iterator<Item = &'a str>, kind: &str, ids: &mut LogicalIds) -> HashMap<&'a str, String> {
+    let mut given: HashMap<&str, String> = HashMap::new();
+    for name in names {
+        given.entry(name).or_insert_with(|| ids.give(name, kind));
+    }
+    given
+}
+
+/// The host of an address, for a name of the files: the rest of it may hold what its owner keeps to themselves.
+pub fn host_of(address: &str) -> &str {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    rest.split(['/', '?', '#', ':']).next().unwrap_or(rest)
+}
+
+/// Whether a JSON value holds a null, which CloudFormation takes nowhere in a template.
+fn holds_null(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Array(items) => items.iter().any(holds_null),
+        Value::Object(entries) => entries.values().any(holds_null),
+        _ => false,
+    }
+}
+
+/// A JSON value as one word of a shell's command.
+fn shell_json(value: &Value) -> String {
+    format!("'{}'", value.to_string().replace('\'', r"'\''"))
 }
 
 /// A function URL's configuration: who may call it, its CORS in Lambda's names, its mode when it streams.
@@ -856,6 +1104,12 @@ fn queue_policy(queue: &str, document: Yaml) -> Yaml {
     Yaml::map([("Type", Yaml::from("AWS::SQS::QueuePolicy")), ("Properties", properties)])
 }
 
+/// A topic's policy, by the topic's ID in the template.
+fn topic_policy(topic: &str, document: Yaml) -> Yaml {
+    let properties = Yaml::map([("Topics", Yaml::list([Yaml::reference(topic)])), ("PolicyDocument", document)]);
+    Yaml::map([("Type", Yaml::from("AWS::SNS::TopicPolicy")), ("Properties", properties)])
+}
+
 /// A notification's filter, as CloudFormation names it: `S3Key`'s rules.
 fn key_filter(notification: &Notification) -> Option<Yaml> {
     let rules = &notification.filter.as_ref()?.key.filter_rules;
@@ -874,13 +1128,15 @@ fn key_filter(notification: &Notification) -> Option<Yaml> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fixtures::{add_fifo, allow_orders_alone, hold_a_policy, keep_dead_letters, shop};
+    use super::super::fixtures::{
+        add_fifo, allow_orders_alone, hold_a_policy, hold_a_topics_policy, keep_dead_letters, shop,
+    };
     use super::*;
 
     const HEADER: &str = "# ff export wrote this on 2026-10-31 from FF's account 123456789012.\n";
 
     #[test]
-    fn the_template_declares_the_functions_queues_and_buckets_as_aws_takes_them() {
+    fn the_template_declares_the_functions_queues_topics_and_buckets_as_aws_takes_them() {
         let template = template(&shop(), false, HEADER);
 
         // `sam validate --lint` takes it as it is (the SAM CLI 1.169.0, cfn-lint inside).
@@ -905,7 +1161,10 @@ mod tests {
         let notes = template(&shop(), false, HEADER).notes;
 
         assert_eq!(
-            notes.iter().map(|note| note.split_once(':').map_or(note.as_str(), |(start, _)| start)).collect::<Vec<_>>(),
+            notes
+                .iter()
+                .map(|note| note.split_once(": ").map_or(note.as_str(), |(start, _)| start))
+                .collect::<Vec<_>>(),
             [
                 "**make-thumbnail** keeps 1 instance(s) warm on FF",
                 "**make-thumbnail** runs 10 instance(s) at most on FF",
@@ -913,7 +1172,7 @@ mod tests {
                 "The bucket `photos`'s notification `thumbnails` calls **make-thumbnail** through the alias `beta` on FF",
                 "**report.v1** is `report_v1` on Lambda, whose rule for names it is outside of",
                 "**report.v1** gets FF's original event, its input in `event.body`",
-                "**report.v1**'s keys used no bucket, queue or mail of the account on FF",
+                "**report.v1**'s keys used no bucket, queue, topic or mail of the account on FF",
                 "**send-receipts**'s keys used the bucket `archive`, which the account no longer has",
                 "**send-receipts**'s keys used the site `www`, whose bucket on AWS `data/s3-website.md`'s stack makes",
                 "**send-receipts**'s keys used the queue `invoices`, which the account no longer has",
@@ -923,11 +1182,13 @@ mod tests {
                 "**send-receipts**'s alias `live` names `$LATEST` on FF",
                 "**send-receipts**'s alias `next` names `$LATEST` on FF too, where the files publish `live`",
                 "**send-receipts**'s alias `stable` names version 4 on FF, whose code the export hasn't",
-                "**send-receipts**'s alias `stable` has a URL of its own on FF, `https",
+                "**send-receipts**'s alias `stable` has a URL of its own on FF, `https://stable.fn.ff.tn/`",
                 "**send-receipts**'s schedule `weekly` runs the alias `stable` on FF",
                 "**send-receipts** reads the queue `orders` through version 4 on FF",
-                "**send-receipts** sends the record of each call that doesn't wait and succeeds to `audit",
+                "**send-receipts** sends the record of each call that doesn't wait and succeeds to `audit:live` on FF",
                 "The queue **orders** hides a message it gives for 30 s on FF, less than its readers' timeout",
+                "`https://partner.tn/hooks/orders?shop=7` gets the messages of the topic **orders-placed**",
+                "`https://old.partner.tn/hooks` never confirmed that it takes the messages of the topic **orders-placed** on FF",
                 "The bucket **www** is a site",
             ]
         );
@@ -939,15 +1200,19 @@ mod tests {
         let template = template(&account, true, HEADER);
 
         let before_copy = template.before_copy.expect("the buckets have events");
-        for gone in ["Type: S3\n", "QueueConfigurations", "AWS::SQS::QueuePolicy", "DependsOn"] {
+        for gone in
+            ["Type: S3\n", "QueueConfigurations", "TopicConfigurations", "s3.amazonaws.com", "TopicPolicy", "DependsOn"]
+        {
             assert!(template.text.contains(gone) && !before_copy.contains(gone), "{gone} in the template alone");
         }
         assert!(before_copy.contains(
             "  PhotosBucket:\n    Type: AWS::S3::Bucket\n    Properties:\n      BucketName: !Ref PhotosBucketName\n"
         ));
+        // The topic reaches its queues from the first deploy: what publishes moves before the buckets' files are all there.
+        assert_eq!(before_copy.matches("Service: sns.amazonaws.com").count(), 2);
         // The variable's value in the template, the secret still a parameter.
         assert!(
-            template.text.contains("          LOG_LEVEL: info\n          DATABASE_URL: !Ref SendReceiptsDatabaseUrl\n")
+            template.text.contains("          LOG_LEVEL: info\n          ORDERS_TOPIC_ARN: !Ref OrdersPlacedTopic\n          DATABASE_URL: !Ref SendReceiptsDatabaseUrl\n")
         );
         assert!(!template.text.contains("SendReceiptsLogLevel"));
         let ids: Vec<&str> = template.parameters.iter().map(|parameter| parameter.id.as_str()).collect();
@@ -990,12 +1255,76 @@ mod tests {
         Version: '2012-10-17'
 ";
         assert!(template.text.contains(policy), "{}", template.text);
-        assert_eq!(template.text.matches("AWS::SQS::QueuePolicy").count(), 1);
+        // The dead-letter queue, which holds none, has the one that lets the topic send to it.
+        assert_eq!(template.text.matches("AWS::SQS::QueuePolicy").count(), 2);
         // The policy is the queue's, not its bucket's events': a first deploy, without them, gives it too.
         assert!(template.before_copy.expect("the buckets have events").contains(policy));
         assert!(
             template.notes.iter().any(|note| note.starts_with("The queue **orders** keeps the policy it has on FF"))
         );
+        assert!(
+            template.notes.iter().any(|note| note.contains(
+                "check that it lets SNS send the messages of **orders-placed**, as AWS drops a topic's messages to a queue that doesn't"
+            )),
+            "{:#?}",
+            template.notes
+        );
+    }
+
+    #[test]
+    fn a_topics_own_policy_goes_with_it_and_what_a_template_cant_say_of_it_is_said_with_the_command_that_does() {
+        let mut account = shop();
+        hold_a_topics_policy(&mut account);
+        account.topics[0].topic.maximum_message_size = 1_048_576;
+        let template = template(&account, false, HEADER);
+
+        let policy = "  OrdersPlacedTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref OrdersPlacedTopic
+      PolicyDocument:
+        Statement:
+          - Action: sns:Publish
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt OrdersQueue.Arn
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Resource: !Ref OrdersPlacedTopic
+";
+        assert!(template.text.contains(policy), "{}", template.text);
+        assert_eq!(template.text.matches("AWS::SNS::TopicPolicy").count(), 1);
+        assert!(
+            template.text.contains("      SignatureVersion: '1'\n      MaximumMessageSize: 1048576\n"),
+            "{}",
+            template.text
+        );
+        for said in [
+            "The topic **orders-placed** takes messages of up to 1048576 bytes, its `MaximumMessageSize`, which CloudFormation has and the linter in the SAM CLI 1.169.0 doesn't: where `sam validate --lint` finds that property alone, `sam deploy` takes the template.",
+            "The topic **orders-placed** says how addresses are delivered to, which CloudFormation's topics don't take: on AWS, `aws sns set-topic-attributes --topic-arn <its ARN> --attribute-name DeliveryPolicy --attribute-value '{\"http\":{\"defaultHealthyRetryPolicy\":{\"numRetries\":7}}}'`; Terraform's files give it.",
+            "The function `send-receipts:live` gets the messages of the topic **orders-placed** that its filter wants, which has a null, and CloudFormation takes none: the template leaves the subscription out, Terraform's files have it, and `aws sns subscribe` takes it with `FilterPolicy` '{\"order\":{\"voucher\":[null]}}'.",
+            "The topic **orders-placed** keeps the policy it has on FF, which applies none: check that it lets S3 send the events of **photos**, as AWS refuses a bucket's events to a topic that doesn't.",
+        ] {
+            assert!(template.notes.iter().any(|note| note == said), "{said} in {:#?}", template.notes);
+        }
+        // A filter without its null would want other messages: the event goes, rather than that.
+        assert!(!template.text.contains("Type: SNS\n"), "{}", template.text);
+    }
+
+    #[test]
+    fn a_subscription_of_what_the_export_doesnt_hold_is_left_out_and_said() {
+        let mut account = shop();
+        account.queues.retain(|queue| queue.name != "orders");
+        account.functions.retain(|record| record.function.name != "send-receipts");
+        let template = template(&account, false, HEADER);
+
+        assert_eq!(template.text.matches("AWS::SNS::Subscription").count(), 1, "the partner's address alone");
+        for said in ["The queue `orders` gets", "The function `send-receipts:live` gets"] {
+            let note = template.notes.iter().find(|note| note.starts_with(said)).expect(said);
+            assert!(note.contains("this export doesn't hold it: subscribe it on AWS once it is there"), "{note}");
+        }
     }
 
     #[test]
@@ -1038,7 +1367,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fifo_queue_is_one_on_aws_with_its_settings() {
+    fn a_fifo_queue_or_topic_is_one_on_aws_with_its_settings() {
         let mut account = shop();
         add_fifo(&mut account);
         let text = template(&account, false, HEADER).text;
@@ -1056,6 +1385,13 @@ mod tests {
 ";
         assert!(text.contains(queue), "{text}");
         assert_eq!(text.matches("FifoQueue: ").count(), 1, "a standard queue has none, which CloudFormation refuses");
+        let topic = "      TopicName: steps.fifo
+      FifoTopic: true
+      ContentBasedDeduplication: true
+      FifoThroughputScope: MessageGroup
+";
+        assert!(text.contains(topic), "{text}");
+        assert_eq!(text.matches("FifoTopic: ").count(), 1, "nor does a standard topic");
     }
 
     #[test]

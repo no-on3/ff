@@ -112,6 +112,10 @@ data "aws_iam_policy_document" "send_receipts" {
     resources = [aws_sqs_queue.orders.arn]
   }
   statement {
+    actions   = ["sns:Publish"]
+    resources = [aws_sns_topic.orders_placed.arn]
+  }
+  statement {
     actions   = ["lambda:InvokeFunction"]
     resources = ["arn:aws:lambda:${var.region}:${data.aws_caller_identity.current.account_id}:function:audit"]
   }
@@ -143,8 +147,9 @@ resource "aws_lambda_function" "send_receipts" {
   publish          = true
   environment {
     variables = {
-      LOG_LEVEL    = var.send_receipts_log_level
-      DATABASE_URL = var.send_receipts_database_url
+      LOG_LEVEL        = var.send_receipts_log_level
+      ORDERS_TOPIC_ARN = aws_sns_topic.orders_placed.arn
+      DATABASE_URL     = var.send_receipts_database_url
     }
   }
 }

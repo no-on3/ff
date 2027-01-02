@@ -3233,12 +3233,13 @@ Resources:
             ]
         );
         let receipts = &plan.functions[2];
-        // Its variable, and its secret as a variable, as Lambda has no other.
+        // Its variables, one a topic's ARN, this account's, and its secret as a variable, as Lambda has no other.
         assert_eq!(
             receipts.environment,
             BTreeMap::from([
                 ("DATABASE_URL".to_owned(), "postgresql://shop@db/shop".to_owned()),
-                ("LOG_LEVEL".to_owned(), "info".to_owned())
+                ("LOG_LEVEL".to_owned(), "info".to_owned()),
+                ("ORDERS_TOPIC_ARN".to_owned(), "arn:aws:sns:tn-tunis-1:000000000001:orders-placed".to_owned()),
             ])
         );
         let url = receipts.url.as_ref().unwrap();
@@ -3288,8 +3289,46 @@ Resources:
                 ("orders", json!(60), Some("orders-dlq"))
             ]
         );
-        // The bucket's own notification, its two events one configuration as S3 keeps them, and the function's, on its
-        // alias; the site is left to data/s3-website.md's own template.
+        // The topic, and what gets its messages: the queue, the partner's address and the function, each with its filter.
+        let topics: Vec<_> =
+            plan.topics.iter().map(|topic| (topic.name.as_str(), &topic.attributes["displayName"])).collect();
+        assert_eq!(topics, [("orders-placed", &json!("Orders"))]);
+        let subscriptions: Vec<_> = plan
+            .subscriptions
+            .iter()
+            .map(|one| {
+                (
+                    one.key(),
+                    ["rawMessageDelivery", "filterPolicy", "filterPolicyScope"]
+                        .map(|name| one.attributes[name].clone()),
+                )
+            })
+            .collect();
+        let numeric = json!({ "kind": ["new", "changed"], "total": [{ "numeric": [">=", 0.5] }] });
+        assert_eq!(
+            subscriptions,
+            [
+                ("orders-placed:sqs:orders".to_owned(), [json!(true), numeric, json!("MessageAttributes")]),
+                (
+                    "orders-placed:https:https://partner.tn/hooks/orders?shop=7".to_owned(),
+                    [json!(false), json!(null), json!("MessageAttributes")]
+                ),
+                (
+                    "orders-placed:lambda:send-receipts:live".to_owned(),
+                    [json!(false), json!({ "order": { "paid": [true] } }), json!("MessageBody")]
+                ),
+            ]
+        );
+        assert_eq!(
+            plan.subscriptions[1].attributes["deliveryPolicy"],
+            json!({ "healthyRetryPolicy": { "numRetries": 5 } })
+        );
+        assert_eq!(
+            plan.subscriptions[1].attributes["deadLetterQueueArn"],
+            json!("arn:aws:sqs:tn-tunis-1:000000000001:orders-dlq")
+        );
+        // The bucket's own notifications, the queue's two events one configuration as S3 keeps them, and the function's, on
+        // its alias; the site is left to data/s3-website.md's own template.
         let photos = &plan.buckets[0];
         let notifications: Vec<_> = photos
             .notifications
@@ -3307,6 +3346,11 @@ Resources:
                     "arn:aws:sqs:tn-tunis-1:000000000001:orders",
                     "s3:ObjectRemoved:Delete,s3:ObjectRemoved:DeleteMarkerCreated".to_owned(),
                     (None, None)
+                ),
+                (
+                    "arn:aws:sns:tn-tunis-1:000000000001:orders-placed",
+                    "s3:ObjectCreated:Copy".to_owned(),
+                    (Some("out/"), None)
                 ),
                 (
                     "arn:aws:lambda:tn-tunis-1:000000000001:function:make-thumbnail:live",

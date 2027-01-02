@@ -6,6 +6,8 @@
 pub enum Yaml {
     Str(String),
     Int(i64),
+    /// A number that is no whole one, as JSON writes it.
+    Decimal(String),
     Bool(bool),
     List(Vec<Yaml>),
     Map(Vec<(String, Yaml)>),
@@ -48,7 +50,7 @@ impl Yaml {
         Some(match value {
             Value::Null => return None,
             Value::Bool(value) => Yaml::Bool(*value),
-            Value::Number(number) => number.as_i64().map_or_else(|| Yaml::Str(number.to_string()), Yaml::Int),
+            Value::Number(number) => number.as_i64().map_or_else(|| Yaml::Decimal(number.to_string()), Yaml::Int),
             Value::String(string) => text(string),
             Value::Array(items) => Yaml::List(items.iter().filter_map(|item| Yaml::json_with(item, text)).collect()),
             Value::Object(entries) => {
@@ -160,6 +162,7 @@ fn inline(value: &Yaml) -> String {
     match value {
         Yaml::Str(text) => scalar(text),
         Yaml::Int(number) => number.to_string(),
+        Yaml::Decimal(number) => number.clone(),
         Yaml::Bool(value) => value.to_string(),
         Yaml::Tagged(tag, argument) => format!("{tag} {}", scalar(argument)),
         Yaml::Map(_) => "{}".to_owned(),

@@ -121,6 +121,21 @@ pub fn notes(account: &Account, record: &FunctionRecord, lambda_name: &str) -> V
             ));
         }
     }
+    for record in &account.topics {
+        for subscription in record.subscriptions.iter().filter(|subscription| subscription.protocol == "lambda") {
+            let arn = subscription.endpoint.as_str();
+            if name_in_arn(arn) != function {
+                continue;
+            }
+            if let Some(qualifier) = left_out(qualifier_in_arn(arn), published) {
+                notes.push(format!(
+                    "The topic `{}` calls **{function}** through {} on FF: the files have it call {called}; on AWS, subscribe `{lambda_name}:{qualifier}` in its place once that is there.",
+                    record.topic.name,
+                    qualifier_text(qualifier)
+                ));
+            }
+        }
+    }
     for bucket in &account.buckets {
         for notification in &bucket.notifications.lambda_function_configurations {
             let Some(arn) = notification.lambda_function_arn.as_deref() else { continue };

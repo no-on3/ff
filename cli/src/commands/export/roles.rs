@@ -1,7 +1,7 @@
-//! Each function's role in the export: what its keys used of the account's buckets, queues and mail
-//! on FF (`GET /functions/:id/key-uses`), as IAM's actions. One of SAM's policy templates allows them
-//! where the function did what the template is for, on its one bucket or queue; statements of the
-//! role's own allow the rest, so that the role allows what the function did, and little more.
+//! Each function's role in the export: what its keys used of the account's buckets, queues, topics and
+//! mail on FF (`GET /functions/:id/key-uses`), as IAM's actions. One of SAM's policy templates allows
+//! them where the function did what the template is for, on its one bucket, queue or topic; statements
+//! of the role's own allow the rest, so that the role allows what the function did, and little more.
 
 use std::collections::BTreeMap;
 
@@ -18,9 +18,9 @@ pub struct KeyUses {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyUse {
-    /// `s3`, `sqs` or `sesv2`, as AWS's configuration names the service's endpoint.
+    /// `s3`, `sqs`, `sns` or `sesv2`, as AWS's configuration names the service's endpoint.
     pub service: String,
-    /// A bucket's or a queue's name, an e-mail identity or a sender's address; '' for the account's
+    /// A bucket's, a queue's or a topic's name, an e-mail identity or a sender's address; '' for the account's
     /// own, such as its list of buckets.
     pub resource: String,
     /// The operation, as the service names it: `GetObject`, `SendMessageBatch`, `SendEmail`.
@@ -29,11 +29,12 @@ pub struct KeyUse {
     pub last_day: String,
 }
 
-/// One of SAM's policy templates, with the bucket or the queue it takes.
+/// One of SAM's policy templates, with the bucket, the queue or the topic it takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Template {
     Bucket(&'static str, String),
     Queue(&'static str, String),
+    Topic(&'static str, String),
 }
 
 /// What a statement of the role's own allows its actions on.
@@ -44,6 +45,7 @@ pub enum Target {
     /// The bucket's objects, `arn:aws:s3:::<bucket>/*`.
     Objects(String),
     Queue(String),
+    Topic(String),
     /// A function another's calls' records go to: Terraform's roles allow it, SAM adding it itself.
     Function(String),
     /// The domain or the address SES sends as.
@@ -66,7 +68,7 @@ impl Role {
     pub fn buckets(&self) -> Vec<&str> {
         let templates = self.templates.iter().filter_map(|template| match template {
             Template::Bucket(_, bucket) => Some(bucket.as_str()),
-            Template::Queue(..) => None,
+            _ => None,
         });
         let statements = self.statements.iter().filter_map(|(target, _)| match target {
             Target::Bucket(bucket) | Target::Objects(bucket) => Some(bucket.as_str()),
@@ -79,10 +81,23 @@ impl Role {
     pub fn queues(&self) -> Vec<&str> {
         let templates = self.templates.iter().filter_map(|template| match template {
             Template::Queue(_, queue) => Some(queue.as_str()),
-            Template::Bucket(..) => None,
+            _ => None,
         });
         let statements = self.statements.iter().filter_map(|(target, _)| match target {
             Target::Queue(queue) => Some(queue.as_str()),
+            _ => None,
+        });
+        once_each(templates.chain(statements))
+    }
+
+    /// The topics the role allows, each once, by name.
+    pub fn topics(&self) -> Vec<&str> {
+        let templates = self.templates.iter().filter_map(|template| match template {
+            Template::Topic(_, topic) => Some(topic.as_str()),
+            _ => None,
+        });
+        let statements = self.statements.iter().filter_map(|(target, _)| match target {
+            Target::Topic(topic) => Some(topic.as_str()),
             _ => None,
         });
         once_each(templates.chain(statements))
@@ -155,10 +170,14 @@ fn s3_action(operation: &str) -> Option<(&'static str, Scope)> {
     })
 }
 
-/// The IAM action of an SQS operation: a batch is allowed by its single operation's.
-fn sqs_action(operation: &str) -> String {
-    format!("sqs:{}", operation.strip_suffix("Batch").unwrap_or(operation))
+/// The IAM action of an operation of SQS's or SNS's: a batch is allowed by its single operation's.
+fn single_action(service: &str, operation: &str) -> String {
+    format!("{service}:{}", operation.strip_suffix("Batch").unwrap_or(operation))
 }
+
+/// SNS's actions on a subscription, which IAM allows on everything or on nothing: none names a topic.
+const ON_SUBSCRIPTIONS: [&str; 3] =
+    ["sns:GetSubscriptionAttributes", "sns:SetSubscriptionAttributes", "sns:Unsubscribe"];
 
 /// One of SAM's policy templates: the actions the function must have used for it, and those of the
 /// front doors' it allows. It allows more than these, such as an object's versions, which FF has not.
@@ -193,6 +212,10 @@ const SQS_TEMPLATES: [PolicyTemplate; 2] = [
     },
 ];
 
+/// The topic's: a publisher's.
+const SNS_TEMPLATES: [PolicyTemplate; 1] =
+    [PolicyTemplate { name: "SNSPublishMessagePolicy", needs: &["sns:Publish"], allows: &["sns:Publish"] }];
+
 /// The templates for what was used, each whose needs were all used and none allowed by one before
 /// it, and what they allow together.
 fn templates_for(used: &[&str], templates: &[PolicyTemplate]) -> (Vec<&'static str>, Vec<&'static str>) {
@@ -226,19 +249,20 @@ fn by_resource<'a>(uses: &'a [KeyUse], service: &str) -> BTreeMap<&'a str, Vec<&
 }
 
 /// The role of a function whose keys used these, for SAM, its mail sent as the account's proved
-/// identities: the templates by bucket, then by queue; a statement for each bucket's, its objects',
-/// each queue's and each identity's other actions, then the account's own.
+/// identities: the templates by bucket, by queue, then by topic; a statement for each bucket's, its
+/// objects', each queue's, each topic's and each identity's other actions, then the account's own.
 pub fn role(uses: &[KeyUse], proved: &[&str]) -> Role {
-    role_with(uses, proved, &S3_TEMPLATES, &SQS_TEMPLATES)
+    role_with(uses, proved, true)
 }
 
 /// The same role in statements alone, each action used on its resource, for Terraform, which has
 /// no policy templates.
 pub fn statements(uses: &[KeyUse], proved: &[&str]) -> Role {
-    role_with(uses, proved, &[], &[])
+    role_with(uses, proved, false)
 }
 
-fn role_with(uses: &[KeyUse], proved: &[&str], s3: &[PolicyTemplate], sqs: &[PolicyTemplate]) -> Role {
+fn role_with(uses: &[KeyUse], proved: &[&str], with_templates: bool) -> Role {
+    let templates_of = |templates: &'static [PolicyTemplate]| if with_templates { templates } else { &[] };
     let mut role = Role::default();
     let mut statements: BTreeMap<Target, Vec<String>> = BTreeMap::new();
     let mut allow = |target: Target, action: &str| {
@@ -257,7 +281,8 @@ fn role_with(uses: &[KeyUse], proved: &[&str], s3: &[PolicyTemplate], sqs: &[Pol
             }
         }
         let used: Vec<&str> = actions.iter().map(|(action, _)| *action).collect();
-        let (templates, allowed) = if bucket.is_empty() { (Vec::new(), Vec::new()) } else { templates_for(&used, s3) };
+        let (templates, allowed) =
+            if bucket.is_empty() { Default::default() } else { templates_for(&used, templates_of(&S3_TEMPLATES)) };
         role.templates.extend(templates.into_iter().map(|name| Template::Bucket(name, bucket.to_owned())));
         for (action, scope) in actions.into_iter().filter(|(action, _)| !allowed.contains(action)) {
             let target = match scope {
@@ -269,16 +294,25 @@ fn role_with(uses: &[KeyUse], proved: &[&str], s3: &[PolicyTemplate], sqs: &[Pol
             allow(target, action);
         }
     }
-    for (queue, operations) in by_resource(uses, "sqs") {
-        let mut used: Vec<String> = operations.iter().map(|operation| sqs_action(operation)).collect();
-        used.sort_unstable();
-        used.dedup();
-        let names: Vec<&str> = used.iter().map(String::as_str).collect();
-        let (templates, allowed) = if queue.is_empty() { (Vec::new(), Vec::new()) } else { templates_for(&names, sqs) };
-        role.templates.extend(templates.into_iter().map(|name| Template::Queue(name, queue.to_owned())));
-        for action in names.into_iter().filter(|action| !allowed.contains(action)) {
-            let target = if queue.is_empty() { Target::Account } else { Target::Queue(queue.to_owned()) };
-            allow(target, action);
+    type Kind = (&'static str, &'static [PolicyTemplate], fn(&'static str, String) -> Template, fn(String) -> Target);
+    let kinds: [Kind; 2] = [
+        ("sqs", &SQS_TEMPLATES, Template::Queue, Target::Queue),
+        ("sns", &SNS_TEMPLATES, Template::Topic, Target::Topic),
+    ];
+    for (service, its_templates, template, target) in kinds {
+        for (resource, operations) in by_resource(uses, service) {
+            let mut used: Vec<String> = operations.iter().map(|operation| single_action(service, operation)).collect();
+            used.sort_unstable();
+            used.dedup();
+            let names: Vec<&str> = used.iter().map(String::as_str).collect();
+            let of_the_account = resource.is_empty();
+            let (templates, allowed) =
+                if of_the_account { Default::default() } else { templates_for(&names, templates_of(its_templates)) };
+            role.templates.extend(templates.into_iter().map(|name| template(name, resource.to_owned())));
+            for action in names.into_iter().filter(|action| !allowed.contains(action)) {
+                let on_everything = of_the_account || ON_SUBSCRIPTIONS.contains(&action);
+                allow(if on_everything { Target::Account } else { target(resource.to_owned()) }, action);
+            }
         }
     }
     for (resource, operations) in by_resource(uses, "sesv2") {
@@ -292,7 +326,7 @@ fn role_with(uses: &[KeyUse], proved: &[&str], s3: &[PolicyTemplate], sqs: &[Pol
             allow(target, &format!("ses:{operation}"));
         }
     }
-    for used in uses.iter().filter(|used| !matches!(used.service.as_str(), "s3" | "sqs" | "sesv2")) {
+    for used in uses.iter().filter(|used| !matches!(used.service.as_str(), "s3" | "sqs" | "sns" | "sesv2")) {
         role.unknown.push(format!("{}'s {}", used.service, used.operation));
     }
     role.statements = statements
@@ -358,6 +392,33 @@ mod tests {
             ]
         );
         assert_eq!(all_of_it.buckets(), ["photos", "thumbs"]);
+    }
+
+    #[test]
+    fn a_topic_gets_its_publishers_template_and_an_action_on_a_subscription_is_on_everything_as_iams() {
+        let role = role(
+            &uses(&[
+                ("sns", "orders-placed", "Publish"),
+                ("sns", "orders-placed", "PublishBatch"),
+                ("sns", "orders-placed", "GetTopicAttributes"),
+                ("sns", "orders-placed", "Unsubscribe"),
+                ("sns", "", "ListTopics"),
+            ]),
+            &[],
+        );
+        assert_eq!(role.templates, [Template::Topic("SNSPublishMessagePolicy", "orders-placed".to_owned())]);
+        assert_eq!(
+            role.statements,
+            [
+                statement(Target::Topic("orders-placed".to_owned()), &["sns:GetTopicAttributes"]),
+                statement(Target::Account, &["sns:ListTopics", "sns:Unsubscribe"]),
+            ]
+        );
+        assert_eq!(role.topics(), ["orders-placed"]);
+        assert!(role.unknown.is_empty() && role.queues().is_empty());
+        // In statements alone, for Terraform, a batch is its single operation's too.
+        let published = statements(&uses(&[("sns", "orders-placed", "PublishBatch")]), &[]);
+        assert_eq!(published.statements, [statement(Target::Topic("orders-placed".to_owned()), &["sns:Publish"])]);
     }
 
     #[test]

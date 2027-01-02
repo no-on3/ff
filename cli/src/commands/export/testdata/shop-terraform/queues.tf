@@ -30,7 +30,7 @@ resource "aws_sqs_queue" "orders_dlq" {
   receive_wait_time_seconds  = 0
 }
 
-data "aws_iam_policy_document" "orders_from_buckets" {
+data "aws_iam_policy_document" "orders_from_buckets_and_topics" {
   statement {
     actions   = ["sqs:SendMessage"]
     resources = [aws_sqs_queue.orders.arn]
@@ -49,9 +49,43 @@ data "aws_iam_policy_document" "orders_from_buckets" {
       values   = [data.aws_caller_identity.current.account_id]
     }
   }
+  statement {
+    actions   = ["sqs:SendMessage"]
+    resources = [aws_sqs_queue.orders.arn]
+    principals {
+      type        = "Service"
+      identifiers = ["sns.amazonaws.com"]
+    }
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = [aws_sns_topic.orders_placed.arn]
+    }
+  }
 }
 
 resource "aws_sqs_queue_policy" "orders" {
   queue_url = aws_sqs_queue.orders.id
-  policy    = data.aws_iam_policy_document.orders_from_buckets.json
+  policy    = data.aws_iam_policy_document.orders_from_buckets_and_topics.json
+}
+
+data "aws_iam_policy_document" "orders_dlq_from_topics" {
+  statement {
+    actions   = ["sqs:SendMessage"]
+    resources = [aws_sqs_queue.orders_dlq.arn]
+    principals {
+      type        = "Service"
+      identifiers = ["sns.amazonaws.com"]
+    }
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = [aws_sns_topic.orders_placed.arn]
+    }
+  }
+}
+
+resource "aws_sqs_queue_policy" "orders_dlq" {
+  queue_url = aws_sqs_queue.orders_dlq.id
+  policy    = data.aws_iam_policy_document.orders_dlq_from_topics.json
 }

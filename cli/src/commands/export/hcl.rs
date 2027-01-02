@@ -63,6 +63,16 @@ impl Hcl {
         })
     }
 
+    /// A JSON value as HCL with every null in it, for `jsonencode`, where a null left out would change what it says.
+    pub fn exact_json(value: &serde_json::Value) -> Hcl {
+        use serde_json::Value;
+        match value {
+            Value::Array(items) => Hcl::List(items.iter().map(Hcl::exact_json).collect()),
+            Value::Object(entries) => Hcl::object(entries.iter().map(|(key, value)| (key, Hcl::exact_json(value)))),
+            value => Hcl::json(value).unwrap_or_else(|| Hcl::reference("null")),
+        }
+    }
+
     /// Whether the value is written on its key's line.
     fn single_line(&self) -> bool {
         match self {
