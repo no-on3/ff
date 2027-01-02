@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { afterCommit } from '../database/after-commit';
+import { transactionPastDeadlocks } from '../database/deadlock';
 import { AsyncEventCounts } from './async-event-counts.service';
 import { QueueEvents } from './queue-events';
 
@@ -124,7 +125,7 @@ export class QueueStore {
    * another claim has the event since.
    */
   async deleteEventAnd(event: Pick<ClaimedEvent, 'id' | 'receiveCount'>, then: (manager: EntityManager) => Promise<void>): Promise<boolean> {
-    return this.dataSource.transaction(async (manager) => {
+    return transactionPastDeadlocks(this.dataSource, async (manager) => {
       const [, count] = await manager.query<[unknown[], number]>(`DELETE FROM "queue_messages" WHERE "id" = $1 AND "receive_count" = $2`, [
         event.id,
         event.receiveCount,

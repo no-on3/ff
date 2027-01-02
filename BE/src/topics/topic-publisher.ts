@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { DataSource, EntityManager, IsNull, Not } from 'typeorm';
 import { isXmlText } from '../common/xml';
 import { afterCommit } from '../database/after-commit';
+import { transactionPastDeadlocks } from '../database/deadlock';
 import { MAX_ASYNC_INPUT_BYTES, eventExpiry, qualifierAttributes, topicAttributes } from '../functions/async-invoke';
 import { newTraceId, traceAttributes, traceSystemAttributes } from '../functions/trace';
 import { PlanView } from '../plans/plan-limits';
@@ -158,7 +159,7 @@ export class TopicPublisher {
       if (firsts.length > 0) await this.write(topic, firsts, key, now, context, manager);
       return taken;
     };
-    return context.manager ? write(context.manager) : this.dataSource.transaction(write);
+    return context.manager ? write(context.manager) : transactionPastDeadlocks(this.dataSource, write);
   }
 
   private async write(topic: Topic, publications: Publication[], key: SigningKey | null, now: Date, { plan, trace }: PublishContext, manager: EntityManager): Promise<void> {
