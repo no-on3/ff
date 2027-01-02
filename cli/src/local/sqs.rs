@@ -43,8 +43,7 @@ const MAX_BATCH_BYTES: usize = 1_048_576;
 const POLL: Duration = Duration::from_secs(1);
 
 /// SQS's operations FF doesn't offer, which answer UnsupportedOperation in FF's words.
-const NOT_OFFERED: [&str; 4] =
-    ["ListDeadLetterSourceQueues", "StartMessageMoveTask", "CancelMessageMoveTask", "ListMessageMoveTasks"];
+const NOT_OFFERED: [&str; 3] = ["StartMessageMoveTask", "CancelMessageMoveTask", "ListMessageMoveTasks"];
 /// FF's operations on the queues themselves, which the template does here.
 const THE_TEMPLATES: [&str; 8] = [
     "CreateQueue",
@@ -58,7 +57,7 @@ const THE_TEMPLATES: [&str; 8] = [
 ];
 
 /// The attributes GetQueueAttributes answers, `All` aside.
-const ATTRIBUTE_NAMES: [&str; 14] = [
+const ATTRIBUTE_NAMES: [&str; 15] = [
     "QueueArn",
     "ApproximateNumberOfMessages",
     "ApproximateNumberOfMessagesNotVisible",
@@ -71,6 +70,7 @@ const ATTRIBUTE_NAMES: [&str; 14] = [
     "MaximumMessageSize",
     "ReceiveMessageWaitTimeSeconds",
     "RedrivePolicy",
+    "RedriveAllowPolicy",
     "Policy",
     "SqsManagedSseEnabled",
 ];
@@ -453,6 +453,13 @@ pub struct Redrive {
     pub max_receive_count: u64,
 }
 
+/// A queue's redrive allow policy: which queues may use it as their dead-letter queue, those named with byQueue alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RedriveAllow {
+    pub redrive_permission: String,
+    pub source_queue_arns: Option<Vec<String>>,
+}
+
 /// A queue's settings: SQS's attributes, as the template gives them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueueSettings {
@@ -462,6 +469,7 @@ pub struct QueueSettings {
     pub maximum_message_size: usize,
     pub receive_wait_seconds: i64,
     pub redrive: Option<Redrive>,
+    pub redrive_allow: Option<RedriveAllow>,
     /// Its policy's text, without effect.
     pub policy: Option<String>,
 }
@@ -476,6 +484,7 @@ impl Default for QueueSettings {
             maximum_message_size: 1_048_576,
             receive_wait_seconds: 0,
             redrive: None,
+            redrive_allow: None,
             policy: None,
         }
     }
@@ -492,6 +501,13 @@ impl QueueSettings {
                 max_receive_count: policy.get("maxReceiveCount")?.as_u64()?,
             })
         });
+        let redrive_allow = attributes.get("redriveAllowPolicy").and_then(|policy| {
+            let arns = policy.get("sourceQueueArns").and_then(Value::as_array);
+            Some(RedriveAllow {
+                redrive_permission: policy.get("redrivePermission")?.as_str()?.to_owned(),
+                source_queue_arns: arns.map(|arns| arns.iter().filter_map(Value::as_str).map(str::to_owned).collect()),
+            })
+        });
         QueueSettings {
             visibility_timeout: number("visibilityTimeout", defaults.visibility_timeout),
             retention_seconds: number("messageRetentionPeriod", defaults.retention_seconds),
@@ -502,6 +518,7 @@ impl QueueSettings {
                 .map_or(defaults.maximum_message_size, |size| usize::try_from(size).unwrap_or(usize::MAX)),
             receive_wait_seconds: number("receiveMessageWaitTimeSeconds", defaults.receive_wait_seconds),
             redrive,
+            redrive_allow,
             policy: attributes.get("policy").filter(|policy| !policy.is_null()).map(Value::to_string),
         }
     }
@@ -523,9 +540,18 @@ pub(super) struct Message {
     pub(super) expires_at: Millis,
     pub(super) receive_count: u64,
     pub(super) first_received_at: Option<Millis>,
+    /// In a dead-letter queue, the queue it came from, by its ARN; none for a message sent there.
+    pub(super) source: Option<String>,
+    /// Its receives in the queues it came from, which the count SQS gives goes on from.
+    pub(super) earlier_receives: u64,
 }
 
 impl Message {
+    /// Its receives as SQS counts them: here, and in the queues it came from.
+    pub(super) fn receives(&self) -> u64 {
+        self.earlier_receives + self.receive_count
+    }
+
     fn receipt_matches(&self, receipt: &Receipt) -> bool {
         self.row == receipt.row && self.receive_count == receipt.receive_count && self.message_id == receipt.message_id
     }
@@ -598,6 +624,8 @@ impl State {
                 expires_at: now + queue.settings.retention_seconds * 1000,
                 receive_count: 0,
                 first_received_at: None,
+                source: None,
+                earlier_receives: 0,
             });
         }
         ids
@@ -607,7 +635,7 @@ impl State {
     /// counted; those received as often as the redrive policy allows moved to the dead-letter queue first, kept there
     /// for its retention from when they were sent. `arns` is what the queues' ARNs begin with.
     fn receive(&mut self, name: &str, max: usize, visibility: i64, now: Millis, arns: &str) -> Vec<Message> {
-        self.redrive(name, now, arns);
+        self.move_to_dead_letters(name, now, arns);
         let queue = self.queue(name);
         queue.messages.retain(|message| message.expires_at > now);
         let ready = queue.messages.iter_mut().filter(|message| message.visible_at <= now).take(max);
@@ -622,8 +650,9 @@ impl State {
     }
 
     /// The messages received as often as the queue's redrive policy allows moved to its dead-letter queue, when it is
-    /// another queue here.
-    fn redrive(&mut self, name: &str, now: Millis, arns: &str) {
+    /// another queue here: each with the queue it came from and its receives there, those in the dead-letter queue
+    /// counted from none.
+    fn move_to_dead_letters(&mut self, name: &str, now: Millis, arns: &str) {
         let Some(policy) = self.queue(name).settings.redrive.clone() else { return };
         let target = policy.dead_letter_target_arn.strip_prefix(arns);
         let Some(dead_letter) = target.filter(|dead_letter| *dead_letter != name) else { return };
@@ -641,6 +670,8 @@ impl State {
             first_received_at: None,
             visible_at: now,
             expires_at: message.sent_at + retention * 1000,
+            source: Some(format!("{arns}{name}")),
+            earlier_receives: message.earlier_receives + message.receive_count,
             ..message
         }));
         target.messages.sort_by_key(|message| message.row);
@@ -857,6 +888,7 @@ impl Queues {
         match operation {
             "GetQueueUrl" => self.get_queue_url(input, caller),
             "ListQueues" => self.list_queues(input, caller),
+            "ListDeadLetterSourceQueues" => self.list_sources(input, caller),
             "GetQueueAttributes" => {
                 let name = self.queue_of(input)?;
                 let state = self.lock();
@@ -930,24 +962,48 @@ impl Queues {
 
     /// The queues by name, those after NextToken, the next one's name, when more are left.
     fn list_queues(&self, input: &Value, caller: &Caller) -> Result<Value, SqsError> {
-        let most = usize::try_from(integer(input, "MaxResults", 1, 1000, 1000)?).unwrap_or(1000);
         let prefix = text(input, "QueueNamePrefix").unwrap_or_default();
+        let (urls, next) = self.page_of_urls(input, caller, |name, _| name.starts_with(prefix))?;
+        let mut answer = Map::new();
+        if !urls.is_empty() {
+            answer.insert("QueueUrls".into(), urls.into());
+        }
+        answer.extend(next);
+        Ok(Value::Object(answer))
+    }
+
+    /// The queues whose dead-letter queue it is, under SQS's name for the list, which it gives empty too.
+    fn list_sources(&self, input: &Value, caller: &Caller) -> Result<Value, SqsError> {
+        let arn = self.arn(&self.queue_of(input)?);
+        let (urls, next) = self.page_of_urls(input, caller, |_, settings| {
+            settings.redrive.as_ref().is_some_and(|redrive| redrive.dead_letter_target_arn == arn)
+        })?;
+        let mut answer = Map::from_iter([("queueUrls".to_owned(), urls.into())]);
+        answer.extend(next);
+        Ok(Value::Object(answer))
+    }
+
+    /// The URLs of a page of those queues, by name, and the NextToken of the page after it, when there is one.
+    fn page_of_urls(
+        &self,
+        input: &Value,
+        caller: &Caller,
+        those: impl Fn(&str, &QueueSettings) -> bool,
+    ) -> Result<(Vec<String>, Option<(String, Value)>), SqsError> {
+        let most = usize::try_from(integer(input, "MaxResults", 1, 1000, 1000)?).unwrap_or(1000);
         let after = text(input, "NextToken");
         let state = self.lock();
         let names: Vec<&String> = state
             .queues
-            .keys()
-            .filter(|name| name.starts_with(prefix) && after.is_none_or(|after| name.as_str() > after))
+            .iter()
+            .filter(|(name, queue)| {
+                after.is_none_or(|after| name.as_str() > after) && those(name.as_str(), &queue.settings)
+            })
+            .map(|(name, _)| name)
             .collect();
-        let mut answer = Map::new();
-        if !names.is_empty() {
-            let urls = names.iter().take(most).map(|name| self.url_of(name, caller.endpoint));
-            answer.insert("QueueUrls".into(), urls.collect::<Vec<_>>().into());
-        }
-        if names.len() > most {
-            answer.insert("NextToken".into(), names[most - 1].clone().into());
-        }
-        Ok(Value::Object(answer))
+        let urls = names.iter().take(most).map(|name| self.url_of(name, caller.endpoint)).collect();
+        let next = (names.len() > most).then(|| ("NextToken".to_owned(), names[most - 1].clone().into()));
+        Ok((urls, next))
     }
 
     /// GetQueueAttributes' answer: the attributes asked for, All or names, every value a string.
@@ -984,6 +1040,14 @@ impl Queues {
                 redrive.max_receive_count
             );
             all.push(("RedrivePolicy", policy));
+        }
+        if let Some(allow) = &settings.redrive_allow {
+            let permission = Value::from(allow.redrive_permission.as_str());
+            let arns = allow.source_queue_arns.as_ref().map(|arns| format!(",\"sourceQueueArns\":{}", json!(arns)));
+            all.push((
+                "RedriveAllowPolicy",
+                format!("{{\"redrivePermission\":{permission}{}}}", arns.unwrap_or_default()),
+            ));
         }
         if let Some(policy) = &settings.policy {
             all.push(("Policy", policy.clone()));
@@ -1232,7 +1296,7 @@ fn answered_message(message: &Message, system_names: &[Value], attribute_names: 
     let mut system = vec![
         ("SenderId", message.sender_id.clone()),
         ("SentTimestamp", message.sent_at.to_string()),
-        ("ApproximateReceiveCount", message.receive_count.to_string()),
+        ("ApproximateReceiveCount", message.receives().to_string()),
         ("ApproximateFirstReceiveTimestamp", message.first_received_at.unwrap_or_default().to_string()),
     ];
     if let Some(trace) = &message.trace_header {
@@ -1240,6 +1304,9 @@ fn answered_message(message: &Message, system_names: &[Value], attribute_names: 
     }
     if let Some(group) = &message.group {
         system.push(("MessageGroupId", group.clone()));
+    }
+    if let Some(source) = &message.source {
+        system.push(("DeadLetterQueueSourceArn", source.clone()));
     }
     let attributes: Map<String, Value> = system
         .into_iter()
@@ -1395,6 +1462,8 @@ pub mod tests {
             expires_at: sent_at + retention * 1000,
             receive_count: held["receiveCount"].as_u64().unwrap(),
             first_received_at: held.get("firstReceivedAt").and_then(Value::as_str).map(millis),
+            source: held.pointer("/deadLetterOf/sourceQueueArn").and_then(Value::as_str).map(str::to_owned),
+            earlier_receives: held.pointer("/deadLetterOf/receives").and_then(Value::as_u64).unwrap_or_default(),
         }
     }
 
@@ -1414,7 +1483,8 @@ pub mod tests {
                     [("orders".to_owned(), QueueSettings::of(example.get("queue").unwrap_or(&json!({}))))],
                     clock_at(&at),
                 );
-                let holds = example.get("holds").and_then(Value::as_array).cloned().unwrap_or_default();
+                let holds = filled(example.get("holds").unwrap_or(&json!([])), ENDPOINT, KEY_ID);
+                let holds = holds.as_array().cloned().unwrap_or_default();
                 queues.hold("orders", &holds);
                 let caller = Caller { key_id: KEY_ID, endpoint: ENDPOINT };
                 let operation = example["operation"].as_str().unwrap();
@@ -1510,7 +1580,9 @@ pub mod tests {
 
         assert_eq!((count(first), count(second), third), (json!("1"), json!("2"), json!({})));
         assert_eq!(in_dead["Messages"][0]["Body"], "poison");
-        assert_eq!(in_dead["Messages"][0]["Attributes"]["ApproximateReceiveCount"], "1", "counted from none again");
+        let attributes = &in_dead["Messages"][0]["Attributes"];
+        assert_eq!(attributes["ApproximateReceiveCount"], "3", "its two receives in orders, and this one");
+        assert_eq!(attributes["DeadLetterQueueSourceArn"], format!("arn:aws:sqs:{REGION}:{ACCOUNT}:orders"));
         let sent_at = in_dead["Messages"][0]["Attributes"]["SentTimestamp"].as_str().unwrap();
         assert_eq!(sent_at, millis(NOON).to_string(), "sent when it was sent to orders");
         at.fetch_add(60_000, Ordering::SeqCst);
@@ -1531,6 +1603,49 @@ pub mod tests {
                 "Policy": r#"{"Statement":[]}"#,
             })
         );
+    }
+
+    #[test]
+    fn a_queue_lists_by_pages_those_whose_dead_letter_queue_it_is_and_gives_back_who_may_use_it() {
+        let arn = |name: &str| format!("arn:aws:sqs:{REGION}:{ACCOUNT}:{name}");
+        let url = |name: &str| format!("{ENDPOINT}/{ACCOUNT}/{name}");
+        let to_dead = || {
+            QueueSettings::of(&json!({ "redrivePolicy": { "deadLetterTargetArn": arn("dead"), "maxReceiveCount": 2 } }))
+        };
+        let dead = QueueSettings::of(&json!({
+            "redriveAllowPolicy": { "redrivePermission": "byQueue", "sourceQueueArns": [arn("jobs"), arn("mail")] },
+        }));
+        let queues = Queues::new(
+            REGION,
+            ACCOUNT,
+            [
+                ("dead".to_owned(), dead),
+                ("jobs".to_owned(), to_dead()),
+                ("mail".to_owned(), to_dead()),
+                ("other".to_owned(), QueueSettings::default()),
+            ],
+            clock_at(&Arc::new(AtomicI64::new(millis(NOON)))),
+        );
+        let caller = Caller { key_id: KEY_ID, endpoint: ENDPOINT };
+        let sources = |input: Value| queues.run("ListDeadLetterSourceQueues", &input, &caller).unwrap();
+
+        assert_eq!(sources(json!({ "QueueUrl": url("dead") })), json!({ "queueUrls": [url("jobs"), url("mail")] }));
+        assert_eq!(
+            sources(json!({ "QueueUrl": url("dead"), "MaxResults": 1 })),
+            json!({ "queueUrls": [url("jobs")], "NextToken": "jobs" })
+        );
+        assert_eq!(
+            sources(json!({ "QueueUrl": url("dead"), "MaxResults": 1, "NextToken": "jobs" })),
+            json!({ "queueUrls": [url("mail")] })
+        );
+        assert_eq!(sources(json!({ "QueueUrl": url("other") })), json!({ "queueUrls": [] }));
+        let allow = |name: &str| {
+            let input = json!({ "QueueUrl": url(name), "AttributeNames": ["RedriveAllowPolicy"] });
+            queues.run("GetQueueAttributes", &input, &caller).unwrap()["Attributes"]["RedriveAllowPolicy"].clone()
+        };
+        let named =
+            format!(r#"{{"redrivePermission":"byQueue","sourceQueueArns":["{}","{}"]}}"#, arn("jobs"), arn("mail"));
+        assert_eq!((allow("dead"), allow("jobs")), (json!(named), Value::Null));
     }
 
     #[test]

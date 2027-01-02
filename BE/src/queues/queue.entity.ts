@@ -13,6 +13,12 @@ export interface RedrivePolicy {
   maxReceiveCount: number;
 }
 
+/** SQS's RedriveAllowPolicy: which queues may name this one as their dead-letter queue, every one, none, or those of these ARNs. */
+export interface RedriveAllowPolicy {
+  redrivePermission: 'allowAll' | 'denyAll' | 'byQueue';
+  sourceQueueArns?: string[];
+}
+
 /**
  * A queue (ADR 0010). A customer's, of the kind `customer`, is a standard
  * queue of Amazon SQS's, with SQS's attributes and their defaults. A
@@ -83,6 +89,10 @@ export class Queue {
   /** SQS's RedrivePolicy; null: a message is received as often as it comes back. */
   @Column({ type: 'jsonb', nullable: true })
   redrivePolicy: RedrivePolicy | null;
+
+  /** SQS's RedriveAllowPolicy, checked when another queue's redrive policy names this one; null: none, and any may. */
+  @Column({ type: 'jsonb', nullable: true })
+  redriveAllowPolicy: RedriveAllowPolicy | null;
 
   /** SQS's Policy, as it was sent: kept and given back for the move to AWS, without effect; null: none. */
   @Column({ type: 'text', nullable: true })

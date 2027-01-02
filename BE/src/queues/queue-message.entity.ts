@@ -63,4 +63,12 @@ export class QueueMessage {
 
   @Column({ type: 'timestamptz', nullable: true })
   firstReceivedAt: Date | null;
+
+  /** In a dead-letter queue, the queue it came from, by its ARN: null for a message sent there. */
+  @Column({ type: 'varchar', length: 160, nullable: true })
+  sourceQueueArn: string | null;
+
+  /** Its receives in the queues it came from, which SQS's count goes on from; `receiveCount` is this queue's alone. */
+  @Column({ type: 'integer', default: 0 })
+  earlierReceives: number;
 }

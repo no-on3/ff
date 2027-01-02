@@ -753,7 +753,7 @@ for route in "${routes[@]}" "DELETE /functions/{id} (last)"; do
       as_b POST /queues '{"name": "l5-orders-b"}' >/dev/null
       check "$route: B makes a queue of its own, which A's list doesn't show" "201 0" "$(status) $(as_a GET /queues | jq 'map(select(.name == "l5-orders-b")) | length')"
       ;;
-    "GET /queues/{name}" | "PATCH /queues/{name}" | "DELETE /queues/{name}" | "POST /queues/{name}/purge" | "POST /queues/{name}/messages" | "POST /queues/{name}/receive")
+    "GET /queues/{name}" | "GET /queues/{name}/sources" | "PATCH /queues/{name}" | "DELETE /queues/{name}" | "POST /queues/{name}/purge" | "POST /queues/{name}/messages" | "POST /queues/{name}/receive")
       as_b "$method" "${template/\{name\}/l5-orders-a}" "$(queue_body "$route")" >/dev/null
       check "$route: B gets 404 for A's queue" '404 The account has no queue named "l5-orders-a"' "$(status) $(message)"
       check "  ... which A still has, its message still there and not received" "l5-orders-a 1 200" "$(kept_by as_a l5-orders-a) $(status)"
@@ -1600,7 +1600,7 @@ for route in "${routes[@]}" "DELETE /functions/{id} (last)"; do
       as_user_2 POST /queues '{"name": "l5-orders-2"}' >/dev/null
       check "$route: account 2 makes a queue of its own, which account 1's list doesn't show" "201 0" "$(status) $(as_user_1 GET /queues | jq 'map(select(.name == "l5-orders-2")) | length')"
       ;;
-    "GET /queues/{name}" | "PATCH /queues/{name}" | "DELETE /queues/{name}" | "POST /queues/{name}/purge" | "POST /queues/{name}/messages" | "POST /queues/{name}/receive")
+    "GET /queues/{name}" | "GET /queues/{name}/sources" | "PATCH /queues/{name}" | "DELETE /queues/{name}" | "POST /queues/{name}/purge" | "POST /queues/{name}/messages" | "POST /queues/{name}/receive")
       as_user_2 "$method" "${template/\{name\}/l5-orders-1}" "$(queue_body "$route")" >/dev/null
       check "$route: account 2 gets 404 for account 1's queue" '404 The account has no queue named "l5-orders-1"' "$(status) $(message)"
       check "  ... which account 1 still has, its message still there and not received" "l5-orders-1 1 200" "$(kept_by as_user_1 l5-orders-1) $(status)"

@@ -46,6 +46,8 @@ pub(super) struct Queue {
     pub(super) maximum_message_size: u64,
     pub(super) receive_message_wait_time_seconds: u64,
     pub(super) redrive_policy: Option<RedrivePolicy>,
+    /// SQS's RedriveAllowPolicy: which queues may use it as their dead-letter queue.
+    pub(super) redrive_allow_policy: Option<Value>,
     /// SQS's Policy, kept without effect.
     pub(super) policy: Option<Value>,
     /// Its tags, in a queue's own answer alone.
@@ -80,6 +82,9 @@ struct Received {
     /// The group it was sent with, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     message_group_id: Option<String>,
+    /// In a dead-letter queue, the ARN of the queue it came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_queue_arn: Option<String>,
     receive_count: u64,
     sender_id: String,
     sent_at: String,
@@ -614,6 +619,7 @@ mod tests {
             "maximumMessageSize": 1_048_576,
             "receiveMessageWaitTimeSeconds": 20,
             "redrivePolicy": { "deadLetterTargetArn": "arn:aws:sqs:tn-tunis-1:000000000001:orders-dlq", "maxReceiveCount": 3 },
+            "redriveAllowPolicy": null,
             "policy": null,
             "tags": { "team": "shop" },
             "messages": { "available": 3, "inFlight": 1, "delayed": 0 },
@@ -647,6 +653,7 @@ mod tests {
             body: "b".into(),
             attributes: BTreeMap::new(),
             message_group_id: Some("g".into()),
+            source_queue_arn: Some("q".into()),
             receive_count: 1,
             sender_id: "s".into(),
             sent_at: "t".into(),
@@ -663,7 +670,7 @@ mod tests {
         }
         args.max_message_size = Some(2048);
         let mut body = attributes_body("orders", &args).unwrap();
-        for policy in ["redrivePolicy", "policy"] {
+        for policy in ["redrivePolicy", "redriveAllowPolicy", "policy"] {
             body.insert(policy.into(), Value::Null);
         }
         assert_eq!(sorted_keys(&body), sorted(api_fields("QueueAttributesDto")));

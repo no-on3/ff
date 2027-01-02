@@ -1711,6 +1711,12 @@ export interface RedrivePolicy {
   maxReceiveCount: number;
 }
 
+/** SQS's redrive allow policy: which queues may use this one as their dead-letter queue, those named with byQueue alone. */
+export interface RedriveAllowPolicy {
+  redrivePermission: 'allowAll' | 'denyAll' | 'byQueue';
+  sourceQueueArns?: string[];
+}
+
 /** A queue's messages, as SQS counts them, roughly. */
 export interface QueueMessages {
   /** That can be received now. */
@@ -1733,6 +1739,8 @@ export interface Queue {
   maximumMessageSize: number;
   receiveMessageWaitTimeSeconds: number;
   redrivePolicy: RedrivePolicy | null;
+  /** Which queues may use it as their dead-letter queue; null: any of the account. */
+  redriveAllowPolicy: RedriveAllowPolicy | null;
   /** SQS's Policy, kept for the move to AWS, without effect. */
   policy: Record<string, unknown> | null;
   /** Its tags, in a queue's own answer alone. */
@@ -1755,6 +1763,7 @@ export const QUEUE_FIELDS = [
   'maximumMessageSize',
   'receiveMessageWaitTimeSeconds',
   'redrivePolicy',
+  'redriveAllowPolicy',
   'policy',
   'tags',
   'messages',
@@ -1763,9 +1772,10 @@ export const QUEUE_FIELDS = [
   'updatedAt',
 ] as const satisfies ReadonlyArray<keyof Queue>;
 
-/** The attributes a queue is made or changed with: SQS's, each left as it is when not given; a redrive policy of null, or a policy, removes it. */
+/** The attributes a queue is made or changed with: SQS's, each left as it is when not given; null removes a policy, of whichever kind. */
 export type QueueAttributes = Partial<Pick<Queue, 'visibilityTimeout' | 'messageRetentionPeriod' | 'delaySeconds' | 'maximumMessageSize' | 'receiveMessageWaitTimeSeconds'>> & {
   redrivePolicy?: RedrivePolicy | null;
+  redriveAllowPolicy?: RedriveAllowPolicy | null;
   policy?: Record<string, unknown> | null;
 };
 
@@ -1784,7 +1794,9 @@ export interface ReceivedMessage {
   attributes: Record<string, MessageAttribute>;
   /** The group it was sent with, if any. */
   messageGroupId?: string;
-  /** How many times it was received, this time included. */
+  /** In a dead-letter queue, the ARN of the queue it came from. */
+  sourceQueueArn?: string;
+  /** How many times it was received, this time included, in the queue it came from too. */
   receiveCount: number;
   /** Who sent it: an access key, an API key or a user, or a function's ARN for its destination records. */
   senderId: string;
@@ -1792,7 +1804,7 @@ export interface ReceivedMessage {
 }
 
 /** A received message's fields, as the API's ReceivedMessageView names them: contract.test.ts checks them. */
-export const RECEIVED_MESSAGE_FIELDS = ['messageId', 'receiptHandle', 'body', 'attributes', 'messageGroupId', 'receiveCount', 'senderId', 'sentAt'] as const satisfies ReadonlyArray<keyof ReceivedMessage>;
+export const RECEIVED_MESSAGE_FIELDS = ['messageId', 'receiptHandle', 'body', 'attributes', 'messageGroupId', 'sourceQueueArn', 'receiveCount', 'senderId', 'sentAt'] as const satisfies ReadonlyArray<keyof ReceivedMessage>;
 
 /** The account's queues: every member reads them; owners and developers make, change and delete them, and send and receive to debug them. */
 export const queuesApi = {

@@ -6,7 +6,7 @@ import { TRACE_ATTRIBUTE, traceRoot, traceSystemAttributes } from '../functions/
 import { PlanView } from '../plans/plan-limits';
 import { KeyNames, reachesQueue } from '../storage/key-reach';
 import { ChangedBy, ResourceTagsService, taggedQueue } from '../tags/resource-tags.service';
-import { CustomerQueues, MessageMeta, Outgoing, Received, systemAttributesOf } from './customer-queues';
+import { CustomerQueues, MessageMeta, Outgoing, QueuePage, Received, systemAttributesOf } from './customer-queues';
 import { QueueEvents } from './queue-events';
 import { QueueRequestCounts } from './queue-request-counts.service';
 import { QueueStore } from './queue-store';
@@ -66,10 +66,10 @@ interface Usage {
 }
 
 /** The operations a read-only key may call, as IAM's read access level has them. */
-export const READ_OPERATIONS = new Set(['GetQueueUrl', 'GetQueueAttributes', 'ListQueues', 'ListQueueTags', 'ReceiveMessage']);
+export const READ_OPERATIONS = new Set(['GetQueueUrl', 'GetQueueAttributes', 'ListQueues', 'ListQueueTags', 'ListDeadLetterSourceQueues', 'ReceiveMessage']);
 
 /** SQS's operations FF doesn't offer, which answer UnsupportedOperation. */
-export const NOT_OFFERED = new Set(['ListDeadLetterSourceQueues', 'StartMessageMoveTask', 'CancelMessageMoveTask', 'ListMessageMoveTasks']);
+export const NOT_OFFERED = new Set(['StartMessageMoveTask', 'CancelMessageMoveTask', 'ListMessageMoveTasks']);
 
 /** The operations that send messages: they need the account's credit, as an upload to a bucket does. */
 export const SENDING_OPERATIONS = new Set(['SendMessage', 'SendMessageBatch']);
@@ -191,6 +191,12 @@ export class SqsOperations {
     CreateQueue: (input, caller, usage) => this.createQueue(input, caller, usage),
     GetQueueUrl: (input, caller, usage) => this.getQueueUrl(input, caller, usage),
     ListQueues: (input, caller) => this.listQueues(input, caller),
+    ListDeadLetterSourceQueues: async (input, caller, usage) => {
+      const queue = await this.queueOf(input, caller, usage);
+      const page = await this.queues.sourcesOf(caller.accountId, this.arnOf(queue), integer(input, 'MaxResults', 1, 1000, 1000), text(input, 'NextToken'));
+      // SQS spells this list in lower case, and gives it empty.
+      return { queueUrls: this.reachedUrls(page, caller), ...(page.nextToken ? { NextToken: page.nextToken } : {}) };
+    },
     GetQueueAttributes: async (input, caller, usage) => {
       const queue = await this.queueOf(input, caller, usage);
       return { Attributes: attributesOf(queue, await this.queues.counts(queue, new Date()), input.AttributeNames, this.region) };
@@ -342,12 +348,13 @@ export class SqsOperations {
   private async listQueues(input: Input, caller: Caller): Promise<Output> {
     const max = integer(input, 'MaxResults', 1, 1000, 1000);
     const page = await this.queues.list(caller.accountId, text(input, 'QueueNamePrefix') ?? '', max, text(input, 'NextToken'));
-    // A key that names its queues lists those alone.
-    const reached = page.queues.filter((queue) => !caller.reach || reachesQueue(caller.reach, queue.name));
-    return {
-      ...(reached.length ? { QueueUrls: reached.map((queue) => this.urlOf(queue, caller.endpoint)) } : {}),
-      ...(page.nextToken ? { NextToken: page.nextToken } : {}),
-    };
+    const urls = this.reachedUrls(page, caller);
+    return { ...(urls.length ? { QueueUrls: urls } : {}), ...(page.nextToken ? { NextToken: page.nextToken } : {}) };
+  }
+
+  /** The URLs of a page's queues: a key that names its queues lists those alone. */
+  private reachedUrls(page: QueuePage, caller: Caller): string[] {
+    return page.queues.filter((queue) => !caller.reach || reachesQueue(caller.reach, queue.name)).map((queue) => this.urlOf(queue, caller.endpoint));
   }
 
   /** A message to keep, checked as SQS checks one, its size the queue's maximum at most. */

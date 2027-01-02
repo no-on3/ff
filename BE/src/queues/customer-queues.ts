@@ -1,11 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, Repository, SelectQueryBuilder } from 'typeorm';
 import { afterCommit } from '../database/after-commit';
 import { TRACE_ATTRIBUTE } from '../functions/trace';
 import { QueueEvents } from './queue-events';
 import { Queue, QueueKind } from './queue.entity';
-import { DEFAULT_SETTINGS, QueueCounts, QueueSettings, differentSetting, parseQueueArn } from './sqs-attributes';
+import { DEFAULT_SETTINGS, QueueCounts, QueueSettings, allowsSource, differentSetting, parseQueueArn, queueArn } from './sqs-attributes';
 import { SqsError, invalidAttributeValue, overLimit, queueDoesNotExist } from './sqs-error';
 import { MessageAttribute, Receipt } from './sqs-messages';
 
@@ -26,7 +26,7 @@ export interface Outgoing {
   delaySeconds: number;
 }
 
-/** A message received: as it was sent, with its receive count, which its receipt handle names. */
+/** A message received: as it was sent, with its receive count in this queue, which its receipt handle names. */
 export interface Received {
   id: string;
   messageId: string;
@@ -36,6 +36,8 @@ export interface Received {
   sentAt: Date;
   receiveCount: number;
   firstReceivedAt: Date;
+  /** In a dead-letter queue, the queue it came from, and its receives before it came. */
+  deadLetterOf?: { sourceQueueArn: string; receives: number };
   /** Its body and attributes, as SQS sizes a message. */
   sizeBytes: number;
 }
@@ -44,11 +46,12 @@ export interface Received {
 export function systemAttributesOf(message: Received): Record<string, string> {
   const trace = message.meta.systemAttributes?.[TRACE_ATTRIBUTE]?.StringValue;
   return {
-    ApproximateReceiveCount: String(message.receiveCount),
+    ApproximateReceiveCount: String(message.receiveCount + (message.deadLetterOf?.receives ?? 0)),
     SentTimestamp: String(message.sentAt.getTime()),
     SenderId: message.meta.senderId ?? '',
     ApproximateFirstReceiveTimestamp: String(message.firstReceivedAt.getTime()),
     ...(message.messageGroupId ? { MessageGroupId: message.messageGroupId } : {}),
+    ...(message.deadLetterOf ? { DeadLetterQueueSourceArn: message.deadLetterOf.sourceQueueArn } : {}),
     ...(trace ? { [TRACE_ATTRIBUTE]: trace } : {}),
   };
 }
@@ -63,6 +66,8 @@ interface ReceivedRow {
   receive_count: number;
   first_received_at: Date;
   size_bytes: number;
+  source_queue_arn: string | null;
+  earlier_receives: number;
 }
 
 /** A message a receive looked at: what it received, or its ID alone when it was spent. */
@@ -136,13 +141,15 @@ export class CustomerQueues {
     });
   }
 
-  /** A redrive policy's dead-letter queue: another queue of the account, there now, as SQS checks it. */
+  /** A redrive policy's dead-letter queue: another queue of the account, there now, which lets this one use it, as SQS checks it. */
   private async checkDeadLetterQueue(manager: EntityManager, accountId: string, name: string, arn: string, region: string): Promise<void> {
     const target = parseQueueArn(arn);
     if (!target || target.region !== region || target.accountId !== accountId) throw invalidAttributeValue('Value for parameter RedrivePolicy is invalid. Reason: Dead letter target does not exist.');
     if (target.name === name) throw invalidAttributeValue("Value for parameter RedrivePolicy is invalid. Reason: A queue can't be its own dead-letter queue.");
-    if (!(await manager.existsBy(Queue, { accountId, name: target.name, kind: QueueKind.CUSTOMER }))) {
-      throw invalidAttributeValue('Value for parameter RedrivePolicy is invalid. Reason: Dead letter target does not exist.');
+    const deadLetterQueue = await manager.findOneBy(Queue, { accountId, name: target.name, kind: QueueKind.CUSTOMER });
+    if (!deadLetterQueue) throw invalidAttributeValue('Value for parameter RedrivePolicy is invalid. Reason: Dead letter target does not exist.');
+    if (!allowsSource(deadLetterQueue.redriveAllowPolicy, queueArn(region, accountId, name))) {
+      throw invalidAttributeValue(`Value for parameter RedrivePolicy is invalid. Reason: The RedriveAllowPolicy of ${target.name} doesn't let ${name} use it as its dead-letter queue.`);
     }
   }
 
@@ -163,12 +170,22 @@ export class CustomerQueues {
   }
 
   /** The account's queues by name, those whose name begins with `prefix`, `max` at most, after the page `nextToken` ends. */
-  async list(accountId: string, prefix: string, max: number, nextToken?: string): Promise<QueuePage> {
+  list(accountId: string, prefix: string, max: number, nextToken?: string): Promise<QueuePage> {
+    return this.page(accountId, max, nextToken, (queues) => queues.andWhere('starts_with(queue.name, :prefix)', { prefix }));
+  }
+
+  /** The queues whose redrive policy names the queue of that ARN as their dead-letter queue, by name and by pages as `list`. */
+  sourcesOf(accountId: string, arn: string, max: number, nextToken?: string): Promise<QueuePage> {
+    return this.page(accountId, max, nextToken, (queues) => queues.andWhere(`queue.redrivePolicy ->> 'deadLetterTargetArn' = :arn`, { arn }));
+  }
+
+  private async page(accountId: string, max: number, nextToken: string | undefined, those: (queues: SelectQueryBuilder<Queue>) => SelectQueryBuilder<Queue>): Promise<QueuePage> {
     const after = nextToken ? Buffer.from(nextToken, 'base64url').toString('utf8') : '';
-    const queues = await this.queues
+    const account = this.queues
       .createQueryBuilder('queue')
       .where('queue.accountId = :accountId AND queue.kind = :kind', { accountId, kind: QueueKind.CUSTOMER })
-      .andWhere('starts_with(queue.name, :prefix) AND queue.name > :after', { prefix, after })
+      .andWhere('queue.name > :after', { after });
+    const queues = await those(account)
       .orderBy('queue.name', 'ASC')
       .limit(max + 1)
       .getMany();
@@ -268,7 +285,7 @@ export class CustomerQueues {
       received.push(...taken.received);
       if (!taken.metSpent) return received;
       const deadLetterQueue = await this.deadLetterQueueOf(queue);
-      if (deadLetterQueue) await this.moveSpent(queue, deadLetterQueue, now);
+      if (deadLetterQueue) await this.moveToDeadLetters(queue, deadLetterQueue, now);
       // Its dead-letter queue is gone: its messages are received as often as they come back.
       else allowed = null;
     }
@@ -293,8 +310,10 @@ export class CustomerQueues {
                 "visible_at" = $2::timestamptz + make_interval(secs => $4)
            FROM "first" f
           WHERE m."id" = f."id" AND ($5::integer IS NULL OR f."receive_count" < $5)
-         RETURNING m."id", m."message_id", m."body", m."message_group_id", m."attributes", m."sent_at", m."receive_count", m."first_received_at", m."size_bytes")
-       SELECT f."id", r."message_id", r."body", r."message_group_id", r."attributes", r."sent_at", r."receive_count", r."first_received_at", r."size_bytes"
+         RETURNING m."id", m."message_id", m."body", m."message_group_id", m."attributes", m."sent_at", m."receive_count", m."first_received_at", m."size_bytes",
+                   m."source_queue_arn", m."earlier_receives")
+       SELECT f."id", r."message_id", r."body", r."message_group_id", r."attributes", r."sent_at", r."receive_count", r."first_received_at", r."size_bytes",
+              r."source_queue_arn", r."earlier_receives"
          FROM "first" f LEFT JOIN "received" r ON r."id" = f."id"
         ORDER BY f."visible_at", f."id"`,
       [queue.id, now, max, visibility, allowed],
@@ -311,6 +330,7 @@ export class CustomerQueues {
         sentAt: row.sent_at,
         receiveCount: row.receive_count,
         firstReceivedAt: row.first_received_at,
+        ...(row.source_queue_arn === null ? {} : { deadLetterOf: { sourceQueueArn: row.source_queue_arn, receives: row.earlier_receives } }),
         sizeBytes: row.size_bytes,
       })),
     };
@@ -323,8 +343,15 @@ export class CustomerQueues {
     return deadLetterQueue?.id === queue.id ? null : deadLetterQueue;
   }
 
-  /** The spent messages among the queue's first ones, moved to its dead-letter queue, where each can be received at once. */
-  private async moveSpent(queue: Queue, deadLetterQueue: Queue, now: Date): Promise<void> {
+  /**
+   * The spent messages among the queue's first ones, moved to its dead-letter
+   * queue, where each can be received at once. Each keeps where it came from
+   * and its receives there, which SQS's count goes on from; its receives in
+   * the dead-letter queue start at none, so that a dead-letter queue of that
+   * one's gets it only once it was received there too.
+   */
+  private async moveToDeadLetters(queue: Queue, deadLetterQueue: Queue, now: Date): Promise<void> {
+    const { region } = parseQueueArn(queue.redrivePolicy?.deadLetterTargetArn ?? '') ?? { region: '' };
     const [, moved] = await this.dataSource.query<[unknown[], number]>(
       `WITH "first" AS MATERIALIZED (
          SELECT "id" FROM "queue_messages"
@@ -336,9 +363,18 @@ export class CustomerQueues {
             FOR UPDATE OF m SKIP LOCKED)
        UPDATE "queue_messages" m
           SET "queue_id" = $3, "receive_count" = 0, "first_received_at" = NULL, "visible_at" = $2,
-              "expires_at" = m."sent_at" + make_interval(secs => $5)
+              "expires_at" = m."sent_at" + make_interval(secs => $5),
+              "source_queue_arn" = $7, "earlier_receives" = m."earlier_receives" + m."receive_count"
          FROM "spent" s WHERE m."id" = s."id"`,
-      [queue.id, now, deadLetterQueue.id, queue.redrivePolicy?.maxReceiveCount, deadLetterQueue.messageRetentionSeconds, SPENT_LOOK],
+      [
+        queue.id,
+        now,
+        deadLetterQueue.id,
+        queue.redrivePolicy?.maxReceiveCount,
+        deadLetterQueue.messageRetentionSeconds,
+        SPENT_LOOK,
+        queueArn(region, queue.accountId, queue.name),
+      ],
     );
     if (moved > 0) this.events.messageCame(deadLetterQueue.id);
   }

@@ -17,6 +17,7 @@ interface Held {
   body: string;
   messageGroupId?: string;
   meta: Received['meta'];
+  deadLetterOf?: Received['deadLetterOf'];
   sentAt: string;
   receiveCount: number;
   firstReceivedAt: string;
@@ -26,7 +27,7 @@ interface Examples {
   queueArn: string;
   region: string;
   order: string[];
-  records: Record<'asSent' | 'withGroup' | 'withAttributes', { title: string; message: Held; record: SqsRecord }>;
+  records: Record<'asSent' | 'withGroup' | 'deadLetter' | 'withAttributes', { title: string; message: Held; record: SqsRecord }>;
   batchResponses: { batch: string[]; none: unknown[]; named: Array<{ output: unknown; failed: string[] }>; all: unknown[] };
 }
 
@@ -56,6 +57,11 @@ describe("SQS's event, as AWS Lambda gives a function that reads a queue", () =>
 
   it("gives the group a standard queue's message was sent with, among the system attributes", () => {
     const { message, record } = table.records.withGroup;
+    expect(sqsRecord(received(message), ARN, REGION)).toEqual(record);
+  });
+
+  it("gives the queue a dead-letter queue's message came from, and counts its receives there", () => {
+    const { message, record } = table.records.deadLetter;
     expect(sqsRecord(received(message), ARN, REGION)).toEqual(record);
   });
 

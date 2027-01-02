@@ -28,6 +28,7 @@ describe('/queues (L1)', () => {
     list: jest.fn(async () => []),
     create: jest.fn(async () => ({})),
     get: jest.fn(async () => ({})),
+    sources: jest.fn(async () => []),
     update: jest.fn(async () => ({})),
     remove: jest.fn(async () => undefined),
     purge: jest.fn(async () => undefined),

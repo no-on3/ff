@@ -6,7 +6,7 @@ import { PlansService } from '../plans/plans.service';
 import { StorageDirectory } from '../storage/storage-directory.service';
 import { ResourceTagsService, taggedQueue } from '../tags/resource-tags.service';
 import { CustomerQueues } from './customer-queues';
-import { CreateQueueDto, QueueAttributesDto, QueueView, ReceiveMessagesDto, ReceivedMessageView, SendMessageDto, SentMessageView, UpdateQueueDto } from './dto/queue.dto';
+import { CreateQueueDto, DeadLetterSourceView, QueueAttributesDto, QueueView, ReceiveMessagesDto, ReceivedMessageView, SendMessageDto, SentMessageView, UpdateQueueDto } from './dto/queue.dto';
 import { Queue } from './queue.entity';
 import { QueueCounts, queueArn } from './sqs-attributes';
 import { SqsError } from './sqs-error';
@@ -15,7 +15,7 @@ import { Caller, SqsOperations } from './sqs-operations';
 
 type Output = Record<string, unknown>;
 
-/** The SQS attributes the API's names set, each as SQS writes it, a string; a policy's null, and a redrive policy's, removes it. */
+/** The SQS attributes the API's names set, each as SQS writes it, a string; null removes a policy, of whichever kind. */
 function sqsAttributes(dto: QueueAttributesDto): Record<string, string> {
   const attributes: Record<string, string> = {};
   const numbers: Array<[keyof QueueAttributesDto, string]> = [
@@ -28,6 +28,7 @@ function sqsAttributes(dto: QueueAttributesDto): Record<string, string> {
   for (const [field, name] of numbers) if (typeof dto[field] === 'number') attributes[name] = String(dto[field]);
   if (dto.redrivePolicy === null) attributes.RedrivePolicy = '';
   else if (dto.redrivePolicy) attributes.RedrivePolicy = JSON.stringify({ deadLetterTargetArn: dto.redrivePolicy.deadLetterTargetArn, maxReceiveCount: dto.redrivePolicy.maxReceiveCount });
+  if (dto.redriveAllowPolicy !== undefined) attributes.RedriveAllowPolicy = dto.redriveAllowPolicy === null ? '' : JSON.stringify(dto.redriveAllowPolicy);
   if (dto.policy !== undefined) attributes.Policy = dto.policy === null ? '' : JSON.stringify(dto.policy);
   return attributes;
 }
@@ -73,6 +74,13 @@ export class QueuesService {
     const queue = await this.find(accountId, name);
     const [counts, bytes] = await Promise.all([this.queues.counts(queue, new Date()), this.queues.bytesOf(accountId)]);
     return { ...this.view(queue, bytes.get(queue.id), counts), tags: await this.tags.of(taggedQueue(queue)) };
+  }
+
+  /** The queues that use it as their dead-letter queue, by name, as SQS's ListDeadLetterSourceQueues. */
+  async sources(accountId: string, name: string): Promise<DeadLetterSourceView[]> {
+    const queue = await this.find(accountId, name);
+    const { queues } = await this.queues.sourcesOf(accountId, queueArn(this.region, accountId, queue.name), 1000);
+    return queues.map((source) => ({ name: source.name, arn: queueArn(this.region, accountId, source.name), maxReceiveCount: source.redrivePolicy?.maxReceiveCount ?? 0 }));
   }
 
   /** As SQS's CreateQueue, but for a name the account has already: 409, whatever its attributes; none made while FF has the account's queues off, as buckets. */
@@ -167,6 +175,7 @@ export class QueuesService {
           ]),
         ),
         ...(system.MessageGroupId ? { messageGroupId: system.MessageGroupId } : {}),
+        ...(system.DeadLetterQueueSourceArn ? { sourceQueueArn: system.DeadLetterQueueSourceArn } : {}),
         receiveCount: Number(system.ApproximateReceiveCount),
         senderId: system.SenderId,
         sentAt: new Date(Number(system.SentTimestamp)),
@@ -237,6 +246,7 @@ export class QueuesService {
       maximumMessageSize: queue.maximumMessageSize,
       receiveMessageWaitTimeSeconds: queue.receiveWaitSeconds,
       redrivePolicy: queue.redrivePolicy ? { deadLetterTargetArn: queue.redrivePolicy.deadLetterTargetArn, maxReceiveCount: queue.redrivePolicy.maxReceiveCount } : null,
+      redriveAllowPolicy: queue.redriveAllowPolicy,
       policy: queue.policy ? (JSON.parse(queue.policy) as Record<string, unknown>) : null,
       messages: { available: counts.visible, inFlight: counts.notVisible, delayed: counts.delayed },
       sizeBytes,

@@ -11,7 +11,7 @@ import { AuditService } from '../audit/audit.service';
 import { plan } from '../plans/test-fixtures';
 import { ResourceTagsService, Tagged } from '../tags/resource-tags.service';
 import { tagsProblem } from '../tags/tag-rules';
-import { CustomerQueues, Outgoing, Received } from './customer-queues';
+import { CustomerQueues, Outgoing, QueuePage, Received } from './customer-queues';
 import { QueueEvents } from './queue-events';
 import { QueueRequestCounts } from './queue-request-counts.service';
 import { QueueStore } from './queue-store';
@@ -49,6 +49,7 @@ interface Held {
   receiveCount: number;
   firstReceivedAt?: string;
   visibleAt?: string;
+  deadLetterOf?: Received['deadLetterOf'];
 }
 
 /** A request to an operation and its answer or refusal, as sqs-examples.json writes them. */
@@ -135,6 +136,7 @@ function heldQueue(holds: Held[], at: string) {
             meta: message.meta,
             sentAt: new Date(message.sentAt),
             receiveCount: message.receiveCount,
+            ...(message.deadLetterOf ? { deadLetterOf: message.deadLetterOf } : {}),
             firstReceivedAt: new Date(message.firstReceivedAt),
             sizeBytes: messageSize(message.body, message.meta.messageAttributes ?? {}),
           };
@@ -172,6 +174,7 @@ function setup(options: { bytes?: number; receives?: Received[][]; holds?: Held[
     setAttributes: jest.fn(async () => undefined),
     changePolicy: jest.fn(async (queue: Queue, change: (policy: string | null) => string | null) => void (queue.policy = change(queue.policy))),
     list: jest.fn(async () => ({ queues: [ORDERS] })),
+    sourcesOf: jest.fn(async (): Promise<QueuePage> => ({ queues: [] })),
     delete: jest.fn(async () => undefined),
     purge: jest.fn(async () => undefined),
     counts: jest.fn(async () => held.counts()),
@@ -236,7 +239,7 @@ async function refusal(promise: Promise<unknown>): Promise<{ type: string; messa
 async function answersAsTheTableSays(group: string): Promise<Array<ReturnType<typeof setup>>> {
   const ran: Array<ReturnType<typeof setup>> = [];
   for (const example of table.operations[group]) {
-    const stage = setup({ holds: example.holds, at: example.at, queue: example.queue });
+    const stage = setup({ holds: example.holds && filled(example.holds), at: example.at, queue: example.queue });
     ran.push(stage);
     const call = stage.operations.run(example.operation, filled(example.input), caller());
     if (example.refused) {
@@ -537,6 +540,19 @@ describe("SQS's operations on an account's queues", () => {
       // FF's API names no caller: the audit log takes its request's.
       { accountId: ACCOUNT, action: 'queue.delete', resource: 'queue:orders' },
     ]);
+  });
+
+  it("lists the queues whose dead-letter queue it is, by pages, those the key reaches alone, under SQS's name for the list", async () => {
+    const { operations, queues } = setup();
+    expect(await operations.run('ListDeadLetterSourceQueues', { QueueUrl: URL_ }, caller({ readOnly: true }))).toEqual({ queueUrls: [] });
+    expect(queues.sourcesOf).toHaveBeenLastCalledWith(ACCOUNT, 'arn:aws:sqs:tn-tunis-1:000000000001:orders', 1000, undefined);
+
+    queues.sourcesOf.mockResolvedValue({ queues: [{ ...ORDERS, name: 'jobs' }, { ...ORDERS, name: 'mail' }], nextToken: 'bWFpbA' });
+    const both = { queueUrls: [URL_.replace(/orders$/, 'jobs'), URL_.replace(/orders$/, 'mail')], NextToken: 'bWFpbA' };
+    expect(await operations.run('ListDeadLetterSourceQueues', { QueueUrl: URL_, MaxResults: 2, NextToken: 'YQ' }, caller())).toEqual(both);
+    expect(queues.sourcesOf).toHaveBeenLastCalledWith(ACCOUNT, 'arn:aws:sqs:tn-tunis-1:000000000001:orders', 2, 'YQ');
+    const reach = { buckets: null, queues: ['orders', 'mail'], functions: null };
+    expect(await operations.run('ListDeadLetterSourceQueues', { QueueUrl: URL_ }, caller({ reach }))).toEqual({ ...both, queueUrls: [both.queueUrls[1]] });
   });
 
   it("keeps a permission as a statement of the queue's policy, which its attributes give, and writes both, and a policy set whole, in the audit log", async () => {

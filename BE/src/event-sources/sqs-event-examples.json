@@ -34,6 +34,21 @@
         "awsRegion": "tn-tunis-1"
       }
     },
+    "deadLetter": {
+      "title": "a dead-letter queue's message: the queue it came from among the system attributes, its receives there counted",
+      "message": {"id": "42", "messageId": "7e4d1c2a-0000-4000-8000-000000000001", "body": "{\"order\": 42}", "deadLetterOf": {"sourceQueueArn": "arn:aws:sqs:tn-tunis-1:000000000001:jobs", "receives": 3}, "meta": {"senderId": "AKFF7Q2MLKX4RTZB3W5N"}, "sentAt": "2026-10-24T08:00:00.000Z", "receiveCount": 2, "firstReceivedAt": "2026-10-24T08:00:01.500Z"},
+      "record": {
+        "messageId": "7e4d1c2a-0000-4000-8000-000000000001",
+        "receiptHandle": "NDI6Mjo3ZTRkMWMyYS0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDE",
+        "body": "{\"order\": 42}",
+        "attributes": {"ApproximateReceiveCount": "5", "SentTimestamp": "1792828800000", "SenderId": "AKFF7Q2MLKX4RTZB3W5N", "ApproximateFirstReceiveTimestamp": "1792828801500", "DeadLetterQueueSourceArn": "arn:aws:sqs:tn-tunis-1:000000000001:jobs"},
+        "messageAttributes": {},
+        "md5OfBody": "b71e9489176c82c46586e26a98a9f10f",
+        "eventSource": "aws:sqs",
+        "eventSourceARN": "arn:aws:sqs:tn-tunis-1:000000000001:orders",
+        "awsRegion": "tn-tunis-1"
+      }
+    },
     "withAttributes": {
       "title": "message attributes in Lambda's shape, with SQS's empty lists and their MD5, and a trace header among the system attributes",
       "message": {"id": "42", "messageId": "7e4d1c2a-0000-4000-8000-000000000001", "body": "{\"order\": 42}", "meta": {"senderId": "AKFF7Q2MLKX4RTZB3W5N", "messageAttributes": {"item": {"DataType": "String", "StringValue": "harissa"}, "picture": {"DataType": "Binary.png", "BinaryValue": "AAEC"}}, "systemAttributes": {"AWSTraceHeader": {"DataType": "String", "StringValue": "Root=1-5759e988-bd862e3fe1be46a994272793"}}}, "sentAt": "2026-10-24T08:00:00.000Z", "receiveCount": 2, "firstReceivedAt": "2026-10-24T08:00:01.500Z"},

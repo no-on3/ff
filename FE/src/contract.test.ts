@@ -575,7 +575,8 @@ describe("a customer's queue (ADR 0010)", () => {
     // Its fields are all optional, name?: type, which dtoFields doesn't read.
     const body = queueDtoSource.slice(queueDtoSource.indexOf('export class QueueAttributesDto {'));
     const attributes = [...body.slice(0, body.indexOf('\n}')).matchAll(/^ {2}(\w+)\?: /gm)].map((match) => match[1]);
-    expect([...QUEUE_ATTRIBUTES.map(({ field }) => field), 'redrivePolicy', 'policy'].sort()).toEqual([...attributes].sort());
+    // Who may use it as their dead-letter queue is not in the form.
+    expect([...QUEUE_ATTRIBUTES.map(({ field }) => field), 'redrivePolicy', 'redriveAllowPolicy', 'policy'].sort()).toEqual([...attributes].sort());
     for (const { field, min, max } of QUEUE_ATTRIBUTES) {
       const declared = new RegExp(`@Min\\((\\d[\\d_]*)\\)\\s*@Max\\((\\d[\\d_]*)\\)\\s*${field}\\?:`).exec(queueDtoSource);
       expect([field, Number(declared?.[1].replace(/_/g, '')), Number(declared?.[2].replace(/_/g, ''))]).toEqual([field, min, max]);

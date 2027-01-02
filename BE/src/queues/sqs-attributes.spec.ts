@@ -1,5 +1,5 @@
 import { Queue, QueueKind } from './queue.entity';
-import { DEFAULT_SETTINGS, attributesOf, checkQueueName, differentSetting, parseQueueArn, queueArn, settingsOf } from './sqs-attributes';
+import { DEFAULT_SETTINGS, allowsSource, attributesOf, checkQueueName, differentSetting, parseQueueArn, queueArn, settingsOf } from './sqs-attributes';
 import { SqsError } from './sqs-error';
 
 const REGION = 'tn-tunis-1';
@@ -87,6 +87,31 @@ describe("SQS's queue attributes", () => {
       expect(refused(JSON.stringify({ deadLetterTargetArn: DLQ, maxReceiveCount: 0 }))).toContain('maxReceiveCount must be a number from 1 to 1000');
       expect(refused(JSON.stringify({ maxReceiveCount: 5 }))).toContain('Invalid value for deadLetterTargetArn');
     });
+  });
+
+  it('takes who may use the queue as their dead-letter queue: every queue, none, or those named', () => {
+    const named = { redrivePermission: 'byQueue' as const, sourceQueueArns: [DLQ] };
+    expect(settingsOf({ RedriveAllowPolicy: JSON.stringify(named) }, REGION, ACCOUNT)).toEqual({ redriveAllowPolicy: named });
+    expect(settingsOf({ RedriveAllowPolicy: '{"redrivePermission":"denyAll"}' }, REGION, ACCOUNT)).toEqual({ redriveAllowPolicy: { redrivePermission: 'denyAll' } });
+    expect(settingsOf({ RedriveAllowPolicy: '' }, REGION, ACCOUNT)).toEqual({ redriveAllowPolicy: null });
+    const refused = (value: string) => refusal(() => settingsOf({ RedriveAllowPolicy: value }, REGION, ACCOUNT)).message.replace('Value for parameter RedriveAllowPolicy is invalid. Reason: ', '');
+    expect([refused('{'), refused('null')]).toEqual(['Redrive allow policy is not a valid JSON map.', 'Redrive allow policy is not a valid JSON map.']);
+    expect(refused('{"redrivePermission":"some"}')).toBe('redrivePermission is allowAll, denyAll or byQueue.');
+    expect(refused(JSON.stringify({ redrivePermission: 'allowAll', sourceQueueArns: [DLQ] }))).toBe('sourceQueueArns goes with the redrivePermission byQueue alone.');
+    for (const sourceQueueArns of [undefined, [], ['orders'], Array(11).fill(DLQ)]) {
+      expect(refused(JSON.stringify({ redrivePermission: 'byQueue', sourceQueueArns }))).toBe("sourceQueueArns is a list of 1 to 10 queues' ARNs.");
+    }
+
+    expect([null, { redrivePermission: 'allowAll' as const }, { redrivePermission: 'denyAll' as const }, named].map((policy) => allowsSource(policy, DLQ))).toEqual([true, true, false, true]);
+    expect(allowsSource(named, queueArn(REGION, ACCOUNT, 'other'))).toBe(false);
+  });
+
+  it("gives who may use it back as SQS writes it, and tells two apart whatever the order of their keys", () => {
+    const kept = JSON.parse(`{"sourceQueueArns": ["${DLQ}"], "redrivePermission": "byQueue"}`) as Queue['redriveAllowPolicy'];
+    const counts = { visible: 0, notVisible: 0, delayed: 0 };
+    expect(attributesOf(queue({ redriveAllowPolicy: kept }), counts, ['RedriveAllowPolicy'], REGION)).toEqual({ RedriveAllowPolicy: `{"redrivePermission":"byQueue","sourceQueueArns":["${DLQ}"]}` });
+    expect(differentSetting(queue({ redriveAllowPolicy: kept }), { redriveAllowPolicy: { redrivePermission: 'byQueue', sourceQueueArns: [DLQ] } })).toBeUndefined();
+    expect(differentSetting(queue({ redriveAllowPolicy: kept }), { redriveAllowPolicy: null })).toBe('RedriveAllowPolicy');
   });
 
   it("keeps a policy's text, gives it back among the attributes, and removes it by an empty one", () => {

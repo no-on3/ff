@@ -3,7 +3,7 @@ import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Response } from 'express';
 import { Principal } from '../auth/principal';
 import { RequireActiveAccount, RequireRole, RequireScope, WRITERS } from '../auth/route-rules';
-import { CreateQueueDto, QueueView, ReceiveMessagesDto, ReceivedMessageView, SendMessageDto, SentMessageView, UpdateQueueDto } from './dto/queue.dto';
+import { CreateQueueDto, DeadLetterSourceView, QueueView, ReceiveMessagesDto, ReceivedMessageView, SendMessageDto, SentMessageView, UpdateQueueDto } from './dto/queue.dto';
 import { QueuesService } from './queues.service';
 
 /**
@@ -50,10 +50,19 @@ export class QueuesController {
     return this.queues.get(principal.accountId, name);
   }
 
+  @Get(':name/sources')
+  @RequireScope('queues:read')
+  @ApiOperation({ summary: 'The queues that use it as their dead-letter queue', description: "As SQS's ListDeadLetterSourceQueues: by name, each with the receives a message has there before it comes here." })
+  @ApiResponse({ status: 200, type: [DeadLetterSourceView] })
+  @ApiResponse({ status: 404, description: 'No such queue in the account' })
+  sources(@Param('name') name: string, @Principal() principal: Principal): Promise<DeadLetterSourceView[]> {
+    return this.queues.sources(principal.accountId, name);
+  }
+
   @Patch(':name')
   @RequireScope('queues:write')
   @RequireRole(...WRITERS)
-  @ApiOperation({ summary: "Change a queue's attributes", description: "As SQS's SetQueueAttributes: what is given changes, the rest stays; a redrive policy of null removes it." })
+  @ApiOperation({ summary: "Change a queue's attributes", description: "As SQS's SetQueueAttributes: what is given changes, the rest stays; null removes a policy, a redrive policy or a redrive allow policy." })
   @ApiResponse({ status: 200, type: QueueView })
   @ApiResponse({ status: 400, description: 'An attribute was refused' })
   @ApiResponse({ status: 404, description: 'No such queue in the account' })

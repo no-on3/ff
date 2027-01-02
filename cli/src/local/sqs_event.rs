@@ -15,7 +15,7 @@ use crate::md5;
 /// among them, and its message attributes in Lambda's shape, with the lists SQS keeps empty.
 pub(super) fn record(message: &Message, queue_arn: &str, region: &str) -> Value {
     let mut attributes = json!({
-        "ApproximateReceiveCount": message.receive_count.to_string(),
+        "ApproximateReceiveCount": message.receives().to_string(),
         "SentTimestamp": message.sent_at.to_string(),
         "SenderId": message.sender_id,
         "ApproximateFirstReceiveTimestamp": message.first_received_at.unwrap_or_default().to_string(),
@@ -25,6 +25,9 @@ pub(super) fn record(message: &Message, queue_arn: &str, region: &str) -> Value 
     }
     if let Some(group) = &message.group {
         attributes["MessageGroupId"] = group.as_str().into();
+    }
+    if let Some(source) = &message.source {
+        attributes["DeadLetterQueueSourceArn"] = source.as_str().into();
     }
     let lambdas = |(name, attribute): (&String, &Attribute)| {
         let mut value = Map::new();
@@ -118,7 +121,7 @@ mod tests {
         for (case, example) in cases {
             assert_eq!(record(&message(&table, case), arn, region), example["record"], "{case}: {}", example["title"]);
         }
-        assert_eq!(cases.len(), 3);
+        assert_eq!(cases.len(), 4);
     }
 
     #[test]

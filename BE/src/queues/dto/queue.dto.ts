@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsInt, IsObject, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsObject, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
 import { IsTags, TAG_LIMITS } from '../../tags/tag-rules';
 
 const POLICY_EXAMPLE = {
@@ -20,6 +20,21 @@ export class RedrivePolicyDto {
   @Min(1)
   @Max(1000)
   maxReceiveCount: number;
+}
+
+/** SQS's redrive allow policy: which queues may use this one as their dead-letter queue. */
+export class RedriveAllowPolicyDto {
+  @ApiProperty({ enum: ['allowAll', 'denyAll', 'byQueue'], example: 'byQueue', description: 'Every queue of the account, none, or those of sourceQueueArns' })
+  @IsIn(['allowAll', 'denyAll', 'byQueue'])
+  redrivePermission: 'allowAll' | 'denyAll' | 'byQueue';
+
+  @ApiPropertyOptional({ type: [String], maxItems: 10, example: ['arn:aws:sqs:tn-tunis-1:000000000001:orders'], description: "With byQueue alone: the ARNs of the queues that may, 10 at most" })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(10)
+  @IsString({ each: true })
+  sourceQueueArns?: string[];
 }
 
 /** A queue's attributes, as SQS's are named, each left as it is when not given. */
@@ -64,6 +79,16 @@ export class QueueAttributesDto {
   @ValidateNested()
   @Type(() => RedrivePolicyDto)
   redrivePolicy?: RedrivePolicyDto | null;
+
+  @ApiPropertyOptional({
+    type: RedriveAllowPolicyDto,
+    nullable: true,
+    description: "SQS's RedriveAllowPolicy: which queues may use this one as their dead-letter queue, checked when their redrive policy is set; any may without one; null removes it",
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => RedriveAllowPolicyDto)
+  redriveAllowPolicy?: RedriveAllowPolicyDto | null;
 
   @ApiPropertyOptional({
     type: 'object',
@@ -144,6 +169,9 @@ export class QueueView {
 
   @ApiProperty({ type: RedrivePolicyDto, nullable: true })
   redrivePolicy: RedrivePolicyDto | null;
+
+  @ApiProperty({ type: RedriveAllowPolicyDto, nullable: true, description: 'Which queues may use this one as their dead-letter queue; null: any of the account' })
+  redriveAllowPolicy: RedriveAllowPolicyDto | null;
 
   @ApiProperty({ type: 'object', additionalProperties: true, nullable: true, example: POLICY_EXAMPLE, description: "SQS's Policy, kept without effect" })
   policy: Record<string, unknown> | null;
@@ -259,7 +287,13 @@ export class ReceivedMessageView {
   @ApiPropertyOptional({ example: 'customer-42', description: 'The group it was sent with, if any' })
   messageGroupId?: string;
 
-  @ApiProperty({ example: 1, description: 'How many times it was received, this time included' })
+  @ApiPropertyOptional({
+    example: 'arn:aws:sqs:tn-tunis-1:000000000001:orders',
+    description: "In a dead-letter queue, SQS's DeadLetterQueueSourceArn: the queue it came from; not for a message sent straight to it",
+  })
+  sourceQueueArn?: string;
+
+  @ApiProperty({ example: 1, description: 'How many times it was received, this time included, in the queue it came from too' })
   receiveCount: number;
 
   @ApiProperty({ example: 'AKFF7Q2MLKX4RTZB3W5N', description: 'Who sent it: an access key, an API key or a user, or a function\'s ARN for its destination records' })
@@ -267,4 +301,16 @@ export class ReceivedMessageView {
 
   @ApiProperty()
   sentAt: Date;
+}
+
+/** A queue that uses another as its dead-letter queue. */
+export class DeadLetterSourceView {
+  @ApiProperty({ example: 'orders' })
+  name: string;
+
+  @ApiProperty({ example: 'arn:aws:sqs:tn-tunis-1:000000000001:orders' })
+  arn: string;
+
+  @ApiProperty({ example: 5, description: 'How many receives a message has there before it comes here' })
+  maxReceiveCount: number;
 }

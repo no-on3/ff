@@ -1,9 +1,13 @@
+import { isDeepStrictEqual } from 'node:util';
 import { policyOf, samePolicy } from './queue-policy';
-import { Queue, RedrivePolicy } from './queue.entity';
+import { Queue, RedriveAllowPolicy, RedrivePolicy } from './queue.entity';
 import { SqsError, invalidAttributeName, invalidAttributeValue, invalidParameter } from './sqs-error';
 
 /** A queue's settings that SQS's attributes set, as a queue's row keeps them. */
-export type QueueSettings = Pick<Queue, 'visibilityTimeout' | 'messageRetentionSeconds' | 'delaySeconds' | 'maximumMessageSize' | 'receiveWaitSeconds' | 'redrivePolicy' | 'policy'>;
+export type QueueSettings = Pick<
+  Queue,
+  'visibilityTimeout' | 'messageRetentionSeconds' | 'delaySeconds' | 'maximumMessageSize' | 'receiveWaitSeconds' | 'redrivePolicy' | 'redriveAllowPolicy' | 'policy'
+>;
 
 /** SQS's attributes that are whole numbers, with their ranges and defaults, and the settings they are. */
 export const NUMBER_ATTRIBUTES = {
@@ -23,6 +27,7 @@ export const DEFAULT_SETTINGS: QueueSettings = {
   maximumMessageSize: NUMBER_ATTRIBUTES.MaximumMessageSize.default,
   receiveWaitSeconds: NUMBER_ATTRIBUTES.ReceiveMessageWaitTimeSeconds.default,
   redrivePolicy: null,
+  redriveAllowPolicy: null,
   policy: null,
 };
 
@@ -37,11 +42,10 @@ const NOT_OFFERED: Record<string, string> = {
   FifoThroughputLimit: "FF's queues are standard queues: FIFO queues come later",
   KmsMasterKeyId: 'FF keeps messages in its own database, with no key of KMS',
   KmsDataKeyReusePeriodSeconds: 'FF keeps messages in its own database, with no key of KMS',
-  RedriveAllowPolicy: 'Any queue of the account may name another as its dead-letter queue',
 };
 
 /** Every attribute name GetQueueAttributes takes, All aside. */
-export const ATTRIBUTE_NAMES = [...READ_ONLY, ...Object.keys(NUMBER_ATTRIBUTES), 'RedrivePolicy', 'Policy', 'SqsManagedSseEnabled'];
+export const ATTRIBUTE_NAMES = [...READ_ONLY, ...Object.keys(NUMBER_ATTRIBUTES), 'RedrivePolicy', 'RedriveAllowPolicy', 'Policy', 'SqsManagedSseEnabled'];
 
 /** A queue's ARN, as SQS's: in FF's region, under its account. */
 export const queueArn = (region: string, accountId: string, name: string): string => `arn:aws:sqs:${region}:${accountId}:${name}`;
@@ -81,6 +85,37 @@ function redrivePolicyOf(value: string, region: string, accountId: string): Redr
   return { deadLetterTargetArn: parsed.deadLetterTargetArn as string, maxReceiveCount: count };
 }
 
+/** The most queues a RedriveAllowPolicy names, as SQS's. */
+const MAX_SOURCE_QUEUES = 10;
+
+/** A RedriveAllowPolicy, as SetQueueAttributes takes it: JSON, its queues named for byQueue alone; '' removes it. */
+function redriveAllowPolicyOf(value: string): RedriveAllowPolicy | null {
+  if (value === '') return null;
+  const refused = (reason: string) => invalidAttributeValue(`Value for parameter RedriveAllowPolicy is invalid. Reason: ${reason}`);
+  let parsed: { redrivePermission?: unknown; sourceQueueArns?: unknown } | null;
+  try {
+    parsed = JSON.parse(value) as typeof parsed;
+  } catch {
+    parsed = null;
+  }
+  if (typeof parsed !== 'object' || parsed === null) throw refused('Redrive allow policy is not a valid JSON map.');
+  const { redrivePermission, sourceQueueArns } = parsed;
+  if (redrivePermission === 'allowAll' || redrivePermission === 'denyAll') {
+    if (sourceQueueArns !== undefined) throw refused('sourceQueueArns goes with the redrivePermission byQueue alone.');
+    return { redrivePermission };
+  }
+  if (redrivePermission !== 'byQueue') throw refused('redrivePermission is allowAll, denyAll or byQueue.');
+  const arns = Array.isArray(sourceQueueArns) ? (sourceQueueArns as unknown[]) : [];
+  if (arns.length < 1 || arns.length > MAX_SOURCE_QUEUES || !arns.every((arn): arn is string => typeof arn === 'string' && parseQueueArn(arn) !== undefined)) {
+    throw refused(`sourceQueueArns is a list of 1 to ${MAX_SOURCE_QUEUES} queues' ARNs.`);
+  }
+  return { redrivePermission, sourceQueueArns: arns };
+}
+
+/** Whether a queue with this policy may be the dead-letter queue of the one of that ARN. */
+export const allowsSource = (policy: RedriveAllowPolicy | null, sourceArn: string): boolean =>
+  policy === null || policy.redrivePermission === 'allowAll' || (policy.sourceQueueArns?.includes(sourceArn) ?? false);
+
 /**
  * The settings a CreateQueue's or a SetQueueAttributes' Attributes set: each a
  * string, as SQS takes them, in its range. An attribute for what FF's queues
@@ -100,6 +135,8 @@ export function settingsOf(attributes: unknown, region: string, accountId: strin
       settings[setting] = number;
     } else if (name === 'RedrivePolicy') {
       settings.redrivePolicy = redrivePolicyOf(value, region, accountId);
+    } else if (name === 'RedriveAllowPolicy') {
+      settings.redriveAllowPolicy = redriveAllowPolicyOf(value);
     } else if (name === 'Policy') {
       settings.policy = policyOf(value);
     } else if (name === 'SqsManagedSseEnabled') {
@@ -113,19 +150,17 @@ export function settingsOf(attributes: unknown, region: string, accountId: strin
   return settings;
 }
 
-/** Whether two redrive policies are the same, field by field: the database's JSON keeps its keys in an order of its own. */
-const sameRedrive = (a: RedrivePolicy | null, b: RedrivePolicy | null): boolean =>
-  a === b || (a !== null && b !== null && a.deadLetterTargetArn === b.deadLetterTargetArn && a.maxReceiveCount === b.maxReceiveCount);
-
-/** A redrive policy as SQS writes it: JSON, its dead-letter queue first. */
+/** A redrive policy as SQS writes it: JSON, its dead-letter queue first, as the database's JSON keeps its keys in an order of its own. */
 const redriveText = (policy: RedrivePolicy): string => JSON.stringify({ deadLetterTargetArn: policy.deadLetterTargetArn, maxReceiveCount: policy.maxReceiveCount });
+const redriveAllowText = (policy: RedriveAllowPolicy): string => JSON.stringify({ redrivePermission: policy.redrivePermission, sourceQueueArns: policy.sourceQueueArns });
 
 /** The first setting of the given ones a queue has another value for: CreateQueue's QueueNameExists names it. */
 export function differentSetting(queue: QueueSettings, settings: Partial<QueueSettings>): string | undefined {
   for (const [name, { setting }] of Object.entries(NUMBER_ATTRIBUTES)) {
     if (settings[setting] !== undefined && settings[setting] !== queue[setting]) return name;
   }
-  if (settings.redrivePolicy !== undefined && !sameRedrive(settings.redrivePolicy, queue.redrivePolicy)) return 'RedrivePolicy';
+  if (settings.redrivePolicy !== undefined && !isDeepStrictEqual(settings.redrivePolicy, queue.redrivePolicy)) return 'RedrivePolicy';
+  if (settings.redriveAllowPolicy !== undefined && !isDeepStrictEqual(settings.redriveAllowPolicy, queue.redriveAllowPolicy)) return 'RedriveAllowPolicy';
   if (settings.policy !== undefined && !samePolicy(settings.policy, queue.policy)) return 'Policy';
   return undefined;
 }
@@ -157,6 +192,7 @@ export function attributesOf(queue: Queue, counts: QueueCounts, names: unknown, 
     ReceiveMessageWaitTimeSeconds: String(queue.receiveWaitSeconds),
     SqsManagedSseEnabled: 'false',
     ...(queue.redrivePolicy ? { RedrivePolicy: redriveText(queue.redrivePolicy) } : {}),
+    ...(queue.redriveAllowPolicy ? { RedriveAllowPolicy: redriveAllowText(queue.redriveAllowPolicy) } : {}),
     ...(queue.policy ? { Policy: queue.policy } : {}),
   };
   if (asked.includes('All')) return all;

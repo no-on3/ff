@@ -21,6 +21,7 @@ import {
   DeleteQueueCommand,
   GetQueueAttributesCommand,
   GetQueueUrlCommand,
+  ListDeadLetterSourceQueuesCommand,
   ListQueueTagsCommand,
   ListQueuesCommand,
   PurgeQueueCommand,
@@ -386,8 +387,47 @@ run("customers' queues through the SQS endpoint, in FF's database (L2)", () => {
       const moved = (await waiting).Messages?.[0];
       // The move's NOTIFY wakes the dead-letter queue's long poll, well before it would ask the database again.
       expect(Date.now() - movedAt).toBeLessThan(400);
-      expect(moved).toMatchObject({ MessageId: sent.MessageId, Body: 'poison', Attributes: { ApproximateReceiveCount: '1' } });
+      expect(moved).toMatchObject({ MessageId: sent.MessageId, Body: 'poison', Attributes: { ApproximateReceiveCount: '3', DeadLetterQueueSourceArn: `arn:aws:sqs:${REGION}:${ACCOUNT}:queue-${n}` } });
       expect(await sizes()).toMatchObject({ [`queue-${n - 1}`]: 6, [`queue-${n}`]: 0 });
+    });
+
+    it('gives a message sent straight to a dead-letter queue no source, and lists the queues that use it, by pages, in SQS and in FF', async () => {
+      const deadLetter = await newQueue();
+      const dead = `queue-${n}`;
+      const RedrivePolicy = JSON.stringify({ deadLetterTargetArn: `arn:aws:sqs:${REGION}:${ACCOUNT}:${dead}`, maxReceiveCount: 4 });
+      const sources = [await newQueue({ RedrivePolicy }), await newQueue({ RedrivePolicy })].sort();
+      await newQueue();
+      await sqs.send(new SendMessageCommand({ QueueUrl: deadLetter, MessageBody: 'by hand' }));
+      const [received] = (await sqs.send(new ReceiveMessageCommand({ QueueUrl: deadLetter, MessageSystemAttributeNames: ['All'] }))).Messages ?? [];
+      expect([received.Attributes?.ApproximateReceiveCount, received.Attributes?.DeadLetterQueueSourceArn]).toEqual(['1', undefined]);
+
+      expect((await sqs.send(new ListDeadLetterSourceQueuesCommand({ QueueUrl: deadLetter }))).queueUrls).toEqual(sources);
+      const first = await sqs.send(new ListDeadLetterSourceQueuesCommand({ QueueUrl: deadLetter, MaxResults: 1 }));
+      const second = await sqs.send(new ListDeadLetterSourceQueuesCommand({ QueueUrl: deadLetter, MaxResults: 1, NextToken: first.NextToken }));
+      expect([first.queueUrls, second.queueUrls, second.NextToken]).toEqual([[sources[0]], [sources[1]], undefined]);
+      const names = sources.map((url) => url.slice(url.lastIndexOf('/') + 1));
+      expect(await api.sources(ACCOUNT, dead)).toEqual(names.map((name) => ({ name, arn: `arn:aws:sqs:${REGION}:${ACCOUNT}:${name}`, maxReceiveCount: 4 })));
+      expect(await api.sources(ACCOUNT, names[0])).toEqual([]);
+    });
+
+    it('lets those queues alone use a dead-letter queue that its policy names, checked when theirs is set', async () => {
+      const deadLetter = await newQueue();
+      const dead = `queue-${n}`;
+      const RedrivePolicy = JSON.stringify({ deadLetterTargetArn: `arn:aws:sqs:${REGION}:${ACCOUNT}:${dead}`, maxReceiveCount: 2 });
+      const named = await newQueue();
+      const allow = (RedriveAllowPolicy: string) => sqs.send(new SetQueueAttributesCommand({ QueueUrl: deadLetter, Attributes: { RedriveAllowPolicy } }));
+      const policy = JSON.stringify({ redrivePermission: 'byQueue', sourceQueueArns: [`arn:aws:sqs:${REGION}:${ACCOUNT}:queue-${n}`] });
+      await allow(policy);
+      expect((await sqs.send(new GetQueueAttributesCommand({ QueueUrl: deadLetter, AttributeNames: ['All'] }))).Attributes?.RedriveAllowPolicy).toBe(policy);
+
+      await sqs.send(new SetQueueAttributesCommand({ QueueUrl: named, Attributes: { RedrivePolicy } }));
+      expect((await failure(newQueue({ RedrivePolicy }))).message).toBe(
+        `Value for parameter RedrivePolicy is invalid. Reason: The RedriveAllowPolicy of ${dead} doesn't let queue-${n} use it as its dead-letter queue.`,
+      );
+      await allow('{"redrivePermission":"denyAll"}');
+      expect((await failure(sqs.send(new SetQueueAttributesCommand({ QueueUrl: named, Attributes: { RedrivePolicy } })))).name).toBe('InvalidAttributeValue');
+      await allow('');
+      await newQueue({ RedrivePolicy });
     });
 
     it('refuses a redrive policy whose dead-letter queue is not there, or is the queue itself', async () => {

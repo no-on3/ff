@@ -3104,9 +3104,9 @@ check "  ... and purges a queue" 0 \
 sqs_cli send-message --queue-url "$url/Orders" --message-body poison >/dev/null
 received Orders --visibility-timeout 0 >/dev/null
 received Orders --visibility-timeout 0 >/dev/null
-check "a message received as often as its queue's redrive policy allows goes to its dead-letter queue" "0 poison 1" \
+check "a message received as often as its queue's redrive policy allows goes to its dead-letter queue, its receives there counted and its source given" "0 poison 3 Orders" \
   "$(received Orders | jq -s 'map(.Messages | length) | add // 0') \
-$(received Dead --visibility-timeout 0 | jq -r '.Messages[0] | "\(.Body) \(.Attributes.ApproximateReceiveCount)"')"
+$(received Dead --visibility-timeout 0 | jq -r '.Messages[0] | "\(.Body) \(.Attributes.ApproximateReceiveCount) \(.Attributes.DeadLetterQueueSourceArn | split(":")[-1])"')"
 AWS_ACCESS_KEY_ID=AKFFNOTTHELOCALKEY00 AWS_SECRET_ACCESS_KEY=not-the-secret AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
   AWS_REGION=tn-tunis-1 AWS_ENDPOINT_URL_SQS="http://127.0.0.1:$port" "${aws_cli[@]}" sqs list-queues >/dev/null 2>"$work/sqs.err" || true
 check "a request signed with another key is refused in SQS's words, the key said on stderr" "true true" \

@@ -165,6 +165,21 @@ run("customers' queues under load, in the database (L2)", () => {
     expect((await queues.receive(queue, 1, 30, new Date())).map(({ body, receiveCount }) => [body, receiveCount])).toEqual([['again', 2]]);
   });
 
+  it('gives each dead-letter queue of a chain its own receives of a message, its count and its source going on', async () => {
+    const last = await newQueue();
+    const spentAfterOne = (name: string) => ({ redrivePolicy: { deadLetterTargetArn: `arn:aws:sqs:${REGION}:${ACCOUNT}:${name}`, maxReceiveCount: 1 } });
+    const middle = await newQueue(spentAfterOne(last.name));
+    const first = await newQueue(spentAfterOne(middle.name));
+    await queues.send(first, [message('poison')], new Date());
+    const receive = async (queue: Queue) => (await queues.receive(queue, 1, 0, new Date())).map(({ body, receiveCount, deadLetterOf }) => [body, receiveCount, deadLetterOf]);
+
+    expect(await receive(first)).toEqual([['poison', 1, undefined]]);
+    expect(await receive(first)).toEqual([]);
+    expect(await receive(middle)).toEqual([['poison', 1, { sourceQueueArn: `arn:aws:sqs:${REGION}:${ACCOUNT}:${first.name}`, receives: 1 }]]);
+    expect(await receive(middle)).toEqual([]);
+    expect(await receive(last)).toEqual([['poison', 1, { sourceQueueArn: `arn:aws:sqs:${REGION}:${ACCOUNT}:${middle.name}`, receives: 2 }]]);
+  });
+
   it("wakes a reader on another backend once the write has committed, and never for one rolled back", async () => {
     const other = new QueueEvents(db.dataSource);
     await other.onModuleInit();

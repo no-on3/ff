@@ -13,6 +13,7 @@ const queue = (values: Partial<Queue> = {}): Queue => ({
   maximumMessageSize: 1_048_576,
   receiveMessageWaitTimeSeconds: 0,
   redrivePolicy: null,
+  redriveAllowPolicy: null,
   policy: null,
   messages: { available: 3, inFlight: 1, delayed: 0 },
   sizeBytes: 2048,

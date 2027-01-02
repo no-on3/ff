@@ -72,6 +72,7 @@ describe("QueuesService: customers' queues in FF's API, as SQS's operations (L1)
         maximumMessageSize: 1_048_576,
         receiveMessageWaitTimeSeconds: 0,
         redrivePolicy: { deadLetterTargetArn: `arn:aws:sqs:tn-tunis-1:${ACCOUNT}:orders-dlq`, maxReceiveCount: 5 },
+        redriveAllowPolicy: null,
         policy: null,
         messages: { available: 3, inFlight: 1, delayed: 0 },
         sizeBytes: 2048,

@@ -2194,6 +2194,28 @@ aws_sqs remove-permission --queue-url "$cli_url" --label shop
 check "  ... a permission a statement of it, its label once, and no policy left once it is removed" \
   "shop arn:aws:iam::$other:root SQS:SendMessage refused InvalidParameterValue None queue.add_permission queue.remove_permission" \
   "$cli_shop $cli_twice $(cli_policy_now) $(env_q "SELECT string_agg(action, ' ' ORDER BY at) FROM audit_log WHERE account_id = '$tenant' AND action LIKE 'queue.%_permission' AND resource = 'queue:e2e-cli-orders'")"
+# A dead-letter queue: who may use it, the queues that do, and where the message it holds came from.
+dead_url="$sqs_endpoint/$tenant/e2e-cli-dead" jobs_url="$sqs_endpoint/$tenant/e2e-cli-jobs"
+jobs_arn="arn:aws:sqs:tn-tunis-1:$tenant:e2e-cli-jobs"
+to_dead="$(jq -nc --arg arn "arn:aws:sqs:tn-tunis-1:$tenant:e2e-cli-dead" '{VisibilityTimeout: "0", RedrivePolicy: ({deadLetterTargetArn: $arn, maxReceiveCount: 1} | tojson)}')"
+allow_dead() { aws_sqs set-queue-attributes --queue-url "$dead_url" --attributes "$(jq -nc --arg policy "$1" '{RedriveAllowPolicy: $policy}')"; }
+aws_sqs create-queue --queue-name e2e-cli-dead --attributes '{"RedriveAllowPolicy": "{\"redrivePermission\":\"denyAll\"}"}' >/dev/null
+check "a dead-letter queue that denies every queue refuses one's redrive policy, and takes that of the queue it names" \
+  "refused InvalidAttributeValue $jobs_url {\"redrivePermission\":\"byQueue\",\"sourceQueueArns\":[\"$jobs_arn\"]} byQueue" \
+  "$(outcome aws_sqs create-queue --queue-name e2e-cli-jobs --attributes "$to_dead") \
+$(allow_dead "$(jq -nc --arg arn "$jobs_arn" '{redrivePermission: "byQueue", sourceQueueArns: [$arn]}')"; \
+aws_sqs create-queue --queue-name e2e-cli-jobs --attributes "$to_dead" --query QueueUrl --output text) \
+$(aws_sqs get-queue-attributes --queue-url "$dead_url" --attribute-names RedriveAllowPolicy --query Attributes.RedriveAllowPolicy --output text) \
+$(http GET /queues/e2e-cli-dead | jq -r .redriveAllowPolicy.redrivePermission)"
+check "  ... lists the queues that use it, as FF's API does" "$jobs_url e2e-cli-jobs $jobs_arn 1" \
+  "$(aws_sqs list-dead-letter-source-queues --queue-url "$dead_url" --query queueUrls --output text) \
+$(http GET /queues/e2e-cli-dead/sources | jq -r '.[] | "\(.name) \(.arn) \(.maxReceiveCount)"')"
+aws_sqs send-message --queue-url "$jobs_url" --message-body poison >/dev/null
+for _ in 1 2; do aws_sqs receive-message --queue-url "$jobs_url" >/dev/null; done
+check "  ... and gives the message it got the queue it came from, its receive there counted" "poison $jobs_arn 2" \
+  "$(aws_sqs receive-message --queue-url "$dead_url" --wait-time-seconds 2 --attribute-names All |
+    jq -r '.Messages[0] | "\(.Body) \(.Attributes.DeadLetterQueueSourceArn) \(.Attributes.ApproximateReceiveCount)"')"
+for url in "$jobs_url" "$dead_url"; do aws_sqs delete-queue --queue-url "$url"; done
 # AWS's SDK for JavaScript v3, pinned to the version ADR 0010 measured, fetched once into hack/.cache; boto3 from the
 # buckets' clients.
 sqs_clients="$FF_REPO_ROOT/hack/.cache/sqs-clients"
