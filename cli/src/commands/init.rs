@@ -213,6 +213,41 @@ const QUEUE_WORKER: App = App {
     bucket: None,
 };
 
+/// One message, several functions: a topic whose orders go to a queue for each of two functions, one of them with a
+/// filter, and one dead-letter queue for what either failed three times.
+const FAN_OUT: App = App {
+    files: template_files!(
+        "fan-out",
+        [
+            "template.yaml",
+            "samconfig.toml",
+            "README.md",
+            "events/pickup-order.json",
+            "events/home-order.json",
+            "events/no-address.json",
+            "events/batch.json",
+            "nodejs/gitignore",
+            "nodejs/src/orders.mjs",
+            "nodejs/src/receipt.mjs",
+            "nodejs/src/delivery.mjs",
+            "nodejs/src/package.json",
+            "nodejs/tests/orders.test.mjs",
+            "python/gitignore",
+            "python/src/orders.py",
+            "python/src/receipt.py",
+            "python/src/delivery.py",
+            "python/src/requirements.txt",
+            "python/tests/__init__.py",
+            "python/tests/test_orders.py",
+        ]
+    ),
+    about: "one message, several functions: a topic, a queue for each function, a filter, a dead-letter queue",
+    what: "a topic and the functions its messages reach",
+    parts: &["receipt", "delivery"],
+    then: "ff local start template.yaml here; ff deploy template.yaml on FF; sam deploy on AWS",
+    bucket: None,
+};
+
 /// A page and its API: a bucket's site whose page calls a function's URL, a guestbook, each entry an object of a
 /// second bucket.
 const SITE_WITH_API: App = App {
@@ -314,6 +349,7 @@ fn app(template: Template) -> Option<&'static App> {
         Template::RestApi => Some(&REST_API),
         Template::CronJob => Some(&CRON_JOB),
         Template::QueueWorker => Some(&QUEUE_WORKER),
+        Template::FanOut => Some(&FAN_OUT),
         Template::SiteWithApi => Some(&SITE_WITH_API),
         Template::ImageResize => Some(&IMAGE_RESIZE),
         Template::Webhook => Some(&WEBHOOK),
@@ -332,6 +368,7 @@ fn about(template: Template) -> &'static str {
         Template::RestApi
         | Template::CronJob
         | Template::QueueWorker
+        | Template::FanOut
         | Template::SiteWithApi
         | Template::ImageResize
         | Template::Webhook => app(template).map(|app| app.about).unwrap_or_default(),
@@ -656,6 +693,7 @@ pub fn run(name: &str, runtime: Runtime, template: Template, context: &Context) 
         Template::RestApi => create_app(&folder, name, runtime, &REST_API)?,
         Template::CronJob => create_app(&folder, name, runtime, &CRON_JOB)?,
         Template::QueueWorker => create_app(&folder, name, runtime, &QUEUE_WORKER)?,
+        Template::FanOut => create_app(&folder, name, runtime, &FAN_OUT)?,
         Template::SiteWithApi => create_app(&folder, name, runtime, &SITE_WITH_API)?,
         Template::ImageResize => create_app(&folder, name, runtime, &IMAGE_RESIZE)?,
         Template::Webhook => create_app(&folder, name, runtime, &WEBHOOK)?,
@@ -672,6 +710,7 @@ pub fn run(name: &str, runtime: Runtime, template: Template, context: &Context) 
         Template::RestApi
         | Template::CronJob
         | Template::QueueWorker
+        | Template::FanOut
         | Template::SiteWithApi
         | Template::ImageResize
         | Template::Webhook => {
@@ -728,6 +767,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
         let templates = [
             ("cron-job", CRON_JOB.files),
+            ("fan-out", FAN_OUT.files),
             ("function", FUNCTION),
             ("image-resize", IMAGE_RESIZE.files),
             ("queue-worker", QUEUE_WORKER.files),
@@ -1151,6 +1191,61 @@ mod tests {
             refused.message.contains("-api and aaa")
                 && refused.message.contains("-worker: letters, digits and hyphens, a letter first, 57 at most")
         );
+    }
+
+    #[test]
+    fn a_fan_out_is_a_topic_whose_orders_reach_a_queue_for_each_of_two_functions_one_by_a_filter_planned() {
+        for (runtime, extension) in [(Runtime::Nodejs, "mjs"), (Runtime::Python, "py")] {
+            let (_dir, paths, planned) = written_and_planned(&FAN_OUT, "Shop-2", runtime, &[]);
+            for path in [format!("src/orders.{extension}"), "events/home-order.json".into(), ".gitignore".into()] {
+                assert!(paths.contains(&path), "{path}: {paths:?}");
+            }
+
+            let [topic] = &planned.topics[..] else { panic!("one topic") };
+            assert_eq!(topic.name, "Shop-2-orders");
+            let subscribed: Vec<_> = planned
+                .subscriptions
+                .iter()
+                .map(|one| (one.protocol, one.endpoint.clone(), one.attributes["filterPolicy"].clone()))
+                .collect();
+            let queue = |name: &str| format!("arn:aws:sqs:tn-tunis-1:000000000001:{name}");
+            assert_eq!(
+                subscribed,
+                [
+                    ("sqs", queue("Shop-2-receipts"), serde_json::Value::Null),
+                    ("sqs", queue("Shop-2-deliveries"), serde_json::json!({ "delivery": ["home"] })),
+                ]
+            );
+            let read: Vec<_> = planned
+                .functions
+                .iter()
+                .map(|function| {
+                    let [mapping] = &function.mappings[..] else { panic!("one SQS event") };
+                    (
+                        function.name.as_str(),
+                        function.handler.as_str(),
+                        mapping.queue(),
+                        mapping.report_batch_item_failures,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                read,
+                [
+                    ("Shop-2-receipt", "receipt.handler", "Shop-2-receipts", true),
+                    ("Shop-2-delivery", "delivery.handler", "Shop-2-deliveries", true),
+                ]
+            );
+            let [failed, others @ ..] = &planned.queues[..] else { panic!("three queues") };
+            assert_eq!((failed.name.as_str(), others.len()), ("Shop-2-failed", 2));
+            for queue in others {
+                assert_eq!(
+                    (queue.dead_letter(), &queue.attributes["visibilityTimeout"]),
+                    (Some("Shop-2-failed"), &60.into())
+                );
+            }
+        }
+        assert_eq!(FAN_OUT.name_most(), 55);
     }
 
     #[test]

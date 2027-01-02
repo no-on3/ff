@@ -66,11 +66,12 @@ ff init travaux --template queue-worker --runtime python
 | `rest-api` | Une API REST à l'adresse d'une fonction, ses données dans PostgreSQL |
 | `cron-job` | Une tâche chaque matin, qui rend compte de ce que son compartiment a reçu la veille |
 | `queue-worker` | Une adresse qui prend des tâches dans une file, une fonction qui les lit par lots |
+| `fan-out` | Un message, plusieurs fonctions : une commande publiée dans un sujet, un reçu et une livraison, chacun par sa fonction et sa file |
 | `site-with-api` | Une page sur le site d'un compartiment, son API à l'adresse d'une fonction, un livre d'or |
 | `image-resize` | Une image déposée dans un compartiment donne sa miniature WebP à côté d'elle |
 | `webhook` | Des commandes payées par Konnect, ses notifications reçues comme il faut |
 
-Les sept derniers sont des applications : chaque dossier a un `template.yaml` de SAM, le code dans `src/`, ses tests dans `tests/`, qui tournent sans rien d'autre, et un README en trois parties, « Here », « On FF » et « On AWS » : le même dossier tourne sur votre machine avec `ff local start`, sur FF avec `ff deploy`, et chez AWS avec `sam deploy`, sans changer son code.
+Les huit derniers sont des applications : chaque dossier a un `template.yaml` de SAM, le code dans `src/`, ses tests dans `tests/`, qui tournent sans rien d'autre, et un README en trois parties, « Here », « On FF » et « On AWS » : le même dossier tourne sur votre machine avec `ff local start`, sur FF avec `ff deploy`, et chez AWS avec `sam deploy`, sans changer son code.
 
 ## Depuis votre agent de code IA
 

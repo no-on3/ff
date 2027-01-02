@@ -490,6 +490,7 @@ ff init shop --template terraform --runtime nodejs   # an app's Terraform projec
 ff init items --template rest-api --runtime python  # a REST API at a function's URL, its items in PostgreSQL
 ff init daily --template cron-job --runtime nodejs  # a job on a schedule, its bucket, a queue of its failed runs
 ff init jobs --template queue-worker --runtime python  # a URL taking jobs into a queue, its worker, a dead-letter queue
+ff init shop --template fan-out --runtime nodejs  # a topic, a queue for each function its messages reach, a filter
 ff init guests --template site-with-api --runtime nodejs  # a page on a bucket's site, its API at a URL, a guestbook
 ff init photos --template image-resize --runtime python  # an image put in a bucket makes its thumbnail beside it
 ff init shop --template webhook --runtime nodejs  # orders paid through Konnect, its notifications received right
@@ -963,8 +964,8 @@ hack/k8s/app-database.sh down                               # afterwards: the da
 | URLs and sites | `http://<function>.fn.localhost:3700` and `http://<bucket>.site.localhost:3700`; CORS and `AWS_IAM` as on FF | HTTPS, custom domains, a site's visits counted |
 | Schedules | Run on time while `ff local start` runs; `ff local run` runs one now | Run at their time whether or not your laptop is on |
 | Queues | In memory, with SQS's operations, delays, visibility, retention and dead-letter queue; a function's `SQS` event, one batch at a time | Messages kept in FF's database for their retention, whatever stops; up to the event's `MaximumConcurrency` batches at once |
-| Buckets | Folders under `.ff/local/buckets/`, with S3's operations, notifications and sites; `--site` serves a folder as a site | Keys that name one bucket; what a bucket holds measured and billed |
 | Topics | The template's, with their subscriptions, filters and dead-letter queues, FIFO ones too; each message sent at once to the template's queues and functions, and to an address once it confirms, one on your machine's network too; what becomes of each said on stderr | Messages signed (here a stand-in, `EXAMPLE` in base64, that no check of a signature takes); topics made, changed and subscribed to while they run; their metrics and their bill; an address on the internet alone |
+| Buckets | Folders under `.ff/local/buckets/`, with S3's operations, notifications and sites; `--site` serves a folder as a site | Keys that name one bucket; what a bucket holds measured and billed |
 | Mail | `SendEmail` checked and kept as a `.eml` file, never sent, from any sender | Sending; proved identities, the sandbox, quotas, the suppression list, bounces and complaints |
 | Database and cache | `--with postgres,valkey`: the images FF's servers are built on, without TLS, the data in Docker volumes | TLS; `ff db` and `ff caches`, their metrics and their bill |
 | Keys | One local key; a signed request is checked against it, an unsigned one taken | Logins and API keys, their scopes, keys that name one queue, topic or bucket; an unsigned call to Lambda, SQS, SNS, S3 or SES refused |
@@ -1206,6 +1207,7 @@ ff delete-stack shop --yes                    # the stack, with what it made, as
 | `rest-api` | A REST API at a function's URL, its items in PostgreSQL | A URL with CORS for one origin, a parameter |
 | `cron-job` | A job each morning, reporting what its bucket got the day before | A `Schedule` event, a bucket, a queue of its failed runs by `EventInvokeConfig` |
 | `queue-worker` | A URL taking jobs into a queue, a worker reading it in batches | An `SQS` event, a dead-letter queue by `RedrivePolicy`, a parameter |
+| `fan-out` | One message, several functions: orders published to a topic, a receipt and a delivery made of each | An `AWS::SNS::Topic`, two subscriptions, one with a filter, two `SQS` events, one dead-letter queue, a parameter |
 | `site-with-api` | A page on a bucket's site, its API at a function's URL, a guestbook | A URL open to any page, a bucket for its entries, a bucket that is a site |
 | `image-resize` | An image put in a bucket makes a WebP thumbnail beside it | An `S3` event filtered by prefix, `sharp` and Pillow, native |
 | `webhook` | Orders paid through Konnect, its notifications received right | A URL, three parameters, two secrets out of the template |
@@ -1215,9 +1217,10 @@ Each folder has the same shape: `template.yaml`; `src/`, the functions' code, it
 - **Their libraries here** are installed for Linux, as Lambda's and FF's runtimes are: `npm ci --os=linux --cpu=x64 --libc=glibc` in Node.js, whatever this machine is, so that `ff local start` loads them in its containers. `image-resize`'s `sharp` and Pillow are native: `ff deploy --container` builds them in the runtime's image and `samconfig.toml`'s `use_container` has `sam build` do the same; on macOS and Windows that needs Docker Desktop.
 - **A database and a key are secrets on FF,** never in the template: `ff db create <name> --secret-for <function>` sets `DATABASE_URL`, and `ff secrets set <function> KONNECT_API_KEY` Konnect's key. Here they come from `--with postgres` and `.env.local`; on AWS they are parameters CloudFormation doesn't show back, as each README shows.
 - **`queue-worker`'s API passes its call's trace on** with each job, its SDK's client sending `X-Amzn-Trace-Id`, which SQS keeps with the message, so that the worker's call joins the API's trace and `ff trace` shows a job from one to the other ([Following one request](#following-one-request-ff-trace)).
+- **`fan-out` gives each function a queue of its own** between it and the topic, where a function's `SNS` event would have the topic call it: a queue keeps an order its function failed, and gives it back to that function alone, while the other's work is done. A batch names the orders it failed, which a call from a topic can't.
 - **`webhook` receives a payment provider's notification as it should be received:** each one kept as it came, the payment asked of Konnect itself, never the notification's or the browser's word, and each order paid once, by its reference. Its README says why each rule is there. Here it runs against `ff local konnect`, its order paid at the stand-in's page and its webhook tried against each fault.
 
-The `ff` suite's `template_*` sections deploy each of the six after `sam` on FF, call it and delete its stack, and run each here as its README says.
+The `ff` suite's `template_*` sections deploy each of the seven after `sam` on FF, call it and delete its stack, and run each here as its README says.
 
 ### FF from your AI coding agent: ff mcp
 

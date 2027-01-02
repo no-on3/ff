@@ -181,6 +181,10 @@ uses:
 - `queue-worker`: two functions, one at its URL sending to the queue (`SQSSendMessagePolicy`), the other reading it by
   its `SQS` event, `BatchSize` and `ReportBatchItemFailures`; the queue's `RedrivePolicy` to a dead-letter queue; the
   parameter `JobsVisibilityTimeout`, a `Number`, its `VisibilityTimeout`.
+- `fan-out`: an `AWS::SNS::Topic`; two `AWS::SNS::Subscription`s of queues, `RawMessageDelivery`, one with a
+  `FilterPolicy` of the message's text (`FilterPolicyScope: MessageBody`); two functions, each reading its queue by an
+  `SQS` event with `ReportBatchItemFailures`; one dead-letter queue for both queues; an `AWS::SQS::QueuePolicy`, kept
+  without effect; the parameter `RetryAfterSeconds`, a `Number`, the queues' `VisibilityTimeout`.
 - `site-with-api`: one function at its URL, its `Cors` for any origin; a bucket for its entries, `!Ref` in its
   variables; a bucket with `WebsiteConfiguration` and its `AWS::S3::BucketPolicy`, kept without effect, the site's
   `WebsiteURL` in `Outputs`.

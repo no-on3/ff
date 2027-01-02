@@ -1311,6 +1311,88 @@ check "ff delete-stack deletes both functions, with the URL and the worker's rea
 }
 section_def template_queue_worker section_template_queue_worker backend budget=180
 
+section_template_fan_out() {
+section "ff init --template fan-out: a topic whose orders reach a queue for each of two functions, one by a filter, and a dead-letter queue for both; the Node.js one deployed on FF and its README's orders published; then each runtime's run here as its README says, the same"
+local runtime app port starter
+declare -A written=(
+  [nodejs]=".gitignore README.md events/batch.json events/home-order.json events/no-address.json events/pickup-order.json samconfig.toml src/delivery.mjs src/orders.mjs src/package.json src/receipt.mjs template.yaml tests/orders.test.mjs"
+  [python]=".gitignore README.md events/batch.json events/home-order.json events/no-address.json events/pickup-order.json samconfig.toml src/delivery.py src/orders.py src/receipt.py src/requirements.txt template.yaml tests/__init__.py tests/test_orders.py"
+)
+# work_of <file>: what a function's log says of each order, done or failed, each once, sorted.
+work_of() { json_lines <"$1" | jq -r 'select(.order) | "\(.order) \(.done // .failed)"' 2>/dev/null | sort -u | paste -sd'|'; }
+for runtime in python nodejs; do
+  (cd "$work" && rm -rf "cli-orders-$runtime" && "$ff_bin" init "cli-orders-$runtime" --runtime "$runtime" --template fan-out >"$work/out" 2>"$work/err")
+  check "ff init --template fan-out makes cli-orders-$runtime's template, code, tests, orders and README, and nothing else" \
+    "${written[$runtime]}" "$(template_files "$work/cli-orders-$runtime")"
+done
+
+# On FF, the Node.js one. An order its function failed comes back after 10 s, not 60, so that its third failure comes
+# within the section, whose part here runs meanwhile.
+app="$work/cli-orders-nodejs"
+in_folder "$app" deploy template.yaml --parameter-overrides RetryAfterSeconds=10 --output json
+check "the Node.js one deployed as the stack samconfig.toml names: the topic, its two subscriptions, the two functions" \
+  "0 cli-orders-nodejs cli-orders-nodejs-delivery cli-orders-nodejs-receipt cli-orders-nodejs-orders sqs sqs" \
+  "$(code) $(out | jq -r '"\(.stack) \([.functions[].name] | sort | join(" ")) \([.topics[].name] | join(" ")) \([.subscriptions[].protocol] | join(" "))"')"
+for order in pickup-order home-order no-address; do
+  in_folder "$app" topics publish cli-orders-nodejs-orders "@events/$order.json"
+done
+check "  ... its README's orders published from their files" 0 "$(code)"
+receipts=""
+for _ in $(seq 1 30); do
+  ff logs cli-orders-nodejs-receipt
+  out >"$work/receipts.log"
+  receipts="$(work_of "$work/receipts.log")"
+  [[ $receipts == *A-17*A-18*A-19* ]] && break
+  sleep 1
+done
+check "  ... a receipt made for each of the three" \
+  "A-17 A receipt of 42.500 TND for Amira|A-18 A receipt of 120.000 TND for Sami|A-19 A receipt of 9.900 TND for Lina" "$receipts"
+
+# Here, each runtime as its README says, the same 10 s.
+for runtime in python nodejs; do
+  app="$work/cli-orders-$runtime"
+  check "cli-orders-$runtime's README: its command runs its 4 tests, which pass" "0 4" "$(readme_here "$app")"
+  port="$(free_port)"
+  local_started "$work/orders.out" "$work/orders.err" "$app/template.yaml" --port "$port" --parameter-overrides RetryAfterSeconds=10
+  check "  ... ff local start lists the topic and the two queues that get its orders, one by its filter" true \
+    "$(grep -F "  cli-orders-$runtime-orders  arn:aws:sns:tn-tunis-1:000000000000:cli-orders-$runtime-orders, to cli-orders-$runtime-receipts, cli-orders-$runtime-deliveries (what its filter wants)" "$work/orders.out" >/dev/null && echo true || echo false)"
+  check "  ... its README's three curls: each order published, its message's ID answered" "0 3" \
+    "$(readme_after "$app" '^ff local start' "s/:3700/:$port/g") $(grep -cE '<MessageId>[0-9a-f-]{36}</MessageId>' "$work/after.out")"
+  for _ in 1 2 3; do
+    local_aws "$app" "$port" sqs receive-message --wait-time-seconds 20 --attribute-names All --output json \
+      --queue-url "http://127.0.0.1:$port/000000000000/cli-orders-$runtime-failed" >"$work/orders-failed.json" 2>&1 || true
+    jq -e '.Messages | length > 0' "$work/orders-failed.json" >/dev/null 2>&1 && break
+  done
+  check "  ... the order to pick up left out of the deliveries by their filter, as ff local start says" true \
+    "$(grep -E "^cli-orders-$runtime-orders: the message [0-9a-f-]{36} goes to cli-orders-$runtime-receipts; not wanted by the filter of cli-orders-$runtime-deliveries$" "$work/orders.err" >/dev/null && echo true || echo false)"
+  check "  ... a receipt made for each of the three, and the delivery of the one to bring home; the one without an address failed" \
+    "A-17 A receipt of 42.500 TND for Amira|A-18 A receipt of 120.000 TND for Sami|A-19 A receipt of 9.900 TND for Lina A-18 To bring to Sami, 12 rue de Marseille, Tunis|A-19 No address to bring it to" \
+    "$(work_of "$app/.ff/local/logs/cli-orders-$runtime-receipt.log") $(work_of "$app/.ff/local/logs/cli-orders-$runtime-delivery.log")"
+  check "  ... at each of its three tries, then in the dead-letter queue, as it was published, with the queue it came from" \
+    "1,2,3 A-19 cli-orders-$runtime-deliveries" \
+    "$(json_lines <"$app/.ff/local/logs/cli-orders-$runtime-delivery.log" | jq -r 'select(.tries) | .tries' | paste -sd,) \
+$(jq -r '.Messages[0] | "\(.Body | fromjson | .order) \(.Attributes.DeadLetterQueueSourceArn | split(":") | last)"' "$work/orders-failed.json" 2>&1)"
+  local_stopped
+  ff local reset "$app" --yes
+  check "  ... Ctrl-C leaving no container, ff local reset what ff local kept, and git sees ff init's files alone" \
+    "0 0 ${written[$runtime]}" "$(leftover) $(code) $(git_sees "$app")"
+done
+
+# On FF meanwhile, the order without an address: its delivery failed three times, 10 s apart, its receipt made once.
+ff queues receive cli-orders-nodejs-failed --wait 20s --output json
+check "the order without an address on FF: in the dead-letter queue after its three tries" "0 A-19" \
+  "$(code) $(out | jq -r '.[0].body | fromjson | .order')"
+ff logs cli-orders-nodejs-delivery
+out >"$work/deliveries.log"
+check "  ... its function called for the two orders to bring home alone, in ff logs" \
+  "A-18 To bring to Sami, 12 rue de Marseille, Tunis|A-19 No address to bring it to" "$(work_of "$work/deliveries.log")"
+in_folder "$work/cli-orders-nodejs" delete-stack --yes
+check "ff delete-stack deletes the two functions, the topic with its subscriptions, and the three queues" \
+  "0 cli-orders-nodejs-deliveries cli-orders-nodejs-delivery cli-orders-nodejs-failed cli-orders-nodejs-orders cli-orders-nodejs-receipt cli-orders-nodejs-receipts" \
+  "$(code) $(out | sed -nE 's/^deleted the (function|topic|queue) ([^ ]+) .*/\2/p' | sort | paste -sd' ')"
+}
+section_def template_fan_out section_template_fan_out backend budget=150
+
 section_template_site_with_api() {
 section "ff init --template site-with-api: a page on a bucket's site and its API at a function's URL, a guestbook kept in a second bucket; the Node.js one deployed on FF, its page by ff sites deploy, as its README says, and signed from its site's origin; then each runtime's run here as its README says, its page served from its folder by ff local start --site"
 local runtime app url bucket entries site deployed page base port starter id

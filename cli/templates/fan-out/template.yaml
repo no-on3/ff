@@ -1,0 +1,135 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  {{name}}: one message, several functions. An order published to the topic goes to each queue subscribed to it whose
+  filter wants it, and each queue has its function: one makes a receipt for every order, the other plans the delivery of
+  those to bring to someone's home. Each has its own pace and its own tries, so that one that fails holds up no other.
+  ff deploy puts it on FF, sam deploy on AWS, and ff local start runs it here.
+
+Parameters:
+  RetryAfterSeconds:
+    Type: Number
+    Default: 60
+    MinValue: 10
+    MaxValue: 43200
+    Description: >-
+      Seconds before an order a function failed is tried again, its queue's visibility timeout: at least the functions'
+      Timeout, 10
+
+Globals:
+  Function:
+    Runtime: {{runtime}}
+    CodeUri: src/
+    MemorySize: 256
+    Timeout: 10
+
+Resources:
+  # Where orders are published, by any program that holds a key: it knows nothing of what reads them.
+  Orders:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${AWS::StackName}-orders"
+
+  # Every order, to the receipts' queue, as it was published: without RawMessageDelivery it comes inside SNS's JSON.
+  OrdersToReceipts:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref Orders
+      Protocol: sqs
+      Endpoint: !GetAtt Receipts.Arn
+      RawMessageDelivery: true
+
+  # The orders whose "delivery" is "home", read in the message itself, to the deliveries' queue.
+  OrdersToDeliveries:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref Orders
+      Protocol: sqs
+      Endpoint: !GetAtt Deliveries.Arn
+      RawMessageDelivery: true
+      FilterPolicyScope: MessageBody
+      FilterPolicy:
+        delivery:
+          - home
+
+  Receipt:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-receipt"
+      Handler: receipt.handler
+      Events:
+        Receipts:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt Receipts.Arn
+            BatchSize: 10
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+
+  Delivery:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-delivery"
+      Handler: delivery.handler
+      Events:
+        Deliveries:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt Deliveries.Arn
+            BatchSize: 10
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+
+  Receipts:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-receipts"
+      VisibilityTimeout: !Ref RetryAfterSeconds
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt Failed.Arn
+        maxReceiveCount: 3
+
+  Deliveries:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-deliveries"
+      VisibilityTimeout: !Ref RetryAfterSeconds
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt Failed.Arn
+        maxReceiveCount: 3
+
+  # The orders either function failed three times, kept 14 days, each with the queue it came from.
+  Failed:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-failed"
+      MessageRetentionPeriod: 1209600
+
+  # For AWS, where a topic may send to a queue only if the queue's policy lets it; FF keeps the policy without effect.
+  QueuesTakeOrders:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref Receipts
+        - !Ref Deliveries
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: sns.amazonaws.com
+            Action: sqs:SendMessage
+            Resource:
+              - !GetAtt Receipts.Arn
+              - !GetAtt Deliveries.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Ref Orders
+
+Outputs:
+  OrdersTopic:
+    Description: The topic orders are published to
+    Value: !Ref Orders
+  FailedQueue:
+    Description: The orders a function failed three times
+    Value: !Ref Failed

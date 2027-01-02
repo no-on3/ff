@@ -1,0 +1,36 @@
+{
+  "Records": [
+    {
+      "messageId": "7b1f3c52-0d3e-4c0b-9a53-5f0f3f6f2a11",
+      "receiptHandle": "AQEB7b1f3c520d3e4c0b9a535f0f3f6f2a11",
+      "body": "{\"order\": \"A-18\", \"customer\": \"Sami\", \"total\": 120, \"delivery\": \"home\", \"address\": \"12 rue de Marseille, Tunis\"}\n",
+      "attributes": {
+        "ApproximateReceiveCount": "1",
+        "SentTimestamp": "1798882800000",
+        "SenderId": "AIDAEXAMPLE",
+        "ApproximateFirstReceiveTimestamp": "1798882800025"
+      },
+      "messageAttributes": {},
+      "md5OfBody": "1fe64a361ece85a95235b1919a94f760",
+      "eventSource": "aws:sqs",
+      "eventSourceARN": "arn:aws:sqs:eu-west-3:123456789012:{{name}}-deliveries",
+      "awsRegion": "eu-west-3"
+    },
+    {
+      "messageId": "c9f1a0d4-6a52-4a8e-8f0b-2d6e1b7c9e35",
+      "receiptHandle": "AQEBc9f1a0d46a524a8e8f0b2d6e1b7c9e35",
+      "body": "{\"order\": \"A-19\", \"customer\": \"Lina\", \"total\": 9.9, \"delivery\": \"home\"}\n",
+      "attributes": {
+        "ApproximateReceiveCount": "2",
+        "SentTimestamp": "1798882800500",
+        "SenderId": "AIDAEXAMPLE",
+        "ApproximateFirstReceiveTimestamp": "1798882800525"
+      },
+      "messageAttributes": {},
+      "md5OfBody": "ad33850e1ac6d1ab67b2bc66c9fc8b84",
+      "eventSource": "aws:sqs",
+      "eventSourceARN": "arn:aws:sqs:eu-west-3:123456789012:{{name}}-deliveries",
+      "awsRegion": "eu-west-3"
+    }
+  ]
+}

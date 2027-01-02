@@ -1,0 +1,7 @@
+{
+  "name": "fan-out",
+  "version": "1.0.0",
+  "description": "An order published once, a receipt and a delivery made of it, each by its own function",
+  "private": true,
+  "type": "module"
+}
