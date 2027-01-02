@@ -236,6 +236,13 @@ check "a round while install.sh's server.sh holds the lock: nothing" \
   "$(run "$night") $(said) $(recorded)"
 wait "$locker"
 
+# The real server.sh, which these stand-ins take the place of: run from the new directory before that is made src, it
+# must take the platform's settings from its own folder, not from the version installed.
+mkdir -p "$work/platform/overlay" "$work/platform/src" "$work/platform/src-new"
+platform_of="$(sed -n 's|^  - \(.*\)/deploy/dev-server/k8s$|\1|p' "$repo/deploy/dev-server/server.sh")"
+check "server.sh's platform is its own folder's, run from the new directory as from src" "../src-new ../src" \
+  "$(for folder in src-new src; do src="$work/platform/$folder" overlay="$work/platform/overlay" bash -c "echo \"$platform_of\""; done | paste -sd' ')"
+
 echo "${second:0:12}" >"$home/updater/installed"
 check "once someone has looked, the next commit that passes installed, the directory the failed update left removed" \
   "0 the fourth false" \

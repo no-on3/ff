@@ -379,12 +379,13 @@ done >"$overlay/endpoints.yaml"
 # The server's own proxy reaches the edge from the host: kube-proxy gives its connections the node's address on the
 # pod network, the first of the node's pod range.
 trusted="$(kubectl get node -o jsonpath='{.items[0].spec.podCIDR}' | sed 's#0/24$#1/32#')"
+# The version this script is of, by its own folder: the updater runs it beside the one installed, before it takes its place.
 cat >"$overlay/kustomization.yaml" <<EOF
 # Made by deploy/dev-server/server.sh on each run: deploy/dev-server/k8s and what is this server's own.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - ../src/deploy/dev-server/k8s
+  - $(realpath --relative-to="$overlay" "$src")/deploy/dev-server/k8s
   - endpoints.yaml
 configMapGenerator:
   - name: ff-backend
