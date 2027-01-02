@@ -5,6 +5,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { turnedOff } from '../accounts/storage-switch';
 import { AccountStatus } from '../accounts/entities/account.entity';
 import { InsufficientCreditException } from '../billing/credit-policy';
 import { CreditService } from '../billing/credit.service';
@@ -421,7 +422,8 @@ export class S3FrontDoor extends PortServer {
   private async admitAccount(accountId: string): Promise<{ plan: PlanView; bucketsFull: boolean }> {
     const account = await this.directory.account(accountId);
     if (!account || account.status !== AccountStatus.ACTIVE) throw accountProblem(`it is ${account?.status ?? 'gone'}`);
-    if (account.storageDisabledAt) throw accountProblem(`FF turned its databases, buckets and queues off: ${account.storageDisabledReason}`);
+    const off = turnedOff(account, 'its');
+    if (off) throw accountProblem(off);
     const plan = await this.plans.get(account.planId);
     if ((await countStorageRequest(this.throttler, account.id, plan.limits.storageRequestsPerSecond)) !== undefined) {
       throw new S3Error(503, 'SlowDown', `Please reduce your request rate: the ${plan.name} plan allows ${plan.limits.storageRequestsPerSecond} requests a second.`);

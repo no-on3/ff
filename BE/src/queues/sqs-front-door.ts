@@ -1,3 +1,4 @@
+import { turnedOff } from '../accounts/storage-switch';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectThrottlerStorage, ThrottlerStorage } from '@nestjs/throttler';
@@ -41,7 +42,7 @@ const refused = (error: SqsError): DoorAnswer => json(error.status, error.docume
  * with Signature Version 4 for the service sqs by one of FF's access keys,
  * which reach the account's queues, or those they name, a read-only one only
  * reading them. Every key is checked the same way as at the S3 front door:
- * its account active, its databases, buckets and queues on, the plan's queue
+ * its account active, its databases, buckets, queues and topics on, the plan's queue
  * requests per second; sending, the account's credit too, while receiving
  * and deleting go on.
  * Each answer carries its request ID, x-amzn-RequestId; each error SQS's two
@@ -124,13 +125,14 @@ export class SqsFrontDoor extends AwsFrontDoor {
   }
 
   /**
-   * The key's account, as every key is checked: active, its databases, buckets
-   * and queues on, within the plan's queue requests per second; for a send, its
-   * credit too.
+   * The key's account, as every key is checked: active, its databases, buckets,
+   * queues and topics on, within the plan's queue requests per second; for a
+   * send, its credit too.
    */
   private async admit(accountId: string, keyId: string, readOnly: boolean, sends: boolean, signal: AbortSignal): Promise<Caller> {
     const account = await activeAccount(this.directory, accountId, (state) => accessDenied(`The account is ${state}: its queues answer no key.`));
-    if (account.storageDisabledAt) throw accessDenied(`FF turned the account's databases, buckets and queues off: ${account.storageDisabledReason}`);
+    const off = turnedOff(account, "the account's");
+    if (off) throw accessDenied(off);
     const plan = await this.plans.get(account.planId);
     if ((await countQueueRequest(this.throttler, account.id, plan.limits.queueRequestsPerSecond)) !== undefined) {
       throw requestThrottled(`Rate exceeded: the ${plan.name} plan allows ${plan.limits.queueRequestsPerSecond} requests to the queues a second.`);

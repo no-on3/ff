@@ -1,3 +1,4 @@
+import { refuseWhileOff } from '../accounts/storage-switch';
 import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Principal } from '../auth/principal';
@@ -70,7 +71,7 @@ const moveView = (task: QueueMoveTask): MoveTaskView => ({
  * key acts for it. SQS's errors come as HTTP's: a queue that isn't there
  * 404, a name taken 409, the plan's limits 400 or 429, a value refused 400.
  * Sending and receiving, for debugging, are checked as at the SQS endpoint:
- * the account's databases, buckets and queues on, and its credit to send;
+ * the account's databases, buckets, queues and topics on, and its credit to send;
  * deleting goes on, as a bucket's deletion does.
  */
 @Injectable()
@@ -270,10 +271,9 @@ export class QueuesService {
     return queue;
   }
 
-  /** Messages are the account's data: none sent, received or deleted while FF has its databases, buckets and queues off. */
+  /** Messages are the account's data: none sent, received or deleted while FF has its databases, buckets, queues and topics off. */
   private async open(accountId: string): Promise<void> {
-    const account = await this.directory.account(accountId);
-    if (account?.storageDisabledAt) throw new ForbiddenException(`FF turned this account's databases, buckets and queues off: ${account.storageDisabledReason}`);
+    refuseWhileOff(await this.directory.account(accountId));
   }
 
   /** SQS's operation for the caller's account, as the API's caller: its errors as HTTP's, the plan's limits answering `overLimit`. */

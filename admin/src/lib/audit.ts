@@ -16,7 +16,7 @@ export const OPERATOR_ACTIONS: Array<{ value: string; label: string }> = [
   { value: 'account.close', label: 'Account closed' },
   { value: 'account.plan', label: 'Account moved to a plan' },
   { value: 'account.egress', label: 'Internet egress changed' },
-  { value: 'account.storage', label: 'Databases, buckets and queues turned off or on' },
+  { value: 'account.storage', label: 'Databases, buckets, queues and topics turned off or on' },
   { value: 'account.email', label: "Account's mail changed" },
   { value: 'payment.record', label: 'Bank transfer recorded' },
   { value: 'payment.withholding', label: 'Withholding certificate added' },
@@ -92,7 +92,7 @@ const ACCOUNT_FIELDS: Record<string, { label: string; value?: (value: unknown) =
   status: { label: 'Status' },
   planId: { label: 'Plan' },
   internetEgress: { label: 'Internet egress', value: (value) => (value === true ? 'on' : value === false ? 'off' : shown(value)) },
-  storageEnabled: { label: 'Databases, buckets and queues', value: (value) => (value === true ? 'on' : value === false ? 'off' : shown(value)) },
+  storageEnabled: { label: 'Databases, buckets, queues and topics', value: (value) => (value === true ? 'on' : value === false ? 'off' : shown(value)) },
   // An account's mail (ADR 0012): out of the sandbox, its switch, its standing after a review.
   productionAccess: { label: 'Mail', value: (value) => (value === true ? 'out of the sandbox' : value === false ? 'in the sandbox' : shown(value)) },
   sendingEnabled: { label: 'Sending', value: (value) => (value === true ? 'on' : value === false ? 'paused' : shown(value)) },

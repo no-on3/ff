@@ -2345,12 +2345,12 @@ check "internet egress is turned on for account 1, in its NetworkPolicy at once,
   "$(status) $(jq -r .account.internetEgress <<<"$egress") $(internet_rule "$account_1")"
 check "and account 2's functions still reach nothing beyond DNS" none "$(internet_rule "$account_2")"
 storage="$(with_token "$operator_token" PUT "/admin/accounts/$account_1/storage" '{"enabled": false, "reason": "l5: files shared against the terms"}')"
-check "the operator turns account 1's databases, buckets and queues off: its database's user can't log in, and its members read why in GET /me" \
+check "the operator turns account 1's databases, buckets, queues and topics off: its database's user can't log in, and its members read why in GET /me" \
   "200 suspended true l5: files shared against the terms" \
   "$(status) $(jq -r --arg id "$db_1" '.databases[] | select(.id == $id) | .status' <<<"$storage") $( (data_db_psql "$conn_1" 'select 1' || true) | grep 'is not permitted to log in' >/dev/null && echo true || echo false) $(as_user_1 GET /me | jq -r --arg id "$account_1" '.accounts[] | select(.id == $id) | .storageDisabledReason')"
 as_user_1 POST /databases '{"name": "l5-while-off"}' >/dev/null
-check "  ... and no database is made meanwhile" "403 FF turned this account's databases, buckets and queues off: l5: files shared against the terms" "$(status) $(message)"
-check "  ... nor a queue, and no message is sent" "403 403 FF turned this account's databases, buckets and queues off: l5: files shared against the terms" \
+check "  ... and no database is made meanwhile" "403 FF turned this account's databases, buckets, queues and topics off: l5: files shared against the terms" "$(status) $(message)"
+check "  ... nor a queue, and no message is sent" "403 403 FF turned this account's databases, buckets, queues and topics off: l5: files shared against the terms" \
   "$(as_user_1 POST /queues '{"name": "l5-while-off"}' >/dev/null; status) $(as_user_1 POST /queues/l5-orders-1/messages '{"body": "while off"}' >/dev/null; status) $(message)"
 check "  ... nor a topic, and no message is published" "403 403 FF turned this account's databases, buckets, queues and topics off: l5: files shared against the terms" \
   "$(as_user_1 POST /topics '{"name": "l5-while-off"}' >/dev/null; status) $(as_user_1 POST /topics/l5-news-1/publish '{"message": "while off"}' >/dev/null; status) $(message)"

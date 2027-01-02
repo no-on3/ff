@@ -252,7 +252,7 @@ describe("queues' SQS endpoint, as AWS's SDK calls it", () => {
     });
     accounts.set(KEY.accountId, { ...accounts.get(KEY.accountId), status: AccountStatus.ACTIVE, storageDisabledAt: new Date(), storageDisabledReason: 'unpaid invoice' } as AccountRow);
     expect((await failure(client().send(new GetQueueUrlCommand({ QueueName: 'orders' })))).message).toBe(
-      "FF turned the account's databases, buckets and queues off: unpaid invoice",
+      "FF turned the account's databases, buckets, queues and topics off: unpaid invoice",
     );
   });
 

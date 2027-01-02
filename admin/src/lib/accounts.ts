@@ -95,7 +95,7 @@ export interface AccountSummary {
   dataDeletionDueAt: string | null;
   /** When they were deleted; null until then. */
   dataDeletedAt: string | null;
-  /** When an operator turned its databases, buckets and queues off; null while they are on. */
+  /** When an operator turned its databases, buckets, queues and topics off; null while they are on. */
   storageDisabledAt: string | null;
   /** Why, which its members read too. */
   storageDisabledReason: string | null;
@@ -302,7 +302,7 @@ export function formatMegabytes(bytes: number | null): string {
   return `${(Math.round((bytes / 1_048_576) * 10) / 10).toLocaleString('en-US', { maximumFractionDigits: 1 })} MB`;
 }
 
-/** What the page says of the account's databases, buckets and queues: on, or off since when and why. */
+/** What the page says of the account's databases, buckets, queues and topics: on, or off since when and why. */
 export function storageLabel(account: Pick<AccountSummary, 'storageDisabledAt' | 'storageDisabledReason'>, when: (at: string) => string): string {
   return account.storageDisabledAt ? `Off since ${when(account.storageDisabledAt)}: ${account.storageDisabledReason ?? ''}` : 'On';
 }

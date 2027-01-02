@@ -309,12 +309,12 @@ const Account: React.FC<{ email: string | undefined }> = ({ email }) => {
     }
     if (pending.kind === 'storage') {
       return {
-        title: `Turn ${account.name}'s databases, buckets and queues ${pending.on ? 'on' : 'off'}?`,
+        title: `Turn ${account.name}'s databases, buckets, queues and topics ${pending.on ? 'on' : 'off'}?`,
         body: (
           <p>
             {pending.on
               ? "Its databases' users log in again, and its access keys are accepted again, unless the account is suspended or closed."
-              : "Its databases' users can't log in, their sessions end, its access keys are refused, and it can make no database, bucket or queue: no file or message is read or written. Their data stay, and are billed; its functions go on, with no record sent to a queue."}{' '}
+              : "Its databases' users can't log in, their sessions end, its access keys are refused, and it can make no database, bucket, queue or topic: no file or message is read, written or published. Their data stay, and are billed; its functions go on, with no record sent to a queue or a topic."}{' '}
             Its owners get an e-mail that gives your reason, and its members read it in their audit log.
           </p>
         ),
@@ -431,7 +431,7 @@ const Account: React.FC<{ email: string | undefined }> = ({ email }) => {
               </button>
             </span>
           </Fact>
-          <Fact label="Databases, buckets and queues">
+          <Fact label="Databases, buckets, queues and topics">
             <span className="flex flex-wrap items-center gap-3">
               {storageLabel(account, whenUtc)}
               <button

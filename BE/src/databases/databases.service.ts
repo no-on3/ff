@@ -1,7 +1,6 @@
 import {
   BadRequestException,
   ConflictException,
-  ForbiddenException,
   Inject,
   Injectable,
   Logger,
@@ -12,6 +11,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { isIP } from 'node:net';
 import { In, Not, Repository } from 'typeorm';
+import { refuseWhileOff } from '../accounts/storage-switch';
 import { Account, AccountStatus } from '../accounts/entities/account.entity';
 import { AuditService } from '../audit/audit.service';
 import { describeError } from '../common/describe-error';
@@ -74,7 +74,7 @@ export class DatabasesService {
   async create(accountId: string, dto: CreateDatabaseDto): Promise<DatabaseWithPassword> {
     const server = this.serverOrRefuse();
     const account = await this.databases.manager.findOneBy(Account, { id: accountId });
-    if (account?.storageDisabledAt) throw new ForbiddenException(`FF turned this account's databases, buckets and queues off: ${account.storageDisabledReason}`);
+    refuseWhileOff(account);
     const plan = await this.plans.forAccount(accountId);
     let row: Database;
     try {

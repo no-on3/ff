@@ -236,7 +236,7 @@ const AccessKeys: React.FC = () => {
       ) : (
         <>
           {account.storageDisabledAt && (
-            <Callout tone="danger" role="alert" title="FF turned this account's buckets and queues off" className="mb-6">
+            <Callout tone="danger" role="alert" title="FF turned this account's buckets, queues and topics off" className="mb-6">
               {account.storageDisabledReason} Its keys are refused until FF turns them on again.
             </Callout>
           )}

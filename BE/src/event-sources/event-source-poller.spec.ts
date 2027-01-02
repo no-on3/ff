@@ -287,7 +287,7 @@ describe('the event source poller, which reads the queues functions are mapped t
     ["the function's reserved concurrency is 0", () => functions.findOne.mockResolvedValue({ ...active, callsStopped: true })],
     ['the function is gone', () => functions.findOne.mockRejectedValue(new NotFoundException())],
     ['the account is not active', () => accounts.findOne.mockResolvedValue({ id: ACCOUNT, status: AccountStatus.SUSPENDED, storageDisabledAt: null })],
-    ["FF turned the account's databases, buckets and queues off", () => accounts.findOne.mockResolvedValue({ id: ACCOUNT, status: AccountStatus.ACTIVE, storageDisabledAt: new Date() })],
+    ["FF turned the account's databases, buckets, queues and topics off", () => accounts.findOne.mockResolvedValue({ id: ACCOUNT, status: AccountStatus.ACTIVE, storageDisabledAt: new Date() })],
     [
       "the account's credit has run out",
       () =>

@@ -81,7 +81,7 @@ export class AdminEgressDto extends AdminChange {
 
 /** PUT /admin/accounts/:id/storage. */
 export class AdminStorageDto extends AdminChange {
-  @ApiProperty({ example: false, description: "Whether the account's databases, buckets and queues are on: off, its databases' users can't log in and their sessions end, its keys are refused; its functions go on" })
+  @ApiProperty({ example: false, description: "Whether the account's databases, buckets, queues and topics are on: off, its databases' users can't log in and their sessions end, its keys are refused; its functions go on" })
   @IsBoolean()
   enabled: boolean;
 }
@@ -105,7 +105,7 @@ export class AdminAccountSummaryView {
   @ApiProperty({ nullable: true, type: Date, description: "When a closed account's functions, their invocation history and logs are deleted: its closure plus the notice period set then. Null unless the account is closed" })
   dataDeletionDueAt: Date | null;
   @ApiProperty({ nullable: true, type: Date, description: 'When they were deleted; null until then' }) dataDeletedAt: Date | null;
-  @ApiProperty({ nullable: true, type: Date, description: "When an operator turned its databases, buckets and queues off; null while they are on" }) storageDisabledAt: Date | null;
+  @ApiProperty({ nullable: true, type: Date, description: "When an operator turned its databases, buckets, queues and topics off; null while they are on" }) storageDisabledAt: Date | null;
   @ApiProperty({ nullable: true, type: String, description: 'Why, as the operator wrote it, which its members read too' }) storageDisabledReason: string | null;
   @ApiProperty({
     nullable: true,

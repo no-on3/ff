@@ -183,7 +183,7 @@ export class CachesService {
     return { port: row.port, memoryMb: row.memoryMb, passwordSha256: row.passwordSha256, enabled };
   }
 
-  /** Whether the account's caches' users may log in: an active account's, as its status alone says; FF's switch of its databases, buckets and queues leaves caches be. */
+  /** Whether the account's caches' users may log in: an active account's, as its status alone says; FF's switch of its databases, buckets, queues and topics leaves caches be. */
   private async loginAllowed(accountId: string): Promise<boolean> {
     const account = await this.caches.manager.findOneBy(Account, { id: accountId });
     return account?.status === AccountStatus.ACTIVE;

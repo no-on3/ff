@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { STORED } from '../accounts/storage-switch';
 import { Account, AccountStatus } from '../accounts/entities/account.entity';
 import { InsufficientCreditException } from '../billing/credit-policy';
 import { CreditService } from '../billing/credit.service';
@@ -236,7 +237,7 @@ export class EventSourcePoller implements OnModuleInit, OnModuleDestroy {
     if (fn.callsStopped) return waits("the function's reserved concurrency is 0");
     const account = await this.accounts.findOne({ where: { id: mapping.accountId }, select: { id: true, status: true, storageDisabledAt: true } });
     if (!account || account.status !== AccountStatus.ACTIVE) return waits('the account is not active');
-    if (account.storageDisabledAt) return waits("FF turned the account's databases, buckets and queues off");
+    if (account.storageDisabledAt) return waits(`FF turned the account's ${STORED} off`);
     try {
       await this.credit.admit(mapping.accountId);
     } catch (error) {

@@ -1,7 +1,8 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, Repository } from 'typeorm';
+import { refuseWhileOff } from '../accounts/storage-switch';
 import { Account } from '../accounts/entities/account.entity';
 import { AuditService } from '../audit/audit.service';
 import { describeError } from '../common/describe-error';
@@ -109,7 +110,7 @@ export class BucketsService {
    */
   async create(accountId: string, dto: CreateBucketDto, tags: Record<string, string> = dto.tags ?? {}): Promise<BucketView> {
     const account = await this.buckets.manager.findOneBy(Account, { id: accountId });
-    if (account?.storageDisabledAt) throw new ForbiddenException(`FF turned this account's databases, buckets and queues off: ${account.storageDisabledReason}`);
+    refuseWhileOff(account);
     const plan = await this.plans.forAccount(accountId);
     let row: Bucket;
     try {

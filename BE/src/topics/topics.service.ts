@@ -1,3 +1,4 @@
+import { refuseWhileOff } from '../accounts/storage-switch';
 import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import { Principal } from '../auth/principal';
 import { CreditService } from '../billing/credit.service';
@@ -197,8 +198,7 @@ export class TopicsService {
 
   /** None made, subscribed or published to while FF has the account's databases, buckets, queues and topics off. */
   private async open(accountId: string): Promise<void> {
-    const account = await this.directory.account(accountId);
-    if (account?.storageDisabledAt) throw new ForbiddenException(`FF turned this account's databases, buckets, queues and topics off: ${account.storageDisabledReason}`);
+    refuseWhileOff(await this.directory.account(accountId));
   }
 
   private async caller({ accountId }: Principal): Promise<SnsCaller> {

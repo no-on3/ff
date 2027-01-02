@@ -1,3 +1,4 @@
+import { turnedOff } from '../accounts/storage-switch';
 import { Injectable } from '@nestjs/common';
 import { InjectThrottlerStorage, ThrottlerStorage } from '@nestjs/throttler';
 import { IncomingMessage } from 'node:http';
@@ -51,7 +52,7 @@ const xml = (status: number, body: string): DoorAnswer => ({ status, headers: { 
  * Query protocol, with only the endpoint changed (AWS_ENDPOINT_URL_SNS):
  * POST /, the operation and its input in a form, signed with Signature
  * Version 4 for the service sns by one of FF's access keys. Its account must
- * be active, its databases, buckets and queues on, its plan have topics, and
+ * be active, its databases, buckets, queues and topics on, its plan have topics, and
  * its requests keep within the plan's rate; publishing, it must have credit
  * too, as for a message sent to a queue. An operation FF doesn't offer is
  * named in its refusal, once the key is known to be good: an unsigned request
@@ -127,10 +128,11 @@ export class SnsFrontDoor extends AwsFrontDoor {
     return xml(500, internalFailure().document(id));
   }
 
-  /** The account's plan, its account active and its databases, buckets and queues on, the plan with topics, and the request within its rate. */
+  /** The account's plan, its account active and its databases, buckets, queues and topics on, the plan with topics, and the request within its rate. */
   private async admit(accountId: string): Promise<PlanView> {
     const account = await activeAccount(this.directory, accountId, (state) => authorizationError(`The account is ${state}: its topics answer no key.`));
-    if (account.storageDisabledAt) throw authorizationError(`FF turned the account's databases, buckets, queues and topics off: ${account.storageDisabledReason}`);
+    const off = turnedOff(account, "the account's");
+    if (off) throw authorizationError(off);
     const plan = await this.plans.get(account.planId);
     const { topics, topicRequestsPerSecond } = plan.limits;
     if (topics === 0) throw authorizationError(`The ${plan.name} plan has no topics.`);

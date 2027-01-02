@@ -149,24 +149,24 @@ function frenchOwnerMail(account: Pick<Account, 'id' | 'name' | 'dataDeletionDue
 
 /**
  * The e-mail an account's owners get when an operator turns its databases,
- * buckets and queues off, with the reason, or on again, in their language.
+ * buckets, queues and topics off, with the reason, or on again, in their language.
  */
 export function storageMail(account: Pick<Account, 'id' | 'name'>, enabled: boolean, reason: string, consoleUrl: string, language: Language): Omit<Mail, 'to'> {
   if (language === 'fr') {
     const which = `votre compte « ${account.name} » (${account.id})`;
     return enabled
       ? {
-          subject: `Les bases de données, compartiments et files d'attente de votre compte FF sont réactivés : ${account.name}`,
+          subject: `Les bases de données, compartiments, files d'attente et sujets de votre compte FF sont réactivés : ${account.name}`,
           text: [
-            `Les bases de données, les compartiments et les files d'attente de ${which} sont réactivés : les utilisateurs des bases peuvent de nouveau se connecter, et les clés d'accès sont de nouveau acceptées.`,
+            `Les bases de données, les compartiments, les files d'attente et les sujets (topics) de ${which} sont réactivés : les utilisateurs des bases peuvent de nouveau se connecter, et les clés d'accès sont de nouveau acceptées.`,
             '',
             `La console : ${consoleUrl}`,
           ].join('\n'),
         }
       : {
-          subject: `Les bases de données, compartiments et files d'attente de votre compte FF sont désactivés : ${account.name}`,
+          subject: `Les bases de données, compartiments, files d'attente et sujets de votre compte FF sont désactivés : ${account.name}`,
           text: [
-            `FF a désactivé les bases de données, les compartiments et les files d'attente de ${which} : les utilisateurs des bases ne peuvent plus se connecter, et leurs sessions ont été fermées ; les clés d'accès sont refusées, et aucune base, aucun compartiment ni aucune file ne peut être créé entre-temps. Leurs données sont conservées, et facturées ; vos fonctions continuent.`,
+            `FF a désactivé les bases de données, les compartiments, les files d'attente et les sujets (topics) de ${which} : les utilisateurs des bases ne peuvent plus se connecter, et leurs sessions ont été fermées ; les clés d'accès sont refusées, et aucune base, aucun compartiment, aucune file ni aucun sujet ne peut être créé entre-temps. Leurs données sont conservées, et facturées ; vos fonctions continuent.`,
             `Motif : ${reason}`,
             '',
             `La console : ${consoleUrl}`,
@@ -176,13 +176,13 @@ export function storageMail(account: Pick<Account, 'id' | 'name'>, enabled: bool
   const which = `your account "${account.name}" (${account.id})`;
   return enabled
     ? {
-        subject: `The databases, buckets and queues of your FF account are on again: ${account.name}`,
-        text: [`The databases, buckets and queues of ${which} are on again: the databases' users can log in, and the access keys are accepted again.`, '', `The console: ${consoleUrl}`].join('\n'),
+        subject: `The databases, buckets, queues and topics of your FF account are on again: ${account.name}`,
+        text: [`The databases, buckets, queues and topics of ${which} are on again: the databases' users can log in, and the access keys are accepted again.`, '', `The console: ${consoleUrl}`].join('\n'),
       }
     : {
-        subject: `The databases, buckets and queues of your FF account are off: ${account.name}`,
+        subject: `The databases, buckets, queues and topics of your FF account are off: ${account.name}`,
         text: [
-          `FF turned off the databases, buckets and queues of ${which}: the databases' users can't log in, and their sessions were ended; the access keys are refused, and no database, bucket or queue can be made meanwhile. Their data are kept, and billed; your functions go on.`,
+          `FF turned off the databases, buckets, queues and topics of ${which}: the databases' users can't log in, and their sessions were ended; the access keys are refused, and no database, bucket, queue or topic can be made meanwhile. Their data are kept, and billed; your functions go on.`,
           `Why: ${reason}`,
           '',
           `The console: ${consoleUrl}`,

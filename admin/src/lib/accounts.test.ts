@@ -56,7 +56,7 @@ describe('the status changes an account offers (P-71)', () => {
   });
 });
 
-describe("an account's databases, buckets and queues, to read", () => {
+describe("an account's databases, buckets, queues and topics, to read", () => {
   it('says they are on, or off since when and why', () => {
     const when = (at: string) => at.slice(0, 10);
     expect(storageLabel({ storageDisabledAt: null, storageDisabledReason: null }, when)).toBe('On');

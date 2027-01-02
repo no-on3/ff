@@ -516,7 +516,7 @@ run('accounts, for operators (L2, P-71)', () => {
     ]);
   });
 
-  it("turns the account's databases, buckets and queues off and on, its reason on the page and in the log, the databases following each time, a retry too, the owners told of each change", async () => {
+  it("turns the account's databases, buckets, queues and topics off and on, its reason on the page and in the log, the databases following each time, a retry too, the owners told of each change", async () => {
     const id = await account({ status: AccountStatus.ACTIVE }, [[await user(`storage-owner-${++n}@ff.test`), 'owner'], [await user(`storage-dev-${++n}@ff.test`), 'developer']]);
 
     const off = await service.setStorage(id, false, 'Files shared against our terms');
@@ -524,8 +524,8 @@ run('accounts, for operators (L2, P-71)', () => {
     const on = await service.setStorage(id, true, 'Cleared with the owner');
 
     expect(sent.map((mail) => [mail.to, mail.subject])).toEqual([
-      [expect.stringMatching(/^storage-owner-/), `The databases, buckets and queues of your FF account are off: ${off.account.name}`],
-      [expect.stringMatching(/^storage-owner-/), `The databases, buckets and queues of your FF account are on again: ${off.account.name}`],
+      [expect.stringMatching(/^storage-owner-/), `The databases, buckets, queues and topics of your FF account are off: ${off.account.name}`],
+      [expect.stringMatching(/^storage-owner-/), `The databases, buckets, queues and topics of your FF account are on again: ${off.account.name}`],
     ]);
 
     expect([off.account.storageDisabledAt instanceof Date, off.account.storageDisabledReason]).toEqual([true, 'Files shared against our terms']);
