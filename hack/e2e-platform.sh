@@ -18,7 +18,8 @@
 # platform's own registry (Zot) and pulled by the node as the node is told to, which no tenant's code reaches;
 # a function with AWS's SDK and no setting writing to its account's bucket with its own key, at the fixed address
 # of the Service ff-storage; a queue made and read through the edge with AWS's SDK, and a function sending to it with
-# its own key at the same address; the bucket's function carried across its key's renewal, every call answered; the
+# its own key at the same address; a topic published to through the edge, its message's signature good with the
+# certificate served there; the bucket's function carried across its key's renewal, every call answered; the
 # bucket a site, at its host under the sites' domain over HTTPS through the edge, and at a customer's own domain
 # proved the same way; who reaches whom inside the cluster; and deploy.sh again, which
 # changes nothing.
@@ -256,6 +257,8 @@ token="$(https login /realms/ff/protocol/openid-connect/token -d grant_type=pass
 operator="$(https login /realms/ff/protocol/openid-connect/token -d grant_type=password -d client_id=ff-admin -d username=operator@ff.test -d password=operator-dev-1 | jq -r .access_token)"
 check "tokens from the login, for the customer and the operator" "true true" \
   "$([ "${#token}" -gt 100 ] && echo true || echo false) $([ "${#operator}" -gt 100 ] && echo true || echo false)"
+# db <sql>: FF's database, as its operator reads it.
+db() { docker exec "$prefix-postgres" psql -U postgres -d ff -tA -c "$1"; }
 as() { local who=$1; shift; https api "$@" -H "authorization: Bearer $who" -H 'content-type: application/json'; }
 account="$(as "$token" /accounts -d '{"name": "E2E Platform", "country": "TN", "useCase": "The platform test"}' | jq -r .id)"
 check "the customer asks for an account: it waits for approval" "201 true" "$(status) $([[ $account =~ ^[0-9]{12}$ ]] && echo true || echo false)"
@@ -371,9 +374,26 @@ check "it reached the SQS endpoint at the Service's fixed address, inside the cl
 check "the customer receives its messages through the edge, then deletes the queue" \
   '["sent by a Node.js function","sent by a Node.js function, to the URL from outside","sent through the edge"]' "$(through_edge receive | jq -c .bodies)"
 
+section "a topic through the edge, its message signed, the certificate served there"
+sns_clients="$FF_REPO_ROOT/hack/.cache/sns-clients"
+if [ ! -d "$sns_clients/node_modules/@aws-sdk/lib-sns" ]; then
+  npm install --prefix "$sns_clients" --no-audit --no-fund --silent @aws-sdk/client-sns@3.1156.0 @aws-sdk/client-sqs@3.1156.0 @aws-sdk/lib-sns@3.1176.0 sns-validator@0.3.6 >/dev/null
+fi
+# No plan has topics until an operator gives it some; the backend reads a plan again within a minute.
+db "UPDATE plans SET limits = limits || '{\"topics\": 5}' WHERE id = (SELECT plan_id FROM accounts WHERE id = '$account')" >/dev/null
+told=''
+for _ in $(seq 1 70); do
+  told="$(MODULES="$sns_clients/node_modules" ENDPOINT="https://sns.ff.test:$https_port" SQS_ENDPOINT="https://sqs.ff.test:$https_port" CA="$work/root.crt" \
+    ACCOUNT="$account" KEY="$(jq -r .id <<<"$queue_key")" SECRET="$(jq -r .secretAccessKey <<<"$queue_key")" \
+    node "$FF_REPO_ROOT/hack/lib/sns-clients/through-edge.mjs" 2>"$work/topic.err")" && break
+  sleep 1
+done
+[ -n "$told" ] || cat "$work/topic.err" >&2
+check "the customer publishes to a topic through the edge, over TLS; the queue subscribed to it has the message, and AWS's library finds its signature good with the certificate served at the SNS endpoint" \
+  "arn:aws:sns:tn-tunis-1:$account:e2e-platform-told|published through the edge|https://sns.ff.test:$https_port|good" \
+  "$(jq -r '"\(.topic)|\(.message)|\(.certificate)|\(.signature)"' <<<"$told")"
+
 section "a function carried across its key's renewal: a new key at half the old one's life, its pod replaced in gVisor, every call answered"
-# db <sql>: FF's database, as its operator reads it.
-db() { docker exec "$prefix-postgres" psql -U postgres -d ff -tA -c "$1"; }
 s3_key_now() {
   kubectl -n "$tenant" get secret "$(kubectl -n "$tenant" get deployment "fn-$s3_fn" -o jsonpath='{.spec.template.spec.containers[0].envFrom[0].secretRef.name}')" \
     -o jsonpath='{.data.AWS_ACCESS_KEY_ID}' | base64 -d
