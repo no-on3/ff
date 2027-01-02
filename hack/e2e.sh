@@ -190,7 +190,8 @@ client_checks() {
     if [ "$(jq -r .want <<<"$line")" = "$(jq -r .got <<<"$line")" ]; then
       check "$(jq -r '"\(.client): \(.what)"' <<<"$line")" "$(jq -r .want <<<"$line")" "$(jq -r .got <<<"$line")"
     else
-      fail "$(jq -r '"\(.client): \(.what): wanted \(.want), got \(.got): \(.detail)"' <<<"$line")"
+      # Recorded, and the section goes on: what one client is refused says nothing of the next one.
+      checks_record "$(jq -r '"\(.client): \(.what): wanted \(.want), got \(.got): \(.detail)"' <<<"$line")"
     fi
   done <"$1"
   check "  ... all $2 of them, the client to its end" "$2" "$(wc -l <"$1" | tr -d ' ')"
@@ -2287,6 +2288,22 @@ client_checks "$work/sqs-sdk.jsonl" 16
 ENDPOINT="$sqs_endpoint" ACCOUNT="$tenant" KEY="$queue_key_id" SECRET="$queue_key_secret" OTHER_URL="$other_url" \
   "$clients/venv/bin/python" "$FF_REPO_ROOT/hack/lib/sqs-clients/boto3_checks.py" >"$work/sqs-boto3.jsonl" 2>"$work/sqs-boto3.log" || true
 client_checks "$work/sqs-boto3.jsonl" 11
+# What people read a FIFO queue with on top of those: sqs-consumer, and Celery, whose worker signs its own requests.
+if [ ! -d "$sqs_clients/node_modules/sqs-consumer" ]; then
+  npm install --prefix "$sqs_clients" --no-audit --no-fund --silent sqs-consumer@15.0.5 @aws-sdk/client-sqs@3.1156.0 >/dev/null
+fi
+MODULES="$sqs_clients/node_modules" ENDPOINT="$sqs_endpoint" KEY="$queue_key_id" SECRET="$queue_key_secret" \
+  node "$FF_REPO_ROOT/hack/lib/sqs-clients/consumer.mjs" >"$work/sqs-consumer.jsonl" 2>"$work/sqs-consumer.log" || true
+client_checks "$work/sqs-consumer.jsonl" 3
+celery="$FF_REPO_ROOT/hack/.cache/celery"
+if [ ! -x "$celery/bin/celery" ]; then
+  python3 -m venv "$celery"
+  "$celery/bin/pip" install --quiet --disable-pip-version-check 'celery[sqs]==5.7.0' kombu==5.7.0 boto3==1.43.118
+fi
+ENDPOINT="$sqs_endpoint" KEY="$queue_key_id" SECRET="$queue_key_secret" DONE="$work/celery-done" PYTHONPATH="$FF_REPO_ROOT/hack/lib/sqs-clients" PYTHONDONTWRITEBYTECODE=1 \
+  AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null "$celery/bin/python" "$FF_REPO_ROOT/hack/lib/sqs-clients/celery_fifo.py" >"$work/celery.jsonl" 2>"$work/celery.log" || true
+client_checks "$work/celery.jsonl" 3
+aws_sqs delete-queue --queue-url "$sqs_endpoint/$tenant/e2e-celery.fifo"
 # Two messages left waiting in a queue, and an alarm on them, as a dead-letter queue is watched: judged at the end of
 # the queues' sections, by when a minute has sampled them.
 aws_sqs create-queue --queue-name e2e-waiting >/dev/null
