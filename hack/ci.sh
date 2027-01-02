@@ -148,10 +148,16 @@ as_me=(--user "$(id -u):$(id -g)")
 
 # Every commit HEAD holds, with gitleaks' own rules and .gitleaks.toml's one file of AWS's published examples;
 # .gitleaksignore lists the other findings that aren't secrets. HEAD's history alone, what a push sends: by default
-# gitleaks reads every ref, a laptop's own branches too.
+# gitleaks reads every ref, a laptop's own branches too. A worktree's history is in the folder of the repository it
+# belongs to, which the scanner is given at the same path. gitleaks exits 0 when it can read no commit at all, so the
+# step passes only once it says how many it scanned.
 gitleaks_history() {
-  docker run --rm "${as_me[@]}" -v "$repo:/repo:ro" "$GITLEAKS_IMAGE" git /repo --log-opts='--full-history --diff-filter=tuxdb HEAD' \
-    --config /repo/.gitleaks.toml --gitleaks-ignore-path /repo/.gitleaksignore --redact --no-banner --log-level warn
+  local history log="$ci_dir/gitleaks.log"
+  history="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)" || return 1
+  docker run --rm "${as_me[@]}" -v "$repo:/repo:ro" -v "$history:$history:ro" "$GITLEAKS_IMAGE" git /repo \
+    --log-opts='--full-history --diff-filter=tuxdb HEAD' --config /repo/.gitleaks.toml --gitleaks-ignore-path /repo/.gitleaksignore \
+    --redact --no-banner --no-color --log-level info 2>&1 | tee "$log" || return 1
+  grep -E '(^|[^0-9])[1-9][0-9]* commits scanned' "$log" >/dev/null || { echo "gitleaks scanned no commit" >&2; return 1; }
 }
 
 workflow_lints() { # the CI server's workflow, its run: steps shellchecked; and the GitHub Actions example customers copy
