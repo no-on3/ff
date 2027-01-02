@@ -294,6 +294,11 @@ pub fn run(command: Command, context: &Context) -> Result<(), Error> {
         Command::Queues(QueuesCommand::DeleteMessage { name, receipt_handle }) => {
             queues::delete_message(&name, &receipt_handle, context)
         }
+        Command::Queues(QueuesCommand::Redrive { name, to, rate, status, cancel }) => match (status, cancel) {
+            (true, _) => queues::moves(&name, context),
+            (_, true) => queues::cancel_move(&name, context),
+            _ => queues::redrive(&name, to.as_deref(), rate, context),
+        },
         Command::Queues(QueuesCommand::Purge { name, yes }) => queues::purge(&name, yes, context),
         Command::Queues(QueuesCommand::Delete { name, yes }) => queues::delete(&name, yes, context),
         Command::EventSources(EventSourcesCommand::Add {

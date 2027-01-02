@@ -1,4 +1,4 @@
-import type { Queue, QueueAttributes, QueueMessages, QueueMetrics, RedrivePolicy } from '../services/api';
+import type { Queue, QueueAttributes, QueueMessages, QueueMetrics, QueueMove, RedriveAllowPolicy, RedrivePolicy } from '../services/api';
 import { formatSize } from './databases';
 
 /** A queue's name, as the API takes it: SQS's rule. contract.test.ts checks it against the API's. */
@@ -53,17 +53,36 @@ export function deadLetterText(arn: string, queues: Array<Pick<Queue, 'arn'>>): 
   return queues.some((queue) => queue.arn === arn) ? `dead letters to ${name}` : `dead letters to ${name}, which is gone: none moves`;
 }
 
+/** The most queues a dead-letter queue may name as those that may use it, SQS's. */
+const MAX_USED_BY = 10;
+
 /** The queue's form: its attributes as typed, and its dead-letter queue by name, '' for none. */
 export interface QueueForm {
   values: Record<AttributeField, string>;
   deadLetterQueue: string;
   maxReceiveCount: string;
+  /** Which queues may use it as their dead-letter queue, and their names when only some may. */
+  usedBy: RedriveAllowPolicy['redrivePermission'];
+  usedByQueues: string[];
   /** Its policy's JSON, '' for none. */
   policy: string;
 }
 
 /** The name a queue's ARN ends with: arn:aws:sqs:<region>:<account>:<name>. */
 export const nameOfQueueArn = (arn: string): string => arn.slice(arn.lastIndexOf(':') + 1);
+
+/** The ARN of the queue of that name in the same account. */
+const arnBeside = (queue: Pick<Queue, 'arn'>, name: string): string => `${queue.arn.slice(0, queue.arn.lastIndexOf(':') + 1)}${name}`;
+
+/** The queues that may use it as their dead-letter queue, by name. */
+const usedByQueues = (queue: Pick<Queue, 'redriveAllowPolicy'>): string[] => (queue.redriveAllowPolicy?.sourceQueueArns ?? []).map(nameOfQueueArn);
+
+/** Which queues may use it as their dead-letter queue, in a few words. */
+export function usedByText(queue: Pick<Queue, 'redriveAllowPolicy'>): string {
+  const permission = queue.redriveAllowPolicy?.redrivePermission ?? 'allowAll';
+  if (permission === 'byQueue') return `Only ${usedByQueues(queue).join(', ')}`;
+  return permission === 'denyAll' ? 'No queue' : 'Any queue of the account';
+}
 
 /** A queue's policy as its form shows it, '' for none. */
 export const policyText = (queue: Pick<Queue, 'policy'>): string => (queue.policy ? JSON.stringify(queue.policy, null, 2) : '');
@@ -85,6 +104,8 @@ export function queueForm(queue: Queue): QueueForm {
     values: Object.fromEntries(QUEUE_ATTRIBUTES.map(({ field }) => [field, String(queue[field])])) as Record<AttributeField, string>,
     deadLetterQueue: queue.redrivePolicy ? nameOfQueueArn(queue.redrivePolicy.deadLetterTargetArn) : '',
     maxReceiveCount: String(queue.redrivePolicy?.maxReceiveCount ?? 5),
+    usedBy: queue.redriveAllowPolicy?.redrivePermission ?? 'allowAll',
+    usedByQueues: usedByQueues(queue),
     policy: policyText(queue),
   };
 }
@@ -92,7 +113,8 @@ export function queueForm(queue: Queue): QueueForm {
 /**
  * The body of PATCH /queues/:name: the attributes that changed, the redrive
  * policy, its dead-letter queue by its ARN, under the queue's own account and
- * region, and the policy; or what is wrong in the form.
+ * region, which queues may use it as theirs, and the policy; or what is wrong
+ * in the form.
  */
 export function queueAttributesBody(form: QueueForm, queue: Queue): { body: QueueAttributes } | { problem: string } {
   const body: QueueAttributes = {};
@@ -109,16 +131,54 @@ export function queueAttributesBody(form: QueueForm, queue: Queue): { body: Queu
     return { problem: 'Received before it goes to the dead-letter queue: from 1 to 1,000 times' };
   }
   const redrive: RedrivePolicy | null = form.deadLetterQueue
-    ? { deadLetterTargetArn: `${queue.arn.slice(0, queue.arn.lastIndexOf(':') + 1)}${form.deadLetterQueue}`, maxReceiveCount: count }
+    ? { deadLetterTargetArn: arnBeside(queue, form.deadLetterQueue), maxReceiveCount: count }
     : null;
   const before = queue.redrivePolicy;
   if (redrive?.deadLetterTargetArn !== before?.deadLetterTargetArn || redrive?.maxReceiveCount !== before?.maxReceiveCount) body.redrivePolicy = redrive;
+  const named = form.usedBy === 'byQueue' ? [...form.usedByQueues].sort() : [];
+  if (form.usedBy === 'byQueue' && (named.length === 0 || named.length > MAX_USED_BY)) {
+    return { problem: `The queues that may use it as their dead-letter queue: choose 1 to ${MAX_USED_BY}` };
+  }
+  const allowed = queue.redriveAllowPolicy?.redrivePermission ?? 'allowAll';
+  if (form.usedBy !== allowed || named.join() !== usedByQueues(queue).sort().join()) {
+    // Every queue may, as with a queue that says nothing of it.
+    if (form.usedBy === 'allowAll') body.redriveAllowPolicy = null;
+    else body.redriveAllowPolicy = { redrivePermission: form.usedBy, ...(named.length > 0 ? { sourceQueueArns: named.map((name) => arnBeside(queue, name)) } : {}) };
+  }
   if (form.policy !== policyText(queue)) {
     const policy = policyFrom(form.policy);
     if (policy === undefined) return { problem: "Policy: a JSON object with a Statement, as SQS's; empty for none" };
     body.policy = policy;
   }
   return { body };
+}
+
+/** The most messages a move may be told to send back in a second, SQS's. */
+const MAX_MOVES_PER_SECOND = 500;
+
+/** The body of POST /queues/:name/redrive: the queue they go to, '' for where each came from, and the rate, '' for as fast as they go; or what is wrong. */
+export function moveBody(queue: Pick<Queue, 'arn'>, to: string, rate: string): { body: { destinationArn?: string; maxNumberOfMessagesPerSecond?: number } } | { problem: string } {
+  const perSecond = Number(rate);
+  if (rate !== '' && (!Number.isInteger(perSecond) || perSecond < 1 || perSecond > MAX_MOVES_PER_SECOND)) {
+    return { problem: `Messages a second: a whole number, from 1 to ${MAX_MOVES_PER_SECOND}, or empty for as fast as they go` };
+  }
+  return { body: { ...(to ? { destinationArn: arnBeside(queue, to) } : {}), ...(rate ? { maxNumberOfMessagesPerSecond: perSecond } : {}) } };
+}
+
+/** Why a move failed, by the API's name for the reason. */
+const MOVE_FAILURES: Record<string, string> = {
+  CouldNotDetermineMessageSource: 'the next message came from no queue, as it was sent here directly: choose the queue they go to',
+  'AWS.SimpleQueueService.NonExistentQueue': 'the queue the next message goes to is gone: choose another',
+  AccessDenied: "the access key that started it doesn't name the queue the next message goes to",
+  TaskTimedOut: 'it ran for 36 hours, the longest a move may',
+};
+
+/** How a move of a dead-letter queue's messages stands, in a few words. */
+export function moveText(move: Pick<QueueMove, 'status' | 'destinationArn' | 'moved' | 'toMove' | 'failureReason'>): string {
+  const moved = `${move.moved.toLocaleString('en-US')} of ${move.toMove.toLocaleString('en-US')} sent ${move.destinationArn ? `to ${nameOfQueueArn(move.destinationArn)}` : 'back'}`;
+  if (move.status === 'CANCELLED') return `Stopped: ${moved}`;
+  if (move.status === 'FAILED') return `Failed: ${moved}; ${MOVE_FAILURES[move.failureReason ?? ''] ?? move.failureReason}`;
+  return move.status === 'RUNNING' ? `Running: ${moved}` : `Done: ${moved}`;
 }
 
 /** The AWS CLI's commands for the queue, with an access key in the environment and AWS_ENDPOINT_URL_SQS the endpoint. */

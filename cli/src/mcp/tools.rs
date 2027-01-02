@@ -240,6 +240,14 @@ const TOOLS: &[Tool] = &[
         effect: Adds,
     },
     Tool {
+        name: "ff_redrive_queue",
+        title: "Send dead letters back",
+        command: &["queues", "redrive"],
+        options: &["name", "to", "rate", "status", "cancel"],
+        many: "moves",
+        effect: Adds,
+    },
+    Tool {
         name: "ff_deploy_site",
         title: "Deploy a site",
         command: &["sites", "deploy"],

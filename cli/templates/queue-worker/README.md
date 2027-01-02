@@ -26,6 +26,7 @@ ff invoke {{name}}-api --http POST /jobs --data '{"task": "greet", "name": "Amir
 ff logs {{name}}-worker                       # the job done: {"job": "…", "task": "greet", "done": "Hello Amira"}
 ff invoke {{name}}-api --http POST /jobs --data '{"task": "resize"}'
 ff queues receive {{name}}-jobs-dead-letters --wait 20s    # after three tries, the job the worker failed
+ff queues redrive {{name}}-jobs-dead-letters               # once the worker has the task: the job back in its queue
 ff history {{name}}-api                       # the API's calls, each with its trace
 ff trace <trace>                              # one job's trail: the API's call, then the worker's
 ```

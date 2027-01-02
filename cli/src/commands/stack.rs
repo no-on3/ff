@@ -436,7 +436,7 @@ fn ensure_queue(
         |action, changed| QueueDeployed { logical_id: queue.id.clone(), name: queue.name.clone(), action, changed };
     let Some(existing) = existing else {
         let mut body = queue.attributes.as_object().cloned().unwrap_or_default();
-        // A new queue has no redrive policy unless it is given one.
+        // A new queue has no redrive policy, nor one of who may use it, unless it is given one.
         body.retain(|_, value| !value.is_null());
         body.insert("name".into(), queue.name.clone().into());
         if !queue.tags.is_empty() {
@@ -1223,6 +1223,7 @@ mod tests {
                 "maximumMessageSize": 1_048_576,
                 "receiveMessageWaitTimeSeconds": 0,
                 "redrivePolicy": redrive,
+                "redriveAllowPolicy": null,
             })
         };
         let redrive = existing.redrive_policy.clone().map(|policy| serde_json::to_value(policy).unwrap()).unwrap();

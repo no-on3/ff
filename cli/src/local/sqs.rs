@@ -7,9 +7,12 @@
 //!
 //! The queues are the template's, kept while `ff local start` runs. A message waits for its delay, is hidden for its
 //! visibility timeout once received, its receipt handle naming that receive alone, and is kept until its retention
-//! ends; one received as often as its queue's redrive policy allows goes to the dead-letter queue at the next receive;
-//! a long poll ends as soon as a message comes. What only FF has isn't here: the plan's storage and rate, the credit,
-//! the audit log, the counts SQS bills, the tags; nor are the queues made, changed or deleted, which the template does.
+//! ends; one received as often as its queue's redrive policy allows goes to the dead-letter queue at the next receive,
+//! from which a move (`moves`) sends it back; a long poll ends as soon as a message comes. What only FF has isn't here:
+//! the plan's storage and rate, the credit, the audit log, the counts SQS bills, the tags; nor are the queues made,
+//! changed or deleted, which the template does.
+
+mod moves;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -42,8 +45,6 @@ const MAX_BATCH_BYTES: usize = 1_048_576;
 /// How long a long poll waits for a send before it looks again: delays end and visibility timeouts expire unsent.
 const POLL: Duration = Duration::from_secs(1);
 
-/// SQS's operations FF doesn't offer, which answer UnsupportedOperation in FF's words.
-const NOT_OFFERED: [&str; 3] = ["StartMessageMoveTask", "CancelMessageMoveTask", "ListMessageMoveTasks"];
 /// FF's operations on the queues themselves, which the template does here.
 const THE_TEMPLATES: [&str; 8] = [
     "CreateQueue",
@@ -594,6 +595,8 @@ struct Counts {
 struct State {
     queues: BTreeMap<String, Queue>,
     next_row: u64,
+    /// The moves of dead-letter queues' messages, the last started last.
+    moves: Vec<moves::Move>,
 }
 
 impl State {
@@ -635,6 +638,7 @@ impl State {
     /// counted; those received as often as the redrive policy allows moved to the dead-letter queue first, kept there
     /// for its retention from when they were sent. `arns` is what the queues' ARNs begin with.
     fn receive(&mut self, name: &str, max: usize, visibility: i64, now: Millis, arns: &str) -> Vec<Message> {
+        self.work_on_moves(now, arns);
         self.move_to_dead_letters(name, now, arns);
         let queue = self.queue(name);
         queue.messages.retain(|message| message.expires_at > now);
@@ -771,7 +775,7 @@ impl Queues {
             region: region.to_owned(),
             account: account.to_owned(),
             made_at: clock() / 1000,
-            state: Mutex::new(State { queues: queues.collect(), next_row: 1 }),
+            state: Mutex::new(State { queues: queues.collect(), next_row: 1, moves: Vec::new() }),
             news: Condvar::new(),
             clock,
         }
@@ -877,18 +881,19 @@ impl Queues {
 
     /// The operation's answer, by SQS's name for it.
     pub fn run(&self, operation: &str, input: &Value, caller: &Caller) -> Result<Value, SqsError> {
-        if NOT_OFFERED.contains(&operation) {
-            return Err(unsupported(format!("FF's queues don't offer {operation}.")));
-        }
         if THE_TEMPLATES.contains(&operation) {
             return Err(unsupported(format!(
                 "ff local's queues are the template's: {operation} changes them on FF, where the template's AWS::SQS::Queue makes each one with its settings and tags."
             )));
         }
+        self.lock().work_on_moves(self.now(), &self.arn(""));
         match operation {
             "GetQueueUrl" => self.get_queue_url(input, caller),
             "ListQueues" => self.list_queues(input, caller),
             "ListDeadLetterSourceQueues" => self.list_sources(input, caller),
+            "StartMessageMoveTask" => self.start_move(input),
+            "ListMessageMoveTasks" => self.list_moves(input),
+            "CancelMessageMoveTask" => self.cancel_move(input),
             "GetQueueAttributes" => {
                 let name = self.queue_of(input)?;
                 let state = self.lock();
@@ -963,33 +968,31 @@ impl Queues {
     /// The queues by name, those after NextToken, the next one's name, when more are left.
     fn list_queues(&self, input: &Value, caller: &Caller) -> Result<Value, SqsError> {
         let prefix = text(input, "QueueNamePrefix").unwrap_or_default();
-        let (urls, next) = self.page_of_urls(input, caller, |name, _| name.starts_with(prefix))?;
-        let mut answer = Map::new();
+        let (urls, mut answer) = self.page_of_urls(input, caller, |name, _| name.starts_with(prefix))?;
         if !urls.is_empty() {
             answer.insert("QueueUrls".into(), urls.into());
         }
-        answer.extend(next);
         Ok(Value::Object(answer))
     }
 
     /// The queues whose dead-letter queue it is, under SQS's name for the list, which it gives empty too.
     fn list_sources(&self, input: &Value, caller: &Caller) -> Result<Value, SqsError> {
         let arn = self.arn(&self.queue_of(input)?);
-        let (urls, next) = self.page_of_urls(input, caller, |_, settings| {
+        let (urls, mut answer) = self.page_of_urls(input, caller, |_, settings| {
             settings.redrive.as_ref().is_some_and(|redrive| redrive.dead_letter_target_arn == arn)
         })?;
-        let mut answer = Map::from_iter([("queueUrls".to_owned(), urls.into())]);
-        answer.extend(next);
+        answer.insert("queueUrls".into(), urls.into());
         Ok(Value::Object(answer))
     }
 
-    /// The URLs of a page of those queues, by name, and the NextToken of the page after it, when there is one.
+    /// The URLs of a page of those queues, by name, and the answer they go in, which has the NextToken of the page
+    /// after it, when there is one.
     fn page_of_urls(
         &self,
         input: &Value,
         caller: &Caller,
         those: impl Fn(&str, &QueueSettings) -> bool,
-    ) -> Result<(Vec<String>, Option<(String, Value)>), SqsError> {
+    ) -> Result<(Vec<String>, Map<String, Value>), SqsError> {
         let most = usize::try_from(integer(input, "MaxResults", 1, 1000, 1000)?).unwrap_or(1000);
         let after = text(input, "NextToken");
         let state = self.lock();
@@ -1002,8 +1005,11 @@ impl Queues {
             .map(|(name, _)| name)
             .collect();
         let urls = names.iter().take(most).map(|name| self.url_of(name, caller.endpoint)).collect();
-        let next = (names.len() > most).then(|| ("NextToken".to_owned(), names[most - 1].clone().into()));
-        Ok((urls, next))
+        let mut answer = Map::new();
+        if names.len() > most {
+            answer.insert("NextToken".into(), names[most - 1].clone().into());
+        }
+        Ok((urls, answer))
     }
 
     /// GetQueueAttributes' answer: the attributes asked for, All or names, every value a string.
@@ -1544,7 +1550,7 @@ pub mod tests {
                 cases += 1;
             }
         }
-        assert_eq!(cases, 50, "every case of the table");
+        assert_eq!(cases, 59, "every case of the table");
     }
 
     /// A queue holding `orders` and its dead-letter queue, `dead`, after two receives.
@@ -1724,9 +1730,6 @@ pub mod tests {
 
         assert_eq!(refused("CreateQueue").kind, "UnsupportedOperation");
         assert!(refused("CreateQueue").message.starts_with("ff local's queues are the template's: CreateQueue"));
-        for operation in NOT_OFFERED {
-            assert_eq!(refused(operation).message, format!("FF's queues don't offer {operation}."));
-        }
         let attributes = Attributes::from([("RequestID".to_owned(), Attribute::string("String", "a-request"))]);
         let function = "arn:aws:lambda:tn-tunis-1:000000000000:function:Orders";
         let dead_letter = |body: &str| Outgoing::sent_by_ff(body.into(), attributes.clone(), function.into());

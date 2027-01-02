@@ -561,8 +561,8 @@ impl<'a> Builder<'a> {
         Some(if arn.starts_with("arn:aws:sqs:") { self.queue_arn(name) } else { self.function_arn(name) })
     }
 
-    /// The queues, and the policy of each one a bucket sends its events to, which lets S3 send them
-    /// from those buckets alone, in the account.
+    /// The queues, which queues may use each as their dead-letter queue, and the policy of each one a bucket sends its
+    /// events to, which lets S3 send them from those buckets alone, in the account.
     fn queues(&mut self) -> Vec<Block> {
         let raised = self.account.raised_visibility();
         let mut blocks = Vec::new();
@@ -591,6 +591,21 @@ impl<'a> Builder<'a> {
                 );
             }
             blocks.push(block);
+        }
+        for queue in &self.account.queues {
+            let Some((permission, queues)) = queue.redrive_allowed() else { continue };
+            let name = &self.queues[queue.name.as_str()];
+            let mut policy = vec![("redrivePermission", Hcl::from(permission))];
+            if !queues.is_empty() {
+                policy.push(("sourceQueueArns", Hcl::list(queues.into_iter().map(|queue| self.queue_arn(queue)))));
+            }
+            // A resource of its own: each queue it names refers to this one already, and Terraform refuses a circle.
+            let resource_name = self.names.give("aws_sqs_queue_redrive_allow_policy", name);
+            blocks.push(
+                resource("aws_sqs_queue_redrive_allow_policy", &resource_name)
+                    .attribute("queue_url", Hcl::reference(format!("aws_sqs_queue.{name}.id")))
+                    .attribute("redrive_allow_policy", Hcl::call("jsonencode", Hcl::object(policy))),
+            );
         }
         for queue in &self.account.queues {
             let Some(held) = &queue.policy else { continue };
@@ -804,7 +819,7 @@ impl<'a> Builder<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fixtures::{hold_a_policy, shop};
+    use super::super::fixtures::{allow_orders_alone, hold_a_policy, shop};
     use super::*;
 
     const HEADER: &str = "# ff export wrote this on 2026-10-31 from FF's account 123456789012.\n";
@@ -895,6 +910,24 @@ mod tests {
 "#;
         assert!(queues.contains(policy), "{queues}");
         assert!(!queues.contains("aws_iam_policy_document"), "{queues}");
+    }
+
+    #[test]
+    fn a_dead_letter_queue_says_which_queues_may_use_it_in_a_resource_of_its_own() {
+        let mut account = shop();
+        allow_orders_alone(&mut account);
+        let terraform = terraform(&account, false, "");
+        let queues = &terraform.files.iter().find(|(path, _)| path == "terraform/queues.tf").expect("queues.tf").1;
+
+        let policy = r#"resource "aws_sqs_queue_redrive_allow_policy" "orders_dlq" {
+  queue_url = aws_sqs_queue.orders_dlq.id
+  redrive_allow_policy = jsonencode({
+    redrivePermission = "byQueue"
+    sourceQueueArns   = [aws_sqs_queue.orders.arn]
+  })
+}
+"#;
+        assert!(queues.contains(policy), "{queues}");
     }
 
     #[test]

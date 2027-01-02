@@ -228,3 +228,10 @@ pub fn hold_a_policy(account: &mut Account) {
         ],
     }));
 }
+
+/// The queue `orders-dlq`, where the dead letters of `orders` go, saying that no other queue may use it so.
+pub fn allow_orders_alone(account: &mut Account) {
+    let dead_letters = account.queues.iter_mut().find(|queue| queue.name == "orders-dlq").expect("the shop's queue");
+    dead_letters.redrive_allow_policy =
+        Some(json!({ "redrivePermission": "byQueue", "sourceQueueArns": [arn("sqs", "orders")] }));
+}

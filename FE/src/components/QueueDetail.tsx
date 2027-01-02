@@ -15,6 +15,7 @@ import {
   queueAttributesBody,
   queueForm,
   queueHours,
+  usedByText,
 } from '../lib/queues';
 import { can } from '../lib/session';
 import { Alarm, Queue, QueueMetrics, ReceivedMessage, alarmsApi, queuesApi } from '../services/api';
@@ -24,6 +25,7 @@ import Copyable from './Copyable';
 import { KeyNumber, KeyNumbers } from './KeyNumbers';
 import { Page, PageHeader } from './Page';
 import { Callout, Panel } from './Panel';
+import { QueueDeadLetters } from './QueueDeadLetters';
 import { QueueReaders } from './QueueReaders';
 import StatusPill from './StatusPill';
 
@@ -218,6 +220,31 @@ const Attributes: React.FC<{ queue: Queue; others: Queue[]; mayChange: boolean; 
               <span className="text-xs text-gray-500">times, 1 to 1,000: a message received more often goes to the dead-letter queue</span>
             </label>
           )}
+          <label className="grid gap-1 text-[13px] text-gray-700 sm:grid-cols-[10rem_1fr] sm:items-center">
+            <span>Takes dead letters of</span>
+            <select className="select max-w-xs" value={form.usedBy} onChange={(e) => setForm({ ...form, usedBy: e.target.value as QueueForm['usedBy'] })}>
+              <option value="allowAll">Any queue of the account</option>
+              <option value="byQueue">Only the queues chosen</option>
+              <option value="denyAll">No queue</option>
+            </select>
+          </label>
+          {form.usedBy === 'byQueue' && (
+            <fieldset className="grid gap-1 text-[13px] text-gray-700 sm:grid-cols-[10rem_1fr]">
+              <legend className="sr-only">The queues that may use it as their dead-letter queue</legend>
+              <div className="space-y-1 sm:col-start-2">
+                {[...new Set([...others.map((other) => other.name), ...form.usedByQueues])].map((name) => (
+                  <label key={name} className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={form.usedByQueues.includes(name)}
+                      onChange={(e) => setForm({ ...form, usedByQueues: e.target.checked ? [...form.usedByQueues, name] : form.usedByQueues.filter((each) => each !== name) })}
+                    />
+                    <span className="break-all">{name}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          )}
           <label className="grid gap-1 text-[13px] text-gray-700 sm:grid-cols-[10rem_1fr]">
             <span>Policy</span>
             <span className="grid gap-1">
@@ -264,6 +291,10 @@ const Attributes: React.FC<{ queue: Queue; others: Queue[]; mayChange: boolean; 
                   }`
                 : 'None: a message comes back as often as it is received'}
             </dd>
+          </div>
+          <div className="grid gap-1 sm:grid-cols-[10rem_1fr]">
+            <dt className="text-[13px] text-gray-600">Takes dead letters of</dt>
+            <dd className="m-0 text-[13px] text-ink">{usedByText(queue)}</dd>
           </div>
           <div className="grid gap-1 sm:grid-cols-[10rem_1fr]">
             <dt className="text-[13px] text-gray-600">Policy</dt>
@@ -373,6 +404,7 @@ const Messages: React.FC<{ queue: Queue; open: boolean; onChanged(): void }> = (
               <p className="text-xs text-gray-500">
                 Received {message.receiveCount === 1 ? 'once' : `${message.receiveCount} times`}, sent {formatWhen(message.sentAt)} by {message.senderId}
                 {message.messageGroupId && `, group ${message.messageGroupId}`}
+                {message.sourceQueueArn && `, a dead letter of ${nameOfQueueArn(message.sourceQueueArn)}`}
                 {Object.keys(message.attributes).length > 0 &&
                   `; ${Object.entries(message.attributes)
                     .map(([name, value]) => `${name} = ${value.stringValue ?? `(${value.dataType})`}`)
@@ -410,9 +442,8 @@ const QueueDetail: React.FC = () => {
       setError(apiErrorMessage(failure));
     }
   }, [name]);
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const refresh = useCallback(() => void load(), [load]);
+  useEffect(refresh, [refresh]);
 
   if (!account) return null;
   if (error && !queue) {
@@ -457,7 +488,7 @@ const QueueDetail: React.FC = () => {
           writer &&
           !confirming && (
             <div className="flex gap-2">
-              <button type="button" className="btn btn-secondary" onClick={() => void load()}>
+              <button type="button" className="btn btn-secondary" onClick={refresh}>
                 Refresh
               </button>
               <button type="button" className="btn btn-secondary" onClick={() => setConfirming('purge')}>
@@ -524,7 +555,8 @@ const QueueDetail: React.FC = () => {
               requests to its URL&apos;s host.
             </p>
           </Panel>
-          {writer && <Messages queue={queue} open={open} onChanged={() => void load()} />}
+          <QueueDeadLetters key={queue.name} queue={queue} others={others} mayMove={writer && open} onMoved={refresh} />
+          {writer && <Messages queue={queue} open={open} onChanged={refresh} />}
         </div>
         <div className="min-w-0 space-y-6">
           <Attributes queue={queue} others={others} mayChange={writer} onSaved={setQueue} />

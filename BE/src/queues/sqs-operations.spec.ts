@@ -597,17 +597,16 @@ describe("SQS's operations on an account's queues", () => {
       expect(await refusal(stage.operations.run('StartMessageMoveTask', { SourceArn: DEAD, DestinationArn: DEAD }, caller()))).toMatchObject({ type: 'InvalidParameterValue' });
     });
 
-    it("refuses, in AWS's words, a queue no other uses, one that isn't there, and a rate past SQS's", async () => {
+    it("refuses, in AWS's words, what the table says, a queue no other uses and a rate past SQS's among it, and starts none", async () => {
+      for (const { moves } of await answersAsTheTableSays('movesRefused')) expect(moves.start).not.toHaveBeenCalled();
+      await answersAsTheTableSays('movesListed');
       const stage = setup();
       const start = (input: object, by = caller()) => refusal(stage.operations.run('StartMessageMoveTask', { ...input }, by));
-      expect(await start({ SourceArn: DEAD })).toEqual({ type: 'InvalidParameterValue', status: 400, message: 'Source queue must be configured as a Dead Letter Queue.' });
       ofOthers(stage);
-      expect(await start({})).toEqual({ type: 'MissingParameter', status: 400, message: 'The request must contain the parameter SourceArn.' });
       for (const arn of ['orders', DEAD.replace(ACCOUNT, '000000000002'), DEAD.replace(REGION, 'us-east-1'), `${DEAD}-gone`]) {
         expect(await start({ SourceArn: arn })).toEqual(notThere('SourceArn'));
         expect(await start({ SourceArn: DEAD, DestinationArn: arn })).toEqual(notThere('DestinationArn'));
       }
-      expect(await start({ SourceArn: DEAD, MaxNumberOfMessagesPerSecond: 501 })).toMatchObject({ message: 'Value 501 for parameter MaxNumberOfMessagesPerSecond is invalid. Reason: Must be between 1 and 500.' });
       const named = caller({ reach: { buckets: null, queues: ['orders'], functions: null } });
       expect(await start({ SourceArn: DEAD, DestinationArn: DEAD.replace('orders', 'jobs') }, named)).toMatchObject({ type: 'AccessDenied' });
       expect(stage.moves.start).not.toHaveBeenCalled();

@@ -1806,6 +1806,46 @@ export interface ReceivedMessage {
 /** A received message's fields, as the API's ReceivedMessageView names them: contract.test.ts checks them. */
 export const RECEIVED_MESSAGE_FIELDS = ['messageId', 'receiptHandle', 'body', 'attributes', 'messageGroupId', 'sourceQueueArn', 'receiveCount', 'senderId', 'sentAt'] as const satisfies ReadonlyArray<keyof ReceivedMessage>;
 
+/** A queue whose redrive policy names another as its dead-letter queue. */
+export interface DeadLetterSource {
+  name: string;
+  arn: string;
+  maxReceiveCount: number;
+}
+
+/** The queues that use one as their dead-letter queue, as the API's DeadLetterSourceView names them: contract.test.ts checks them. */
+export const DEAD_LETTER_SOURCE_FIELDS = ['name', 'arn', 'maxReceiveCount'] as const satisfies ReadonlyArray<keyof DeadLetterSource>;
+
+/** A move of a dead-letter queue's messages, as SQS's message move task, running or ended. */
+export interface QueueMove {
+  id: string;
+  status: 'RUNNING' | 'COMPLETED' | 'CANCELLED' | 'FAILED';
+  /** The queue they go to; null: each to the queue it came from. */
+  destinationArn: string | null;
+  /** The most messages moved in a second; null: as fast as they go. */
+  maxNumberOfMessagesPerSecond: number | null;
+  moved: number;
+  /** The messages the queue held when it started. */
+  toMove: number;
+  /** Why it failed, by SQS's name for the reason. */
+  failureReason: string | null;
+  startedAt: string;
+  endedAt: string | null;
+}
+
+/** A move's fields, as the API's MoveTaskView names them: contract.test.ts checks them. */
+export const QUEUE_MOVE_FIELDS = [
+  'id',
+  'status',
+  'destinationArn',
+  'maxNumberOfMessagesPerSecond',
+  'moved',
+  'toMove',
+  'failureReason',
+  'startedAt',
+  'endedAt',
+] as const satisfies ReadonlyArray<keyof QueueMove>;
+
 /** The account's queues: every member reads them; owners and developers make, change and delete them, and send and receive to debug them. */
 export const queuesApi = {
   list: () => api.get<Queue[]>('/queues'),
@@ -1821,6 +1861,12 @@ export const queuesApi = {
     api.post<ReceivedMessage[]>(`/queues/${name}/receive`, options),
   deleteMessage: (name: string, receiptHandle: string) => api.delete(`/queues/${name}/messages/${encodeURIComponent(receiptHandle)}`),
   metrics: (name: string, params: { period: number; start?: string; end?: string }) => api.get<QueueMetrics>(`/queues/${name}/metrics`, { params }),
+  /** The queues that use it as their dead-letter queue. */
+  sources: (name: string) => api.get<DeadLetterSource[]>(`/queues/${name}/sources`),
+  /** Its messages sent back, each to the queue it came from, or all to the one given: the moves, the last started first, one started, one stopped. */
+  moves: (name: string) => api.get<QueueMove[]>(`/queues/${name}/redrive`),
+  startMove: (name: string, move: { destinationArn?: string; maxNumberOfMessagesPerSecond?: number }) => api.post<QueueMove>(`/queues/${name}/redrive`, move),
+  cancelMove: (name: string, id: string) => api.delete<QueueMove>(`/queues/${name}/redrive/${id}`),
 };
 
 /** A queue's metrics series, as the API's DTO names them after CloudWatch's SQS metrics: contract.test.ts checks them. */

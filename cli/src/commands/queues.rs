@@ -1,4 +1,4 @@
-//! `ff queues create|list|get|set|send|receive|delete-message|purge|delete`: the account's queues, as
+//! `ff queues create|list|get|set|send|receive|delete-message|redrive|purge|delete`: the account's queues, as
 //! Amazon SQS's standard queues, through FF's API, which runs SQS's own operations: AWS's SDKs and CLI
 //! see the same queues at FF's SQS endpoint, with a key of `ff keys create`. Sending,
 //! receiving and deleting a message are there to debug a queue, or for a script.
@@ -91,6 +91,24 @@ struct Received {
     /// Whether `--delete` deleted it: then it isn't received again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     deleted: Option<bool>,
+}
+
+/// A move of a dead-letter queue's messages, as the API answers one: running, or how it ended.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Move {
+    id: String,
+    status: String,
+    /// The queue they go to, by its ARN; none: each to the queue it came from.
+    destination_arn: Option<String>,
+    max_number_of_messages_per_second: Option<u16>,
+    moved: u64,
+    /// The messages the queue held when it started.
+    to_move: u64,
+    /// Why it failed, by SQS's name for the reason.
+    failure_reason: Option<String>,
+    started_at: String,
+    ended_at: Option<String>,
 }
 
 pub fn checked_name(name: &str) -> Result<&str, Error> {
@@ -216,14 +234,36 @@ fn attributes_text(queue: &Queue) -> String {
         ),
         None => "none: a message is received until it is deleted or its retention ends".to_owned(),
     };
+    let taken = match taken_from(queue) {
+        Some(queues) => format!("\ndead letters of     {queues}"),
+        None => String::new(),
+    };
     format!(
-        "visibility timeout  {}\nretention           {}\ndelivery delay      {}\nreceive wait        {}\nlargest message     {} bytes\ndead letters        {dead_letters}",
+        "visibility timeout  {}\nretention           {}\ndelivery delay      {}\nreceive wait        {}\nlargest message     {} bytes\ndead letters        {dead_letters}{taken}",
         words(queue.visibility_timeout),
         words(queue.message_retention_period),
         words(queue.delay_seconds),
         words(queue.receive_message_wait_time_seconds),
         queue.maximum_message_size
     )
+}
+
+impl Queue {
+    /// Its redrive allow policy's permission, and the queues it names, by name: those of byQueue.
+    pub(super) fn redrive_allowed(&self) -> Option<(&str, Vec<&str>)> {
+        let policy = self.redrive_allow_policy.as_ref()?;
+        let arns = policy["sourceQueueArns"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        Some((policy["redrivePermission"].as_str()?, arns.map(name_of).collect()))
+    }
+}
+
+/// Which queues may use it as their dead-letter queue, when not every one may.
+fn taken_from(queue: &Queue) -> Option<String> {
+    match queue.redrive_allowed()? {
+        ("denyAll", _) => Some("no queue".to_owned()),
+        ("byQueue", queues) => Some(format!("only {}", queues.join(", "))),
+        _ => None,
+    }
 }
 
 /// The attributes the flags give, as the API names them, checked before any call: the dead-letter queue comes from
@@ -256,8 +296,14 @@ fn attributes_body(name: &str, args: &QueueAttributeArgs) -> Result<Map<String, 
 /// says so when the account has none of that name.
 fn redrive_policy(client: &Client, args: &QueueAttributeArgs) -> Result<Option<Value>, Error> {
     let Some(dead_letter_queue) = &args.dead_letter_queue else { return Ok(None) };
-    let target: Queue = client.json(&Call::get(format!("/queues/{dead_letter_queue}")))?;
-    Ok(Some(json!({ "deadLetterTargetArn": target.arn, "maxReceiveCount": args.max_receive_count.unwrap_or(5) })))
+    let arn = arn_of(client, dead_letter_queue)?;
+    Ok(Some(json!({ "deadLetterTargetArn": arn, "maxReceiveCount": args.max_receive_count.unwrap_or(5) })))
+}
+
+/// The ARN of a queue of the account's, as the API answers it, which says so when there is none of that name.
+fn arn_of(client: &Client, name: &str) -> Result<String, Error> {
+    let queue: Queue = client.json(&Call::get(format!("/queues/{name}")))?;
+    Ok(queue.arn)
 }
 
 pub fn create(name: &str, args: &QueueAttributeArgs, context: &Context) -> Result<(), Error> {
@@ -494,6 +540,7 @@ fn received_text(name: &str, messages: &[Received]) -> String {
                 message.sender_id
             )];
             lines.extend(message.message_group_id.iter().map(|group| format!("group {group}")));
+            lines.extend(message.source_queue_arn.iter().map(|arn| format!("a dead letter of {}", name_of(arn))));
             lines.extend(
                 message
                     .attributes
@@ -560,6 +607,89 @@ pub fn delete_message(name: &str, receipt_handle: &str, context: &Context) -> Re
     client.done(&Call::delete(format!("/queues/{name}/messages/{receipt_handle}")))?;
     context.out.result(&json!({ "deleted": true, "name": name, "receiptHandle": receipt_handle }), || {
         format!("deleted from {name} the message that handle received, if that was its last receive")
+    })
+}
+
+/// How a move stands: its state in a word, and for a failed one, why, in words when ff knows the reason.
+fn move_state(task: &Move) -> String {
+    let reason = match task.failure_reason.as_deref() {
+        None => return task.status.to_lowercase(),
+        Some("CouldNotDetermineMessageSource") => "the next message came from no queue: say --to",
+        Some("AWS.SimpleQueueService.NonExistentQueue") => "the queue the next message goes to is gone: say --to",
+        Some("AccessDenied") => "the access key that started it doesn't name the queue the next message goes to",
+        Some("TaskTimedOut") => "it ran for 36 hours, the longest a move may",
+        Some(other) => other,
+    };
+    format!("{}: {reason}", task.status.to_lowercase())
+}
+
+/// Where a move's messages go, in words.
+fn move_destination(task: &Move) -> &str {
+    task.destination_arn.as_deref().map(name_of).unwrap_or("where each came from")
+}
+
+pub fn redrive(name: &str, to: Option<&str>, rate: Option<u16>, context: &Context) -> Result<(), Error> {
+    let name = checked_name(name)?;
+    let to = to.map(checked_name).transpose()?;
+    let client = Client::new(&context.settings()?)?;
+    let mut request = Map::new();
+    if let Some(to) = to {
+        request.insert("destinationArn".to_owned(), json!(arn_of(&client, to)?));
+    }
+    if let Some(rate) = rate {
+        request.insert("maxNumberOfMessagesPerSecond".to_owned(), json!(rate));
+    }
+    let started: Move = client.json(&Call::post(format!("/queues/{name}/redrive"), Value::Object(request)))?;
+    context.out.result(&started, || {
+        format!(
+            "sending back the {} message{} of {name}, to {}: `ff queues redrive {name} --status` follows them",
+            started.to_move,
+            if started.to_move == 1 { "" } else { "s" },
+            move_destination(&started)
+        )
+    })
+}
+
+/// The last moves of a dead-letter queue's messages, the last started first.
+fn moves_of(client: &Client, name: &str) -> Result<Vec<Move>, Error> {
+    client.json(&Call::get(format!("/queues/{name}/redrive")))
+}
+
+fn moves_text(name: &str, moves: &[Move]) -> String {
+    if moves.is_empty() {
+        return format!("No move of {name}'s messages in the last 30 days: `ff queues redrive {name}` starts one");
+    }
+    let rows: Vec<Vec<String>> = moves
+        .iter()
+        .map(|task| {
+            vec![
+                time(&task.started_at),
+                format!("{} of {}", task.moved, task.to_move),
+                move_destination(task).to_owned(),
+                task.max_number_of_messages_per_second.map_or("-".to_owned(), |rate| format!("{rate}/s")),
+                move_state(task),
+            ]
+        })
+        .collect();
+    table(&["STARTED (UTC)", "SENT BACK", "TO", "RATE", "STATE"], &rows)
+}
+
+pub fn moves(name: &str, context: &Context) -> Result<(), Error> {
+    let name = checked_name(name)?;
+    let client = Client::new(&context.settings()?)?;
+    let moves = moves_of(&client, name)?;
+    context.out.result(&moves, || moves_text(name, &moves))
+}
+
+pub fn cancel_move(name: &str, context: &Context) -> Result<(), Error> {
+    let name = checked_name(name)?;
+    let client = Client::new(&context.settings()?)?;
+    let Some(running) = moves_of(&client, name)?.into_iter().find(|task| task.status == "RUNNING") else {
+        return Err(Error::new(Kind::Failed, format!("No move of {name}'s messages runs: there is none to stop")));
+    };
+    let stopped: Move = client.json(&Call::delete(format!("/queues/{name}/redrive/{}", running.id)))?;
+    context.out.result(&stopped, || {
+        format!("stopped: {} of the {} messages of {name} were sent back, and stay", stopped.moved, stopped.to_move)
     })
 }
 
@@ -630,6 +760,21 @@ mod tests {
         .unwrap()
     }
 
+    /// A move of twelve messages, three of them moved, to the queues they came from.
+    fn task(status: &str, failure_reason: Option<&str>) -> Move {
+        Move {
+            id: "10f57157-fc38-4da9-a113-4de7e12d05dd".into(),
+            status: status.into(),
+            destination_arn: None,
+            max_number_of_messages_per_second: None,
+            moved: 3,
+            to_move: 12,
+            failure_reason: failure_reason.map(Into::into),
+            started_at: "2027-01-02T08:00:00.000Z".into(),
+            ended_at: None,
+        }
+    }
+
     /// The fields a class of the API's queue DTOs declares, in its order.
     fn api_fields(class: &str) -> Vec<String> {
         class_fields(include_str!("../../../BE/src/queues/dto/queue.dto.ts"), class)
@@ -660,6 +805,11 @@ mod tests {
             deleted: None,
         };
         assert_eq!(sorted_keys(&received), sorted(api_fields("ReceivedMessageView")));
+        assert_eq!(sorted_keys(&task("RUNNING", None)), sorted(api_fields("MoveTaskView")));
+        assert_eq!(
+            sorted(vec!["destinationArn".into(), "maxNumberOfMessagesPerSecond".into()]),
+            sorted(api_fields("StartMoveDto"))
+        );
 
         // The bodies: every attribute's flag, a dead-letter queue's policy, what only a template gives, and a message's
         // and a receive's fields.
@@ -751,6 +901,42 @@ mod tests {
             ["0 bytes", "1 byte", "46 bytes", "1.5 KB", "2 KB", "5 MB"]
         );
         assert_eq!([words(1), words(60), words(90), words(43_200)], ["1 second", "1 minute", "90 seconds", "12 hours"]);
+    }
+
+    #[test]
+    fn a_dead_letter_queue_says_which_queues_may_use_it_when_not_every_one_may() {
+        let mut queue = queue();
+        let mut taken = |policy: Value| {
+            queue.redrive_allow_policy = Some(policy);
+            taken_from(&queue)
+        };
+        assert_eq!(taken(json!({ "redrivePermission": "allowAll" })), None);
+        assert_eq!(taken(json!({ "redrivePermission": "denyAll" })).as_deref(), Some("no queue"));
+        let arns = ["jobs", "mail"].map(|name| format!("arn:aws:sqs:tn-tunis-1:000000000001:{name}"));
+        let only = taken(json!({ "redrivePermission": "byQueue", "sourceQueueArns": arns }));
+        assert_eq!(only.as_deref(), Some("only jobs, mail"));
+        assert!(attributes_text(&queue).ends_with("receives\ndead letters of     only jobs, mail"));
+    }
+
+    #[test]
+    fn moves_read_with_how_far_each_is_where_to_and_why_one_failed() {
+        assert!(moves_text("dlq", &[]).contains("`ff queues redrive dlq` starts one"));
+        let to_jobs = Move {
+            destination_arn: Some("arn:aws:sqs:tn-tunis-1:000000000001:jobs".into()),
+            max_number_of_messages_per_second: Some(5),
+            ..task("RUNNING", None)
+        };
+        let text = moves_text("dlq", &[to_jobs, task("FAILED", Some("CouldNotDetermineMessageSource"))]);
+        let rows: Vec<String> =
+            text.lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+        assert_eq!(rows[0], "STARTED (UTC) SENT BACK TO RATE STATE");
+        assert!(rows[1].ends_with("3 of 12 jobs 5/s running"), "{}", rows[1]);
+        assert!(
+            rows[2].ends_with("3 of 12 where each came from - failed: the next message came from no queue: say --to"),
+            "{}",
+            rows[2]
+        );
+        assert_eq!(move_state(&task("FAILED", Some("SomethingNew"))), "failed: SomethingNew");
     }
 
     #[test]

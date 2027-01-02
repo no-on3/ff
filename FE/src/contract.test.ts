@@ -77,7 +77,9 @@ import { ENDPOINTS_RESERVED, FF_RESERVED, LAMBDA_RESERVED, MAX_ENVIRONMENT_BYTES
 import { AWS_ENDPOINTS } from './test-fixtures';
 import {
   ALARM_FIELDS,
+  DEAD_LETTER_SOURCE_FIELDS,
   QUEUE_FIELDS,
+  QUEUE_MOVE_FIELDS,
   EVENT_SOURCE_FIELDS,
   RECEIVED_MESSAGE_FIELDS,
   BUCKET_FIELDS,
@@ -566,6 +568,8 @@ describe("a customer's queue (ADR 0010)", () => {
   it("has the API's fields and name rule, so its pages read each one there is and the form refuses what the API would", () => {
     expect(dtoFields(queueDtoSource, 'export class QueueView {')).toEqual([...QUEUE_FIELDS]);
     expect(dtoFields(queueDtoSource, 'export class ReceivedMessageView {')).toEqual([...RECEIVED_MESSAGE_FIELDS]);
+    expect(dtoFields(queueDtoSource, 'export class DeadLetterSourceView {')).toEqual([...DEAD_LETTER_SOURCE_FIELDS]);
+    expect(dtoFields(queueDtoSource, 'export class MoveTaskView {')).toEqual([...QUEUE_MOVE_FIELDS]);
     expect(dtoFields(queueDtoSource, 'export class QueueMessagesView {')).toEqual(['available', 'inFlight', 'delayed']);
     expect(/@Matches\(\/\^\[A-Za-z0-9_-\]\+\$\//.test(queueDtoSource)).toBe(true);
     expect(QUEUE_NAME.source).toBe('^[A-Za-z0-9_-]+$');
@@ -575,7 +579,6 @@ describe("a customer's queue (ADR 0010)", () => {
     // Its fields are all optional, name?: type, which dtoFields doesn't read.
     const body = queueDtoSource.slice(queueDtoSource.indexOf('export class QueueAttributesDto {'));
     const attributes = [...body.slice(0, body.indexOf('\n}')).matchAll(/^ {2}(\w+)\?: /gm)].map((match) => match[1]);
-    // Who may use it as their dead-letter queue is not in the form.
     expect([...QUEUE_ATTRIBUTES.map(({ field }) => field), 'redrivePolicy', 'redriveAllowPolicy', 'policy'].sort()).toEqual([...attributes].sort());
     for (const { field, min, max } of QUEUE_ATTRIBUTES) {
       const declared = new RegExp(`@Min\\((\\d[\\d_]*)\\)\\s*@Max\\((\\d[\\d_]*)\\)\\s*${field}\\?:`).exec(queueDtoSource);

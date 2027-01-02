@@ -684,8 +684,8 @@ printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"cli-e2e","version":"1"}}}' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
   "$deploy_hello" "$(mcp_call 4 ff_list_functions '{}')" | ff mcp
-check "the handshake at its version, its 24 tools listed, a deploy refused without --allow-write, the list read" \
-  "0 2025-11-25 24 true ff_deploy changes the account false false" \
+check "the handshake at its version, its 25 tools listed, a deploy refused without --allow-write, the list read" \
+  "0 2025-11-25 25 true ff_deploy changes the account false false" \
   "$(code) $(mcp_answer 1 .result.protocolVersion) $(mcp_answer 2 '.result.tools | length') $(mcp_answer 3 .result.isError) \
 $(mcp_answer 3 .result.structuredContent.error.message | cut -d, -f1) $(mcp_answer 4 .result.isError) \
 $(mcp_answer 4 '.result.structuredContent.functions | any(.name == "cli-mcp")')"
@@ -2018,6 +2018,23 @@ check "ff queues receive gets it again once its visibility timeout ends, its sec
   "$(code) $(out | jq -r '.[0] | "\(.body) \(.receiveCount) \(.attributes.item.stringValue) \(.messageGroupId)"')"
 ff queues receive cli-orders --wait 5s --output json
 check "  ... and the third moves it to the dead-letter queue, as its redrive policy says" "0 0" "$(code) $(out | jq length)"
+ff queues redrive cli-orders
+check "ff queues redrive refuses a queue that is no one's dead-letter queue, in SQS's words" "3 true" \
+  "$(code) $(err | grep -F 'Source queue must be configured as a Dead Letter Queue.' >/dev/null && echo true || echo false)"
+ff queues redrive cli-orders-dlq --rate 5
+check "ff queues redrive sends the dead letter back, and says how to follow it" "0 sending back the 1 message of cli-orders-dlq, to where each came from" \
+  "$(code) $(out | cut -d: -f1)"
+for _ in $(seq 1 20); do
+  [ "$("$ff_bin" queues redrive cli-orders-dlq --status --output json | jq -r '.[0].status')" = COMPLETED ] && break
+  sleep 0.5
+done
+ff queues redrive cli-orders-dlq --status
+check "  ... --status shows it done" "0 1 of 1 where each came from 5/s completed" "$(code) $(out | sed -n 2p | awk '{ $1 = $2 = ""; print }' | xargs)"
+ff queues redrive cli-orders-dlq --cancel
+check "  ... --cancel has none to stop" "3 true" "$(code) $(err | grep "No move of cli-orders-dlq's messages runs" >/dev/null && echo true || echo false)"
+ff queues receive cli-orders --wait 5s --output json
+check "  ... and its queue gives it as a new message, received once" '0 {"order": 1} 1' "$(code) $(out | jq -r '.[0] | "\(.body) \(.receiveCount)"')"
+for _ in 1 2; do ff queues receive cli-orders --wait 5s --output json; done
 ff queues receive cli-orders-dlq --delete --output json
 check "ff queues receive --delete gets it from the dead-letter queue, and deletes it" '0 {"order": 1} true' \
   "$(code) $(out | jq -r '.[0] | "\(.body) \(.deleted)"')"
@@ -3107,6 +3124,12 @@ received Orders --visibility-timeout 0 >/dev/null
 check "a message received as often as its queue's redrive policy allows goes to its dead-letter queue, its receives there counted and its source given" "0 poison 3 Orders" \
   "$(received Orders | jq -s 'map(.Messages | length) | add // 0') \
 $(received Dead --visibility-timeout 0 | jq -r '.Messages[0] | "\(.Body) \(.Attributes.ApproximateReceiveCount) \(.Attributes.DeadLetterQueueSourceArn | split(":")[-1])"')"
+dead_arn="$(sqs_cli get-queue-attributes --queue-url "$url/Dead" --attribute-names QueueArn | jq -r .Attributes.QueueArn)"
+sqs_cli start-message-move-task --source-arn "$dead_arn" >/dev/null
+check "  ... and a move sends it back as a new message, as SQS's move tasks do" "COMPLETED 1 poison 1" \
+  "$(sqs_cli list-message-move-tasks --source-arn "$dead_arn" | jq -r '.Results[0] | "\(.Status) \(.ApproximateNumberOfMessagesMoved)"') \
+$(received Orders | jq -r '.Messages[0] | "\(.Body) \(.Attributes.ApproximateReceiveCount)"')"
+sqs_cli purge-queue --queue-url "$url/Orders"
 AWS_ACCESS_KEY_ID=AKFFNOTTHELOCALKEY00 AWS_SECRET_ACCESS_KEY=not-the-secret AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
   AWS_REGION=tn-tunis-1 AWS_ENDPOINT_URL_SQS="http://127.0.0.1:$port" "${aws_cli[@]}" sqs list-queues >/dev/null 2>"$work/sqs.err" || true
 check "a request signed with another key is refused in SQS's words, the key said on stderr" "true true" \

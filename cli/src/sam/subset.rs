@@ -174,6 +174,7 @@ const QUEUE_PROPERTIES: &[(&str, Shape)] = &[
     ("MaximumMessageSize", V),
     ("ReceiveMessageWaitTimeSeconds", V),
     ("RedrivePolicy", V),
+    ("RedriveAllowPolicy", V),
     ("Tags", V),
     ("SqsManagedSseEnabled", V),
     ("FifoQueue", OneOf(&["false"], FIFO)),

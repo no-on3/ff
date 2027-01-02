@@ -1344,7 +1344,7 @@ fn names(
 }
 
 /// A queue of the template as FF's API takes it: SQS's attributes, its redrive policy to another queue of the
-/// account, and its tags.
+/// account, which queues may use it as their dead-letter queue, and its tags.
 fn queue(reading: &mut Reading, name: String, place: &Place, policies: Policies) -> Option<Queue> {
     let mut attributes = Map::new();
     let mut complete = true;
@@ -1361,8 +1361,13 @@ fn queue(reading: &mut Reading, name: String, place: &Place, policies: Policies)
         true => redrive_policy(reading, &name, place),
         false => Some(Value::Null),
     };
+    let allowed = match reading.has("RedriveAllowPolicy") {
+        true => redrive_allow_policy(reading, place),
+        false => Some(Value::Null),
+    };
     let tags = if reading.has("Tags") { reading.tag_list("Tags") } else { BTreeMap::new() };
     attributes.insert("redrivePolicy".to_owned(), redrive?);
+    attributes.insert("redriveAllowPolicy".to_owned(), allowed?);
     complete.then(|| Queue { id: reading.id.to_owned(), name, attributes: Value::Object(attributes), tags, policies })
 }
 
@@ -1429,6 +1434,36 @@ fn redrive_policy(reading: &mut Reading, name: &str, place: &Place) -> Option<Va
         Some(_) => {}
     }
     Some(json!({ "deadLetterTargetArn": target, "maxReceiveCount": count? }))
+}
+
+/// A queue's RedriveAllowPolicy as FF's API takes it: whether every queue of the account may use it as its dead-letter
+/// queue, none, or those named alone, by their ARNs.
+fn redrive_allow_policy(reading: &mut Reading, place: &Place) -> Option<Value> {
+    let permission_at = "RedriveAllowPolicy/redrivePermission";
+    let queues_at = "RedriveAllowPolicy/sourceQueueArns";
+    let permission = reading.needed(permission_at, "allowAll, denyAll or byQueue")?;
+    match permission.as_str() {
+        "byQueue" => {}
+        "allowAll" | "denyAll" if !reading.has(queues_at) => return Some(json!({ "redrivePermission": permission })),
+        "allowAll" | "denyAll" => {
+            reading.problem(queues_at, format!("{} goes with the redrivePermission byQueue alone", said(queues_at)));
+            return None;
+        }
+        _ => {
+            let message = format!("{} {permission}: allowAll, denyAll or byQueue", said(permission_at));
+            reading.problem(permission_at, message);
+            return None;
+        }
+    }
+    let queues = if reading.has(queues_at) { reading.known(queues_at)? } else { Value::Null };
+    let queue_arn = |arn: &Value| arn.as_str().is_some_and(|arn| place.queue_of(arn).is_some());
+    if queues.as_array().is_some_and(|arns| (1..=10).contains(&arns.len()) && arns.iter().all(queue_arn)) {
+        return Some(json!({ "redrivePermission": permission, "sourceQueueArns": queues }));
+    }
+    let arn = place.queue_arn("<name>");
+    reading
+        .problem(queues_at, format!("{} is a list of 1 to 10 ARNs of queues of the account, {arn}", said(queues_at)));
+    None
 }
 
 /// The queues, each dead-letter queue of the template before those that move messages to it, which FF's API wants
@@ -2227,6 +2262,7 @@ Resources:
                         "maximumMessageSize": 1_048_576,
                         "receiveMessageWaitTimeSeconds": 0,
                         "redrivePolicy": null,
+                        "redriveAllowPolicy": { "redrivePermission": "byQueue", "sourceQueueArns": [arn("orders")] },
                     }),
                     tags: BTreeMap::new(),
                     policies: kept,
@@ -2241,6 +2277,7 @@ Resources:
                         "maximumMessageSize": 1_048_576,
                         "receiveMessageWaitTimeSeconds": 20,
                         "redrivePolicy": { "deadLetterTargetArn": arn("jobs-failed"), "maxReceiveCount": 5 },
+                        "redriveAllowPolicy": null,
                         "policy": {
                             "Version": "2012-10-17",
                             "Statement": [{
@@ -2396,6 +2433,18 @@ Resources:
       RedrivePolicy:
         deadLetterTargetArn: !GetAtt Ping.Arn
         maxReceiveCount: 3
+  Anyone:
+    Type: AWS::SQS::Queue
+    Properties:
+      RedriveAllowPolicy: {redrivePermission: anyone}
+  Every:
+    Type: AWS::SQS::Queue
+    Properties:
+      RedriveAllowPolicy: {redrivePermission: allowAll, sourceQueueArns: [!GetAtt Twin.Arn]}
+  Few:
+    Type: AWS::SQS::Queue
+    Properties:
+      RedriveAllowPolicy: {redrivePermission: byQueue}
 ";
         let problems = planned(template, &[], &[]).unwrap_err();
 
@@ -2410,6 +2459,9 @@ Resources:
             ("Elsewhere/Properties/RedrivePolicy/deadLetterTargetArn", "Elsewhere: RedrivePolicy.deadLetterTargetArn arn:aws:sqs:eu-west-3:123456789012:failed: the ARN of a queue of the account, arn:aws:sqs:tn-tunis-1:000000000001:<name>"),
             ("Itself/Properties/RedrivePolicy/maxReceiveCount", "Itself: RedrivePolicy needs its maxReceiveCount: the receives a message has before it goes there, 1 to 1000"),
             ("Itself/Properties/RedrivePolicy/deadLetterTargetArn", "Itself: RedrivePolicy.deadLetterTargetArn names the queue itself: its dead-letter queue is another, as SQS's"),
+            ("Anyone/Properties/RedriveAllowPolicy/redrivePermission", "Anyone: RedriveAllowPolicy.redrivePermission anyone: allowAll, denyAll or byQueue"),
+            ("Every/Properties/RedriveAllowPolicy/sourceQueueArns", "Every: RedriveAllowPolicy.sourceQueueArns goes with the redrivePermission byQueue alone"),
+            ("Few/Properties/RedriveAllowPolicy/sourceQueueArns", "Few: RedriveAllowPolicy.sourceQueueArns is a list of 1 to 10 ARNs of queues of the account, arn:aws:sqs:tn-tunis-1:000000000001:<name>"),
             ("Ping/Properties/RedrivePolicy", "Ping: RedrivePolicy's dead-letter queues go round in a circle, which CloudFormation refuses"),
             ("Pong/Properties/RedrivePolicy", "Pong: RedrivePolicy's dead-letter queues go round in a circle, which CloudFormation refuses"),
         ]

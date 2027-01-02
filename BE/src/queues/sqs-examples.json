@@ -4,6 +4,19 @@
     "unsupported": [
       {"title": "a name SQS hasn't", "operation": "MakeCoffee", "input": {}, "refused": {"status": 400, "type": "UnsupportedOperation", "message": "The operation MakeCoffee is not one of SQS's that FF offers."}}
     ],
+    "movesRefused": [
+      {"title": "no source given", "operation": "StartMessageMoveTask", "input": {}, "refused": {"status": 400, "type": "MissingParameter", "message": "The request must contain the parameter SourceArn."}},
+      {"title": "a source that isn't there", "operation": "StartMessageMoveTask", "input": {"SourceArn": "arn:aws:sqs:{region}:{account}:orders-gone"}, "refused": {"status": 404, "type": "ResourceNotFoundException", "message": "The resource that you specified for the SourceArn parameter doesn't exist."}},
+      {"title": "another account's queue", "operation": "StartMessageMoveTask", "input": {"SourceArn": "arn:aws:sqs:{region}:210987654321:orders"}, "refused": {"status": 404, "type": "ResourceNotFoundException", "message": "The resource that you specified for the SourceArn parameter doesn't exist."}},
+      {"title": "a destination that isn't there", "operation": "StartMessageMoveTask", "input": {"SourceArn": "arn:aws:sqs:{region}:{account}:orders", "DestinationArn": "arn:aws:sqs:{region}:{account}:orders-gone"}, "refused": {"status": 404, "type": "ResourceNotFoundException", "message": "The resource that you specified for the DestinationArn parameter doesn't exist."}},
+      {"title": "a rate past SQS's", "operation": "StartMessageMoveTask", "input": {"SourceArn": "arn:aws:sqs:{region}:{account}:orders", "MaxNumberOfMessagesPerSecond": 501}, "refused": {"status": 400, "type": "InvalidParameterValue", "message": "Value 501 for parameter MaxNumberOfMessagesPerSecond is invalid. Reason: Must be between 1 and 500."}},
+      {"title": "a queue that is no one's dead-letter queue", "operation": "StartMessageMoveTask", "input": {"SourceArn": "arn:aws:sqs:{region}:{account}:orders"}, "refused": {"status": 400, "type": "InvalidParameterValue", "message": "Source queue must be configured as a Dead Letter Queue."}},
+      {"title": "more moves than a list gives", "operation": "ListMessageMoveTasks", "input": {"SourceArn": "arn:aws:sqs:{region}:{account}:orders", "MaxResults": 11}, "refused": {"status": 400, "type": "InvalidParameterValue", "message": "Value 11 for parameter MaxResults is invalid. Reason: Must be between 1 and 10."}},
+      {"title": "a handle that is none", "operation": "CancelMessageMoveTask", "input": {"TaskHandle": "foobared"}, "refused": {"status": 400, "type": "InvalidParameterValue", "message": "Value for parameter TaskHandle is invalid."}}
+    ],
+    "movesListed": [
+      {"title": "a queue whose messages never moved", "operation": "ListMessageMoveTasks", "input": {"SourceArn": "arn:aws:sqs:{region}:{account}:orders"}, "answer": {"Results": []}}
+    ],
     "anyHost": [
       {"title": "its URL, under the endpoint", "operation": "GetQueueAttributes", "input": {"QueueUrl": "{queueUrl}", "AttributeNames": ["QueueArn"]}, "answer": {"Attributes": {"QueueArn": "arn:aws:sqs:{region}:{account}:orders"}}},
       {"title": "its URL, under AWS's host", "operation": "GetQueueAttributes", "input": {"QueueUrl": "https://sqs.{region}.amazonaws.com/{account}/orders", "AttributeNames": ["QueueArn"]}, "answer": {"Attributes": {"QueueArn": "arn:aws:sqs:{region}:{account}:orders"}}},

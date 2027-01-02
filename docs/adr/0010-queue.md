@@ -185,7 +185,9 @@ Measured through the store alone, on the development machine with its database i
 - **Where each goes:** the destination given, else the queue its `DeadLetterQueueSourceArn` names. A message that can't go ends the move as `FAILED`, with what was moved before kept: `CouldNotDetermineMessageSource` for one sent straight to the dead-letter queue, `AWS.SimpleQueueService.NonExistentQueue` for a queue deleted meanwhile, and `AccessDenied`, FF's own, for a queue that the access key that started the move doesn't name.
 - **It ends** once it has moved as many messages as the queue held when it started, or the queue is empty; messages received there and hidden are waited for, 36 hours at most, as SQS's limit says. A suspended account's moves wait until it is active again.
 - **The cost:** each message moved counts as one request to the queue it goes to, as one sent there does, and starting a move from FF's API needs the account's credit, as sending does.
-- **Kept** 30 days once ended, by the retention job, and deleted with the queue. **`ff local`** doesn't offer moves yet.
+- **Kept** 30 days once ended, by the retention job, and deleted with the queue.
+- **For people:** a dead-letter queue's page in the console lists the queues that use it, sends its messages back and follows each move; **`ff queues redrive`** does the same, and is a tool of `ff mcp`'s with `--allow-write`. **`ff local`** has no worker: each request to its queues first moves what a move has due by then, which answers the same.
+- **`RedriveAllowPolicy` in the files:** `ff deploy` reads it from a template's queue, and `ff export` writes it, in the SAM template with the ARNs written out, and in Terraform's files as a resource of its own: each queue it names already refers to the dead-letter queue, and both tools refuse a circle.
 
 ## Consequences
 

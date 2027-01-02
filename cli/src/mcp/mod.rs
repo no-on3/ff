@@ -195,7 +195,8 @@ mod tests {
         assert!(
             refused.contains(
                 "The tools that change the account, ff_deploy, ff_invoke, ff_set_env, ff_publish, \
-                 ff_set_alias, ff_send_to_queue, ff_deploy_site, are refused: ff mcp was started without --allow-write"
+                 ff_set_alias, ff_send_to_queue, ff_redrive_queue, ff_deploy_site, are refused: ff mcp was started \
+                 without --allow-write"
             ),
             "{refused}"
         );
@@ -269,6 +270,7 @@ mod tests {
                 "ff_publish",
                 "ff_set_alias",
                 "ff_send_to_queue",
+                "ff_redrive_queue",
                 "ff_deploy_site"
             ]
         );

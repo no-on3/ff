@@ -494,10 +494,7 @@ impl<'a> Builder<'a> {
 
     /// A queue's ARN: its attribute when the template holds it, else in the stack's account and region.
     fn queue_arn(&self, queue: &str) -> Yaml {
-        self.queues.get(queue).map_or_else(
-            || Yaml::sub(format!("arn:aws:sqs:${{AWS::Region}}:${{AWS::AccountId}}:{queue}")),
-            |id| Yaml::attribute(id, "Arn"),
-        )
+        self.queues.get(queue).map_or_else(|| named_queue_arn(queue), |id| Yaml::attribute(id, "Arn"))
     }
 
     /// What a statement of a role allows its actions on, as IAM names it.
@@ -686,6 +683,14 @@ impl<'a> Builder<'a> {
                 ]),
             ));
         }
+        if let Some((permission, queues)) = queue.redrive_allowed() {
+            let mut policy = vec![("redrivePermission", Yaml::from(permission))];
+            if !queues.is_empty() {
+                // By their names, not `!GetAtt`: each of them names this queue already, and CloudFormation refuses a circle.
+                policy.push(("sourceQueueArns", Yaml::list(queues.into_iter().map(named_queue_arn))));
+            }
+            properties.push(("RedriveAllowPolicy".to_owned(), Yaml::map(policy)));
+        }
         Yaml::map([("Type", Yaml::from("AWS::SQS::Queue")), ("Properties", Yaml::Map(properties))])
     }
 
@@ -831,6 +836,11 @@ fn url_config(auth_type: &str, cors: Option<&Value>, invoke_mode: Option<&str>) 
     Yaml::Map(properties)
 }
 
+/// A queue's ARN in the stack's region and account, by its name.
+fn named_queue_arn(queue: &str) -> Yaml {
+    Yaml::sub(format!("arn:aws:sqs:${{AWS::Region}}:${{AWS::AccountId}}:{queue}"))
+}
+
 /// A queue's policy, by the queue's ID in the template.
 fn queue_policy(queue: &str, document: Yaml) -> Yaml {
     let properties = Yaml::map([("Queues", Yaml::list([Yaml::reference(queue)])), ("PolicyDocument", document)]);
@@ -855,7 +865,7 @@ fn key_filter(notification: &Notification) -> Option<Yaml> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fixtures::{hold_a_policy, shop};
+    use super::super::fixtures::{allow_orders_alone, hold_a_policy, shop};
     use super::*;
 
     const HEADER: &str = "# ff export wrote this on 2026-10-31 from FF's account 123456789012.\n";
@@ -977,6 +987,21 @@ mod tests {
         assert!(
             template.notes.iter().any(|note| note.starts_with("The queue **orders** keeps the policy it has on FF"))
         );
+    }
+
+    #[test]
+    fn a_dead_letter_queue_says_which_queues_may_use_it_by_their_names_which_go_round_in_no_circle() {
+        let mut account = shop();
+        allow_orders_alone(&mut account);
+        let text = template(&account, false, HEADER).text;
+
+        let policy = "      RedriveAllowPolicy:
+        redrivePermission: byQueue
+        sourceQueueArns:
+          - !Sub 'arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:orders'
+";
+        assert!(text.contains(policy), "{text}");
+        assert_eq!(text.matches("RedriveAllowPolicy").count(), 1);
     }
 
     #[test]

@@ -1495,6 +1495,29 @@ pub enum QueuesCommand {
         receipt_handle: String,
     },
 
+    /// Send a dead-letter queue's messages back, as SQS's StartMessageMoveTask: each to the queue it came from, as a
+    /// new message, in the background
+    Redrive {
+        /// The dead-letter queue's name
+        name: String,
+
+        /// The queue they all go to, by name; each to the one it came from without it
+        #[arg(long, value_name = "QUEUE")]
+        to: Option<String>,
+
+        /// How many messages at most in a second, 1 to 500; as fast as they go without it
+        #[arg(long, value_name = "MESSAGES", value_parser = clap::value_parser!(u16).range(1..=500))]
+        rate: Option<u16>,
+
+        /// Show its last moves, how far each is or how it ended, and start none
+        #[arg(long, conflicts_with_all = ["to", "rate", "cancel"])]
+        status: bool,
+
+        /// Stop the move that runs: the messages it moved stay moved
+        #[arg(long, conflicts_with_all = ["to", "rate"])]
+        cancel: bool,
+    },
+
     /// Delete every message of a queue, as SQS's PurgeQueue
     Purge {
         /// The queue's name

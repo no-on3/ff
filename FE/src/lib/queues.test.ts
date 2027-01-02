@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Queue, QueueMetrics } from '../services/api';
-import { ageText, bytesText, cliCommands, deadLetterText, durationText, endpointOf, messagesText, nameOfQueueArn, queueAttributesBody, queueForm, queueHours, queueNameProblem } from './queues';
+import { ageText, bytesText, cliCommands, deadLetterText, durationText, endpointOf, messagesText, moveBody, moveText, nameOfQueueArn, queueAttributesBody, queueForm, queueHours, queueNameProblem, usedByText } from './queues';
 
 const ARN = 'arn:aws:sqs:tn-tunis-1:000000000001';
 const queue = (values: Partial<Queue> = {}): Queue => ({
@@ -99,6 +99,20 @@ describe("a queue's attributes, as the form changes them", () => {
     expect(queueAttributesBody({ ...queueForm(withPolicy), deadLetterQueue: '' }, withPolicy)).toEqual({ body: { redrivePolicy: null } });
   });
 
+  it('says which queues may use it as their dead-letter queue: any, none, or those chosen, by their ARNs', () => {
+    const named = queue({ redriveAllowPolicy: { redrivePermission: 'byQueue', sourceQueueArns: [`${ARN}:mail`, `${ARN}:jobs`] } });
+    expect([usedByText(queue()), usedByText(queue({ redriveAllowPolicy: { redrivePermission: 'denyAll' } })), usedByText(named)]).toEqual(['Any queue of the account', 'No queue', 'Only mail, jobs']);
+    expect(queueAttributesBody(queueForm(named), named)).toEqual({ body: {} });
+    const allowed = (form: object, of = queue()) => queueAttributesBody({ ...queueForm(of), ...form }, of);
+    expect(allowed({ usedBy: 'denyAll' })).toEqual({ body: { redriveAllowPolicy: { redrivePermission: 'denyAll' } } });
+    expect(allowed({ usedBy: 'byQueue', usedByQueues: ['jobs'] }, named)).toEqual({ body: { redriveAllowPolicy: { redrivePermission: 'byQueue', sourceQueueArns: [`${ARN}:jobs`] } } });
+    expect(allowed({ usedBy: 'allowAll' }, named)).toEqual({ body: { redriveAllowPolicy: null } });
+    expect(allowed({}, queue({ redriveAllowPolicy: { redrivePermission: 'allowAll' } }))).toEqual({ body: {} });
+    for (const usedByQueues of [[], Array.from({ length: 11 }, (_, n) => `q${n}`)]) {
+      expect(allowed({ usedBy: 'byQueue', usedByQueues })).toEqual({ problem: 'The queues that may use it as their dead-letter queue: choose 1 to 10' });
+    }
+  });
+
   it('sends the policy when its text changed, null once emptied, and refuses what is no policy', () => {
     const policy = { Version: '2012-10-17', Statement: [] };
     const held = queue({ policy });
@@ -127,6 +141,26 @@ describe("a queue's attributes, as the form changes them", () => {
     expect(queueAttributesBody({ ...queueForm(queue()), deadLetterQueue: 'dlq', maxReceiveCount: '0' }, queue())).toEqual({
       problem: 'Received before it goes to the dead-letter queue: from 1 to 1,000 times',
     });
+  });
+});
+
+describe("a dead-letter queue's messages sent back", () => {
+  it('asks for where each came from and no rate, or a queue by its ARN and a rate the API takes', () => {
+    expect([moveBody(queue(), '', ''), moveBody(queue(), 'jobs', '500')]).toEqual([{ body: {} }, { body: { destinationArn: `${ARN}:jobs`, maxNumberOfMessagesPerSecond: 500 } }]);
+    for (const rate of ['0', '501', '1.5', 'x']) {
+      expect(moveBody(queue(), '', rate)).toEqual({ problem: 'Messages a second: a whole number, from 1 to 500, or empty for as fast as they go' });
+    }
+  });
+
+  it('says how a move stands, and why one failed', () => {
+    const text = (move: object) => moveText({ status: 'RUNNING', destinationArn: null, moved: 12, toMove: 1200, failureReason: null, ...move });
+    expect([text({}), text({ status: 'COMPLETED', moved: 1200, destinationArn: `${ARN}:jobs` }), text({ status: 'CANCELLED' })]).toEqual([
+      'Running: 12 of 1,200 sent back',
+      'Done: 1,200 of 1,200 sent to jobs',
+      'Stopped: 12 of 1,200 sent back',
+    ]);
+    expect(text({ status: 'FAILED', failureReason: 'AWS.SimpleQueueService.NonExistentQueue' })).toBe('Failed: 12 of 1,200 sent back; the queue the next message goes to is gone: choose another');
+    expect(text({ status: 'FAILED', failureReason: 'SomethingNew' })).toBe('Failed: 12 of 1,200 sent back; SomethingNew');
   });
 });
 
