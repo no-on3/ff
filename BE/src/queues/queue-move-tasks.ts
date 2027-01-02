@@ -119,8 +119,9 @@ export class QueueMoveTasks implements OnModuleInit, OnModuleDestroy {
     // Woken, a task that waits sees that this backend stops.
     for (const wake of this.sleeping) wake();
     await this.settled();
+    // By this process's clock, as every look for them: PostgreSQL's is finer, and would hold them for the rest of the millisecond.
     await this.dataSource
-      .query(`UPDATE "queue_move_tasks" SET "held_until" = now() WHERE "holder" = $1 AND "status" = 'RUNNING'`, [this.holder])
+      .query(`UPDATE "queue_move_tasks" SET "held_until" = $2 WHERE "holder" = $1 AND "status" = 'RUNNING'`, [this.holder, new Date()])
       .catch((error: unknown) => this.logger.warn(`Could not leave the moves of dead-letter queues' messages to another backend at once: ${describeError(error)}`));
   }
 
