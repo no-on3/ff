@@ -16,6 +16,8 @@ interface Held {
   messageId: string;
   body: string;
   messageGroupId?: string;
+  deduplicationId?: string;
+  sequenceNumber?: string;
   meta: Received['meta'];
   deadLetterOf?: Received['deadLetterOf'];
   sentAt: string;
@@ -28,6 +30,7 @@ interface Examples {
   region: string;
   order: string[];
   records: Record<'asSent' | 'withGroup' | 'deadLetter' | 'withAttributes', { title: string; message: Held; record: SqsRecord }>;
+  fifo: { title: string; message: Held; record: SqsRecord };
   batchResponses: { batch: string[]; none: unknown[]; named: Array<{ output: unknown; failed: string[] }>; all: unknown[] };
 }
 
@@ -53,6 +56,11 @@ describe("SQS's event, as AWS Lambda gives a function that reads a queue", () =>
     expect(parseReceiptHandle(record.receiptHandle)).toEqual({ id: message.id, receiveCount: message.receiveCount, messageId: message.messageId });
     // Lambda's own keys, in its order.
     expect(Object.keys(record)).toEqual(table.order.filter((key) => key in expected));
+  });
+
+  it("gives a FIFO queue's message with its group, its deduplication ID and its sequence number, among the system attributes", () => {
+    const { message, record } = table.fifo;
+    expect(sqsRecord(received(message), ARN, REGION)).toEqual(record);
   });
 
   it("gives the group a standard queue's message was sent with, among the system attributes", () => {

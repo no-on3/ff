@@ -58,7 +58,7 @@ async function until(condition: () => boolean): Promise<void> {
 describe('the event source poller, which reads the queues functions are mapped to', () => {
   /** The queue's messages that can be received now. */
   let waiting: Received[];
-  let queues: { receive: jest.Mock; deleteMessages: jest.Mock };
+  let queues: { receive: jest.Mock; deleteMessages: jest.Mock; giveBack: jest.Mock };
   let functions: { findOne: jest.Mock; call: jest.Mock; callTarget: jest.Mock };
   let accounts: { findOne: jest.Mock };
   let credit: { admit: jest.Mock };
@@ -86,7 +86,7 @@ describe('the event source poller, which reads the queues functions are mapped t
   beforeEach(() => {
     n = 0;
     waiting = [];
-    queues = { receive: jest.fn(async (_queue: Queue, max: number) => waiting.splice(0, max)), deleteMessages: jest.fn(async () => undefined) };
+    queues = { receive: jest.fn(async (_queue: Queue, max: number) => waiting.splice(0, max)), deleteMessages: jest.fn(async () => []), giveBack: jest.fn(async () => undefined) };
     functions = {
       findOne: jest.fn(async () => active),
       call: jest.fn(async () => ({ ok: true, output: null, invocation: {} })),
@@ -224,6 +224,34 @@ describe('the event source poller, which reads the queues functions are mapped t
     expect([records(0).length, records(1).length]).toEqual([6, 4]);
     expect(Buffer.byteLength(JSON.stringify(functions.call.mock.calls[0][1]))).toBeLessThanOrEqual(6 * 1024 * 1024);
     await until(() => deleted().length === 10);
+  });
+
+  it("gives a FIFO queue's messages that would take the event past 6 MB back to it at once, with every one after them, and counts them as not received", async () => {
+    const fifo = { ...queue, name: 'orders.fifo', fifo: true } as Queue;
+    mappings.find.mockResolvedValue([mapping({ queue: fifo })]);
+    // Six fit in an event; the seventh would pass 6 MB, and the small one after it would fit, but comes after it.
+    waiting.push(...Array.from({ length: 7 }, () => message('x'.repeat(1_000_000))), message('small'));
+
+    await poller.refresh();
+    await until(() => deleted().length === 6);
+
+    expect(records(0)).toHaveLength(6);
+    expect(queues.giveBack.mock.calls).toEqual([[fifo, ['7', '8'].map((id) => expect.objectContaining({ id, receiveCount: 1 })), expect.any(Date)]]);
+    expect(counts.count).toHaveBeenCalledWith(expect.objectContaining({ received: 6 }));
+    // Nothing of it was kept aside for the next batch.
+    await until(() => queues.receive.mock.calls.length >= 3);
+    expect(functions.call).toHaveBeenCalledTimes(1);
+  });
+
+  it('says so when a batch was handled after its receive had ended, and counts as deleted only what was', async () => {
+    queues.deleteMessages.mockImplementation(async (_queue: Queue, receipts: unknown[]) => receipts.slice(1));
+    waiting.push(message(), message(), message());
+
+    await poller.refresh();
+    await until(() => counts.count.mock.calls.length === 2);
+
+    expect(warnings).toHaveBeenCalledWith('Function orders-worker took longer than the visibility timeout of the queue orders: 2 of the 3 messages of the queue orders it handled come back');
+    expect(counts.count).toHaveBeenLastCalledWith(expect.objectContaining({ deleted: 1 }));
   });
 
   it("has as many batches in calls at once as its maximum concurrency, within the function's instances", async () => {

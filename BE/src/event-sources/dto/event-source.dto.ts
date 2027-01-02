@@ -18,14 +18,14 @@ export class ScalingConfigDto {
 
 /** The settings both a new mapping and a change take, by Lambda's names. */
 export class EventSourceSettingsDto {
-  @ApiPropertyOptional({ minimum: 1, maximum: 10000, example: 10, description: 'The most messages in one call: 10 when left out at first; over 10 needs a batching window' })
+  @ApiPropertyOptional({ minimum: 1, maximum: 10000, example: 10, description: 'The most messages in one call: 10 when left out at first; over 10 needs a batching window, and a FIFO queue takes 10 at most' })
   @IsOptional()
   @IsInt()
   @Min(1)
   @Max(10000)
   batchSize?: number;
 
-  @ApiPropertyOptional({ minimum: 0, maximum: 300, example: 0, description: 'How long to wait to fill a batch, in seconds: 0 when left out at first, a call with what one receive gives' })
+  @ApiPropertyOptional({ minimum: 0, maximum: 300, example: 0, description: 'How long to wait to fill a batch, in seconds: 0 when left out at first, a call with what one receive gives, and for a FIFO queue' })
   @IsOptional()
   @IsInt()
   @Min(0)

@@ -34,8 +34,10 @@ function settingsOf(dto: EventSourceSettingsDto, current: Settings): Settings {
   };
 }
 
-/** Over 10 messages a batch, Lambda needs a window to gather them, and says so in these words. */
-function checkBatch(settings: Settings): void {
+/** Over 10 messages a batch, Lambda needs a window to gather them, and says so in these words; from a FIFO queue it takes 10 at most and no window, in its guide's. */
+function checkBatch(settings: Settings, queue: Pick<Queue, 'fifo'>): void {
+  if (queue.fifo && settings.batchSize > 10) throw new BadRequestException('Maximum batch size is 10 for FIFO queues');
+  if (queue.fifo && settings.maximumBatchingWindowInSeconds > 0) throw new BadRequestException('Batching window is not supported for FIFO queues');
   if (settings.batchSize > 10 && settings.maximumBatchingWindowInSeconds === 0) {
     throw new BadRequestException('Maximum batch window in seconds must be greater than 0 if maximum batch size is greater than 10');
   }
@@ -118,7 +120,7 @@ export class EventSourcesService {
     const fn = await this.functions.findOne(accountId, functionId);
     const queue = await this.queueOf(accountId, dto.eventSourceArn, 'eventSourceArn');
     const settings = settingsOf(dto, DEFAULTS);
-    checkBatch(settings);
+    checkBatch(settings, queue);
     await this.checkReader(fn, settings.qualifier, queue);
     const plan = await this.plans.forAccount(accountId);
     const row = await this.mappings.manager.transaction(async (manager) => {
@@ -153,7 +155,7 @@ export class EventSourcesService {
     const row = await this.find(accountId, uuid);
     const before: Settings = { ...DEFAULTS, ...pickSettings(row) };
     const after = settingsOf(dto, before);
-    checkBatch(after);
+    checkBatch(after, row.queue as Queue);
     if (after.qualifier !== before.qualifier) await this.checkReader(await this.functions.findOne(accountId, row.functionId), after.qualifier, row.queue as Queue);
     const changes = changesOf(before, after);
     if (Object.keys(changes).length > 0) {

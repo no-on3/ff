@@ -358,6 +358,11 @@ export class CustomerQueues {
     return [];
   }
 
+  /** A FIFO queue's messages received and not looked at, given back as they were before the receive, for a reader that takes fewer than it received. */
+  giveBack(queue: Queue, receipts: Receipt[], now: Date): Promise<void> {
+    return this.fifo.giveBack(queue, receipts, now);
+  }
+
   /** Hides a message received for `timeout` seconds from now; false when it is not received any more, or another receive has it. */
   async changeVisibility(queue: Queue, receipt: Receipt, timeout: number, now: Date): Promise<boolean> {
     if (queue.fifo) return this.fifo.changeVisibility(queue, receipt, timeout, now);

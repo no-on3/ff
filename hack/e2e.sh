@@ -2438,8 +2438,71 @@ check "  ... and deleted: the message stays" "204 1 []" "$(status) $(http GET /q
 check "the audit log names each change of the mapping" "event_source.create|event_source.update|event_source.delete" \
   "$(env_q "SELECT string_agg(action, '|' ORDER BY at) FROM audit_log WHERE account_id = '$tenant' AND resource = 'event_source:$mapping_id'")"
 http DELETE "/functions/$batch_fn" >/dev/null
+# FIFO queues: each group's messages handled in the order they were sent, whatever fails.
+# reads_fifo <function> <groups> <messages each> <failing> [mapping setting…]: a FIFO queue of the function's name, read
+# by it, those many messages sent to each group, the numbers <failing> names saying that they fail the first time; then
+# waited for until none is left.
+reads_fifo() {
+  local id=$1 groups=$2 each=$3 failing=$4 name url from
+  name="$(http GET "/functions/$id" | jq -r .name).fifo"
+  url="$(aws_sqs create-queue --queue-name "$name" --attributes FifoQueue=true,ContentBasedDeduplication=true,VisibilityTimeout=5 --query QueueUrl --output text)"
+  http POST "/functions/$id/invoke" '{"input": {"Records": []}}' >/dev/null # warm, so that no cold start outlasts the visibility timeout
+  http POST "/functions/$id/event-sources" "$(jq -cn --arg arn "arn:aws:sqs:tn-tunis-1:$tenant:$name" --argjson more "${5:-{\}}" '{eventSourceArn: $arn} + $more')" >/dev/null
+  [ "$(status)" = 201 ] || fail "no mapping for $name: $(cat "$work/body")"
+  # Ten a batch, each batch a message of one group after the other, so that the groups' messages come mixed.
+  for from in $(seq 0 10 $((groups * each - 1))); do
+    aws_sqs send-message-batch --queue-url "$url" --entries "$(jq -cn --argjson from "$from" --argjson groups "$groups" --argjson all "$((groups * each))" --argjson failing "$failing" \
+      '[range($from; [$from + 10, $all] | min) | {group: "g\(. % $groups)", n: (. / $groups | floor + 1)} | {Id: "\(.group)-\(.n)", MessageGroupId: .group, MessageBody: (. + {fails: (.n | IN($failing[]))} | tojson)}]')" >/dev/null
+  done
+  for _ in $(seq 1 90); do
+    [ "$(http GET "/queues/$name" | jq '.messages.available + .messages.inFlight')" = 0 ] && break
+    sleep 1
+  done
 }
-section_def mappings section_mappings queues budget=45
+# handled_in_order <function>: how many messages its calls handled, by group, whether each group's were in order, and
+# whether some call failed, whole or in part: of its calls for the queue as its history gives them, the ones that ended
+# well, less the messages their answers name.
+handled_in_order() {
+  http GET "/functions/$1/invocations?limit=100" | jq -r '[.invocations[] | select(.source == "sqs")] | reverse
+    | [.[] | select(.status == "COMPLETED") | [(.output.batchItemFailures // [])[].itemIdentifier] as $failed | .input.Records[] | select(.messageId | IN($failed[]) | not) | .body | fromjson] as $handled
+    | ($handled | group_by(.group) | map(map(.n))) as $groups
+    | "\($groups | map(length | tostring) | join(",")) \($groups | all(. == [range(1; length + 1)])) \(any(.[]; .status != "COMPLETED" or ((.output.batchItemFailures // []) | length) > 0))"'
+}
+# It fails whole one call in three, as a function whose database is away now and then.
+fifo_code='let calls = 0; export const handler = async (event) => { if (event.Records.length > 0 && (calls += 1) % 3 === 0) throw new Error("one in three"); };'
+fifo_fn="$(http POST /functions "$(jq -n --arg code "$fifo_code" '{name: "e2e-fifo-reader", runtime: "nodejs", code: $code, memory: 128, timeout: 3}')" | jq -r .id)"
+reads_fifo "$fifo_fn" 5 40 '[]'
+check "a function reading a FIFO queue, one call in three failing: 200 messages of five groups, each group's handled in the order they were sent, once" \
+  "40,40,40,40,40 true true" "$(handled_in_order "$fifo_fn")"
+http PATCH "/event-sources/$(http GET "/functions/$fifo_fn/event-sources" | jq -r '.[0].uuid')" '{"batchSize": 11}' >/dev/null
+check "  ... ten a batch at most, as Lambda's, and the record's attributes name its group, its number and its deduplication ID" \
+  "400 Maximum batch size is 10 for FIFO queues true" \
+  "$(status) $(jq -r .message "$work/body") $(http GET "/functions/$fifo_fn/invocations?limit=1" | jq '.invocations[0].input.Records[0].attributes | has("MessageGroupId") and has("SequenceNumber") and has("MessageDeduplicationId")')"
+# Powertools for AWS Lambda's FIFO processors, pinned, fetched once into hack/.cache.
+powertools="$FF_REPO_ROOT/hack/.cache/powertools"
+if [ ! -d "$powertools/node_modules/@aws-lambda-powertools/batch" ]; then
+  npm install --prefix "$powertools" --no-audit --no-fund --silent @aws-lambda-powertools/batch@2.39.0 >/dev/null
+fi
+if [ ! -d "$powertools/python/aws_lambda_powertools" ]; then
+  "$clients/venv/bin/pip" install --quiet --disable-pip-version-check --target "$powertools/python" aws-lambda-powertools==3.42.2
+fi
+package_with "$work/fifo-node.zip" "$powertools/node_modules" node_modules "index.mjs=$FF_REPO_ROOT/hack/lib/sqs-clients/functions/fifo.mjs"
+package_with "$work/fifo-python.zip" "$powertools/python" '' "function.py=$FF_REPO_ROOT/hack/lib/sqs-clients/functions/fifo.py"
+for runtime in nodejs python; do
+  package="$work/fifo-${runtime/nodejs/node}.zip"
+  upload "$package" >/dev/null
+  powertools_fn="$(http POST /functions "$(jq -n --arg sha "$(sha256_of "$package")" --arg runtime "$runtime" --arg handler "$([ "$runtime" = nodejs ] && echo index || echo function).handler" \
+    '{name: "e2e-powertools-\($runtime)", runtime: $runtime, codeSha256: $sha, handler: $handler, memory: 256, timeout: 3}')" | jq -r .id)"
+  reads_fifo "$powertools_fn" 2 12 '[3, 8]' '{"functionResponseTypes": ["ReportBatchItemFailures"]}'
+  check "Powertools' FIFO processor in a $runtime function: two messages of each group fail once, and each group's are handled in order all the same" \
+    "12,12 true true" "$(handled_in_order "$powertools_fn")"
+  http DELETE "/functions/$powertools_fn" >/dev/null
+  http DELETE "/queues/e2e-powertools-$runtime.fifo" >/dev/null
+done
+http DELETE "/functions/$fifo_fn" >/dev/null
+http DELETE /queues/e2e-fifo-reader.fifo >/dev/null
+}
+section_def mappings section_mappings queues budget=120
 
 section_notifications() {
 section "buckets' notifications, as S3's: an upload runs a function with S3's event, a deletion puts S3's event in a queue"

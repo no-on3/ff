@@ -358,6 +358,21 @@ run("FIFO queues' messages, in the database (L2)", () => {
     });
   });
 
+  it("gives back what a reader received and had no room for, in its place, its receive not counted, and keeps the group from others while an earlier message is out", async () => {
+    const queue = await newQueue();
+    await queues.send(queue, ['1', '2', '3'].map((body) => message('a', body)), at(0));
+    const [first, ...rest] = await queues.receive(queue, 10, 30, at(1));
+    await queues.giveBack(queue, receipts(rest), at(2));
+    expect(await queues.receive(queue, 10, 30, at(3))).toEqual([]);
+
+    await queues.deleteMessages(queue, receipts([first]), at(4));
+    const again = await queues.receive(queue, 10, 30, at(5));
+    expect(again.map(({ body, receiveCount, firstReceivedAt }) => [body, receiveCount, firstReceivedAt])).toEqual([['2', 1, at(5)], ['3', 1, at(5)]]);
+    // By a receipt whose time has passed, nothing changes.
+    await queues.giveBack(queue, receipts(again), at(36));
+    expect((await queues.receive(queue, 1, 30, at(37))).map(({ body, receiveCount }) => [body, receiveCount])).toEqual([['2', 2]]);
+  });
+
   describe('the dead-letter queue', () => {
     const withDeadLetters = async (maxReceiveCount = 1) => {
       const dead = await newQueue();

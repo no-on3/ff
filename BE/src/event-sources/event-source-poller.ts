@@ -20,6 +20,7 @@ import { QueueEvents } from '../queues/queue-events';
 import { QueueRequestCounts } from '../queues/queue-request-counts.service';
 import { billedRequests } from '../queues/queue-tally';
 import { queueArn } from '../queues/sqs-attributes';
+import { Receipt } from '../queues/sqs-messages';
 import { EventSourceMapping } from './event-source-mapping.entity';
 import { EVENT_ENVELOPE_BYTES, SqsRecord, failedMessages, recordBytes, sqsRecord } from './sqs-event';
 
@@ -38,13 +39,16 @@ interface Item {
   record: SqsRecord;
 }
 
+/** The receipt of the receive that has the item's message. */
+const receiptOf = ({ message }: Item): Receipt => ({ id: message.id, receiveCount: message.receiveCount, messageId: message.messageId });
+
 /** A mapping being read: its settings and queue as last loaded, its batches in calls, and what waits for room. */
 interface Reader {
   mapping: EventSourceMapping & { queue: Queue };
   abort: AbortController;
   inFlight: number;
   room?: () => void;
-  /** Messages received that didn't fit in the last batch's event: they begin the next. */
+  /** A standard queue's messages received that didn't fit in the last batch's event: they begin the next. */
   pending: Item[];
   /** Why it waits, said once until it reads again. */
   waiting?: string;
@@ -75,6 +79,8 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
  * ReportBatchItemFailures, the messages its answer doesn't name; one that
  * fails deletes nothing, and its messages come back after the queue's
  * visibility timeout, counted towards its dead-letter queue as any receive.
+ * A FIFO queue's batches keep each group's order: the queue gives no other
+ * reader, on any backend, a group whose messages are in a call.
  * Batches in calls at once: the mapping's maximum concurrency, within the
  * function's instances. A reader whose function isn't ACTIVE, or whose
  * account isn't active, has its storage off or no credit, receives nothing
@@ -250,8 +256,10 @@ export class EventSourcePoller implements OnModuleInit, OnModuleDestroy {
   /**
    * A batch: one long poll for its first message, then, in the batching
    * window, receives until it is full; a message that would take the event
-   * past 6 MB begins the next batch instead. Empty when the long poll ends
-   * with none.
+   * past 6 MB begins the next batch instead, and a FIFO queue's goes back to
+   * the queue with every one after it, as another batch may take them in their
+   * order once what came before is handled. Empty when the long poll ends with
+   * none.
    */
   private async gather(reader: Reader): Promise<Item[]> {
     const { mapping } = reader;
@@ -261,12 +269,13 @@ export class EventSourcePoller implements OnModuleInit, OnModuleDestroy {
     const batch: Item[] = [];
     let bytes = EVENT_ENVELOPE_BYTES;
     let full = false;
+    const left: Item[] = [];
     const take = (items: Item[]) => {
       for (const item of items) {
         const size = recordBytes(item.record);
         if (full || (batch.length > 0 && bytes + size > MAX_INPUT_BYTES)) {
           full = true;
-          reader.pending.push(item);
+          left.push(item);
         } else {
           batch.push(item);
           bytes += size;
@@ -287,6 +296,8 @@ export class EventSourcePoller implements OnModuleInit, OnModuleDestroy {
     while (batch.length > 0 && batch.length < mapping.batchSize && !full && !signal.aborted && Date.now() < windowEnds) {
       if ((await receive()) === 0) await this.events.wait(queue.id, Math.min(IDLE_WAIT_MS, windowEnds - Date.now()), signal);
     }
+    if (queue.fifo && left.length > 0) await this.queues.giveBack(queue, left.map(receiptOf), new Date());
+    else reader.pending.push(...left);
     return batch;
   }
 
@@ -327,12 +338,11 @@ export class EventSourcePoller implements OnModuleInit, OnModuleDestroy {
         }
       }
       if (handled.length === 0) return;
-      await this.queues.deleteMessages(
-        queue,
-        handled.map(({ message }) => ({ id: message.id, receiveCount: message.receiveCount, messageId: message.messageId })),
-        new Date(),
-      );
-      this.counts.count({ queueId: queue.id, accountId: queue.accountId, queueName: queue.name, requests: 0, deleted: handled.length });
+      const late = await this.queues.deleteMessages(queue, handled.map(receiptOf), new Date());
+      if (late.length > 0) {
+        this.logger.warn(`Function ${fn.name} took longer than the visibility timeout of the queue ${queue.name}: ${late.length} of the ${some} it handled come back`);
+      }
+      this.counts.count({ queueId: queue.id, accountId: queue.accountId, queueName: queue.name, requests: 0, deleted: handled.length - late.length });
     } catch (error) {
       this.logger.error(`The batch of ${some} for function ${mapping.functionId} failed; its messages come back after the queue's visibility timeout: ${describeError(error)}`);
     }

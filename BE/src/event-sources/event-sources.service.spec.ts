@@ -66,6 +66,21 @@ describe('event source mappings, before anything is written', () => {
     expect(transaction).not.toHaveBeenCalled();
   });
 
+  it("takes ten messages a batch at most from a FIFO queue, and no window, when a mapping is made and when it changes", async () => {
+    const fifo = { ...QUEUE, fifo: true };
+    queues.find.mockResolvedValue(fifo);
+    const tooMany = new BadRequestException('Maximum batch size is 10 for FIFO queues');
+    const window = new BadRequestException('Batching window is not supported for FIFO queues');
+    await expect(create({ batchSize: 11 })).rejects.toEqual(tooMany);
+    await expect(create({ batchSize: 11, maximumBatchingWindowInSeconds: 5 })).rejects.toEqual(tooMany);
+    await expect(create({ maximumBatchingWindowInSeconds: 1 })).rejects.toEqual(window);
+    expect(transaction).not.toHaveBeenCalled();
+
+    mappings.findOne.mockResolvedValue({ id: 'm-1', accountId: ACCOUNT, functionId: FUNCTION.id, queue: fifo, qualifier: null, batchSize: 10, maximumBatchingWindowInSeconds: 0 });
+    await expect(service.update(ACCOUNT, 'm-1', { batchSize: 100 })).rejects.toEqual(tooMany);
+    await expect(service.update(ACCOUNT, 'm-1', { maximumBatchingWindowInSeconds: 1 })).rejects.toEqual(window);
+  });
+
   it("refuses a queue the account doesn't have, and one whose visibility timeout is under the function's timeout, in Lambda's words", async () => {
     queues.find.mockResolvedValueOnce(null);
     await expect(create({})).rejects.toEqual(new BadRequestException('eventSourceArn: the account has no queue named "orders"'));

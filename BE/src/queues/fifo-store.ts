@@ -396,6 +396,26 @@ export class FifoStore {
     });
   }
 
+  /**
+   * Gives back messages received and not looked at: each can be received at
+   * once in its place, and its receive isn't counted, so that none goes to the
+   * dead-letter queue for the receives of a reader that had no room for it.
+   */
+  async giveBack(queue: Queue, receipts: Receipt[], now: Date): Promise<void> {
+    await this.dataSource.transaction(async (manager) => {
+      const ids = receipts.map(({ id }) => id);
+      const held = await this.holdGroupsOf(manager, queue, ids);
+      await manager.query(
+        `UPDATE "queue_messages" m
+            SET "visible_at" = $5, "receive_count" = m."receive_count" - 1, "first_received_at" = CASE WHEN m."receive_count" > 1 THEN m."first_received_at" END
+           FROM unnest($2::bigint[], $3::integer[], $4::uuid[]) AS r("id", "receive_count", "message_id")
+          WHERE m."id" = r."id" AND m."queue_id" = $1 AND m."receive_count" = r."receive_count" AND m."message_id" = r."message_id" AND m."visible_at" > $5`,
+        [queue.id, ids, receipts.map(({ receiveCount }) => receiveCount), receipts.map(({ messageId }) => messageId), now],
+      );
+      await this.settle(manager, held, now);
+    });
+  }
+
   /** Deletes every message of the queue, and forgets the deduplication IDs and the attempts, as SQS's purge does. */
   async purge(queue: Queue): Promise<void> {
     await this.dataSource.transaction(async (manager) => {

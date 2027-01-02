@@ -31,6 +31,7 @@ import { QueueSettings } from '../queues/sqs-attributes';
 import { EventSourceMapping } from './event-source-mapping.entity';
 import { EventSourcePoller } from './event-source-poller';
 import { EventSourcesService } from './event-sources.service';
+import { SqsEvent } from './sqs-event';
 import { DEFAULT_PLAN } from '../plans/plan-limits';
 
 const run = process.env.FF_DB_IT === '1' ? describe : describe.skip;
@@ -52,12 +53,13 @@ run('functions reading queues, as Lambda\'s event source mappings (L2)', () => {
   let queues: CustomerQueues;
   let events: QueueEvents;
   let poller: EventSourcePoller;
+  let newPoller: () => EventSourcePoller;
   let counts: QueueRequestCounts;
   let service: EventSourcesService;
   let n = 0;
   /** What the function answers a batch with; each call's event is kept. */
-  let answer: (event: { Records: Array<{ messageId: string; body: string }> }) => unknown;
-  const calls: Array<{ Records: Array<{ messageId: string; body: string; eventSourceARN: string }> }> = [];
+  let answer: (event: SqsEvent) => unknown;
+  const calls: SqsEvent[] = [];
 
   const newFunction = (timeout = 5) =>
     db.dataSource.getRepository(Function).save({
@@ -70,7 +72,7 @@ run('functions reading queues, as Lambda\'s event source mappings (L2)', () => {
       status: FunctionStatus.ACTIVE,
     });
   const newQueue = async (settings: Partial<QueueSettings> = {}, name = `queue-${++n}`): Promise<Queue> =>
-    (await queues.create(ACCOUNT, name, settings, { limit: 1000, name: DEFAULT_PLAN_NAME }, REGION)).queue;
+    (await queues.create(ACCOUNT, name, settings, { limit: 1000, fifoLimit: 1000, name: DEFAULT_PLAN_NAME }, REGION)).queue;
   const send = (queue: Queue, ...bodies: string[]) =>
     queues.send(
       queue,
@@ -99,22 +101,28 @@ run('functions reading queues, as Lambda\'s event source mappings (L2)', () => {
       callTarget: async () => ({}),
       call: async (_fn: Function, event: (typeof calls)[number]) => {
         calls.push(event);
-        return { ok: true, output: answer(event), invocation: {} };
+        try {
+          return { ok: true, output: await answer(event), invocation: {} };
+        } catch (error) {
+          return { ok: false, error, visible: String(error), invocation: {} };
+        }
       },
     };
     // Loaded again only when a mapping changes here, so that each test says when.
     const config = new ConfigService({ sqs: { region: REGION }, eventSources: { refreshSeconds: 3600 } });
     counts = new QueueRequestCounts(db.dataSource.getRepository(QueueRequestCount));
-    poller = new EventSourcePoller(
-      config,
-      db.dataSource.getRepository(EventSourceMapping),
-      db.dataSource.getRepository(Account),
-      queues,
-      events,
-      functions as never,
-      { admit: async () => undefined } as never,
-      counts,
-    );
+    newPoller = () =>
+      new EventSourcePoller(
+        config,
+        db.dataSource.getRepository(EventSourceMapping),
+        db.dataSource.getRepository(Account),
+        queues,
+        events,
+        functions as never,
+        { admit: async () => undefined } as never,
+        counts,
+      );
+    poller = newPoller();
     poller.onModuleInit();
     service = new EventSourcesService(
       db.dataSource.getRepository(EventSourceMapping),
@@ -315,6 +323,46 @@ run('functions reading queues, as Lambda\'s event source mappings (L2)', () => {
       // Called with the three, then twice with the one that failed, which a third receive moved to the dead-letter queue.
       expect(calls.map((event) => event.Records.map((record) => record.body))).toEqual([['ok', 'fail', 'ok too'], ['fail']]);
       await service.remove(ACCOUNT, mapping.uuid);
+    }, 40_000);
+
+    it("gives a FIFO queue's messages in the order of each group, one batch of a group at a time over two backends, while the function fails one batch in three", async () => {
+      const fn = await newFunction(1);
+      const queue = await newQueue({ visibilityTimeout: 1 }, `queue-${++n}.fifo`);
+      const handled: Record<string, string[]> = {};
+      const busy = new Set<string>();
+      const shared: string[] = [];
+      let batches = 0;
+      answer = async ({ Records }) => {
+        const groups = [...new Set(Records.map((record) => record.attributes.MessageGroupId))];
+        shared.push(...groups.filter((group) => busy.has(group)));
+        groups.forEach((group) => busy.add(group));
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        groups.forEach((group) => busy.delete(group));
+        batches += 1;
+        if (batches % 3 === 0) throw new Error('one in three');
+        for (const { attributes, body } of Records) (handled[attributes.MessageGroupId] ??= []).push(body);
+        return null;
+      };
+      const mapping = await service.create(ACCOUNT, fn.id, { eventSourceArn: arnOf(queue.name), batchSize: 4 });
+      const other = newPoller();
+      await Promise.all([poller.refresh(), other.refresh()]);
+      const wanted = Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map((group) => [group, Array.from({ length: 12 }, (_, i) => `${i + 1}`)]));
+      try {
+        for (let i = 0; i < 12; i += 1) {
+          await queues.send(
+            queue,
+            Object.keys(wanted).map((group) => ({ messageId: randomUUID(), body: `${i + 1}`, messageGroupId: group, deduplicationId: `${group}-${i}`, meta: { senderId: 'AKFF7Q2MLKX4RTZB3W5N' }, sizeBytes: 2, delaySeconds: 0 })),
+            new Date(),
+          );
+        }
+        await until(async () => (await bodiesIn(queue)).length === 0, 30);
+        expect([handled, shared]).toEqual([wanted, []]);
+        expect(batches).toBeGreaterThan(15);
+      } finally {
+        other.onModuleDestroy();
+        await other.settled();
+        await service.remove(ACCOUNT, mapping.uuid);
+      }
     }, 40_000);
 
     it('reads nothing while its mapping is disabled, and reads again once it is enabled', async () => {
