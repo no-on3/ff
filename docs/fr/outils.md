@@ -8,7 +8,7 @@
 |---|---|---|
 | L'installer | Une ligne, depuis le site de téléchargement de FF : Linux, macOS et Windows, chaque fichier vérifié avant d'être installé | La CLI d'AWS et la CLI de SAM |
 | Se connecter | `ff login` dans le navigateur ; une clé d'API pour un script ou une CI | `aws sso login`, ou des clés d'accès |
-| Toute l'application sur votre machine | `ff local start template.yaml` : les fonctions, leurs adresses, leurs planifications, les files, les compartiments, les sites, le courrier, une base PostgreSQL et un cache | `sam local`, qui fait tourner les fonctions seules |
+| Toute l'application sur votre machine | `ff local start template.yaml` : les fonctions, leurs adresses, leurs planifications, les files, les sujets, les compartiments, les sites, le courrier, une base PostgreSQL et un cache | `sam local`, qui fait tourner les fonctions seules |
 | Partir d'un modèle | `ff init <nom> --template <modèle>` : neuf modèles, en Node.js et en Python | `sam init` |
 | Depuis votre agent de code IA | `ff mcp` : les commandes de `ff` comme outils d'un agent, Claude Code, Cursor ou celui de VS Code | Les serveurs MCP d'AWS |
 | Dans votre CI | Un job pour GitHub Actions, un pour GitLab CI | Les actions et les images d'AWS |
@@ -49,7 +49,7 @@ ff local reset --yes                                  # ce que ff local a gardé
 ff local konnect                                      # un remplaçant de Konnect, rien n'est payé
 ```
 
-Il faut Docker, et pas de compte : rien ne quitte votre machine, pas même le courrier. Chaque fonction tourne dans l'image que FF utilise, et une seule porte d'entrée, sur un port, répond comme Lambda, SQS, S3 et SES v2 répondent sur FF, avec les mêmes vérifications et les mêmes refus, dans les mêmes mots : les SDK et la CLI d'AWS s'en servent tels quels. Les secrets viennent de `.env.local`, jamais du modèle. Ce que seul FF fait : HTTPS et vos domaines, les versions et les alias, les instances ajoutées à la demande, l'historique et les traces, les métriques et les alarmes, l'offre, son crédit et sa facture. Le guide en anglais en donne le tableau complet : [The whole app on your laptop](../getting-started.md#the-whole-app-on-your-laptop-ff-local).
+Il faut Docker, et pas de compte : rien ne quitte votre machine, pas même le courrier. Chaque fonction tourne dans l'image que FF utilise, et une seule porte d'entrée, sur un port, répond comme Lambda, SQS, SNS, S3 et SES v2 répondent sur FF, avec les mêmes vérifications et les mêmes refus, dans les mêmes mots : les SDK et la CLI d'AWS s'en servent tels quels. Les secrets viennent de `.env.local`, jamais du modèle. Ce que seul FF fait : HTTPS et vos domaines, les versions et les alias, les instances ajoutées à la demande, l'historique et les traces, les métriques et les alarmes, l'offre, son crédit et sa facture. Le guide en anglais en donne le tableau complet : [The whole app on your laptop](../getting-started.md#the-whole-app-on-your-laptop-ff-local).
 
 ## Partir d'un modèle
 

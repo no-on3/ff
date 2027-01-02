@@ -531,16 +531,16 @@ impl Buckets {
         events
     }
 
-    /// S3's test event to each queue a bucket's configuration names, as S3 sends one when the configuration is set:
-    /// here, when ff local start begins.
+    /// S3's test event to each queue and each topic a bucket's configuration names, as S3 sends one when the
+    /// configuration is set: here, when ff local start begins.
     pub fn test_events(&self) -> Vec<BucketEvent> {
         let time = iso_millis(self.now());
         let mut events = Vec::new();
         for bucket in &self.buckets {
             let id = request_id();
-            for rule in bucket.notifications.iter().filter(|rule| rule.target == Target::Queue) {
+            for rule in bucket.notifications.iter().filter(|rule| rule.target != Target::Function) {
                 let body = events::test_event(&bucket.name, &id, &time);
-                events.push(BucketEvent::Test { bucket: bucket.name.clone(), queue_arn: rule.arn.clone(), body });
+                events.push(BucketEvent::Test { bucket: bucket.name.clone(), rule: rule.clone(), body });
             }
         }
         events
@@ -1935,8 +1935,8 @@ mod tests {
         );
 
         let tests = fixture.buckets.test_events();
-        let [BucketEvent::Test { bucket, queue_arn, body }] = tests.as_slice() else { panic!("{tests:?}") };
-        assert_eq!((bucket.as_str(), queue_arn.as_str()), ("photos", "arn:aws:sqs:tn-tunis-1:000000000000:uploads"));
+        let [BucketEvent::Test { bucket, rule, body }] = tests.as_slice() else { panic!("{tests:?}") };
+        assert_eq!((bucket.as_str(), rule.arn.as_str()), ("photos", "arn:aws:sqs:tn-tunis-1:000000000000:uploads"));
         assert_eq!(
             (&body["Event"], &body["Time"], &body["Bucket"]),
             (&json!("s3:TestEvent"), &json!(iso_millis(AT)), &json!("photos"))

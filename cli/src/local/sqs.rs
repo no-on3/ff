@@ -31,8 +31,8 @@ use super::schedule_expression::Millis;
 use super::sqs_event;
 use crate::config::is_fifo_queue_name;
 use crate::md5;
-use crate::sigv4::{SignedRequest, Words, check_authorization, read_authorization, words};
-pub(super) use fifo::sequence_number;
+use crate::sigv4::Words;
+pub(super) use fifo::{Repeats, Sent, sequence_number};
 
 /// SQS's JSON protocol: its content type, and the target's prefix before the operation's name.
 const CONTENT_TYPE: &str = "application/x-amz-json-1.0";
@@ -166,7 +166,7 @@ fn shown(value: &Value) -> String {
 
 /// Whether text holds only the characters SQS allows in a message, as XML 1.0 does: tab, line feed, carriage return,
 /// and from space up, but U+FFFE and U+FFFF. Rust's strings hold no lone surrogate.
-fn allowed(text: &str) -> bool {
+pub(super) fn allowed(text: &str) -> bool {
     text.chars().all(|character| {
         matches!(character, '\t' | '\n' | '\r') || (character >= ' ' && !matches!(character, '\u{FFFE}' | '\u{FFFF}'))
     })
@@ -211,7 +211,8 @@ impl Attribute {
         }
     }
 
-    fn json(&self) -> Value {
+    /// It as SQS and SNS write one.
+    pub(super) fn json(&self) -> Value {
         let mut value = Map::new();
         value.insert("DataType".into(), self.data_type.clone().into());
         if let Some(string) = &self.string {
@@ -231,7 +232,7 @@ fn attributes_json(attributes: &Attributes) -> Value {
     Value::Object(attributes.iter().map(|(name, attribute)| (name.clone(), attribute.json())).collect())
 }
 
-fn is_base64(value: &str) -> bool {
+pub(super) fn is_base64(value: &str) -> bool {
     value.len().is_multiple_of(4)
         && value.trim_end_matches('=').bytes().all(|byte| byte.is_ascii_alphanumeric() || b"+/".contains(&byte))
         && value.len() - value.trim_end_matches('=').len() <= 2
@@ -262,7 +263,7 @@ fn is_attribute_type(data_type: &str) -> bool {
 }
 
 /// Whether text is a number as JavaScript's `Number` reads one, and a finite one: decimal, or 0x, 0o or 0b digits.
-fn is_finite_number(text: &str) -> bool {
+pub(super) fn is_finite_number(text: &str) -> bool {
     let text = text.trim();
     let radix = [("0x", 16), ("0X", 16), ("0o", 8), ("0O", 8), ("0b", 2), ("0B", 2)]
         .into_iter()
@@ -605,6 +606,11 @@ impl Outgoing {
             delay_seconds: None,
         }
     }
+
+    /// The same in a group, and known to a FIFO queue by a deduplication ID.
+    pub fn in_group(self, group: Option<String>, deduplication_id: Option<String>) -> Self {
+        Outgoing { group, deduplication_id, ..self }
+    }
 }
 
 #[derive(Debug)]
@@ -907,15 +913,20 @@ impl Queues {
     /// A message sent by FF itself, as its asynchronous calls send a record or a dead letter: its size the queue's
     /// maximum at most, its delay the queue's; refused saying why.
     pub fn send_as_ff(&self, arn: &str, message: Outgoing) -> Result<(), String> {
-        let name = self.named_by(arn).ok_or_else(|| format!("{arn} is no queue here"))?;
-        let mut state = self.lock();
         let size = message_size(&message.body, &message.attributes);
-        let most = state.queue(&name).settings.maximum_message_size;
-        if size > most {
-            return Err(format!("it is {size} bytes, over the queue's maximum message size of {most}"));
+        if let Some(name) = self.named_by(arn) {
+            let most = self.settings_of(&name).0.maximum_message_size;
+            if size > most {
+                return Err(format!("it is {size} bytes, over the queue's maximum message size of {most}"));
+            }
         }
-        state.keep(&name, vec![message], self.now());
-        drop(state);
+        self.send_for_topic(arn, message)
+    }
+
+    /// The same for a message of a topic, which the queue's maximum doesn't bound, as on AWS.
+    pub fn send_for_topic(&self, arn: &str, message: Outgoing) -> Result<(), String> {
+        let name = self.named_by(arn).ok_or_else(|| format!("{arn} is no queue here"))?;
+        self.lock().keep(&name, vec![message], self.now());
         self.news.notify_all();
         Ok(())
     }
@@ -955,17 +966,7 @@ impl Queues {
                 format!("The request is over {MAX_BODY_BYTES} bytes."),
             ));
         }
-        let refused = |problem| signature_refusal(words(problem, SERVICE));
-        if let Some(signature) = read_authorization(&request.headers, SERVICE).map_err(refused)? {
-            if signature.access_key_id != key.id {
-                other_key(&signature.access_key_id);
-                return Err(invalid_client_token_id());
-            }
-            let (path, query) = request.target.split_once('?').unwrap_or((request.target.as_str(), ""));
-            let signed = SignedRequest { method: "POST", raw_path: path, raw_query: query, headers: &request.headers };
-            check_authorization(&signed, &request.body, &signature, &key.secret, self.now() / 1000, SERVICE)
-                .map_err(refused)?;
-        }
+        key.check(request, SERVICE, self.now() / 1000, other_key).map_err(signature_refusal)?;
         let input: Value = match request.body.is_empty() {
             true => json!({}),
             false => {

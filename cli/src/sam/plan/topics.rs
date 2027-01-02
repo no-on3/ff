@@ -12,6 +12,7 @@ use super::{
 };
 use crate::api::types::{StackResource, name_in_arn, qualified_name_in_arn};
 use crate::config::{is_fifo_topic_name, is_topic_name};
+use crate::delivery_policy::DeliveryPolicy;
 use crate::filter_policy::{Filter, MESSAGE_ATTRIBUTES, MESSAGE_BODY};
 use crate::sam::resolve::{self, FUNCTION};
 use crate::sigv4::sha256_hex;
@@ -234,9 +235,14 @@ fn attributes(reading: &mut Reading, at: &str, subscriber: &Subscriber, place: &
         reading.problem(&raw_at, format!("{}: a function gets SNS's event always, as SNS's", said(&raw_at)));
     }
     let delivery = if reading.has(&delivery_at) { json_object(reading, &delivery_at) } else { Some(Value::Null) };
-    if subscriber.protocol != "https" && delivery.as_ref().is_some_and(Value::is_object) {
-        let message = format!("{}: it says how an address is delivered to, and this is none", said(&delivery_at));
-        reading.problem(&delivery_at, message);
+    if let Some(policy) = delivery.as_ref().filter(|policy| policy.is_object()) {
+        let refused = match subscriber.protocol {
+            "https" => DeliveryPolicy::of(policy, raw == Some(true)).err(),
+            _ => Some("it says how an address is delivered to, and this is none".to_owned()),
+        };
+        if let Some(why) = refused {
+            reading.problem(&delivery_at, format!("{}: {why}", said(&delivery_at)));
+        }
     }
     let dead_letters = match reading.has(&path("RedrivePolicy")) {
         true => dead_letter_queue(reading, &path("RedrivePolicy"), subscriber, place).map(Value::from),
@@ -678,6 +684,13 @@ Resources:
   Again:
     Type: AWS::SNS::Subscription
     Properties: {TopicArn: !Ref Orders, Protocol: sqs, Endpoint: !GetAtt Jobs.Arn, RawMessageDelivery: true}
+  Shop:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref Orders
+      Protocol: https
+      Endpoint: https://shop.example/orders
+      DeliveryPolicy: {healthyRetryPolicy: {numRetries: 101}}
   Worker:
     Type: AWS::Serverless::Function
     Properties:
@@ -725,6 +738,7 @@ Resources:
             ("Filtered/Properties/DeliveryPolicy".to_owned(), "Filtered: DeliveryPolicy: it says how an address is delivered to, and this is none".to_owned()),
             ("Filtered/Properties/RedrivePolicy/deadLetterTargetArn".to_owned(), format!("Filtered: RedrivePolicy.deadLetterTargetArn {mixed}: a standard queue, as SNS's for a standard topic, and this one is a FIFO queue")),
             ("Kept/Properties/RedrivePolicy/deadLetterTargetArn".to_owned(), format!("Kept: RedrivePolicy.deadLetterTargetArn {jobs}: the dead-letter queue of a FIFO queue's subscription is a FIFO queue, as SNS's, and this one is a standard one")),
+            ("Shop/Properties/DeliveryPolicy".to_owned(), "Shop: DeliveryPolicy: healthyRetryPolicy.numRetries must be a whole number from 0 to 100".to_owned()),
             ("Again/Properties/Endpoint".to_owned(), "Again: the subscription of the queue jobs to the topic orders is Once's too: SNS keeps one of an endpoint to a topic".to_owned()),
         ]
         .map(|(at, message)| (format!("/Resources/{at}"), message));

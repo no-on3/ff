@@ -84,7 +84,7 @@ describe("a bucket's notification configuration, as S3's XML", () => {
 
     expect(table.documents.map((document) => rulesXml(document.rules))).toEqual(table.documents.map((document) => document.xml));
     expect(rulesFromXml(xml)).toEqual([rules[1], rules[0]]);
-    expect(table.documents.map((document) => rulesFromXml(document.xml).length)).toEqual([2, 0]);
+    expect(table.documents.map((document) => rulesFromXml(document.xml).length)).toEqual([2, 2, 0]);
   });
 
   it("writes a topic's first, as S3's document has them in order, and reads it back", () => {

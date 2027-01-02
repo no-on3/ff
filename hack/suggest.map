@@ -21,8 +21,8 @@ LICENSE                                 static
 # The backend, a module at a time where its suites' sections are its own; L5 tries every route, so it runs whole.
 BE/src/queues/fifo-store.ts              static unit db l4:queues,mappings l5 cli:queues,event_sources aws-tools order
 BE/src/queues/*                         static unit db l4:queues,mappings,notifications,sites_counted l5 cli:queues,event_sources,queues_counted,local_queues,local_buckets aws-tools
-BE/src/topics/filter-policy*             static unit db l4:topics l5 cli:topics,topics_stack
-BE/src/topics/*                         static unit db l4:topics,topics_counted,notifications,lambda_async l5 cli:topics,topics_stack,topics_counted aws-tools
+BE/src/topics/filter-policy*             static unit db l4:topics l5 cli:topics,topics_stack,local_topics
+BE/src/topics/*                         static unit db l4:topics,topics_counted,notifications,lambda_async l5 cli:topics,topics_stack,topics_counted,local_topics aws-tools
 BE/src/event-sources/*                  static unit db l4:mappings l5 cli:event_sources,local_queues aws-tools
 BE/src/storage/*                        static unit db l4:buckets,buckets_room,notifications,sites,sites_counted l5 cli:buckets,sites,notifications,buckets_used,sites_counted,local_buckets,local_apps aws-tools
 BE/src/object-store/*                   static unit db l4:buckets,buckets_room,notifications,sites l5 cli:buckets,sites
@@ -65,11 +65,11 @@ cli/src/local/konnect.rs                static unit
 cli/src/commands/local_konnect.rs       static unit
 cli/tests/local_konnect.rs              static unit
 cli/src/local/images.rs                 static unit cli:local,local_images
-cli/src/local/*                         static unit cli:local,local_template,local_apps,local_queues,local_buckets,local_data,local_mail,local_small_app
-cli/src/commands/local*                 static unit cli:local,local_template,local_apps,local_queues,local_buckets,local_data,local_mail,local_small_app
+cli/src/local/*                         static unit cli:local,local_template,local_apps,local_queues,local_topics,local_buckets,local_data,local_mail,local_small_app
+cli/src/commands/local*                 static unit cli:local,local_template,local_apps,local_queues,local_topics,local_buckets,local_data,local_mail,local_small_app
 cli/src/s3.rs                           static unit cli:sites,local_buckets
 cli/src/md5.rs                          static unit cli:sites,local_queues,local_buckets
-cli/src/sigv4.rs                        static unit cli:sites,local_template,local_queues,local_buckets,local_mail
+cli/src/sigv4.rs                        static unit cli:sites,local_template,local_queues,local_topics,local_buckets,local_mail
 cli/src/dates.rs                        static unit cli:local_template,local_queues,local_buckets,local_mail
 cli/src/site_files.rs                   static unit cli:sites,local_buckets,local_apps
 cli/src/mcp/*                           static unit cli:mcp
@@ -122,7 +122,7 @@ hack/k8s/cold-start*                    static l3 l4:cold_start_api_read
 hack/lib/s3-clients/*                   static l4:buckets
 hack/lib/sqs-clients/*                  static l4:queues
 hack/lib/sns-clients/*                  static l4:topics
-hack/lib/local-functions/*              static cli:local_queues,local_buckets,local_mail
+hack/lib/local-functions/*              static cli:local_queues,local_topics,local_buckets,local_mail
 hack/lib/mail-receiver.mjs              static l4:mail_sent
 hack/lib/orders-app.sh                  static cli:small_app
 hack/lib/keycloak.sh                    static l5 cli:login

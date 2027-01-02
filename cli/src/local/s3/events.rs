@@ -1,8 +1,8 @@
 //! A bucket's notifications at `ff local start`'s front door, as FF's buckets send them
 //! (`BE/src/storage/bucket-notifications.ts`): the template's configurations, which event of a write goes by which, S3's
-//! record of it, version 2.1, its key form-encoded, and S3's test event to a queue a configuration names. The front
-//! door delivers them as FF does: to a function, an asynchronous call; to a queue, a message from the bucket. Their
-//! cases are `BE/src/storage/bucket-event-examples.json`'s, which the backend's tests read too.
+//! record of it, version 2.1, its key form-encoded, and S3's test event to a queue or a topic a configuration names. The
+//! front door delivers them as FF does: to a function, an asynchronous call; to a queue, a message from the bucket; to a
+//! topic, a message published. Their cases are `BE/src/storage/bucket-event-examples.json`'s, which the backend's tests read too.
 
 use std::sync::Mutex;
 
@@ -12,13 +12,14 @@ use serde_json::{Value, json};
 use super::xml::{escape_xml, text_element};
 use crate::local::schedule_expression::Millis;
 
-/// Where a configuration's events go: a function, called without waiting, as S3 calls Lambda; or a queue, a message
-/// each.
+/// Where a configuration's events go: a function, called without waiting, as S3 calls Lambda; a queue, a message each;
+/// or a topic, a message published to it each.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Target {
     Function,
     Queue,
+    Topic,
 }
 
 /// One of a bucket's notification configurations, as FF keeps them: its ID, its destination, its events, and its key's
@@ -27,7 +28,7 @@ pub enum Target {
 pub struct Rule {
     pub id: String,
     pub target: Target,
-    /// The destination's ARN: a function's, with its alias when it names one, or a queue's.
+    /// The destination's ARN: a function's, with its alias when it names one, a queue's or a topic's.
     pub arn: String,
     /// S3's event types: `s3:ObjectCreated:*` or one of its kinds, `s3:ObjectRemoved:*` or one of its.
     pub events: Vec<String>,
@@ -52,10 +53,12 @@ pub fn rule_for<'a>(rules: &'a [Rule], event_name: &str, key: &str) -> Option<&'
     })
 }
 
-/// GetBucketNotificationConfiguration's answer: the queues' configurations, then the functions', in S3's XML.
+/// GetBucketNotificationConfiguration's answer: the topics' configurations, the queues', then the functions', in S3's
+/// XML.
 pub fn rules_xml(rules: &[Rule]) -> String {
     let element = |rule: &Rule| {
         let (name, arn) = match rule.target {
+            Target::Topic => ("TopicConfiguration", "Topic"),
             Target::Queue => ("QueueConfiguration", "Queue"),
             Target::Function => ("CloudFunctionConfiguration", "CloudFunction"),
         };
@@ -71,9 +74,9 @@ pub fn rules_xml(rules: &[Rule]) -> String {
             if filters.is_empty() { String::new() } else { format!("<Filter><S3Key>{filters}</S3Key></Filter>") };
         format!("<{name}>{}{}{events}{filter}</{name}>", text_element("Id", &rule.id), text_element(arn, &rule.arn))
     };
-    let queues = rules.iter().filter(|rule| rule.target == Target::Queue);
-    let functions = rules.iter().filter(|rule| rule.target == Target::Function);
-    super::xml::document("NotificationConfiguration", &queues.chain(functions).map(element).collect::<String>())
+    let of = |target: Target| rules.iter().filter(move |rule| rule.target == target);
+    let all = of(Target::Topic).chain(of(Target::Queue)).chain(of(Target::Function));
+    super::xml::document("NotificationConfiguration", &all.map(element).collect::<String>())
 }
 
 /// An object's key in S3's events: form-encoded, as S3 writes it, a space a `+`, a slash `%2F`, and every byte but a
@@ -142,7 +145,7 @@ pub struct ObjectFacts {
     pub e_tag: Option<String>,
 }
 
-/// One record of S3's event, as S3 sends it to Lambda and SQS, its version 2.1.
+/// One record of S3's event, as S3 sends it to Lambda, SQS and SNS, its version 2.1.
 pub fn s3_event_record(facts: &Facts) -> Value {
     let mut object = json!({ "key": event_key(&facts.object.key) });
     if let Some(size) = facts.object.size {
@@ -175,7 +178,8 @@ pub fn s3_event_record(facts: &Facts) -> Value {
     })
 }
 
-/// The message S3 sends a queue a configuration names, so that its readers may see it works; `time` in ISO 8601.
+/// The message S3 sends a queue or a topic a configuration names, so that its readers may see it works; `time` in ISO
+/// 8601.
 pub fn test_event(bucket: &str, request_id: &str, time: &str) -> Value {
     json!({
         "Service": "Amazon S3",
@@ -188,11 +192,11 @@ pub fn test_event(bucket: &str, request_id: &str, time: &str) -> Value {
 }
 
 /// What a bucket's notifications send: S3's event, a record, to the destination of the rule it goes by; or S3's test
-/// event to a queue a configuration names.
+/// event to a queue or a topic a configuration names.
 #[derive(Debug, PartialEq)]
 pub enum BucketEvent {
     Record { bucket: String, rule: Rule, record: Value },
-    Test { bucket: String, queue_arn: String, body: Value },
+    Test { bucket: String, rule: Rule, body: Value },
 }
 
 impl BucketEvent {
@@ -202,19 +206,10 @@ impl BucketEvent {
         }
     }
 
-    /// The ARN it goes to.
-    pub fn destination(&self) -> &str {
+    /// The rule it goes by: what it goes to, and its ARN.
+    pub fn rule(&self) -> &Rule {
         match self {
-            Self::Record { rule, .. } => &rule.arn,
-            Self::Test { queue_arn, .. } => queue_arn,
-        }
-    }
-
-    /// Whether it goes to a queue, as a test event always does.
-    pub fn to_queue(&self) -> bool {
-        match self {
-            Self::Record { rule, .. } => rule.target == Target::Queue,
-            Self::Test { .. } => true,
+            Self::Record { rule, .. } | Self::Test { rule, .. } => rule,
         }
     }
 
@@ -320,13 +315,13 @@ mod tests {
     }
 
     #[test]
-    fn answers_get_bucket_notification_configuration_in_s3s_xml_the_queues_first() {
+    fn answers_get_bucket_notification_configuration_in_s3s_xml_the_topics_first_then_the_queues() {
         let table = table();
 
         for case in &table.documents {
             assert_eq!(rules_xml(&case.rules), case.xml, "{}", case.name);
         }
-        assert_eq!(table.documents.len(), 2);
+        assert_eq!(table.documents.len(), 3);
     }
 
     #[test]

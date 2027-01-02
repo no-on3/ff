@@ -11,10 +11,13 @@
 //! the account's credentials refused without the local key's signature. A function's schedules run as asynchronous
 //! calls, on time ([`super::schedules`]) or now, when `ff local run` asks. SQS's JSON protocol, at `/` or by its
 //! `X-Amz-Target`, is answered by the template's queues ([`super::sqs`]), its signature checked as Lambda's is; an
-//! asynchronous call's record and its dead letter go to them as FF sends both. S3 is answered by the template's
+//! asynchronous call's record and its dead letter go to them, or to a topic, as FF sends both. SNS's Query protocol, a
+//! form at `/`, is answered by the template's topics ([`super::sns`]), which call its functions and fill its queues. S3
+//! is answered by the template's
 //! buckets ([`super::s3`]): a request at a bucket's host, signed for S3, or unsigned and naming one of them, or the
 //! service, by its path; its body read as it streams. A write's events go where its bucket's notifications send them,
-//! as FF delivers them: to a function, an asynchronous call; to a queue, a message from the bucket. And a bucket that
+//! as FF delivers them: to a function, an asynchronous call; to a queue, a message from the bucket; to a topic, a
+//! message published. And a bucket that
 //! is a site answers a browser at `http://<bucket>.site.localhost:<port>` ([`super::s3::site`]). SES v2's `SendEmail`,
 //! signed for SES or unsigned at its path, is the template's mail's ([`super::mail`]): checked as FF checks it, kept,
 //! never sent.
@@ -40,12 +43,13 @@ use super::s3::requests::{Style, address_of, signed_service};
 use super::s3::{Buckets, OWN_HOSTS, site};
 use super::schedule_expression::Millis;
 use super::schedules::{self, LocalSchedule};
+use super::sns::{self, Topics};
 use super::sqs::{self, Outgoing, Queues};
 use super::url::{self, Caller, Cors, Ran, UrlRequest};
 use super::{Asks, Code};
 use crate::dates::iso;
 use crate::error::{Error, Kind};
-use crate::sigv4::{Problem, SignedRequest, Words, check_authorization, read_authorization, sha256_hex, words};
+use crate::sigv4::{Words, sha256_hex};
 
 /// What Lambda takes of an `Event` invocation's payload: 1 MB.
 const ASYNC_PAYLOAD_LIMIT: usize = 1024 * 1024;
@@ -56,6 +60,8 @@ const LOG_TYPES: [&str; 2] = ["None", "Tail"];
 const CLIENT_CONTEXT_BYTES: usize = 3583;
 /// What the front door answers of its own failure, as Lambda does.
 const SERVICE_EXCEPTION: &str = "The AWS Lambda service encountered an internal error.";
+/// The Subject of what S3 publishes to a topic.
+const TOPIC_SUBJECT: &str = "Amazon S3 Notification";
 /// Lambda's reason for a call that found none of the function's instances free.
 const INSTANCES_BUSY: &str = "ReservedFunctionConcurrentInvocationLimitExceeded";
 /// The service Lambda's requests are signed for.
@@ -94,8 +100,8 @@ fn unrecognized_client() -> Response {
 }
 
 /// A signature's problem in Lambda's words.
-fn signature_refusal(problem: Problem) -> Response {
-    match words(problem, SERVICE) {
+fn signature_refusal(refused: Words) -> Response {
+    match refused {
         Words::Token => unrecognized_client(),
         Words::Incomplete(message) => refusal(400, "IncompleteSignatureException", &message),
         Words::Mismatch(message) => {
@@ -110,8 +116,8 @@ fn forbidden(message: &str) -> Response {
 }
 
 /// A signature's problem in the words of a function's URL: each a 403, as the gateway says them.
-fn url_signature_refusal(problem: Problem) -> Response {
-    match words(problem, SERVICE) {
+fn url_signature_refusal(refused: Words) -> Response {
+    match refused {
         Words::Token => forbidden(INVALID_TOKEN),
         Words::Incomplete(message) => forbidden(&message),
         Words::Mismatch(message) => forbidden(message.as_deref().unwrap_or(URL_SIGNATURE_MISMATCH)),
@@ -252,7 +258,7 @@ pub struct Settings {
     pub description: String,
     /// Its variables as the template gives them, which GetFunctionConfiguration shows: never a secret.
     pub variables: BTreeMap<String, String>,
-    /// Its dead-letter queue's ARN.
+    /// Its dead-letter queue's ARN, or its dead-letter topic's.
     pub dead_letter: Option<String>,
     /// How its asynchronous calls are retried, and where each one's record goes, as it ends.
     pub retries: RetryPolicy,
@@ -283,6 +289,8 @@ pub struct FrontDoor<R: Runner> {
     pub clock_offset: Millis,
     /// The template's queues.
     pub queues: Arc<Queues>,
+    /// The template's topics, which send to them.
+    pub topics: Arc<Topics>,
     /// The template's buckets.
     pub buckets: Arc<Buckets>,
     /// The mail its functions send.
@@ -302,6 +310,7 @@ impl<R: Runner> Clone for FrontDoor<R> {
             say: Arc::clone(&self.say),
             clock_offset: self.clock_offset,
             queues: Arc::clone(&self.queues),
+            topics: Arc::clone(&self.topics),
             buckets: Arc::clone(&self.buckets),
             mail: Arc::clone(&self.mail),
         }
@@ -311,18 +320,9 @@ impl<R: Runner> Clone for FrontDoor<R> {
 impl<R: Runner> FrontDoor<R> {
     /// A signed request's signature checked against the local key, as FF checks one against its keys; an unsigned
     /// request taken. A key that isn't the local one is said here, as no caller learns which key FF has.
-    fn signed(&self, request: &Request, path: &str, query: &str) -> Result<(), Response> {
-        let Some(signature) = read_authorization(&request.headers, SERVICE).map_err(signature_refusal)? else {
-            return Ok(());
-        };
-        if signature.access_key_id != self.key.id {
-            self.not_the_local_key(&signature.access_key_id);
-            return Err(unrecognized_client());
-        }
-        let signed =
-            SignedRequest { method: &request.method, raw_path: path, raw_query: query, headers: &request.headers };
-        check_authorization(&signed, &request.body, &signature, &self.key.secret, now_seconds(), SERVICE)
-            .map_err(signature_refusal)
+    fn signed(&self, request: &Request) -> Result<(), Response> {
+        let other_key = |key_id: &str| self.not_the_local_key(key_id);
+        self.key.check(request, SERVICE, now_seconds(), other_key).map(|_| ()).map_err(signature_refusal)
     }
 
     /// Says that a request was signed with a key that isn't the local one, which no caller learns.
@@ -417,18 +417,12 @@ impl<R: Runner> FrontDoor<R> {
     fn url_caller(&self, request: &Request) -> Result<Caller, Response> {
         let authorization = request.header("authorization").unwrap_or_default().trim();
         if authorization.starts_with("AWS4-HMAC-SHA256 ") {
-            let signature = read_authorization(&request.headers, SERVICE)
-                .map_err(url_signature_refusal)?
-                .ok_or_else(|| forbidden(INVALID_TOKEN))?;
-            if signature.access_key_id != self.key.id {
-                self.not_the_local_key(&signature.access_key_id);
+            let other_key = |key_id: &str| self.not_the_local_key(key_id);
+            let is_signed =
+                self.key.check(request, SERVICE, now_seconds(), other_key).map_err(url_signature_refusal)?;
+            if !is_signed {
                 return Err(forbidden(INVALID_TOKEN));
             }
-            let (path, query) = request.target.split_once('?').unwrap_or((request.target.as_str(), ""));
-            let signed =
-                SignedRequest { method: &request.method, raw_path: path, raw_query: query, headers: &request.headers };
-            check_authorization(&signed, &request.body, &signature, &self.key.secret, now_seconds(), SERVICE)
-                .map_err(url_signature_refusal)?;
             return Ok(Caller {
                 access_key: self.key.id.clone(),
                 account_id: self.account.clone(),
@@ -721,40 +715,62 @@ impl<R: Runner> FrontDoor<R> {
         })
     }
 
+    /// An asynchronous call of the function an ARN names, of its alias when it names one, as FF itself makes one of what
+    /// it sends a function; refused saying why.
+    fn call(&self, arn: &str, event: Value) -> Result<(), String> {
+        let target = named(arn, None);
+        let size = event.to_string().len();
+        if !self.has(&target) {
+            return Err("it is no function here".to_owned());
+        }
+        if !self.runs_as(&target) {
+            return Err(format!("the function has no {} here", target.qualifier.unwrap_or_default()));
+        }
+        if size > ASYNC_PAYLOAD_LIMIT {
+            return Err(format!("the event is {size} bytes, over an asynchronous call's {ASYNC_PAYLOAD_LIMIT}"));
+        }
+        self.send(target.name, event, &request_id(), target.qualifier);
+        Ok(())
+    }
+
+    /// What FF itself sends to what an ARN names, from what `sender` names: a message to a queue, one published to a
+    /// topic, with its subject when it has one, or an asynchronous call; refused saying why.
+    fn send_to(
+        &self,
+        arn: &str,
+        sender: &str,
+        body: Value,
+        attributes: sqs::Attributes,
+        subject: Option<&str>,
+    ) -> Result<(), String> {
+        if arn.starts_with("arn:aws:sqs:") {
+            self.queues.send_as_ff(arn, Outgoing::sent_by_ff(body.to_string(), attributes, sender.to_owned()))
+        } else if arn.starts_with("arn:aws:sns:") {
+            self.topics.publish_as_ff(arn, body.to_string(), subject, attributes, &|arn, event| self.call(arn, event))
+        } else {
+            self.call(arn, body)
+        }
+    }
+
     /// The call's record to the destination its function names for how it ended, and its event, failed, to the
-    /// function's dead-letter queue, as FF sends both: a function's an asynchronous call, a queue's a message from the
-    /// function; one that can't be sent said.
+    /// function's dead-letter queue or topic, as FF sends both; one that can't be sent said.
     fn hand_over(&self, call: &events::Call, end: End, response: &events::Response, settings: &Settings) {
         let (name, id) = (call.function_arn.rsplit(':').next().unwrap_or_default(), call.request_id);
         let destination = if end == End::Succeeded { &settings.on_success } else { &settings.on_failure };
         if let Some(destination) = destination {
             let record = events::invocation_record(call, end, Some(response), SystemTime::now());
-            let target = named(destination, None);
-            if destination.starts_with("arn:aws:sqs:") {
-                let message =
-                    Outgoing::sent_by_ff(record.to_string(), sqs::Attributes::new(), call.function_arn.to_owned());
-                if let Err(why) = self.queues.send_as_ff(destination, message) {
-                    (self.say)(&format!(
-                        "{name}: the asynchronous call {id}'s record was not delivered to its destination {destination}: {why}"
-                    ));
-                }
-            } else if self.has(&target) && self.runs_as(&target) {
-                self.send(target.name, record, &request_id(), target.qualifier);
-            } else {
+            if let Err(why) = self.send_to(destination, call.function_arn, record, sqs::Attributes::new(), None) {
                 (self.say)(&format!(
-                    "{name}: the asynchronous call {id}'s record was not delivered: its destination {destination} is no function here"
+                    "{name}: the asynchronous call {id}'s record was not delivered to its destination {destination}: {why}"
                 ));
             }
         }
-        if let Some(queue) = settings.dead_letter.as_ref().filter(|_| end != End::Succeeded) {
-            let message = Outgoing::sent_by_ff(
-                call.request_payload.to_string(),
-                events::dead_letter_attributes(id, response),
-                call.function_arn.to_owned(),
-            );
-            if let Err(why) = self.queues.send_as_ff(queue, message) {
+        if let Some(arn) = settings.dead_letter.as_ref().filter(|_| end != End::Succeeded) {
+            let (event, attributes) = (call.request_payload.clone(), events::dead_letter_attributes(id, response));
+            if let Err(why) = self.send_to(arn, call.function_arn, event, attributes, None) {
+                let what = if arn.starts_with("arn:aws:sns:") { "topic" } else { "queue" };
                 (self.say)(&format!(
-                    "{name}: the asynchronous call {id}'s event was not sent to its dead-letter queue {queue}: {why}"
+                    "{name}: the asynchronous call {id}'s event was not sent to its dead-letter {what} {arn}: {why}"
                 ));
             }
         }
@@ -830,6 +846,11 @@ impl<R: Runner> FrontDoor<R> {
         self.url_of(head).is_none() && !self.is_site(head) && mail::is_ses(head)
     }
 
+    /// Whether a request is SNS's, not a function URL's, nor a site's.
+    fn is_sns(&self, head: &Request) -> bool {
+        self.url_of(head).is_none() && !self.is_site(head) && sns::is_sns(head)
+    }
+
     /// Whether a request is a site's, at a host under the sites' host.
     fn is_site(&self, head: &Request) -> bool {
         site::is_site(head.header("host"))
@@ -837,12 +858,13 @@ impl<R: Runner> FrontDoor<R> {
 
     /// Whether a request is S3's: signed for S3; or unsigned, at a bucket's host, or naming one of the template's
     /// buckets by its path, or the service itself. Never a function URL's, nor a site's, nor one of SQS's JSON
-    /// protocol, nor SES's.
+    /// protocol, nor SES's, nor SNS's.
     fn is_s3(&self, head: &Request) -> bool {
         if self.url_of(head).is_some()
             || self.is_site(head)
             || head.header("x-amz-target").is_some()
             || mail::is_ses(head)
+            || sns::is_sns(head)
         {
             return false;
         }
@@ -857,32 +879,14 @@ impl<R: Runner> FrontDoor<R> {
     }
 
     /// A bucket's events, delivered as FF delivers them: to a function, S3's event as an asynchronous call of what the
-    /// rule's ARN names, its alias, else `$LATEST`; to a queue, a message from the bucket. One that can't go is said and
-    /// dropped, as S3 drops what it can't deliver.
+    /// rule's ARN names, its alias, else `$LATEST`; to a queue, a message from the bucket; to a topic, one published
+    /// with S3's subject. One that can't go is said and dropped, as S3 drops what it can't deliver.
     pub fn deliver(&self, events: Vec<BucketEvent>) {
         for event in events {
-            let (arn, body) = (event.destination(), event.body());
-            let dropped = |why: &str| {
-                (self.say)(&format!("An event of bucket {} was not delivered to {arn}: {why}", event.bucket()))
-            };
-            if event.to_queue() {
-                let sender = format!("arn:aws:s3:::{}", event.bucket());
-                let message = Outgoing::sent_by_ff(body.to_string(), sqs::Attributes::new(), sender);
-                if let Err(why) = self.queues.send_as_ff(arn, message) {
-                    dropped(&why);
-                }
-                continue;
-            }
-            let target = named(arn, None);
-            let size = body.to_string().len();
-            if !self.has(&target) {
-                dropped("it is no function here");
-            } else if !self.runs_as(&target) {
-                dropped(&format!("the function has no {} here", target.qualifier.unwrap_or_default()));
-            } else if size > ASYNC_PAYLOAD_LIMIT {
-                dropped(&format!("the event is {size} bytes, over an asynchronous call's {ASYNC_PAYLOAD_LIMIT}"));
-            } else {
-                self.send(target.name, body, &request_id(), target.qualifier);
+            let (arn, bucket) = (&event.rule().arn, event.bucket());
+            let sender = format!("arn:aws:s3:::{bucket}");
+            if let Err(why) = self.send_to(arn, &sender, event.body(), sqs::Attributes::new(), Some(TOPIC_SUBJECT)) {
+                (self.say)(&format!("An event of bucket {bucket} was not delivered to {arn}: {why}"));
             }
         }
     }
@@ -900,6 +904,11 @@ impl<R: Runner> Answers for FrontDoor<R> {
         if let Some(found) = self.url_of(request) {
             return self.url(found, request, request_id, source_ip);
         }
+        if sns::is_sns(request) {
+            return self.topics.answer(request, &self.key, request_id, &|arn, event| self.call(arn, event), |key_id| {
+                self.not_the_local_key(key_id)
+            });
+        }
         if sqs::is_sqs(request) {
             return self.sqs(request);
         }
@@ -907,7 +916,7 @@ impl<R: Runner> Answers for FrontDoor<R> {
             return self.mail.answer(request, &self.key, |key_id| self.not_the_local_key(key_id));
         }
         let (path, query) = request.target.split_once('?').unwrap_or((request.target.as_str(), ""));
-        if let Err(refused) = self.signed(request, path, query) {
+        if let Err(refused) = self.signed(request) {
             return refused;
         }
         let segments: Vec<&str> = path.split('/').collect();
@@ -926,7 +935,7 @@ impl<R: Runner> Answers for FrontDoor<R> {
                 400,
                 "UnknownOperationException",
                 &format!(
-                    "ff local doesn't offer {method} {path}: its front door answers Lambda's Invoke, POST /2015-03-31/functions/<name>/invocations, GetFunctionConfiguration, GET /2015-03-31/functions/<name>/configuration, SQS's JSON protocol, POST / with X-Amz-Target AmazonSQS.<operation>, SES v2's SendEmail, POST /v2/email/outbound-emails, and ff local run's POST /ff-local/schedules/[<function>/]<schedule>"
+                    "ff local doesn't offer {method} {path}: its front door answers Lambda's Invoke, POST /2015-03-31/functions/<name>/invocations, GetFunctionConfiguration, GET /2015-03-31/functions/<name>/configuration, SQS's JSON protocol, POST / with X-Amz-Target AmazonSQS.<operation>, SNS's Query protocol, POST / with a form's Action, SES v2's SendEmail, POST /v2/email/outbound-emails, and ff local run's POST /ff-local/schedules/[<function>/]<schedule>"
                 ),
             )),
         };
@@ -949,6 +958,9 @@ impl<R: Runner> Answers for FrontDoor<R> {
         if head.is_some_and(|head| self.is_s3(head)) {
             return self.buckets.unreadable(&request_id());
         }
+        if head.is_some_and(sns::is_sns) {
+            return sns::unreadable(too_large);
+        }
         if head.is_some_and(sqs::is_sqs) {
             return sqs::unreadable(too_large);
         }
@@ -970,6 +982,8 @@ impl<R: Runner> Answers for FrontDoor<R> {
             sqs::MAX_BODY_BYTES
         } else if self.is_ses(head) {
             mail::MAX_BODY_BYTES
+        } else if self.is_sns(head) {
+            sns::MAX_BODY_BYTES
         } else {
             PAYLOAD_LIMIT
         }
@@ -1058,6 +1072,12 @@ mod tests {
         let buckets =
             Buckets::open(folder.path(), buckets, REGION, ACCOUNT, Arc::new(|| schedules::now_ms(0)), Arc::clone(&say))
                 .unwrap();
+        let queues = Arc::new(Queues::new(
+            REGION,
+            ACCOUNT,
+            ["orders", "Done", "Dead"].map(|name| (name.to_owned(), QueueSettings::default())),
+            Arc::new(|| schedules::now_ms(0)),
+        ));
         let door = FrontDoor {
             instances: Arc::new(instances),
             region: REGION.into(),
@@ -1068,12 +1088,8 @@ mod tests {
             second: Duration::from_millis(1),
             say: Arc::clone(&say),
             clock_offset: 0,
-            queues: Arc::new(Queues::new(
-                REGION,
-                ACCOUNT,
-                ["orders", "Done", "Dead"].map(|name| (name.to_owned(), QueueSettings::default())),
-                Arc::new(|| schedules::now_ms(0)),
-            )),
+            topics: Arc::new(Topics::of_queues(&queues, Arc::clone(&say))),
+            queues,
             buckets: Arc::new(buckets),
             mail: Arc::new(Mail::new(&folder.path().join("mail"), Arc::new(|| schedules::now_ms(0)), say)),
         };
@@ -2080,6 +2096,97 @@ mod tests {
             [
                 "A request signed with AKFFOTHERKEY0000TEST, not the local key AKFFLOCALKEY0000TEST: .ff/local/credentials holds it"
             ]
+        );
+    }
+
+    /// What a queue holds of a topic's messages, each SNS's JSON.
+    fn from_the_topic(door: &Door, queue: &str) -> Vec<Value> {
+        let messages = door.received_from(queue);
+        let bodies = messages.as_array().into_iter().flatten().filter_map(|message| message["Body"].as_str());
+        bodies.map(|body| serde_json::from_str(body).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_topics_messages_published_at_the_door_call_its_functions_and_fill_its_queues() {
+        let arn = |service: &str, rest: &str| format!("arn:aws:{service}:{REGION}:{ACCOUNT}:{rest}");
+        let news = arn("sns", "news");
+        let photos = LocalBucket {
+            notifications: vec![Rule {
+                id: "uploads".into(),
+                target: Target::Topic,
+                arn: news.clone(),
+                events: vec!["s3:ObjectCreated:*".into()],
+                prefix: None,
+                suffix: None,
+            }],
+            ..LocalBucket::named("photos")
+        };
+        // Payments fails, and its records and its dead letters go to the topic.
+        let functions = vec![function("Orders", "app.handler"), function("Payments", "app.handler")];
+        let adjust = |name: &str, settings: &mut Settings| {
+            if name == "Payments" {
+                settings.on_failure = Some(news.clone());
+                settings.dead_letter = Some(news.clone());
+                settings.retries.maximum_retry_attempts = 0;
+            }
+        };
+        let door = door_with_buckets(functions, adjust, vec![photos]);
+        door.door.topics.make("news", sns::TopicSettings::default());
+        for (protocol, endpoint) in [
+            ("sqs", arn("sqs", "orders")),
+            ("lambda", arn("lambda", "function:Orders:live")),
+            ("lambda", arn("lambda", "function:Gone")),
+        ] {
+            let attributes = json!({ "deadLetterQueueArn": arn("sqs", "Dead") });
+            door.door.topics.subscribe(sns::LocalSubscription { topic: "news".into(), protocol, endpoint, attributes });
+        }
+
+        // Published as AWS's CLI does, its form signed for SNS.
+        let form = format!("Action=Publish&Version=2010-03-31&TopicArn={news}&Message=hello");
+        let now = amz_date(SystemTime::now());
+        let mut headers = signed_to("127.0.0.1:3700", "POST", &door.door.key, "/", form.as_bytes(), &now, "sns");
+        headers.push(("Content-Type".into(), "application/x-www-form-urlencoded; charset=utf-8".into()));
+        let borrowed: Vec<(&str, &str)> = headers.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+        let published = door.send("POST", "/", &borrowed, form.as_bytes());
+
+        let body = String::from_utf8(published.body).unwrap();
+        assert_eq!(published.status, 200, "{body}");
+        assert!(body.contains("<RequestId>a-request</RequestId>"), "{body}");
+        assert!(door.until(|door| !door.stand.received.lock().unwrap().is_empty()), "{:?}", door.said());
+        let event = events_received(&door)[0].clone();
+        assert_eq!(
+            (&event["Records"][0]["EventSource"], &event["Records"][0]["Sns"]["Message"]),
+            (&json!("aws:sns"), &json!("hello"))
+        );
+        assert_eq!(from_the_topic(&door, "orders")[0]["Message"], "hello");
+        assert_eq!(from_the_topic(&door, "Dead")[0]["Message"], "hello", "what Gone can't get");
+        let id = from_the_topic(&door, "orders")[0]["MessageId"].as_str().unwrap().to_owned();
+        assert!(door.said().contains(&format!(
+            "news: the message {id} was not delivered to Gone: it is no function here; it is in its dead-letter queue Dead"
+        )));
+
+        // A file written, its event published with S3's subject; and S3's test event, as the bucket names a topic.
+        let put = head_to("PUT", "photos.localhost:3700", "/cat.jpg", &[("Content-Length", "4")]);
+        assert_eq!(streamed(&door, &put, b"meow").0, 200);
+        door.door.deliver(door.door.buckets.test_events());
+        let [_, written, test] = from_the_topic(&door, "orders").try_into().unwrap();
+        let event: Value = serde_json::from_str(written["Message"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            (&written["Subject"], &event["Records"][0]["eventName"]),
+            (&json!("Amazon S3 Notification"), &json!("ObjectCreated:Put"))
+        );
+        let event: Value = serde_json::from_str(test["Message"].as_str().unwrap()).unwrap();
+        assert_eq!(event["Event"], json!("s3:TestEvent"));
+
+        // A call that failed: its record, and its event with Lambda's attributes.
+        door.invoke("Payments", &[("X-Amz-Invocation-Type", "Event")], r#"{"throw":true}"#);
+        assert!(door.until(|door| from_the_topic(door, "orders").len() == 5), "{:?}", door.said());
+        let [_, _, _, record, dead_letter] = from_the_topic(&door, "orders").try_into().unwrap();
+        let record: Value = serde_json::from_str(record["Message"].as_str().unwrap()).unwrap();
+        assert_eq!(record["requestContext"]["condition"], "RetriesExhausted");
+        assert_eq!(
+            (&dead_letter["Message"], &dead_letter["MessageAttributes"]["ErrorMessage"]),
+            (&json!(r#"{"throw":true}"#), &json!({ "Type": "String", "Value": "thrown" }))
         );
     }
 

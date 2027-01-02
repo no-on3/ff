@@ -33,8 +33,9 @@ Open <http://website.site.localhost:3700>: a page, its API at a function's addre
 |---|---|
 | A function's URL | `http://<function>.fn.localhost:3700/` |
 | A bucket's site | `http://<bucket>.site.localhost:3700/`; `--site BUCKET=FOLDER` serves a folder as it is |
-| Lambda, SQS, S3 and SES, for the AWS CLI and SDKs | `http://127.0.0.1:3700`, with the key `ff local start` prints |
+| Lambda, SQS, SNS, S3 and SES, for the AWS CLI and SDKs | `http://127.0.0.1:3700`, with the key `ff local start` prints |
 | A schedule | Runs on time while `ff local start` runs; `ff local run <schedule>` runs it now |
+| A topic's messages | Sent to the template's queues and functions at once, and to an address once it confirms, with the link `ff local start` prints |
 | Mail the app sends | Kept as files, never sent: `ff local mail` lists them |
 
 ## A database and a cache beside it
@@ -69,6 +70,7 @@ Everything `ff local` keeps is in the project's `.ff/local/` folder.
 | Scaling | One instance of each function | More instances as calls arrive |
 | History, traces, metrics, alarms | The log alone | All of them |
 | Mail | Kept as files | Sent, from the domains you proved |
+| A topic's messages | Not signed: a program that checks their signature is tried on FF | Signed, as SNS signs them |
 | The account | None | Its plan, its usage, its bill |
 
 When the app works here, `ff deploy template.yaml` puts the same folder on FF. Nothing in the code changes.

@@ -6,8 +6,10 @@
 //! variables FF gives a pod pointed at the front door, and the secrets file's. The functions sign with the local key,
 //! which the front door checks a signed request against: made at the first start, printed at each, and kept in
 //! `.ff/local/credentials`. Its queues answer SQS at the front door, kept in memory while it runs, and its functions'
-//! SQS events read them as FF's event source mappings do. Its buckets answer S3 there, each object a file kept from a
-//! start to the next; their notifications send their events to functions and queues, and a bucket whose
+//! SQS events read them as FF's event source mappings do. Its topics answer SNS there, and send each message published
+//! to the queues, the functions and the addresses subscribed to them, as their filters want. Its buckets answer S3
+//! there, each object a file kept from a
+//! start to the next; their notifications send their events to functions, queues and topics, and a bucket whose
 //! WebsiteConfiguration makes it a site answers a browser at `http://<bucket>.site.localhost:<port>`, from a folder
 //! of this machine's when `--site <bucket>=<folder>` names one. `--with postgres` and `--with valkey` run a
 //! PostgreSQL and a Valkey beside the functions, at `DATABASE_URL` and `REDIS_URL` unless the secrets file names them,
@@ -30,9 +32,9 @@ use super::Context;
 use super::env::{is_variable_name, reserved};
 use super::functions::confirmed;
 use super::template::{Location, Problems, Read, is_stack_name, is_template};
-use crate::api::types::{DeletionPolicy, StackResource};
+use crate::api::types::{DeletionPolicy, StackResource, name_in_arn, qualified_name_in_arn};
 use crate::cli::LocalArgs;
-use crate::config::{is_bucket_name, is_function_name, is_queue_name};
+use crate::config::{is_bucket_name, is_function_name, is_queue_name, is_topic_name};
 use crate::dates::iso;
 use crate::error::{Error, Kind};
 use crate::local::events::{LAMBDA_RETRY_POLICY, RetryPolicy};
@@ -47,12 +49,13 @@ use crate::local::s3::{Buckets, LocalBucket};
 use crate::local::schedule_expression::{Expression, InvalidExpression, Millis};
 use crate::local::schedules::{self, LocalSchedule, Timetable};
 use crate::local::services::{self, Running, Service};
+use crate::local::sns::{self, LocalSubscription, TopicSettings, Topics};
 use crate::local::sqs::{QueueSettings, Queues};
 use crate::local::{self, Code, LocalFunction, http, images, url};
 use crate::output::Output;
 use crate::package::ignore::{self, FF_FOLDER};
 use crate::sam::Template;
-use crate::sam::plan::{self, BUCKET, Place, QUEUE};
+use crate::sam::plan::{self, BUCKET, Place, QUEUE, TOPIC};
 use crate::sam::resolve::FUNCTION;
 use crate::sigv4::{Credentials, Signable, amz_date, authorization, sha256_hex, uri_encode};
 
@@ -95,9 +98,10 @@ pub struct Options<'a> {
     pub with: &'a [Service],
 }
 
-/// The names the template's functions, queues and buckets have here, as a deploy keeps the last one's: each one's
-/// logical ID, as `sam local` names functions, a bucket's in lower case, a FIFO queue's with its ending. Those the template names keep their names,
-/// and a logical ID that can't be such a name is named CloudFormation's way.
+/// The names the template's functions, queues, topics and buckets have here, as a deploy keeps the last one's: each
+/// one's logical ID, as `sam local` names functions, a bucket's in lower case, a FIFO queue's or topic's with its
+/// ending. Those the template names keep their names, and a logical ID that can't be such a name is named
+/// CloudFormation's way.
 fn local_names(template: &Template) -> Vec<StackResource> {
     let resources = template.value.get("Resources").and_then(Value::as_object);
     let named = |(id, resource): (&String, &Value)| {
@@ -106,6 +110,8 @@ fn local_names(template: &Template) -> Vec<StackResource> {
             FUNCTION if is_function_name(id) => id.clone(),
             QUEUE if plan::is_fifo(resource.pointer("/Properties/FifoQueue")) => format!("{id}.fifo"),
             QUEUE if is_queue_name(id) => id.clone(),
+            TOPIC if plan::is_fifo(resource.pointer("/Properties/FifoTopic")) => format!("{id}.fifo"),
+            TOPIC if is_topic_name(id) => id.clone(),
             BUCKET if is_bucket_name(&id.to_ascii_lowercase()) => id.to_ascii_lowercase(),
             _ => return None,
         };
@@ -127,12 +133,12 @@ fn folder_stack(at: &Location) -> String {
 }
 
 /// The variables FF gives a function's pod (`BE/src/storage/function-keys.service.ts`), each pointed at the front door:
-/// the region, and the endpoints of S3, SQS, SES v2 and Lambda; and, apart, its key, which `docker run` is given by name
+/// the region, and the endpoints of S3, SQS, SNS, SES v2 and Lambda; and, apart, its key, which `docker run` is given by name
 /// alone, out of its command line.
 fn pod_variables(endpoint: &str, key: &Key) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
     let variables = ["AWS_REGION", "AWS_DEFAULT_REGION"].map(|name| (name.to_owned(), REGION.to_owned())).into_iter();
-    let endpoints =
-        ["S3", "SQS", "SESV2", "LAMBDA"].map(|service| (format!("AWS_ENDPOINT_URL_{service}"), endpoint.to_owned()));
+    let endpoints = ["S3", "SQS", "SNS", "SESV2", "LAMBDA"]
+        .map(|service| (format!("AWS_ENDPOINT_URL_{service}"), endpoint.to_owned()));
     let key = [("AWS_ACCESS_KEY_ID", &key.id), ("AWS_SECRET_ACCESS_KEY", &key.secret)];
     (
         variables.chain(endpoints).collect(),
@@ -553,11 +559,27 @@ fn prepared(path: &Path, options: &Options, port: u16, key: &Key, out: &Output) 
     problems.refusal()?;
     let planned = planned.expect("a plan without problems");
     let buckets = local_buckets(&planned, options.sites)?;
-    if !planned.topics.is_empty() {
-        let topics: Vec<&str> = planned.topics.iter().map(|topic| topic.id.as_str()).collect();
-        notes.push(format!("ff local has no topics yet: what {} would deliver goes nowhere here", topics.join(", ")));
-    }
+    notes.extend(gone_subscribers(&planned));
     Ok(Prepared { read, planned, functions, settings, buckets, secrets_file, notes })
+}
+
+/// What a topic of the template sends to a queue or a function that isn't the template's, which goes nowhere here.
+fn gone_subscribers(planned: &plan::Plan) -> Vec<String> {
+    let note = |subscription: &plan::Subscription| {
+        let name = name_in_arn(&subscription.endpoint);
+        let (what, here) = match subscription.protocol {
+            "sqs" => ("queue", planned.queues.iter().any(|queue| queue.name == name)),
+            "lambda" => ("function", planned.functions.iter().any(|function| function.name == name)),
+            _ => return None,
+        };
+        (!here).then(|| {
+            format!(
+                "{}: the topic {} sends to the {what} {name}, which isn't the template's: what it sends it goes nowhere here, as ff local has the template's {what}s alone",
+                subscription.id, subscription.topic
+            )
+        })
+    };
+    planned.subscriptions.iter().filter_map(note).collect()
 }
 
 /// The template's buckets as ff local keeps them: each one's notifications, and its site, which answers the folder
@@ -598,20 +620,20 @@ fn local_buckets(planned: &plan::Plan, sites: &[String]) -> Result<Vec<LocalBuck
         let target = match notification.target {
             plan::Target::Function => Target::Function,
             plan::Target::Queue => Target::Queue,
-            plan::Target::Topic => return None,
+            plan::Target::Topic => Target::Topic,
         };
-        Some(Rule {
+        Rule {
             id: notification.id.clone(),
             target,
             arn: notification.arn.clone(),
             events: notification.events.clone(),
             prefix: notification.prefix.clone(),
             suffix: notification.suffix.clone(),
-        })
+        }
     };
     let buckets = planned.buckets.iter().map(|bucket| LocalBucket {
         name: bucket.name.clone(),
-        notifications: bucket.notifications.iter().filter_map(rule).collect(),
+        notifications: bucket.notifications.iter().map(rule).collect(),
         website: bucket.website.as_ref().map(|website| Website {
             index_document: website.index_document.clone(),
             error_document: website.error_document.clone(),
@@ -619,6 +641,30 @@ fn local_buckets(planned: &plan::Plan, sites: &[String]) -> Result<Vec<LocalBuck
         site_folder: folders.remove(bucket.name.as_str()),
     });
     Ok(buckets.collect())
+}
+
+/// The template's topics and their subscriptions, which send to its queues, and to addresses over HTTPS.
+fn local_topics(
+    planned: &plan::Plan,
+    endpoint: &str,
+    queues: Arc<Queues>,
+    say: Arc<dyn Fn(&str) + Send + Sync>,
+) -> Topics {
+    let place = sns::Place { region: REGION.to_owned(), account: ACCOUNT.to_owned(), base: endpoint.to_owned() };
+    let clock = Arc::new(|| schedules::now_ms(0));
+    let topics = Topics::new(place, queues, clock, say, async_second(), sns::over_http());
+    for topic in &planned.topics {
+        topics.make(&topic.name, TopicSettings::of(&topic.attributes));
+    }
+    for subscription in &planned.subscriptions {
+        topics.subscribe(LocalSubscription {
+            topic: subscription.topic.clone(),
+            protocol: subscription.protocol,
+            endpoint: subscription.endpoint.clone(),
+            attributes: subscription.attributes.clone(),
+        });
+    }
+    topics
 }
 
 #[derive(Serialize)]
@@ -664,6 +710,26 @@ struct StartedQueue {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct StartedTopic {
+    logical_id: String,
+    name: String,
+    /// Its ARN, which SNS's operations name it by.
+    arn: String,
+    subscriptions: Vec<StartedSubscription>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StartedSubscription {
+    protocol: &'static str,
+    /// The queue's or the function's name, or the address.
+    endpoint: String,
+    /// Whether it gets the messages its filter policy wants alone.
+    filtered: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct StartedMapping {
     function: String,
     event: String,
@@ -698,7 +764,7 @@ struct StartedBucket {
     name: String,
     /// The folder its objects are files in.
     folder: String,
-    /// The functions and the queues its notifications send its events to, by name.
+    /// The functions, the queues and the topics its notifications send its events to, by name.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     events_to: Vec<String>,
     /// Its site's address, when its WebsiteConfiguration makes it one.
@@ -727,6 +793,7 @@ struct Started {
     functions: Vec<StartedFunction>,
     schedules: Vec<StartedSchedule>,
     queues: Vec<StartedQueue>,
+    topics: Vec<StartedTopic>,
     mappings: Vec<StartedMapping>,
     buckets: Vec<StartedBucket>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -840,6 +907,8 @@ pub fn start(args: &LocalArgs, options: &Options, context: &Context) -> Result<(
     })?;
     let mail_folder = kept.join(MAIL);
     let mail = Mail::new(&mail_folder, Arc::new(|| schedules::now_ms(0)), Arc::clone(&say));
+    let queues = Arc::new(Queues::new(REGION, ACCOUNT, queues, Arc::new(|| schedules::now_ms(0))));
+    let topics = Arc::new(local_topics(&planned, &endpoint, Arc::clone(&queues), Arc::clone(&say)));
     let door = FrontDoor {
         instances: Arc::clone(&instances),
         region: REGION.to_owned(),
@@ -850,7 +919,8 @@ pub fn start(args: &LocalArgs, options: &Options, context: &Context) -> Result<(
         second: async_second(),
         say,
         clock_offset: clock_offset(),
-        queues: Arc::new(Queues::new(REGION, ACCOUNT, queues, Arc::new(|| schedules::now_ms(0)))),
+        queues,
+        topics,
         buckets: Arc::new(buckets),
         mail: Arc::new(mail),
     };
@@ -902,7 +972,9 @@ pub fn start(args: &LocalArgs, options: &Options, context: &Context) -> Result<(
             },
         )
     });
-    // S3's test event to each queue a bucket's notifications name, as S3 sends one when the bucket is made.
+    // Each address asked to confirm its subscription, as SNS asks one when it is made.
+    door.topics.ask_addresses();
+    // S3's test event to each queue and topic a bucket's notifications name, as S3 sends one when the bucket is made.
     door.deliver(door.buckets.test_events());
     door.read_queues(&Arc::new(AtomicBool::new(false)));
     let started_mappings: Vec<StartedMapping> = door
@@ -952,6 +1024,28 @@ pub fn start(args: &LocalArgs, options: &Options, context: &Context) -> Result<(
                 url: format!("{endpoint}/{ACCOUNT}/{}", queue.name),
                 dead_letter_queue: queue.dead_letter().map(str::to_owned),
                 max_receive_count: queue.attributes.pointer("/redrivePolicy/maxReceiveCount").and_then(Value::as_u64),
+            })
+            .collect(),
+        topics: planned
+            .topics
+            .iter()
+            .map(|topic| StartedTopic {
+                logical_id: topic.id.clone(),
+                name: topic.name.clone(),
+                arn: door.topics.arn(&topic.name),
+                subscriptions: planned
+                    .subscriptions
+                    .iter()
+                    .filter(|subscription| subscription.topic == topic.name)
+                    .map(|subscription| StartedSubscription {
+                        protocol: subscription.protocol,
+                        endpoint: match subscription.protocol {
+                            "https" => subscription.endpoint.clone(),
+                            _ => qualified_name_in_arn(&subscription.endpoint).to_owned(),
+                        },
+                        filtered: !subscription.attributes["filterPolicy"].is_null(),
+                    })
+                    .collect(),
             })
             .collect(),
         mappings: started_mappings,
@@ -1032,6 +1126,24 @@ pub fn start(args: &LocalArgs, options: &Options, context: &Context) -> Result<(
                     (Some(dead), Some(count)) => format!("{line}, to {dead} after {count} receives"),
                     _ => line,
                 }
+            }));
+        }
+        if !started.topics.is_empty() {
+            lines.push(format!("Its topics, SNS's at {endpoint}, and what gets their messages:"));
+            let width = started.topics.iter().map(|topic| topic.name.len()).max().unwrap_or(0);
+            lines.extend(started.topics.iter().map(|topic| {
+                let to = topic.subscriptions.iter().map(|subscription| {
+                    let endpoint = &subscription.endpoint;
+                    let waits = if subscription.protocol == "https" { ", once it confirms" } else { "" };
+                    let filter = if subscription.filtered { ", what its filter wants" } else { "" };
+                    match (waits, filter) {
+                        ("", "") => endpoint.clone(),
+                        _ => format!("{endpoint} ({})", format!("{waits}{filter}").trim_start_matches(", ")),
+                    }
+                });
+                let to: Vec<String> = to.collect();
+                let to = if to.is_empty() { "no one".to_owned() } else { to.join(", ") };
+                format!("  {:width$}  {}, to {to}", topic.name, topic.arn)
             }));
         }
         if !started.mappings.is_empty() {
@@ -1417,7 +1529,7 @@ Resources:
         assert_eq!(variable("BUCKET"), Some("uploads"));
         assert_eq!(variable("PAYMENTS"), Some("arn:aws:lambda:tn-tunis-1:000000000000:function:payments-fn"));
         assert_eq!(variable("AWS_REGION"), Some("tn-tunis-1"));
-        for service in ["S3", "SQS", "SESV2", "LAMBDA"] {
+        for service in ["S3", "SQS", "SNS", "SESV2", "LAMBDA"] {
             let name = format!("AWS_ENDPOINT_URL_{service}");
             assert_eq!(variable(&name), Some("http://host.docker.internal:3700"), "{name}");
         }
@@ -1615,6 +1727,69 @@ Resources:
                 path.display()
             )
         );
+    }
+
+    #[test]
+    fn a_templates_topics_are_named_and_subscribed_to_as_here_and_what_isnt_the_templates_is_noted() {
+        let topics = "  News:
+    Type: AWS::SNS::Topic
+    Properties:
+      MaximumMessageSize: 2048
+      Subscription:
+        - Protocol: sqs
+          Endpoint: !GetAtt Jobs.Arn
+  Steps:
+    Type: AWS::SNS::Topic
+    Properties:
+      FifoTopic: true
+  ToElsewhere:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref News
+      Protocol: sqs
+      Endpoint: !Sub arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:elsewhere
+  ToShop:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref News
+      Protocol: https
+      Endpoint: https://shop.example/hooks
+";
+        let event = "      AutoPublishAlias: live\n      Events:\n        Told:\n          Type: SNS\n          Properties:\n            Topic: !Ref News\n            FilterPolicy:\n              kind: [order]\n";
+        let uploads = "  Uploads:\n    Type: AWS::S3::Bucket\n    Properties:\n      NotificationConfiguration:\n        TopicConfigurations:\n          - Event: s3:ObjectCreated:*\n            Topic: !Ref News\n";
+        let template = TEMPLATE
+            .replace("      AutoPublishAlias: live\n", event)
+            .replace("          TOKEN: from-the-template\n", "          NEWS: !Ref News\n")
+            .replace("  Uploads:\n    Type: AWS::S3::Bucket\n", &format!("{uploads}{topics}"));
+        let (_folder, project) = project(&template);
+
+        let read_here = prepared(&project.join("template.yaml"), &options(), 3700, &key(), &Output::quiet()).unwrap();
+
+        let names: Vec<&str> = read_here.planned.topics.iter().map(|topic| topic.name.as_str()).collect();
+        assert_eq!(names, ["News", "Steps.fifo"]);
+        let news = "arn:aws:sns:tn-tunis-1:000000000000:News";
+        assert_eq!(function(&read_here, "Orders").environment["NEWS"], news);
+        let [rule] = read_here.buckets[0].notifications.as_slice() else { panic!("{:?}", read_here.buckets) };
+        assert_eq!((rule.target, rule.arn.as_str()), (Target::Topic, news));
+        assert_eq!(
+            read_here.notes,
+            [
+                "ToElsewhere: the topic News sends to the queue elsewhere, which isn't the template's: what it sends it goes nowhere here, as ff local has the template's queues alone"
+            ]
+        );
+
+        // Kept as the plan has them: what each gets is said once it is there.
+        let said = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let to = Arc::clone(&said);
+        let say: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |line| to.lock().unwrap().push(line.to_owned()));
+        let jobs = [("Jobs".to_owned(), QueueSettings::default())];
+        let queues = Arc::new(Queues::new(REGION, ACCOUNT, jobs, Arc::new(|| schedules::now_ms(0))));
+        let topics = local_topics(&read_here.planned, "http://127.0.0.1:3700", queues, say);
+        topics.publish_as_ff(news, "a file".into(), None, Default::default(), &|_, _| Ok(())).unwrap();
+        let said = said.lock().unwrap().join("\n");
+        assert!(said.contains(" goes to Jobs; not wanted by the filter of Orders:live"), "{said}");
+        let too_long = topics.publish_as_ff(news, "a".repeat(2049), None, Default::default(), &|_, _| Ok(()));
+        assert_eq!(too_long, Err("Invalid parameter: Message too long".to_owned()));
     }
 
     /// A front door that answers `ff local run` as `answer` says, keeping what it was asked.

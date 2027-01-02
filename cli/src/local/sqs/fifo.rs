@@ -14,11 +14,34 @@ const REMEMBERED: Millis = 5 * 60_000;
 /// What a FIFO queue remembers of what was asked of it.
 #[derive(Debug, Default)]
 pub(super) struct Remembered {
-    /// The messages sent in the last five minutes, by the group they are told apart in, if by group, and their
-    /// deduplication ID: what a repeat is answered, and until when.
-    sent: BTreeMap<(Option<String>, String), (Sent, Millis)>,
+    sent: Repeats,
     /// The receives of the last five minutes that named their attempt, by that name.
     attempts: BTreeMap<String, Attempt>,
+}
+
+/// The messages a FIFO queue or a FIFO topic took in the last five minutes, by the group they are told apart in, if by
+/// group, and their deduplication ID: what a repeat is answered, and until when.
+#[derive(Debug, Default)]
+pub(in crate::local) struct Repeats(BTreeMap<(Option<String>, String), (Sent, Millis)>);
+
+impl Repeats {
+    /// What the first message known by that ID is known by; none when this is the first, which `sent` is then
+    /// remembered of.
+    pub(in crate::local) fn first(
+        &mut self,
+        group: Option<String>,
+        deduplication_id: String,
+        sent: &Sent,
+        now: Millis,
+    ) -> Option<Sent> {
+        self.0.retain(|_, (_, ends_at)| *ends_at > now);
+        let key = (group, deduplication_id);
+        if let Some((first, _)) = self.0.get(&key) {
+            return Some(first.clone());
+        }
+        self.0.insert(key, (sent.clone(), now + REMEMBERED));
+        None
+    }
 }
 
 /// What a receive gave: its messages, each by its row and its receive, hidden until the same time.
@@ -29,11 +52,11 @@ struct Attempt {
     ends_at: Millis,
 }
 
-/// What a message kept is known by: its ID and, in a FIFO queue, its number.
+/// What a message kept is known by: its ID and, in a FIFO queue or a FIFO topic, its number.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Sent {
-    pub(super) message_id: String,
-    pub(super) number: Option<u64>,
+pub(in crate::local) struct Sent {
+    pub(in crate::local) message_id: String,
+    pub(in crate::local) number: Option<u64>,
 }
 
 /// A message's number as SQS writes one: twenty digits, so that two compare as texts as they do as numbers.
@@ -71,14 +94,8 @@ impl Queue {
     /// What the message sent first answers a repeat of it; none for a message to keep, which `sent` is then remembered of.
     pub(super) fn repeated(&mut self, message: &Outgoing, sent: &Sent, now: Millis) -> Option<Sent> {
         let by_group = self.settings.deduplication_scope == "messageGroup";
-        let remembered = self.remembered.as_mut()?;
-        remembered.sent.retain(|_, (_, ends_at)| *ends_at > now);
-        let key = (message.group.clone().filter(|_| by_group), message.deduplication_id.clone()?);
-        if let Some((first, _)) = remembered.sent.get(&key) {
-            return Some(first.clone());
-        }
-        remembered.sent.insert(key, (sent.clone(), now + REMEMBERED));
-        None
+        let group = message.group.clone().filter(|_| by_group);
+        self.remembered.as_mut()?.sent.first(group, message.deduplication_id.clone()?, sent, now)
     }
 
     /// Where the messages a receive gives are among the queue's: of the group free the longest first, as many as there

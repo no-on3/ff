@@ -1,5 +1,5 @@
 {
-  "about": "A bucket's events as S3 sends them to a function or a queue, as FF builds them: the table the backend's L1 (bucket-notifications.spec.ts) and ff local's buckets read for their tests (cli/src/local/s3/events.rs), so that both send the same event. `records` holds what a request that made or removed an object says, its `facts` (the time in ISO), and the record S3 sends for it, version 2.1. `keys` holds keys as stored and as S3's events name them, form-encoded. `rules` holds a bucket's configurations, and `matches` an event's name and key with the ID of the rule it goes by, null for none. `testEvent` is the message S3 sends a queue a configuration names. `documents` holds configurations with GetBucketNotificationConfiguration's answer for them, the queues' first.",
+  "about": "A bucket's events as S3 sends them to a function, a queue or a topic, as FF builds them: the table the backend's L1 (bucket-notifications.spec.ts) and ff local's buckets read for their tests (cli/src/local/s3/events.rs), so that both send the same event. `records` holds what a request that made or removed an object says, its `facts` (the time in ISO), and the record S3 sends for it, version 2.1. `keys` holds keys as stored and as S3's events name them, form-encoded. `rules` holds a bucket's configurations, and `matches` an event's name and key with the ID of the rule it goes by, null for none. `testEvent` is the message S3 sends a queue or a topic a configuration names. `documents` holds configurations with GetBucketNotificationConfiguration's answer for them, the topics' first, then the queues'.",
   "records": [
     {
       "name": "a removed object's, without its size and ETag",
@@ -122,6 +122,28 @@
         }
       ],
       "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<NotificationConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><QueueConfiguration><Id>q</Id><Queue>arn:aws:sqs:tn-tunis-1:000000000001:uploads</Queue><Event>s3:ObjectRemoved:Delete</Event></QueueConfiguration><CloudFunctionConfiguration><Id>thumbs</Id><CloudFunction>arn:aws:lambda:tn-tunis-1:000000000001:function:thumbnails</CloudFunction><Event>s3:ObjectCreated:*</Event><Filter><S3Key><FilterRule><Name>prefix</Name><Value>images/</Value></FilterRule><FilterRule><Name>suffix</Name><Value>.jpg</Value></FilterRule></S3Key></Filter></CloudFunctionConfiguration></NotificationConfiguration>"
+    },
+    {
+      "name": "a topic's configuration, before a queue's",
+      "rules": [
+        {
+          "id": "q",
+          "target": "queue",
+          "arn": "arn:aws:sqs:tn-tunis-1:000000000001:uploads",
+          "events": ["s3:ObjectRemoved:*"],
+          "prefix": null,
+          "suffix": null
+        },
+        {
+          "id": "t",
+          "target": "topic",
+          "arn": "arn:aws:sns:tn-tunis-1:000000000001:files",
+          "events": ["s3:ObjectCreated:Put", "s3:ObjectCreated:Copy"],
+          "prefix": null,
+          "suffix": ".csv"
+        }
+      ],
+      "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<NotificationConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><TopicConfiguration><Id>t</Id><Topic>arn:aws:sns:tn-tunis-1:000000000001:files</Topic><Event>s3:ObjectCreated:Put</Event><Event>s3:ObjectCreated:Copy</Event><Filter><S3Key><FilterRule><Name>suffix</Name><Value>.csv</Value></FilterRule></S3Key></Filter></TopicConfiguration><QueueConfiguration><Id>q</Id><Queue>arn:aws:sqs:tn-tunis-1:000000000001:uploads</Queue><Event>s3:ObjectRemoved:*</Event></QueueConfiguration></NotificationConfiguration>"
     },
     {
       "name": "no configuration",

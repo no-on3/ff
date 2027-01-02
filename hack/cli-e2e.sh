@@ -216,7 +216,7 @@ local_aws() {
   shift 2
   AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE="$project/.ff/local/credentials" AWS_PROFILE=default \
     AWS_REGION=tn-tunis-1 AWS_ENDPOINT_URL_LAMBDA="$door" AWS_ENDPOINT_URL_SQS="$door" AWS_ENDPOINT_URL_S3="$door" \
-    AWS_ENDPOINT_URL_SESV2="$door" "${aws_cli[@]}" "$@"
+    AWS_ENDPOINT_URL_SNS="$door" AWS_ENDPOINT_URL_SESV2="$door" "${aws_cli[@]}" "$@"
 }
 
 # json_lines: the JSON objects of log lines, whatever comes before each, as each runtime writes a line differently.
@@ -3652,6 +3652,211 @@ local_stopped
 check "Ctrl-C removes their containers" 0 "$(leftover)"
 }
 section_def local_queues section_local_queues backend budget=50
+
+section_local_topics() {
+section "ff local start's topics: SNS at the front door, the AWS CLI and a function publishing, each queue, function and address getting what its filter wants, a FIFO topic, a bucket's events"
+local app="$work/topics-here" port starter url orders steps
+# sns_cli, sqs_cli <args...>: the AWS CLI with the local key's file alone, the front door its endpoint.
+sns_cli() { local_aws "$app" "$port" sns "$@" --output json; }
+sqs_cli() { local_aws "$app" "$port" sqs "$@" --output json; }
+# taken <queue> [args...]: a queue's messages, waited for 5 s at most and deleted, one JSON object a line.
+taken() {
+  local queue="$1" messages
+  shift
+  messages="$(sqs_cli receive-message --queue-url "$url/$queue" --wait-time-seconds 5 --max-number-of-messages 10 \
+    --attribute-names All --message-attribute-names All "$@")"
+  jq -r '.Messages[]?.ReceiptHandle' <<<"$messages" | while read -r handle; do
+    sqs_cli delete-message --queue-url "$url/$queue" --receipt-handle "$handle" </dev/null
+  done
+  jq -c '.Messages[]?' <<<"$messages"
+}
+# logged <function>: what its calls had of the topic's messages, in order.
+logged() { sed -n 's/^.*message //p' "$app/.ff/local/logs/$1.log" 2>/dev/null | paste -sd'|'; }
+# said <text>: whether ff local start says it within 20 s, on stderr.
+said() {
+  for _ in $(seq 200); do grep -F -- "$1" "$work/topics.err" >/dev/null && { echo true; return; }; sleep 0.1; done
+  echo false
+}
+rm -rf "$app" && mkdir -p "$app/publisher" "$app/told"
+cat >"$app/template.yaml" <<'YAML'
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Globals:
+  Function:
+    Runtime: python3.13
+    Handler: app.handler
+    Timeout: 10
+Resources:
+  Orders:
+    Type: AWS::SNS::Topic
+    Properties:
+      Subscription:
+        - Protocol: sqs
+          Endpoint: !GetAtt Mail.Arn
+  ToStock:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref Orders
+      Protocol: sqs
+      Endpoint: !GetAtt Stock.Arn
+      RawMessageDelivery: true
+      FilterPolicy:
+        kind: [stock]
+  ToShop:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref Orders
+      Protocol: https
+      Endpoint: https://hooks.invalid/orders
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt Dead.Arn
+  Steps:
+    Type: AWS::SNS::Topic
+    Properties:
+      FifoTopic: true
+      ContentBasedDeduplication: true
+  StepsToTaken:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref Steps
+      Protocol: sqs
+      Endpoint: !GetAtt Taken.Arn
+  Mail:
+    Type: AWS::SQS::Queue
+  Stock:
+    Type: AWS::SQS::Queue
+  Dead:
+    Type: AWS::SQS::Queue
+  Taken:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+  Publisher:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: publisher/
+      Environment:
+        Variables:
+          ORDERS: !Ref Orders
+  Thanks:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: told/
+      Events:
+        Paid:
+          Type: SNS
+          Properties:
+            Topic: !Ref Orders
+            FilterPolicyScope: MessageBody
+            FilterPolicy:
+              state: [paid]
+  Report:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: told/
+      Events:
+        Orders:
+          Type: SNS
+          Properties:
+            Topic: !Ref Orders
+            SqsSubscription: true
+  Files:
+    Type: AWS::S3::Bucket
+    Properties:
+      NotificationConfiguration:
+        TopicConfigurations:
+          - Event: s3:ObjectCreated:*
+            Topic: !Ref Orders
+YAML
+# A function that publishes as an SDK would, with no setting: the endpoint, the region and the key FF gives it.
+cp "$FF_REPO_ROOT/hack/lib/local-functions/signed.py" "$app/publisher/"
+cat >"$app/publisher/app.py" <<'PY'
+import os
+import re
+import urllib.parse
+
+from signed import send
+
+
+def handler(event, context):
+    form = {"Action": "Publish", "Version": "2010-03-31", "TopicArn": os.environ["ORDERS"], "Message": event["text"]}
+    headers = {"content-type": "application/x-www-form-urlencoded; charset=utf-8"}
+    with send("sns", "POST", os.environ["AWS_ENDPOINT_URL_SNS"] + "/", urllib.parse.urlencode(form).encode(), headers) as answer:
+        return re.search("<MessageId>([^<]+)</MessageId>", answer.read().decode()).group(1)
+PY
+# What a topic's message said, from SNS's event, or from SNS's JSON in a queue.
+cat >"$app/told/app.py" <<'PY'
+import json
+
+
+def handler(event, context):
+    for record in event["Records"]:
+        message = record.get("Sns") or json.loads(record["body"])
+        print("message " + message["Message"], flush=True)
+PY
+
+port="$(free_port)"
+url="http://127.0.0.1:$port/000000000000"
+orders=arn:aws:sns:tn-tunis-1:000000000000:Orders
+steps=arn:aws:sns:tn-tunis-1:000000000000:Steps.fifo
+FF_TEST_ASYNC_SECOND_MS=20 local_started "$work/topics.out" "$work/topics.err" "$app/template.yaml" --port "$port"
+check "the start lists the template's topics, their ARNs, and what gets their messages" "true true true" \
+  "$(grep -F "Its topics, SNS's at http://127.0.0.1:$port, and what gets their messages:" "$work/topics.out" >/dev/null && echo true || echo false) \
+$(grep -F "  Orders      $orders, to Mail, Stock (what its filter wants), https://hooks.invalid/orders (once it confirms), Thanks (what its filter wants), topics-here-ReportOrdersQueue-LOCAL" "$work/topics.out" >/dev/null && echo true || echo false) \
+$(grep -F "  Steps.fifo  $steps, to Taken.fifo" "$work/topics.out" >/dev/null && echo true || echo false)"
+check "S3's test event is published to the topic the bucket names, as when one is named to it on AWS" "Amazon S3 Notification s3:TestEvent" \
+  "$(taken Mail | jq -r '.Body | fromjson | "\(.Subject) \(.Message | fromjson | .Event)"')"
+check "the AWS CLI lists them, with the local key, and one's subscriptions" "$orders $steps Mail,Stock,Thanks,https://hooks.invalid/orders,topics-here-ReportOrdersQueue-LOCAL PendingConfirmation" \
+  "$(sns_cli list-topics | jq -r '[.Topics[].TopicArn] | join(" ")') \
+$(sns_cli list-subscriptions-by-topic --topic-arn "$orders" | jq -r '.Subscriptions | "\([.[] | if .Protocol == "https" then .Endpoint else .Endpoint | split(":")[-1] end] | sort | join(",")) \(.[] | select(.Protocol == "https") | .SubscriptionArn)"')"
+sns_cli publish --topic-arn "$orders" --subject Stock --message 'two crates left' \
+  --message-attributes '{"kind": {"DataType": "String", "StringValue": "stock"}}' >"$work/published.json"
+taken Mail >"$work/mail.json"
+check "  ... publishes a message: the queue without a filter gets it in SNS's JSON, its links the front door's" \
+  "Notification two crates left Stock stock true http://127.0.0.1:$port/" \
+  "$(jq -r --arg id "$(jq -r .MessageId "$work/published.json")" '.Body | fromjson
+    | "\(.Type) \(.Message) \(.Subject) \(.MessageAttributes.kind.Value) \(.MessageId == $id) \(.UnsubscribeURL | split("?")[0])"' "$work/mail.json")"
+check "  ... and the one whose filter wants it, as it was published, its attribute beside it" "two crates left stock" \
+  "$(taken Stock | jq -r '"\(.Body) \(.MessageAttributes.kind.StringValue)"')"
+sns_cli publish --topic-arn "$orders" --message '{"state": "paid"}' >/dev/null
+for _ in $(seq 200); do [ -n "$(logged Thanks)" ] && [[ "$(logged Report)" == *paid* ]] && break; sleep 0.1; done
+check "a function's SNS event calls it with the messages its filter of the text wants; another reads the queue SAM makes between, with every one" \
+  '{"state": "paid"} true' \
+  "$(logged Thanks) $(logged Report | grep -F 'two crates left|{"state": "paid"}' >/dev/null && echo true || echo false)"
+check "  ... and ff local start says where each message goes, and whose filter leaves it out" "true" \
+  "$(said "Orders: the message $(jq -r .MessageId "$work/published.json") goes to ")"
+taken Mail >/dev/null
+curl -s -o "$work/publisher.json" -X POST "http://127.0.0.1:$port/2015-03-31/functions/Publisher/invocations" -d '{"text": "from a function"}'
+check "a function publishes with no setting, through the endpoint, the region and the key it is given" "true" \
+  "$(taken Mail | jq -r --arg id "$(jq -r . "$work/publisher.json")" '.Body | fromjson | .Message == "from a function" and .MessageId == $id')"
+# The address: nothing until it confirms; then each of its tries fails, as its name leads nowhere.
+check "an address is asked to confirm its subscription, and gets nothing until then" "true" \
+  "$(said "Orders: https://hooks.invalid/orders is asked to confirm its subscription, and gets nothing until then. To confirm it from here: http://127.0.0.1:$port/?Action=ConfirmSubscription")"
+check "  ... which its link does, opened from here" "200 true" \
+  "$(curl -s -o "$work/confirmed.xml" -w '%{http_code}' "$(sed -n 's/^Orders: .* To confirm it from here: //p' "$work/topics.err")") \
+$(grep -E "<SubscriptionArn>$orders:[0-9a-f-]{36}</SubscriptionArn>" "$work/confirmed.xml" >/dev/null && echo true || echo false)"
+id="$(sns_cli publish --topic-arn "$orders" --message 'for the shop' | jq -r .MessageId)"
+check "  ... then a message it doesn't take is tried again, and goes to the subscription's dead-letter queue, SNS's JSON and all" "true for the shop" \
+  "$(said "Orders: the message $id was not delivered to https://hooks.invalid/orders: ") $(taken Dead --wait-time-seconds 20 | jq -r '.Body | fromjson | .Message')"
+# The FIFO topic: a repeat answered as the first and sent to no one, the queue's in the order they were published.
+step() { sns_cli publish --topic-arn "$steps" --message-group-id shop-1 --message "$1" | jq -r '"\(.MessageId) \(.SequenceNumber)"'; }
+first="$(step placed)"
+step paid >/dev/null
+check "a FIFO topic answers a repeat as the first, with its number, and sends it to no one" "true placed shop-1|paid shop-1" \
+  "$([ "$(step placed)" = "$first" ] && [[ "$first" =~ \ 1[0-9]{19}$ ]] && echo true || echo false) \
+$(taken Taken.fifo | jq -r '"\(.Body | fromjson | .Message) \(.Attributes.MessageGroupId)"' | paste -sd'|')"
+taken Mail >/dev/null
+printf 'a file\n' >"$work/a-file.txt"
+local_aws "$app" "$port" s3 cp "$work/a-file.txt" s3://files/a-file.txt --only-show-errors
+check "a file written in a bucket that names the topic is published to it, S3's event in the message" "Amazon S3 Notification ObjectCreated:Put a-file.txt" \
+  "$(taken Mail | jq -r '.Body | fromjson | "\(.Subject) \(.Message | fromjson | .Records[0] | "\(.eventName) \(.s3.object.key)")"')"
+sns_cli create-topic --name more >/dev/null 2>"$work/sns.err" || true
+check "a topic is the template's to make, as ff local says" "true" \
+  "$(grep -F "An error occurred (InvalidAction) when calling the CreateTopic operation: ff local's topics are the template's" "$work/sns.err" >/dev/null && echo true || echo false)"
+local_stopped
+check "Ctrl-C removes their containers" 0 "$(leftover)"
+}
+section_def local_topics section_local_topics backend budget=45
 
 section_local_buckets() {
 section "ff local start's buckets: S3 at the front door, the AWS CLI's cases of L4, objects as files kept from a start to the next, a function writing to its bucket, their events to a function and a queue, a site from its objects or a folder"

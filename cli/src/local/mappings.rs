@@ -186,6 +186,7 @@ mod tests {
     use super::super::mail::Mail;
     use super::super::s3::Buckets;
     use super::super::schedules;
+    use super::super::sns::Topics;
     use super::super::sqs::{Caller, QueueSettings, Queues};
     use super::*;
 
@@ -227,6 +228,12 @@ mod tests {
         let settings = Settings { mappings: vec![mapping], ..Settings::default() };
         let say_to = Arc::clone(&said);
         let queue = QueueSettings { visibility_timeout: visibility, ..QueueSettings::default() };
+        let queues = Arc::new(Queues::new(
+            "tn-tunis-1",
+            "000000000000",
+            [(queue_name.clone(), queue)],
+            Arc::new(|| schedules::now_ms(0)),
+        ));
         let door = FrontDoor {
             instances: Arc::new(instances),
             region: "tn-tunis-1".into(),
@@ -237,12 +244,8 @@ mod tests {
             second: Duration::from_millis(1),
             say: Arc::new(move |line| say_to.lock().unwrap().push(line.to_owned())),
             clock_offset: 0,
-            queues: Arc::new(Queues::new(
-                "tn-tunis-1",
-                "000000000000",
-                [(queue_name.clone(), queue)],
-                Arc::new(|| schedules::now_ms(0)),
-            )),
+            topics: Arc::new(Topics::of_queues(&queues, Arc::new(|_| {}))),
+            queues,
             buckets: Arc::new(Buckets::none()),
             // Never written: these tests send no mail.
             mail: Arc::new(Mail::new(Path::new("unused-mail"), Arc::new(|| schedules::now_ms(0)), Arc::new(|_| {}))),

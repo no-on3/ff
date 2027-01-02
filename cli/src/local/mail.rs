@@ -18,7 +18,7 @@ use super::key::Key;
 use super::s3::requests::signed_service;
 use super::schedule_expression::Millis;
 use crate::dates::{iso_millis, mail_date};
-use crate::sigv4::{Problem, SignedRequest, Words, check_authorization, decode_escapes, read_authorization, words};
+use crate::sigv4::{Words, decode_escapes};
 
 /// The service SES's requests are signed for.
 pub const SERVICE: &str = "ses";
@@ -196,9 +196,7 @@ impl Mail {
                 format!("The request is over {MAX_BODY_BYTES} bytes."),
             ));
         }
-        let (path, query) = request.target.split_once('?').unwrap_or((request.target.as_str(), ""));
-        let refused = |problem: Problem| {
-            match words(problem, SERVICE) {
+        key.check(request, SERVICE, (self.now)() / 1000, other_key).map_err(|refused| match refused {
             Words::Token => unrecognized_client(),
             Words::Incomplete(message) => SesError::new(400, "IncompleteSignatureException", message),
             Words::Mismatch(message) => SesError::new(
@@ -208,18 +206,8 @@ impl Mail {
                     "The request signature we calculated does not match the signature you provided. Check your AWS Secret Access Key and signing method.".to_owned()
                 }),
             ),
-        }
-        };
-        if let Some(signature) = read_authorization(&request.headers, SERVICE).map_err(refused)? {
-            if signature.access_key_id != key.id {
-                other_key(&signature.access_key_id);
-                return Err(unrecognized_client());
-            }
-            let signed =
-                SignedRequest { method: &request.method, raw_path: path, raw_query: query, headers: &request.headers };
-            check_authorization(&signed, &request.body, &signature, &key.secret, (self.now)() / 1000, SERVICE)
-                .map_err(refused)?;
-        }
+        })?;
+        let path = request.target.split('?').next().unwrap_or_default();
         let input = match request.body.is_empty() {
             true => Map::new(),
             false => match serde_json::from_slice::<Value>(&request.body) {

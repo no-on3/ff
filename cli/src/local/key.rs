@@ -6,8 +6,10 @@
 use std::io;
 use std::path::Path;
 
+use super::http::Request;
 use crate::config::write_whole;
 use crate::error::{Error, Kind};
+use crate::sigv4::{SignedRequest, Words, check_authorization, read_authorization, words};
 
 /// The profile the file names the key in: the one AWS's tools read unless told another.
 const PROFILE: &str = "default";
@@ -65,6 +67,25 @@ impl Key {
             }
         }
         Some(Key { id: id?, secret: secret? })
+    }
+
+    /// A request to a service checked, `now` in seconds: signed with this key, or unsigned, as this key's; answers
+    /// whether it was signed. Refused in the backend's words; `other_key` is told of a key that isn't this one, which
+    /// no caller learns.
+    pub fn check(&self, request: &Request, service: &str, now: i64, other_key: impl Fn(&str)) -> Result<bool, Words> {
+        let refused = |problem| words(problem, service);
+        let Some(signature) = read_authorization(&request.headers, service).map_err(refused)? else {
+            return Ok(false);
+        };
+        if signature.access_key_id != self.id {
+            other_key(&signature.access_key_id);
+            return Err(Words::Token);
+        }
+        let (path, query) = request.target.split_once('?').unwrap_or((request.target.as_str(), ""));
+        let signed =
+            SignedRequest { method: &request.method, raw_path: path, raw_query: query, headers: &request.headers };
+        check_authorization(&signed, &request.body, &signature, &self.secret, now, service).map_err(refused)?;
+        Ok(true)
     }
 
     /// Written to the file, which its owner alone may read.
