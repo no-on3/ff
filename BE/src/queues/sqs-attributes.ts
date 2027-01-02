@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
-import { policyOf, samePolicy } from './queue-policy';
+import { samePolicy } from '../common/access-policy';
+import { policyOf } from './queue-policy';
 import { Queue, RedriveAllowPolicy, RedrivePolicy } from './queue.entity';
 import { invalidAttributeName, invalidAttributeValue, invalidParameter, missingParameter } from './sqs-error';
 

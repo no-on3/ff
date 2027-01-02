@@ -1,6 +1,6 @@
 /** L1: a queue's policy, as SQS keeps one, and its permissions, as AWS answered them on 2024-04-30 (LocalStack's recordings). */
-import { MAX_POLICY_BYTES } from '../common/access-policy';
-import { labelOf, permissionOf, policyOf, samePolicy, withPermission, withoutPermission } from './queue-policy';
+import { MAX_POLICY_BYTES, samePolicy } from '../common/access-policy';
+import { labelOf, permissionOf, policyOf, withPermission, withoutPermission } from './queue-policy';
 import { SqsError } from './sqs-error';
 
 const ARN = 'arn:aws:sqs:tn-tunis-1:000000000001:orders';
