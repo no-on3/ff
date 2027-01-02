@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde_json::Value;
 
-use super::account::{Account, BucketRecord, Destination, FunctionRecord, Named, Notification, OnAws};
+use super::account::{Account, BucketRecord, FunctionRecord, Named, Notification, OnAws};
 use super::aliases;
 use super::hcl::{Block, Hcl, file, literal};
 use super::names::{ResourceNames, lambda_names};
@@ -249,24 +249,27 @@ impl<'a> Builder<'a> {
         (name, block)
     }
 
-    /// A variable that holds the name of one of the account's buckets or queues: the bucket's variable, since S3's
-    /// names are global, or the queue's name.
+    /// A variable that names one of the account's buckets or queues: the bucket's variable, since S3's names are global,
+    /// or the queue's own name, URL or ARN.
     fn named(&self, value: &Value) -> Option<Hcl> {
         match self.account.named_by(value)? {
             Named::Bucket(bucket) => {
                 self.bucket_variables.get(bucket).map(|variable| Hcl::reference(format!("var.{variable}")))
             }
-            Named::Queue(queue) => {
-                self.queues.get(queue).map(|name| Hcl::reference(format!("aws_sqs_queue.{name}.name")))
-            }
+            Named::Queue(queue) => self.queue_attribute(queue, "name"),
+            Named::QueueUrl(queue) => self.queue_attribute(queue, "url"),
+            Named::QueueArn(queue) => self.queue_attribute(queue, "arn"),
         }
     }
 
+    /// An attribute of a queue the files hold.
+    fn queue_attribute(&self, queue: &str, attribute: &str) -> Option<Hcl> {
+        self.queues.get(queue).map(|name| Hcl::reference(format!("aws_sqs_queue.{name}.{attribute}")))
+    }
+
     fn queue_arn(&self, queue: &str) -> Hcl {
-        match self.queues.get(queue) {
-            Some(name) => Hcl::reference(format!("aws_sqs_queue.{name}.arn")),
-            None => Hcl::template(&format!("arn:aws:sqs:{REGION}:{ACCOUNT_ID}:{}", literal(queue))),
-        }
+        self.queue_attribute(queue, "arn")
+            .unwrap_or_else(|| Hcl::template(&format!("arn:aws:sqs:{REGION}:{ACCOUNT_ID}:{}", literal(queue))))
     }
 
     fn function_arn(&self, function: &str) -> Hcl {
@@ -298,7 +301,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The function's role's statements: what its keys used, then what Lambda does for it, the
-    /// queues it reads and where its calls' records go.
+    /// queues it reads and where its calls' records and its dead letters go.
     fn statements(&self, record: &FunctionRecord) -> Vec<Block> {
         let mut allowed: BTreeMap<Target, Vec<String>> =
             roles::statements(&record.uses, &self.proved).statements.into_iter().collect();
@@ -311,12 +314,7 @@ impl<'a> Builder<'a> {
         for mapping in &record.event_sources {
             allow(Target::Queue(name_in_arn(&mapping.event_source_arn).to_owned()), &QUEUE_READ);
         }
-        let destinations = record.async_config.iter().flat_map(|config| {
-            [&config.destination_config.on_success, &config.destination_config.on_failure]
-                .into_iter()
-                .filter_map(|destination| destination.destination.as_deref())
-        });
-        for arn in destinations {
+        for arn in record.sends_to() {
             let name = name_in_arn(arn).to_owned();
             if arn.starts_with("arn:aws:sqs:") {
                 allow(Target::Queue(name), &["sqs:SendMessage"]);
@@ -417,6 +415,9 @@ impl<'a> Builder<'a> {
         }
         if !variables.is_empty() {
             lambda = lambda.block(Block::new("environment", &[]).attribute("variables", Hcl::Object(variables)));
+        }
+        if let Some(arn) = function.dead_letter_target_arn.as_deref() {
+            lambda = lambda.block(Block::new("dead_letter_config", &[]).attribute("target_arn", self.sent_to(arn)));
         }
         blocks.push(lambda);
         if let Some((alias, alias_name)) = &names.alias {
@@ -538,8 +539,9 @@ impl<'a> Builder<'a> {
                 ("on_success", &config.destination_config.on_success),
                 ("on_failure", &config.destination_config.on_failure),
             ] {
-                if let Some(arn) = self.destination(destination) {
-                    destinations = destinations.block(Block::new(field, &[]).attribute("destination", arn));
+                if let Some(arn) = destination.destination.as_deref() {
+                    destinations =
+                        destinations.block(Block::new(field, &[]).attribute("destination", self.sent_to(arn)));
                     any = true;
                 }
             }
@@ -553,12 +555,11 @@ impl<'a> Builder<'a> {
         blocks
     }
 
-    /// A destination's ARN: a queue's or a function's of the files by its attribute, another's in the
-    /// account and region.
-    fn destination(&self, destination: &Destination) -> Option<Hcl> {
-        let arn = destination.destination.as_deref()?;
+    /// Where a function sends its calls' records or its dead letters: a queue's or a function's ARN, of the files by its
+    /// attribute, another's in the account and region.
+    fn sent_to(&self, arn: &str) -> Hcl {
         let name = name_in_arn(arn);
-        Some(if arn.starts_with("arn:aws:sqs:") { self.queue_arn(name) } else { self.function_arn(name) })
+        if arn.starts_with("arn:aws:sqs:") { self.queue_arn(name) } else { self.function_arn(name) }
     }
 
     /// The queues, which queues may use each as their dead-letter queue, and the policy of each one a bucket sends its
@@ -826,7 +827,7 @@ impl<'a> Builder<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fixtures::{add_fifo, allow_orders_alone, hold_a_policy, shop};
+    use super::super::fixtures::{add_fifo, allow_orders_alone, hold_a_policy, keep_dead_letters, shop};
     use super::*;
 
     const HEADER: &str = "# ff export wrote this on 2026-10-31 from FF's account 123456789012.\n";
@@ -935,6 +936,37 @@ mod tests {
 }
 "#;
         assert!(queues.contains(policy), "{queues}");
+    }
+
+    #[test]
+    fn a_functions_dead_letter_queue_goes_with_it_its_role_sending_there_and_its_variables_follow_the_queue() {
+        let mut account = shop();
+        keep_dead_letters(&mut account);
+        let terraform = terraform(&account, false, "");
+        let functions =
+            &terraform.files.iter().find(|(path, _)| path == "terraform/functions.tf").expect("functions.tf").1;
+
+        for block in [
+            "data \"aws_iam_policy_document\" \"report_v1\" {
+  statement {
+    actions   = [\"sqs:SendMessage\"]
+    resources = [aws_sqs_queue.failed_receipts.arn]
+  }
+}
+",
+            "  environment {
+    variables = {
+      FAILED_ARN = aws_sqs_queue.failed_receipts.arn
+      FAILED_URL = aws_sqs_queue.failed_receipts.url
+    }
+  }
+  dead_letter_config {
+    target_arn = aws_sqs_queue.failed_receipts.arn
+  }
+",
+        ] {
+            assert!(functions.contains(block), "{block} in {functions}");
+        }
     }
 
     #[test]

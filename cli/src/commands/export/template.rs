@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::Value;
 
 use super::super::queues::Queue;
-use super::account::{Account, AsyncConfig, BucketRecord, Destination, FunctionRecord, Named, Notification, OnAws};
+use super::account::{Account, AsyncConfig, BucketRecord, FunctionRecord, Named, Notification, OnAws};
 use super::aliases;
 use super::names::{LogicalIds, lambda_names, renamed};
 use super::roles::{self, Role, Target};
@@ -376,6 +376,11 @@ impl<'a> Builder<'a> {
         {
             properties.push(("EventInvokeConfig".to_owned(), config));
         }
+        if let Some(arn) = function.dead_letter_target_arn.as_deref() {
+            let (kind, target) = self.sent_to(arn, &function.name, "the calls that failed for good");
+            let dead_letters = Yaml::map([("Type", Yaml::from(kind)), ("TargetArn", target)]);
+            properties.push(("DeadLetterQueue".to_owned(), dead_letters));
+        }
         let events = self.events(record, bucket_events);
         if !events.is_empty() {
             properties.push(("Events".to_owned(), Yaml::Map(events)));
@@ -467,9 +472,8 @@ impl<'a> Builder<'a> {
         (!policies.is_empty()).then_some(Yaml::List(policies))
     }
 
-    /// A bucket's name on S3: its parameter's when the template has one, FF's otherwise.
-    /// A variable that holds the name of one of the account's buckets or queues: the template's name for it, the
-    /// bucket's parameter, said in the notes, since S3's names are global, or the queue's QueueName.
+    /// A variable that names one of the account's buckets or queues: what the template calls it, the bucket's parameter,
+    /// said in the notes, since S3's names are global, or the queue's own name, URL or ARN.
     fn named(&mut self, function: &str, variable: &str, value: &Value) -> Option<Yaml> {
         match self.account.named_by(value)? {
             Named::Bucket(bucket) => {
@@ -480,9 +484,12 @@ impl<'a> Builder<'a> {
                 Some(Yaml::reference(&parameter))
             }
             Named::Queue(queue) => self.queues.get(queue).map(|id| Yaml::attribute(id, "QueueName")),
+            Named::QueueUrl(queue) => self.queues.get(queue).map(|id| Yaml::reference(id)),
+            Named::QueueArn(queue) => self.queues.get(queue).map(|id| Yaml::attribute(id, "Arn")),
         }
     }
 
+    /// A bucket's name on S3: its parameter's when the template has one, FF's otherwise.
     fn bucket_name(&self, bucket: &str) -> Yaml {
         self.bucket_names.get(bucket).map_or_else(|| Yaml::from(bucket), |parameter| Yaml::reference(parameter))
     }
@@ -533,7 +540,9 @@ impl<'a> Builder<'a> {
         for (field, destination) in
             [("OnSuccess", &config.destination_config.on_success), ("OnFailure", &config.destination_config.on_failure)]
         {
-            if let Some(destination) = self.destination(destination, function) {
+            if let Some(arn) = destination.destination.as_deref() {
+                let (kind, target) = self.sent_to(arn, function, "its calls' records");
+                let destination = Yaml::map([("Type", Yaml::from(kind)), ("Destination", target)]);
                 destinations.push((field.to_owned(), destination));
             }
         }
@@ -543,31 +552,23 @@ impl<'a> Builder<'a> {
         (!properties.is_empty()).then_some(Yaml::Map(properties))
     }
 
-    /// A destination by its type and ARN: a queue of the template by its attribute, a function by
-    /// its ARN, written from its name, so that two functions naming each other make no cycle.
-    fn destination(&mut self, destination: &Destination, function: &str) -> Option<Yaml> {
-        let arn = destination.destination.as_deref()?;
+    /// Where a function sends its calls' records or its dead letters, by its type and ARN: a queue of the template by
+    /// its attribute, a function by its ARN, written from its name, so that two functions naming each other make no
+    /// cycle; said in the notes when the template doesn't hold it.
+    fn sent_to(&mut self, arn: &str, function: &str, what: &str) -> (&'static str, Yaml) {
         let name = name_in_arn(arn);
-        let (kind, target) = if arn.starts_with("arn:aws:sqs:") {
-            if !self.queues.contains_key(name) {
-                self.notes.push(format!(
-                    "**{function}** sends its calls' records to the queue `{name}`, which this export doesn't hold: it must be in the same AWS account and region."
-                ));
-            }
-            ("SQS", self.queue_arn(name))
-        } else {
-            let lambda_name = match self.functions.get(name) {
-                Some((_, lambda_name)) => lambda_name.clone(),
-                None => {
-                    self.notes.push(format!(
-                        "**{function}** sends its calls' records to the function `{name}`, which this export doesn't hold: it must be in the same AWS account and region."
-                    ));
-                    name.to_owned()
-                }
-            };
-            ("Lambda", Yaml::sub(format!("arn:aws:lambda:${{AWS::Region}}:${{AWS::AccountId}}:function:{lambda_name}")))
-        };
-        Some(Yaml::map([("Type", Yaml::from(kind)), ("Destination", target)]))
+        let (is_queue, lambda_name) = (arn.starts_with("arn:aws:sqs:"), self.functions.get(name).map(|(_, name)| name));
+        if !(if is_queue { self.queues.contains_key(name) } else { lambda_name.is_some() }) {
+            let kind = if is_queue { "queue" } else { "function" };
+            self.notes.push(format!(
+                "**{function}** sends {what} to the {kind} `{name}`, which this export doesn't hold: it must be in the same AWS account and region."
+            ));
+        }
+        if is_queue {
+            return ("SQS", self.queue_arn(name));
+        }
+        let lambda_name = lambda_name.map_or(name, String::as_str);
+        ("Lambda", Yaml::sub(format!("arn:aws:lambda:${{AWS::Region}}:${{AWS::AccountId}}:function:{lambda_name}")))
     }
 
     /// The function's events: its schedules, the queues it reads, and the buckets' that call it.
@@ -873,7 +874,7 @@ fn key_filter(notification: &Notification) -> Option<Yaml> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fixtures::{add_fifo, allow_orders_alone, hold_a_policy, shop};
+    use super::super::fixtures::{add_fifo, allow_orders_alone, hold_a_policy, keep_dead_letters, shop};
     use super::*;
 
     const HEADER: &str = "# ff export wrote this on 2026-10-31 from FF's account 123456789012.\n";
@@ -1010,6 +1011,30 @@ mod tests {
 ";
         assert!(text.contains(policy), "{text}");
         assert_eq!(text.matches("RedriveAllowPolicy").count(), 1);
+    }
+
+    #[test]
+    fn a_functions_dead_letter_queue_goes_with_it_and_a_variable_naming_a_queue_by_its_url_or_its_arn_follows_it() {
+        let mut account = shop();
+        keep_dead_letters(&mut account);
+        let report = "      Environment:
+        Variables:
+          FAILED_ARN: !GetAtt FailedReceiptsQueue.Arn
+          FAILED_URL: !Ref FailedReceiptsQueue
+      DeadLetterQueue:
+        Type: SQS
+        TargetArn: !GetAtt FailedReceiptsQueue.Arn
+";
+        let text = template(&account, false, HEADER).text;
+        assert!(text.contains(report), "{text}");
+
+        // A queue the export doesn't hold is written by its name, and said.
+        account.queues.retain(|queue| queue.name != "failed-receipts");
+        let template = template(&account, false, HEADER);
+        let target = "TargetArn: !Sub 'arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:failed-receipts'";
+        assert!(template.text.contains(target), "{}", template.text);
+        let note = "**report.v1** sends the calls that failed for good to the queue `failed-receipts`, which this export doesn't hold";
+        assert!(template.notes.iter().any(|said| said.starts_with(note)), "{:?}", template.notes);
     }
 
     #[test]

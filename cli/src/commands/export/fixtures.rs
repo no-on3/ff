@@ -236,6 +236,17 @@ pub fn allow_orders_alone(account: &mut Account) {
         Some(json!({ "redrivePermission": "byQueue", "sourceQueueArns": [arn("sqs", "orders")] }));
 }
 
+/// `report.v1` sends the calls that failed for good to `failed-receipts`, which a variable of its own names by its URL
+/// inside the cluster, another by its ARN.
+pub fn keep_dead_letters(account: &mut Account) {
+    let report = &mut account.functions.iter_mut().find(|record| record.function.name == "report.v1").unwrap().function;
+    report.dead_letter_target_arn = Some(arn("sqs", "failed-receipts"));
+    let environment = report.environment.get_or_insert_default();
+    let url = format!("http://ff-sqs.ff-system.svc.cluster.local:3004/{ACCOUNT}/failed-receipts");
+    environment.insert("FAILED_URL".to_owned(), json!(url));
+    environment.insert("FAILED_ARN".to_owned(), json!(arn("sqs", "failed-receipts")));
+}
+
 /// A FIFO queue more, `steps.fifo`, which nothing names.
 pub fn add_fifo(account: &mut Account) {
     let settings = [

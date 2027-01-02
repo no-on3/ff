@@ -108,6 +108,17 @@ pub struct FunctionRecord {
     pub uses: Vec<KeyUse>,
 }
 
+impl FunctionRecord {
+    /// Where its calls that don't wait send, by ARN: its destinations, and its dead-letter queue.
+    pub fn sends_to(&self) -> impl Iterator<Item = &str> {
+        let destinations = self.async_config.iter().flat_map(|config| {
+            let Destinations { on_success, on_failure } = &config.destination_config;
+            [on_success, on_failure].into_iter().filter_map(|destination| destination.destination.as_deref())
+        });
+        destinations.chain(self.function.dead_letter_target_arn.as_deref())
+    }
+}
+
 /// An alias's own URL, with the account's domains on it.
 pub struct AliasUrl {
     pub alias: String,
@@ -221,10 +232,12 @@ pub fn read(client: &Client, account: &MeAccount, only: &[String]) -> Result<Acc
     Ok(read)
 }
 
-/// What a function's variable holds the name of: one of the account's buckets, else one of its queues.
+/// What a function's variable names: one of the account's buckets, or one of its queues by its name, its URL or its ARN.
 pub enum Named<'a> {
     Bucket(&'a str),
     Queue(&'a str),
+    QueueUrl(&'a str),
+    QueueArn(&'a str),
 }
 
 /// How a file of the export writes, in a text, what is the account's on FF and another on AWS: its region, its ID and
@@ -283,14 +296,27 @@ impl Account {
         self.queues.iter().find(|queue| queue.name == name)
     }
 
-    /// The bucket or the queue a variable's value is the name of, which the export writes by reference, so that a
-    /// name changed on the way reaches the functions: a bucket's above all, S3's names being global.
+    /// The bucket or the queue a variable's value names, which the export writes by reference, so that what AWS calls it
+    /// reaches the functions: S3's names are global, and a queue's URL and its ARN are of its account and region.
     pub fn named_by(&self, value: &serde_json::Value) -> Option<Named<'_>> {
         let text = value.as_str()?;
-        match self.buckets.iter().find(|bucket| bucket.name == text) {
-            Some(bucket) => Some(Named::Bucket(&bucket.name)),
-            None => self.queue_named(text).map(|queue| Named::Queue(&queue.name)),
+        if let Some(bucket) = self.buckets.iter().find(|bucket| bucket.name == text) {
+            return Some(Named::Bucket(&bucket.name));
         }
+        let at_url = self.name_in_url(text);
+        self.queues.iter().find_map(|queue| match queue.name.as_str() {
+            name if name == text => Some(Named::Queue(name)),
+            name if queue.arn == text => Some(Named::QueueArn(name)),
+            name if at_url == Some(name) => Some(Named::QueueUrl(name)),
+            _ => None,
+        })
+    }
+
+    /// The name a queue's URL ends with, `<endpoint>/<account>/<name>`, whichever endpoint of FF's it is at: the public
+    /// one, or the one functions reach inside the cluster.
+    fn name_in_url<'t>(&self, text: &'t str) -> Option<&'t str> {
+        let rest = text.strip_prefix("https://").or_else(|| text.strip_prefix("http://"))?;
+        rest.split_once('/')?.1.strip_prefix(self.id.as_str())?.strip_prefix('/')
     }
 
     /// Whether one of the functions' variables holds the bucket's name.
@@ -344,12 +370,7 @@ impl Account {
             .iter()
             .flat_map(|record| {
                 let read = record.event_sources.iter().map(|mapping| mapping.event_source_arn.as_str());
-                let destinations = record.async_config.iter().flat_map(|config| {
-                    [&config.destination_config.on_success, &config.destination_config.on_failure]
-                        .into_iter()
-                        .filter_map(|destination| destination.destination.as_deref())
-                });
-                read.chain(destinations).collect::<Vec<_>>()
+                read.chain(record.sends_to()).collect::<Vec<_>>()
             })
             .chain(self.buckets.iter().flat_map(|bucket| {
                 bucket

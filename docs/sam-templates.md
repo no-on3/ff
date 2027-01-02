@@ -204,7 +204,8 @@ readers, and the same buckets, with their notifications, which the `ff` suite co
 is what differs on AWS:
 
 1. **The buckets' names** are parameters, as a bucket's name is its own across FF: give each another. A function's
-   variable that held a bucket's name takes its parameter, and one that held a queue's name the queue's `QueueName`.
+   variable that held a bucket's name takes its parameter, and one that held a queue's name, URL or ARN the
+   queue's own.
 2. **The secrets** are variables, their values the ones `secrets.template.env` asks for, as Lambda has no other: to
    keep one a secret on FF, take it out of the template and give it with `ff secrets set`.
 3. **The schedules** are off until `ScheduleState` is `ENABLED`, so that none runs in both places.

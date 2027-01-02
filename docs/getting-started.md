@@ -1320,7 +1320,7 @@ ff export ./to-aws --with-values                              # the functions' v
 
 | In the folder | What it holds |
 |---|---|
-| `template.yaml` | An AWS SAM template: each function with its role, its URL, its schedules, the queues it reads and its settings for calls that don't wait; the queues; the buckets, with their events, each one's name a parameter, S3's names being everyone's. A function's variable that holds a bucket's name takes that parameter, and one that holds a queue's name the queue's `QueueName`, so that a name changed on the way reaches the code |
+| `template.yaml` | An AWS SAM template: each function with its role, its URL, its schedules, the queues it reads and its settings for calls that don't wait; the queues; the buckets, with their events, each one's name a parameter, S3's names being everyone's. A function's variable that holds a bucket's name takes that parameter, and one that holds a queue's name, URL or ARN the queue's own, so that what changes on the way reaches the code |
 | `template-before-copy.yaml` | The same without the buckets' events, for the first deploy, so that copying their files calls nothing |
 | `terraform/` | The same for OpenTofu or Terraform with AWS's provider, and `terraform.tfvars.example`, its values to fill; use it or the template, not both |
 | `code/` | Each function's zip as Lambda runs it, inline TypeScript as the JavaScript FF ran |
